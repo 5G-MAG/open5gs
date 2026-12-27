@@ -114,6 +114,51 @@ void scp_sbi_close(void)
     ogs_sbi_server_stop_all();
 }
 
+/* Via is a list of "<protocol> <received-by>" */
+static bool is_loop(const ogs_sbi_request_t *request)
+{
+    const char *via = ogs_sbi_header_find(request->http.headers, OGS_SBI_VIA);
+    char *identity = ogs_sbi_server_identity();
+    size_t len = strlen(identity);
+    bool found = false;
+
+    while (via && *via && !found) {
+        size_t n = strcspn(via, ",");
+        const char *by = NULL;
+
+        while (n && (*via == ' ' || *via == '\t')) {
+            via++;
+            n--;
+        }
+        by = memchr(via, ' ', n);
+        if (by) {
+            by += strspn(by, " ");
+            found = via + n >= by + len &&
+                !ogs_strncasecmp(by, identity, len) &&
+                strchr(" ,", by[len]);
+        }
+        via += n;
+        if (*via)
+            via++;
+    }
+    ogs_free(identity);
+    return found;
+}
+
+/* TS 29.500 V19.7.1 clause 5.2.2.2: this SCP, after the ones that are already there */
+static void add_via(ogs_hash_t *headers)
+{
+    const char *old = ogs_sbi_header_find(headers, OGS_SBI_VIA);
+    char *identity = ogs_sbi_server_identity();
+    char *via = ogs_msprintf("%s%s2.0 %s",
+            old ? old : "", old ? ", " : "", identity);
+
+    ogs_assert(via);
+    ogs_sbi_header_replace(headers, OGS_SBI_VIA, via);
+    ogs_free(via);
+    ogs_free(identity);
+}
+
 static int request_handler(ogs_sbi_request_t *request, void *data)
 {
     int rv;
@@ -153,6 +198,20 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
     if (!stream) {
         ogs_error("STREAM has already been removed [%d]", stream_id);
         return OGS_ERROR;
+    }
+
+    /*
+     * TS 29.500 V19.7.1 clause 6.10.10.3: “If present, the SCP shall reject
+     * the request with the HTTP status code "400 Bad Request" and the protocol
+     * error "MSG_LOOP_DETECTED".”
+     */
+    if (is_loop(request)) {
+        ogs_error("[%s] Loop", request->h.uri);
+        ogs_expect(true == ogs_sbi_server_send_error(stream,
+                OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
+                "The request has already been here", NULL,
+                "MSG_LOOP_DETECTED"));
+        return OGS_OK;
     }
 
     /* SCP Context */
@@ -227,8 +286,11 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
              * an SCP) and followed by a "-" and any other specific information
              * if needed afterwards.
              */
-            char *v = strsep(&val, "-");
-            if (v) requester_nf_type = OpenAPI_nf_type_FromString(v);
+            char *v = ogs_strndup(val, strcspn(val, "-"));
+
+            ogs_assert(v);
+            requester_nf_type = OpenAPI_nf_type_FromString(v);
+            ogs_free(v);
         } else if (!strcasecmp(key, OGS_SBI_CUSTOM_TARGET_APIROOT)) {
             headers.target_apiroot = val;
         } else if (!strcasecmp(key, OGS_SBI_CUSTOM_CALLBACK)) {
@@ -258,7 +320,7 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
                         ogs_sbi_server_send_error(stream,
                             OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
                             "Invalid service-names", val, NULL));
-                    return OGS_ERROR;
+                    return OGS_OK;
                 }
             }
 
@@ -292,7 +354,7 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
                         ogs_sbi_server_send_error(stream,
                             OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
                             "Invalid snssais", val, NULL));
-                    return OGS_ERROR;
+                    return OGS_OK;
                 }
             }
         } else if (!strcasecmp(key, OGS_SBI_CUSTOM_DISCOVERY_GUAMI)) {
@@ -305,7 +367,7 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
                         ogs_sbi_server_send_error(stream,
                             OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
                             "Invalid guami", val, NULL));
-                    return OGS_ERROR;
+                    return OGS_OK;
                 }
             }
         } else if (!strcasecmp(key, OGS_SBI_CUSTOM_DISCOVERY_TAI_LIST)) {
@@ -375,7 +437,7 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
                         ogs_sbi_server_send_error(stream,
                             OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
                             "Invalid tai", val, NULL));
-                    return OGS_ERROR;
+                    return OGS_OK;
                 }
             }
         } else if (!strcasecmp(key, OGS_SBI_CUSTOM_DISCOVERY_TARGET_PLMN_LIST)) {
@@ -389,7 +451,7 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
                         ogs_sbi_server_send_error(stream,
                             OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
                             "Invalid target-plmn-list", val, NULL));
-                    return OGS_ERROR;
+                    return OGS_OK;
                 }
                 discovery_option->num_of_target_plmn_list = n;
             }
@@ -407,7 +469,7 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
                         ogs_sbi_server_send_error(stream,
                             OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
                             "Invalid requester-plmn-list", val, NULL));
-                    return OGS_ERROR;
+                    return OGS_OK;
                 }
                 discovery_option->num_of_requester_plmn_list = n;
             }
@@ -447,6 +509,9 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
                 nf_instance = ogs_sbi_nf_instance_find(
                         discovery_option->target_nf_instance_id);
                 if (nf_instance) {
+                    ogs_assert(!assoc->producer_id);
+                    assoc->producer_id = ogs_strdup(nf_instance->id);
+                    ogs_assert(assoc->producer_id);
                     client = ogs_sbi_client_find_by_service(
                                 nf_instance, service_name);
                     if (!client) {
@@ -817,8 +882,9 @@ static int response_handler(
         if (stream) {
             ogs_assert(true ==
                 ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL,
-                    "response_handler() failed", NULL, NULL));
+                    OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL,
+                    "The producer is not reachable", NULL,
+                    "TARGET_NF_NOT_REACHABLE"));
         } else
             ogs_error("STREAM has already been removed [%d]", stream_id);
 
@@ -827,13 +893,15 @@ static int response_handler(
 
     ogs_assert(response);
 
-    if (assoc->nf_service_producer) {
-        if (assoc->nf_service_producer->id)
-            ogs_sbi_header_set(response->http.headers,
-                OGS_SBI_CUSTOM_PRODUCER_ID, assoc->nf_service_producer->id);
-        else
-            ogs_error("No NF-Instance ID");
-    }
+    if (assoc->producer_id)
+        ogs_sbi_header_replace(response->http.headers,
+                OGS_SBI_CUSTOM_PRODUCER_ID, assoc->producer_id);
+    /*
+     * TS 29.500 V19.7.1 clause 6.10.8.3: “the SCP or SEPP that forwards the
+     * HTTP error response towards the HTTP client shall include a Via header”
+     */
+    if (response->status >= OGS_SBI_HTTP_STATUS_BAD_REQUEST)
+        add_via(response->http.headers);
 
     scp_assoc_remove(assoc);
 
@@ -847,11 +915,29 @@ static int response_handler(
     return OGS_OK;
 }
 
+/*
+ * TS 29.500 V19.7.1 clause 6.10.8.2: “If the NRF rejected an NF discovery
+ * request with a 5xx or 429 response, the SCP shall reject the request with a
+ * 502 Bad Gateway”, and a 4xx is the one of the NRF.
+ */
+static int discovery_error(
+        const ogs_sbi_message_t *message, const char **cause)
+{
+    if (message->res_status < OGS_SBI_HTTP_STATUS_BAD_REQUEST ||
+        message->res_status >= OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR ||
+        message->res_status == OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS)
+        return OGS_SBI_HTTP_STATUS_BAD_GATEWAY;
+
+    *cause = message->ProblemDetails ? message->ProblemDetails->cause : NULL;
+    return message->res_status;
+}
+
 static int nf_discover_handler(
         int status, ogs_sbi_response_t *response, void *data)
 {
     int rv, res_status;
     char *strerror = NULL;
+    const char *cause = "NF_DISCOVERY_ERROR";
     ogs_sbi_message_t message;
 
     scp_assoc_t *assoc = data;
@@ -897,8 +983,8 @@ static int nf_discover_handler(
         if (stream) {
             ogs_assert(true ==
                 ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL,
-                    "nf_discover_handler() failed", NULL, NULL));
+                    OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL,
+                    "The NRF is not reachable", NULL, "NRF_NOT_REACHABLE"));
         } else
             ogs_error("STREAM has already been removed [%d]", stream_id);
 
@@ -907,32 +993,40 @@ static int nf_discover_handler(
 
     ogs_assert(response);
 
+    /* The request has gone with it */
+    if (!stream) {
+        ogs_error("STREAM has already been removed [%d]", stream_id);
+        scp_assoc_remove(assoc);
+        ogs_sbi_response_free(response);
+        return OGS_ERROR;
+    }
+
     rv = ogs_sbi_parse_response(&message, response);
     if (rv != OGS_OK) {
         strerror = ogs_msprintf("cannot parse HTTP response");
-        res_status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        res_status = OGS_SBI_HTTP_STATUS_BAD_GATEWAY;
         goto cleanup;
     }
 
     if (message.res_status != OGS_SBI_HTTP_STATUS_OK) {
         strerror = ogs_msprintf("NF-Discover failed [%d]", message.res_status);
-        res_status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        res_status = discovery_error(&message, &cause);
         goto cleanup;
     }
 
     if (!message.SearchResult) {
         strerror = ogs_msprintf("No SearchResult");
-        res_status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        res_status = OGS_SBI_HTTP_STATUS_BAD_GATEWAY;
         goto cleanup;
     }
     if (!message.SearchResult->validity_period) {
         strerror = ogs_msprintf("No SearchResult->validity_period");
-        res_status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        res_status = OGS_SBI_HTTP_STATUS_BAD_GATEWAY;
         goto cleanup;
     }
     if (!message.SearchResult->nf_instances) {
         strerror = ogs_msprintf("No SearchResult->nf_instances");
-        res_status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        res_status = OGS_SBI_HTTP_STATUS_BAD_GATEWAY;
         goto cleanup;
     }
 
@@ -944,20 +1038,24 @@ static int nf_discover_handler(
         strerror = ogs_msprintf("(NF discover) No NF-Instance [%s:%s]",
                     OpenAPI_service_name_ToString(service_name),
                     OpenAPI_nf_type_ToString(requester_nf_type));
-        res_status = OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT;
+        res_status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        cause = "NF_DISCOVERY_FAILURE";
         goto cleanup;
     }
 
     /* Store NF Service Producer */
-    assoc->nf_service_producer = nf_instance;
-    ogs_assert(assoc->nf_service_producer);
+    if (assoc->producer_id)
+        ogs_free(assoc->producer_id);
+    assoc->producer_id = ogs_strdup(nf_instance->id);
+    ogs_assert(assoc->producer_id);
 
     client = ogs_sbi_client_find_by_service(nf_instance, service_name);
     if (!client) {
         strerror = ogs_msprintf("(NF discover) No client [%s:%s]",
                     OpenAPI_service_name_ToString(service_name),
                     OpenAPI_nf_type_ToString(requester_nf_type));
-        res_status = OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT;
+        res_status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        cause = "NF_DISCOVERY_FAILURE";
         goto cleanup;
     }
 
@@ -971,7 +1069,8 @@ static int nf_discover_handler(
         if (!sepp_client) {
             ogs_error("No SEPP [%s]", client->fqdn);
             strerror = ogs_msprintf("No SEPP [%s]", client->fqdn);
-            res_status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+            res_status = OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT;
+            cause = "TARGET_NF_NOT_REACHABLE";
             goto cleanup;
         }
 
@@ -986,7 +1085,8 @@ static int nf_discover_handler(
     if (false == send_request(
                 client, response_handler, request, false, assoc)) {
         strerror = ogs_msprintf("send_request() failed");
-        res_status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        res_status = OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT;
+        cause = "TARGET_NF_NOT_REACHABLE";
         goto cleanup;
     }
 
@@ -1001,11 +1101,8 @@ cleanup:
 
     scp_assoc_remove(assoc);
 
-    if (stream) {
-        ogs_assert(true == ogs_sbi_server_send_error(
-                stream, res_status, NULL, strerror, NULL, NULL));
-    } else
-        ogs_error("STREAM has already been removed [%d]", stream_id);
+    ogs_assert(true == ogs_sbi_server_send_error(
+            stream, res_status, NULL, strerror, NULL, cause));
 
     ogs_free(strerror);
 
@@ -1020,6 +1117,7 @@ static int sepp_discover_handler(
 {
     int rv, res_status;
     char *strerror = NULL;
+    const char *cause = "NF_DISCOVERY_ERROR";
     ogs_sbi_message_t message;
 
     scp_assoc_t *assoc = data;
@@ -1047,8 +1145,8 @@ static int sepp_discover_handler(
         if (stream) {
             ogs_assert(true ==
                 ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL,
-                    "sepp_discover_handler() failed", NULL, NULL));
+                    OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL,
+                    "The NRF is not reachable", NULL, "NRF_NOT_REACHABLE"));
         } else
             ogs_error("STREAM has already been removed [%d]", stream_id);
 
@@ -1057,20 +1155,28 @@ static int sepp_discover_handler(
 
     ogs_assert(response);
 
+    /* The request has gone with it */
+    if (!stream) {
+        ogs_error("STREAM has already been removed [%d]", stream_id);
+        scp_assoc_remove(assoc);
+        ogs_sbi_response_free(response);
+        return OGS_ERROR;
+    }
+
     rv = ogs_sbi_parse_response(&message, response);
     if (rv != OGS_OK) {
         strerror = ogs_msprintf("cannot parse HTTP response");
-        res_status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        res_status = OGS_SBI_HTTP_STATUS_BAD_GATEWAY;
         goto cleanup;
     }
     if (message.res_status != OGS_SBI_HTTP_STATUS_OK) {
         strerror = ogs_msprintf("NF-Discover failed [%d]", message.res_status);
-        res_status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        res_status = discovery_error(&message, &cause);
         goto cleanup;
     }
     if (!message.SearchResult) {
         strerror = ogs_msprintf("No SearchResult");
-        res_status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        res_status = OGS_SBI_HTTP_STATUS_BAD_GATEWAY;
         goto cleanup;
     }
 
@@ -1083,6 +1189,7 @@ static int sepp_discover_handler(
     if (!sepp_client) {
         strerror = ogs_msprintf("No SEPP");
         res_status = OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT;
+        cause = "TARGET_NF_NOT_REACHABLE";
         goto cleanup;
     }
 
@@ -1093,7 +1200,8 @@ static int sepp_discover_handler(
     if (false == send_request(
                 sepp_client, response_handler, request, false, assoc)) {
         strerror = ogs_msprintf("send_request() failed");
-        res_status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        res_status = OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT;
+        cause = "TARGET_NF_NOT_REACHABLE";
         goto cleanup;
     }
 
@@ -1108,11 +1216,8 @@ cleanup:
 
     scp_assoc_remove(assoc);
 
-    if (stream) {
-        ogs_assert(true == ogs_sbi_server_send_error(
-                stream, res_status, NULL, strerror, NULL, NULL));
-    } else
-        ogs_error("STREAM has already been removed [%d]", stream_id);
+    ogs_assert(true == ogs_sbi_server_send_error(
+            stream, res_status, NULL, strerror, NULL, cause));
 
     ogs_free(strerror);
 
@@ -1170,6 +1275,8 @@ static bool send_request(
     if (assoc->target_apiroot)
         ogs_sbi_header_set(scp_request.http.headers,
                 OGS_SBI_CUSTOM_TARGET_APIROOT, assoc->target_apiroot);
+
+    add_via(scp_request.http.headers);
 
     /* Client ApiRoot */
     uri_apiroot = ogs_sbi_client_apiroot(client);
