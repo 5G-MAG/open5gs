@@ -131,6 +131,9 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_POLICY_DATA           "policy-data"
 #define OGS_SBI_RESOURCE_NAME_UES                   "ues"
 #define OGS_SBI_RESOURCE_NAME_MBS_SESSION_POL_DATA  "mbs-session-pol-data"
+#define OGS_SBI_RESOURCE_NAME_APPLICATION_DATA      "application-data"
+#define OGS_SBI_RESOURCE_NAME_IPTV_CONFIG_DATA      "iptvConfigData"
+#define OGS_SBI_RESOURCE_NAME_SUBS_TO_NOTIFY        "subs-to-notify"
 #define OGS_SBI_RESOURCE_NAME_AM_DATA               "am-data"
 
 #define OGS_SBI_RESOURCE_NAME_SM_CONTEXTS           "sm-contexts"
@@ -249,6 +252,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_NPCF_AM_POLICY_CONTROL_WIRELINE_WIRELESS_CONVERGE 6
 
 #define OGS_SBI_NUDR_DR_PATCH_REPORT 7   /* TS 29.504 V19.8.0 table 6.1.8-1 */
+#define OGS_SBI_NUDR_DR_NOTIF_CORRE_IDS_SUPPORT 78
 #define OGS_SBI_NUDM_PP_PATCH_REPORT 1   /* TS 29.503 V19.7.0 table 6.5.8-1 */
 
 #define OGS_SBI_NUDM_SDM_SHARED_DATA 1

@@ -39,6 +39,10 @@ extern "C" {
 #define OGS_DBI_MBS_GROUP_PROFILES "mbs_group_profiles"
 /* The policy control data of an MBS session: { session: MbsSessPolDataId, data: MbsSessPolCtrlData } */
 #define OGS_DBI_MBS_SESSION_POLICIES "mbs_session_policies"
+/* An IPTV configuration: { _id: configuration ID, data: IptvConfigData } */
+#define OGS_DBI_IPTV_CONFIGURATIONS "iptv_configurations"
+/* A subscription to the changes of the application data: { _id: subscription ID, data: ApplicationDataSubs } */
+#define OGS_DBI_APPLICATION_DATA_SUBSCRIPTIONS "application_data_subscriptions"
 
 typedef enum {
     OGS_DBI_DONE = 0,

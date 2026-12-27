@@ -466,6 +466,21 @@ udr_mbs_unit_exe = executable('udr-mbs',
 
 test('udr-mbs', udr_mbs_unit_exe, is_parallel : false, suite: 'unit')
 
+udr_application_data_unit_exe = executable('udr-application-data',
+    sources : files('udr-application-data-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_discover_and_send',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client',
+                 '-Wl,--wrap=ogs_dbi_document_find',
+                 '-Wl,--wrap=ogs_dbi_document_insert',
+                 '-Wl,--wrap=ogs_dbi_document_update',
+                 '-Wl,--wrap=ogs_dbi_document_delete'],
+    dependencies : libudr_dep)
+
+test('udr-application-data', udr_application_data_unit_exe, is_parallel : false, suite: 'unit')
+
 udm_mbs_unit_exe = executable('udm-mbs',
     sources : files('udm-mbs-test.c'),
     include_directories : include_directories('../../src/udm'),

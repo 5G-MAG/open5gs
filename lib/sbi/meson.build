@@ -37,6 +37,7 @@ libsbi_sources = files('''
     redirect.c
     overload.c
     access-token.c
+    iptv.c
 
     mhd-server.c
     nghttp2-server.c

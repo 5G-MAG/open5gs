@@ -149,6 +149,8 @@
 #include "model/amf_updated_event_subscription.h"
 #include "model/amf_event_notification.h"
 
+#include "model/multicast_access_control.h"
+
 #include "custom/links.h"
 
 #if defined(__GNUC__)
@@ -174,6 +176,7 @@
 #include "sbi/cca.h"
 #include "sbi/redirect.h"
 #include "sbi/overload.h"
+#include "sbi/iptv.h"
 
 #include "sbi/nf-sm.h"
 

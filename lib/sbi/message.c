@@ -2853,6 +2853,10 @@ static int parse_json(ogs_sbi_message_t *message,
                 END
                 break;
 
+            CASE(OGS_SBI_RESOURCE_NAME_APPLICATION_DATA)
+                /* It is read as JSON by the UDR and by its consumers */
+                break;
+
             DEFAULT
                 rv = OGS_ERROR;
                 ogs_error("Unknown resource name [%s]",

@@ -21,6 +21,7 @@ libudr_sources = files('''
 
     nudr-handler.c
     mbs-data.c
+    application-data.c
 
     sbi-path.c
     udr-sm.c

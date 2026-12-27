@@ -68,6 +68,29 @@ static ogs_fsm_handler_t nf_state;
 static ogs_sbi_stream_common_t peer_stream = { .id = 1000 };
 static bool peer_stream_closed;
 
+/* The request that the NF handles now. As with the HTTP server, it is gone when it has an answer: its strings are not what they were. */
+static ogs_sbi_request_t *peer_request;
+
+static void spoil(char *text)
+{
+    if (text)
+        memset(text, '?', strlen(text));
+}
+
+static void peer_request_end(void)
+{
+    int i;
+
+    if (!peer_request)
+        return;
+    spoil(peer_request->h.method);
+    spoil(peer_request->h.uri);
+    for (i = 0; i < OGS_SBI_MAX_NUM_OF_RESOURCE_COMPONENT; i++)
+        spoil(peer_request->h.resource.component[i]);
+    spoil(peer_request->http.content);
+    peer_request = NULL;
+}
+
 static bool fake_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
 {
     const char *location = ogs_sbi_header_get(response->http.headers, "Location");
@@ -82,6 +105,7 @@ static bool fake_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *res
     cJSON_Delete(answer.body);
     answer.body = response->http.content ? cJSON_Parse(response->http.content) : NULL;
     ogs_sbi_response_free(response);
+    peer_request_end();
     return true;
 }
 
@@ -137,7 +161,7 @@ static void peer_init(const char *address, ogs_fsm_handler_t state)
     nf_state = state;
 }
 
-/* A request of a consumer; query is "name=value" or NULL. The state machine frees the request. */
+/* A request of a consumer; query is "name=value", with "&" between several, or NULL. The state machine frees the request. */
 static void request_with_query(const char *method, const char *path, const char *query, const char *content_type,
         const char *body)
 {
@@ -154,11 +178,15 @@ static void request_with_query(const char *method, const char *path, const char 
     request->h.method = ogs_strdup(method);
     request->h.uri = uri;
     if (query) {
-        char *name = ogs_strdup(query), *value = strchr(name, '=');
+        char *copy = ogs_strdup(query), *next = NULL, *name;
 
-        *value++ = 0;
-        ogs_sbi_header_set(request->http.params, name, value);
-        ogs_free(name);
+        for (name = strtok_r(copy, "&", &next); name; name = strtok_r(NULL, "&", &next)) {
+            char *value = strchr(name, '=');
+
+            *value++ = 0;
+            ogs_sbi_header_set(request->http.params, name, value);
+        }
+        ogs_free(copy);
     }
     if (body) {
         ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, content_type ? content_type : OGS_SBI_CONTENT_JSON_TYPE);
@@ -167,7 +195,9 @@ static void request_with_query(const char *method, const char *path, const char 
     }
     e->sbi.request = request;
     e->sbi.data = OGS_UINT_TO_POINTER(peer_stream.id);
+    peer_request = request;
     nf_state(&sm, e);
+    peer_request = NULL;
     ogs_event_free(e);
     ogs_sbi_request_free(request);
 }

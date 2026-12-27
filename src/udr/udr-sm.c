@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "nudr-handler.h"
+#include "application-data.h"
 #include "mbs-data.h"
 
 void udr_state_initial(ogs_fsm_t *s, udr_event_t *e)
@@ -178,6 +179,10 @@ void udr_state_operational(ogs_fsm_t *s, udr_event_t *e)
 
             CASE(OGS_SBI_RESOURCE_NAME_POLICY_DATA)
                 udr_nudr_dr_handle_policy_data(stream, &message);
+                break;
+
+            CASE(OGS_SBI_RESOURCE_NAME_APPLICATION_DATA)
+                udr_application_data_handle(stream, &message, request);
                 break;
 
             DEFAULT
