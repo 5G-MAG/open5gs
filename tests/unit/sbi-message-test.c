@@ -20,6 +20,9 @@
 #include "ogs-sbi.h"
 #include "contrib/multipart_parser.h"
 #include "core/abts.h"
+#include "model/additional_measurement.h"
+#include "model/analytics_feedback_info.h"
+#include "model/recur_time_1.h"
 
 static void sbi_message_test1(abts_case *tc, void *data)
 {
@@ -1305,6 +1308,28 @@ static void sbi_message_test15(abts_case *tc, void *data)
     cJSON_Delete(json);
 }
 
+/* The other models with an array of DateTime */
+static void sbi_message_test16(abts_case *tc, void *data)
+{
+#define DATES "[\"2026-01-20T00:00:00Z\",\"2026-01-21T00:00:00Z\"]"
+#define KEEPS_THE_DATES(type, member, text) do { \
+        cJSON *json = cJSON_Parse(text), *copy = NULL; \
+        OpenAPI_##type##_t *model = OpenAPI_##type##_parseFromJSON(json); \
+        \
+        ABTS_PTR_NOTNULL(tc, model); \
+        ABTS_INT_EQUAL(tc, 2, model->member->count); \
+        copy = OpenAPI_##type##_convertToJSON(model); \
+        ABTS_TRUE(tc, cJSON_Compare(json, copy, true)); \
+        cJSON_Delete(copy); \
+        cJSON_Delete(json); \
+        OpenAPI_##type##_free(model); \
+    } while (0)
+
+    KEEPS_THE_DATES(recur_time_1, recur_date, "{\"recurDate\":" DATES "}");
+    KEEPS_THE_DATES(additional_measurement, unexp_wakes, "{\"unexpWakes\":" DATES "}");
+    KEEPS_THE_DATES(analytics_feedback_info, action_times, "{\"actionTimes\":" DATES "}");
+}
+
 abts_suite *test_sbi_message(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -1324,6 +1349,7 @@ abts_suite *test_sbi_message(abts_suite *suite)
     abts_run_test(suite, sbi_message_test13, NULL);
     abts_run_test(suite, sbi_message_test14, NULL);
     abts_run_test(suite, sbi_message_test15, NULL);
+    abts_run_test(suite, sbi_message_test16, NULL);
 
     return suite;
 }

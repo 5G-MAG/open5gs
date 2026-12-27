@@ -530,6 +530,18 @@ cJSON *OpenAPI_{{classname}}_convertToJSON(OpenAPI_{{classname}}_t *{{classname}
             goto end;
         }
                         {{/isByteArray}}
+                        {{#isDate}}
+        if (cJSON_AddStringToObject({{{name}}}List, "", (char*)node->data) == NULL) {
+            ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
+            goto end;
+        }
+                        {{/isDate}}
+                        {{#isDateTime}}
+        if (cJSON_AddStringToObject({{{name}}}List, "", (char*)node->data) == NULL) {
+            ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
+            goto end;
+        }
+                        {{/isDateTime}}
                         {{#isNumeric}}
         if (node->data == NULL) {
             ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
@@ -881,6 +893,20 @@ OpenAPI_{{classname}}_t *OpenAPI_{{classname}}_parseFromJSON(cJSON *{{classname}
             }
             OpenAPI_list_add({{{name}}}List, ogs_strdup({{{name}}}_local->valuestring));
                         {{/isByteArray}}
+                        {{#isDate}}
+            if (!cJSON_IsString({{{name}}}_local)) {
+                ogs_error("OpenAPI_{{classname}}_parseFromJSON() failed [{{{name}}}]");
+                goto end;
+            }
+            OpenAPI_list_add({{{name}}}List, ogs_strdup({{{name}}}_local->valuestring));
+                        {{/isDate}}
+                        {{#isDateTime}}
+            if (!cJSON_IsString({{{name}}}_local)) {
+                ogs_error("OpenAPI_{{classname}}_parseFromJSON() failed [{{{name}}}]");
+                goto end;
+            }
+            OpenAPI_list_add({{{name}}}List, ogs_strdup({{{name}}}_local->valuestring));
+                        {{/isDateTime}}
                         {{#isNumeric}}
             if (!cJSON_IsNumber({{{name}}}_local)) {
                 ogs_error("OpenAPI_{{classname}}_parseFromJSON() failed [{{{name}}}]");

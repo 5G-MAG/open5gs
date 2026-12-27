@@ -311,6 +311,8 @@ OpenAPI_recur_time_t *OpenAPI_recur_time_parseFromJSON(cJSON *recur_timeJSON)
         recur_dateList = OpenAPI_list_create();
 
         cJSON_ArrayForEach(recur_date_local, recur_date) {
+            double *localDouble = NULL;
+            int *localInt = NULL;
             if (!cJSON_IsString(recur_date_local)) {
                 ogs_error("OpenAPI_recur_time_parseFromJSON() failed [recur_date]");
                 goto end;
