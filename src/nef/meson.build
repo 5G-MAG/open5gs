@@ -27,6 +27,7 @@ libnef_sources = files('''
     nnef-tmgi.c
     nnef-session.c
     nnef-pp.c
+    nnef-iptv.c
     nnef-groupmsg.c
     nnef-oauth2.c
     nnef-request.c

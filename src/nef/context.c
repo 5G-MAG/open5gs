@@ -405,6 +405,10 @@ void nef_res_remove(nef_res_t *res)
         ogs_free(res->pcf_binding);
     if (res->alloc_text)
         ogs_free(res->alloc_text);
+    if (res->iptv_patch)
+        ogs_free(res->iptv_patch);
+    if (res->iptv_ids)
+        ogs_free(res->iptv_ids);
     if (res->area_text)
         ogs_free(res->area_text);
     if (res->pcf_text)

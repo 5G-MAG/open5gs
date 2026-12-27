@@ -3646,6 +3646,7 @@ static void test_oauth2_northbound(void)
  * TS 29.510 V19.8.0 clause 6.1.6.3.11: “"3gpp-mbs-session" | Nnef_MBSSession Service offered by the NEF”
  * TS 29.510 V19.8.0 clause 6.1.6.3.11: “"3gpp-mbs-group-msg" | MBS Group Message Delivery service offered by the NEF”
  * TS 29.510 V19.8.0 clause 6.1.6.3.11: “"3gpp-mb-ud-ingest" | MBS User Data Ingest Session service offered by the NEF”
+ * TS 29.510 V19.8.0 Table 6.1.6.3.11-1: “"3gpp-iptvconfiguration" | Nnef_IPTV_configuration Service offered by the NEF”
  */
 static void test_oauth2_nf_services(void)
 {
@@ -3654,6 +3655,7 @@ static void test_oauth2_nf_services(void)
     static const OpenAPI_service_name_e services[] = {
         OpenAPI_service_name__3gpp_mb_us, OpenAPI_service_name__3gpp_mb_ud_ingest, OpenAPI_service_name__3gpp_mbs_tmgi,
         OpenAPI_service_name__3gpp_mbs_session, OpenAPI_service_name__3gpp_mbs_group_msg,
+        OpenAPI_service_name__3gpp_iptvconfiguration,
     };
     int i;
     ogs_sbi_nf_service_t *service;

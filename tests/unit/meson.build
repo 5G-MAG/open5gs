@@ -565,6 +565,20 @@ scp_redirect_unit_exe = executable('scp-redirect',
 
 test('scp-redirect', scp_redirect_unit_exe, is_parallel : false, suite: 'unit')
 
+nef_iptv_unit_exe = executable('nef-iptv',
+    sources : files('nef-iptv-test.c'),
+    include_directories : include_directories('../../src/nef'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_invalid_param',
+                 '-Wl,--wrap=ogs_sbi_server_from_stream',
+                 '-Wl,--wrap=ogs_sbi_server_uri',
+                 '-Wl,--wrap=nef_sbi_discover_and_send'],
+    dependencies : libnef_dep)
+
+test('nef-iptv', nef_iptv_unit_exe, is_parallel : false, suite: 'unit')
+
 nef_mbs_pp_unit_exe = executable('nef-mbs-pp',
     sources : files('nef-mbs-pp-test.c'),
     include_directories : include_directories('../../src/nef'),

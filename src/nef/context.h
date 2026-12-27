@@ -44,6 +44,8 @@ extern int __nef_log_domain;
 #define NEF_API_NAME_MBS_TMGI "3gpp-mbs-tmgi"
 #define NEF_API_NAME_MBS_SESSION "3gpp-mbs-session"
 #define NEF_API_NAME_MBS_GROUP_MSG "3gpp-mbs-group-msg"
+#define NEF_API_NAME_IPTV "3gpp-iptvconfiguration"
+#define NEF_RESOURCE_NAME_IPTV_CONFIGURATIONS "configurations"
 
 #define NEF_RESOURCE_NAME_MBS_USER_SERVICES "mbs-user-services"
 #define NEF_RESOURCE_NAME_SESSIONS "sessions"
@@ -78,6 +80,7 @@ typedef enum {
     NEF_RES_TMGI_OP,            /* a TMGI allocation or deallocation of an AF while the MB-SMF has not answered */
     NEF_RES_GROUP_MSG,          /* an MBS group message delivery of the AF, provisioned at the MBSF */
     NEF_RES_MBS_PP,             /* an MBS Parameters Provisioning of the AF, provisioned at the UDM */
+    NEF_RES_IPTV_CONFIG,        /* an IPTV configuration of the AF, stored at the UDR with the identifiers the UDM maps */
     NEF_RES_MAX,
 } nef_res_kind_e;
 
@@ -155,6 +158,8 @@ typedef struct nef_res_s {
     char *dist_key;             /* the key of its MBS Distribution Session in the ingest session */
     int del_status;             /* what the AF was told of the delivery: -1 nothing, 0 failed, 1 successful */
     char *area_text;            /* the MBS service area of a TMGI allocation the NRF discovery of the MB-SMF is judged by, as JSON text */
+    char *iptv_patch;           /* the IptvConfigDataPatch of the UDR for the PATCH of an IPTV configuration not answered yet, as JSON text */
+    char *iptv_ids;             /* the SUPI or the internal group identifier the UDM gave for an IPTV configuration, as JSON text */
 } nef_res_t;
 
 void nef_context_init(void);

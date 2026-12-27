@@ -31,7 +31,7 @@ ogs_sbi_request_t *nef_relay_build_request(nef_res_t *res, void *data)
     memset(&message, 0, sizeof(message));
     message.h.method = (char *)relay->method;
     message.h.service.name = (char *)relay->service_name;
-    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.api.version = (char *)(relay->api_version ? relay->api_version : OGS_SBI_API_V1);
     message.h.resource.component[0] = (char *)relay->resource;
     message.h.resource.component[1] = (char *)relay->res_id;
     message.h.resource.component[2] = (char *)relay->res_id2;
@@ -96,7 +96,8 @@ bool nef_uri_is_northbound(const char *uri)
            nef_uri_is_service(uri, NEF_API_NAME_MBS_UD_INGEST) ||
            nef_uri_is_service(uri, NEF_API_NAME_MBS_TMGI) ||
            nef_uri_is_service(uri, NEF_API_NAME_MBS_SESSION) ||
-           nef_uri_is_service(uri, NEF_API_NAME_MBS_GROUP_MSG);
+           nef_uri_is_service(uri, NEF_API_NAME_MBS_GROUP_MSG) ||
+           nef_uri_is_service(uri, NEF_API_NAME_IPTV);
 }
 
 bool nef_uri_is_callback(const char *uri)

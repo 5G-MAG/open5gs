@@ -19,6 +19,7 @@ static const struct {
     { NEF_API_NAME_MBS_TMGI, NULL, OpenAPI_service_name__3gpp_mbs_tmgi },
     { NEF_API_NAME_MBS_SESSION, NULL, OpenAPI_service_name__3gpp_mbs_session },
     { NEF_API_NAME_MBS_GROUP_MSG, NULL, OpenAPI_service_name__3gpp_mbs_group_msg },
+    { NEF_API_NAME_IPTV, NULL, OpenAPI_service_name__3gpp_iptvconfiguration },
 };
 
 /* The version segment of the API URI of \p uri (the segment after the API name), "v1" when the URI has none */

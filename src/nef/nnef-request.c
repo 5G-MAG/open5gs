@@ -8,7 +8,8 @@
 
 /* The northbound APIs of the NEF, as the names that nef.unavailable takes after "nf" */
 static const char *const api_names[] = {
-    NEF_API_NAME_MBS_US, NEF_API_NAME_MBS_UD_INGEST, NEF_API_NAME_MBS_TMGI, NEF_API_NAME_MBS_SESSION, NEF_API_NAME_MBS_GROUP_MSG
+    NEF_API_NAME_MBS_US, NEF_API_NAME_MBS_UD_INGEST, NEF_API_NAME_MBS_TMGI, NEF_API_NAME_MBS_SESSION, NEF_API_NAME_MBS_GROUP_MSG,
+    NEF_API_NAME_IPTV
 };
 
 static struct {

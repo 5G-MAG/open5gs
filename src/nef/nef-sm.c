@@ -28,6 +28,7 @@
 #include "nnef-oauth2.h"
 #include "nnef-request.h"
 #include "nnef-redirect.h"
+#include "nnef-iptv.h"
 
 void nef_state_initial(ogs_fsm_t *s, nef_event_t *e)
 {
@@ -219,6 +220,11 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
                 nef_redirect_end();
                 break;
             }
+            if (!strcmp(message.h.service.name, NEF_API_NAME_IPTV)) {
+                nef_iptv_handle_request(stream, &message, request);
+                nef_redirect_end();
+                break;
+            }
 
             api = nef_api_find(message.h.service.name, message.h.resource.component[0]);
             if (!api) {
@@ -317,6 +323,8 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
                                 nef_uri_is_service(response->h.uri, OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION) ||
                                 nef_uri_is_service(response->h.uri, "npcf-mbspolicyauth") ||
                                 nef_uri_is_service(response->h.uri, OpenAPI_service_name_ToString(OpenAPI_service_name_nudm_pp)) ||
+                                nef_uri_is_service(response->h.uri, OpenAPI_service_name_ToString(OpenAPI_service_name_nudm_sdm)) ||
+                                nef_uri_is_service(response->h.uri, OpenAPI_service_name_ToString(OpenAPI_service_name_nudr_dr)) ||
                                 nef_uri_is_service(response->h.uri, OpenAPI_service_name_ToString(OpenAPI_service_name_nbsf_management)))) {
             sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
             ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
@@ -347,6 +355,8 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
                 nef_groupmsg_handle_response(res, stream, response);
             else if (res && res->kind == NEF_RES_MBS_PP)
                 nef_pp_handle_response(res, stream, response);
+            else if (res && res->kind == NEF_RES_IPTV_CONFIG)
+                nef_iptv_handle_response(res, stream, response);
             else if (res && (api = nef_api_find_by_kind(res->kind)) != NULL)
                 nef_api_handle_response(api, res, stream, response);
             else
@@ -620,6 +630,8 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
             /* a provisioning at the UDM that nothing answered stops there, the AF is answered below */
             if (res && res->kind == NEF_RES_MBS_PP)
                 nef_pp_request_timeout(res);
+            if (res && res->kind == NEF_RES_IPTV_CONFIG)
+                nef_iptv_request_timeout(res);
             /* a BSF that cannot be reached is not an error of the creation of a session, whose PCF the NRF discovers */
             if (res && nef_session_request_timeout(res, stream))
                 break;
