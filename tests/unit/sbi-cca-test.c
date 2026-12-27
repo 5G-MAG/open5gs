@@ -41,9 +41,10 @@ static int checks = 0;
 #define SMF_ID "1cb58eca-4e84-41ed-aa10-9f892634b770"
 #define MB_SMF_ID "2cb58eca-4e84-41ed-aa10-9f892634b770"
 #define OTHER_ID "3cb58eca-4e84-41ed-aa10-9f892634b770"
+#define SCP_ID "4cb58eca-4e84-41ed-aa10-9f892634b770"
 
 static ogs_sbi_jwt_key_t *nrf_key;
-static X509 *smf_cert, *other_cert;
+static X509 *smf_cert, *other_cert, *scp_cert, *amf_cert;
 
 /* The certificates of the NFs, of a CA; and one of the same NF, of another CA */
 static void make_keys(void)
@@ -59,6 +60,8 @@ static void make_keys(void)
     X509_free(cert_write("no-id", key, "DNS:smf.example", ca, ca_key, 3600));
     EVP_PKEY_free(key);
     key = key_write("other", key_generate(EVP_PKEY_EC, NID_X9_62_prime256v1));
+    scp_cert = cert_write_with_type("scp", key, "URI:urn:uuid:" SCP_ID, "SCP", ca, ca_key, 3600);
+    amf_cert = cert_write_with_type("amf", key, "URI:urn:uuid:" SCP_ID, "AMF", ca, ca_key, 3600);
     other_cert = cert_write("other", key, "URI:urn:uuid:" OTHER_ID, ca, ca_key, 3600);
     X509_free(cert_write("expired", key, "URI:urn:uuid:" OTHER_ID, ca, ca_key, -60));
     X509_free(cert_write("bad", key, "URI:urn:uuid:" OTHER_ID, bad_ca, bad_ca_key, 3600));
@@ -269,7 +272,16 @@ static void test_token(void)
     CHECK(authorized(MB_SMF_ID, NULL, smf_cert, NULL));
     CHECK(!authorized(OTHER_ID, NULL, smf_cert, NULL));
     CHECK(answer.status == 403 && !strcmp(answer.cause, "ACCESS_TOKEN_CLAIM_MISMATCH"));
-    CHECK(authorized(OTHER_ID, NULL, smf_cert, "2.0 SCP-scp.example"));
+    /* An SCP is known by its certificate, and not by what the request says */
+    CHECK(authorized(OTHER_ID, NULL, scp_cert, "2.0 SCP-scp.example"));
+    CHECK(!authorized(OTHER_ID, NULL, scp_cert, NULL));
+    CHECK(!authorized(OTHER_ID, SMF_ID, scp_cert, "2.0 SCP-scp.example"));
+    CHECK(answer.status == 403 && !strcmp(answer.cause, "TOKEN_CCA_MISMATCH"));
+    CHECK(!authorized(OTHER_ID, NULL, amf_cert, "2.0 SCP-scp.example"));
+    CHECK(answer.status == 403 && !strcmp(answer.cause, "ACCESS_TOKEN_CLAIM_MISMATCH"));
+    CHECK(!authorized(OTHER_ID, NULL, smf_cert, "2.0 SCP-scp.example"));
+    CHECK(authorized(OTHER_ID, NULL, other_cert, "2.0 SCP-scp.example"));
+    CHECK(authorized(OTHER_ID, NULL, no_id, "2.0 SCP-scp.example"));
     CHECK(authorized(OTHER_ID, NULL, no_id, NULL));
     X509_free(no_id);
 }
@@ -377,6 +389,8 @@ int main(void)
     ogs_freeaddrinfo(addr);
     X509_free(smf_cert);
     X509_free(other_cert);
+    X509_free(scp_cert);
+    X509_free(amf_cert);
     ogs_sbi_jwt_key_free(nrf_key);
     ogs_sbi_context_final();
     ogs_app_terminate();

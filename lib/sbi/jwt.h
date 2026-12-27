@@ -69,6 +69,8 @@ char *ogs_sbi_jwt_key_public_to_base64(ogs_sbi_jwt_key_t *key);
 X509 *ogs_sbi_x509_load(const char *file, STACK_OF(X509) **chain);
 /* The NF Instance IDs that a certificate has in its subjectAltName as urn:uuid, in lower case; NULL after the last one; to be freed */
 char *ogs_sbi_x509_nf_instance_id(X509 *cert, int index);
+/* The certificate has this NF type in its nfTypes extension (RFC 9310, that TS 33.310 clause 6.1.3c.3 makes mandatory) */
+bool ogs_sbi_x509_has_nf_type(X509 *cert, const char *nf_type);
 
 /* The text is a UUID */
 bool ogs_sbi_is_uuid(const char *text);

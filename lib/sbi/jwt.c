@@ -293,6 +293,38 @@ char *ogs_sbi_x509_nf_instance_id(X509 *cert, int index)
     return id;
 }
 
+/* RFC 9310 section 4: NFTypes ::= SEQUENCE SIZE (1..MAX) OF NFType, and NFType ::= IA5String (SIZE (1..32)) */
+bool ogs_sbi_x509_has_nf_type(X509 *cert, const char *nf_type)
+{
+#define ID_PE_NFTYPE "1.3.6.1.5.5.7.1.34"
+    ASN1_OBJECT *oid = OBJ_txt2obj(ID_PE_NFTYPE, 1);
+    ASN1_SEQUENCE_ANY *types = NULL;
+    int index, i;
+    bool found = false;
+
+    ogs_assert(cert);
+    ogs_assert(nf_type);
+    ogs_assert(oid);
+
+    index = X509_get_ext_by_OBJ(cert, oid, -1);
+    if (index >= 0) {
+        const ASN1_OCTET_STRING *value = X509_EXTENSION_get_data(X509_get_ext(cert, index));
+        const unsigned char *p = ASN1_STRING_get0_data(value);
+
+        types = d2i_ASN1_SEQUENCE_ANY(NULL, &p, ASN1_STRING_length(value));
+    }
+    for (i = 0; i < sk_ASN1_TYPE_num(types) && !found; i++) {
+        const ASN1_TYPE *type = sk_ASN1_TYPE_value(types, i);
+
+        found = type->type == V_ASN1_IA5STRING && ASN1_STRING_length(type->value.ia5string) == (int)strlen(nf_type) &&
+            !memcmp(ASN1_STRING_get0_data(type->value.ia5string), nf_type, strlen(nf_type));
+    }
+    sk_ASN1_TYPE_pop_free(types, ASN1_TYPE_free);
+    ASN1_OBJECT_free(oid);
+    ERR_clear_error();
+    return found;
+}
+
 /* The key takes pkey and cert */
 static ogs_sbi_jwt_key_t *key_new(EVP_PKEY *pkey, X509 *cert, const char *name)
 {

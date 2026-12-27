@@ -77,6 +77,20 @@ static inline EVP_PKEY *key_write(const char *name, EVP_PKEY *pkey)
     return pkey;
 }
 
+/* The nfTypes extension (RFC 9310), with one type of less than 126 characters */
+static inline void cert_add_nf_type(X509 *cert, const char *nf_type)
+{
+    char value[300];
+    int n = snprintf(value, sizeof(value), "DER:30%02zx16%02zx", strlen(nf_type) + 2, strlen(nf_type));
+    X509_EXTENSION *ext;
+
+    for (; *nf_type; nf_type++)
+        n += snprintf(value + n, sizeof(value) - n, "%02x", *nf_type);
+    ext = X509V3_EXT_nconf(NULL, NULL, "1.3.6.1.5.5.7.1.34", value);
+    ogs_assert(ext && X509_add_ext(cert, ext, -1) == 1);
+    X509_EXTENSION_free(ext);
+}
+
 static inline void cert_add_ext(X509 *cert, X509 *issuer, int nid, const char *value)
 {
     X509V3_CTX ctx;
@@ -90,10 +104,11 @@ static inline void cert_add_ext(X509 *cert, X509 *issuer, int nid, const char *v
 }
 
 /*
- * The file <name>.crt with the certificate of pkey, and the one of its issuer if it is not self-signed. san can be NULL. It is valid until
- * seconds from now.
+ * The file <name>.crt with the certificate of pkey, and the one of its issuer if it is not self-signed. san and nf_type can be NULL. It is valid
+ * until seconds from now.
  */
-static inline X509 *cert_write(const char *name, EVP_PKEY *pkey, const char *san, X509 *issuer, EVP_PKEY *issuer_key, long seconds)
+static inline X509 *cert_write_with_type(const char *name, EVP_PKEY *pkey, const char *san, const char *nf_type, X509 *issuer,
+        EVP_PKEY *issuer_key, long seconds)
 {
     static int serial;
     X509 *cert = X509_new();
@@ -112,6 +127,8 @@ static inline X509 *cert_write(const char *name, EVP_PKEY *pkey, const char *san
         cert_add_ext(cert, cert, NID_basic_constraints, "critical,CA:TRUE");
     if (san)
         cert_add_ext(cert, issuer ? issuer : cert, NID_subject_alt_name, san);
+    if (nf_type)
+        cert_add_nf_type(cert, nf_type);
     ogs_assert(X509_sign(cert, issuer ? issuer_key : pkey, EVP_sha256()) > 0);
 
     snprintf(file, sizeof(file), "%s.crt", name);
@@ -121,6 +138,11 @@ static inline X509 *cert_write(const char *name, EVP_PKEY *pkey, const char *san
         ogs_assert(PEM_write_X509(fp, issuer) == 1);
     fclose(fp);
     return cert;
+}
+
+static inline X509 *cert_write(const char *name, EVP_PKEY *pkey, const char *san, X509 *issuer, EVP_PKEY *issuer_key, long seconds)
+{
+    return cert_write_with_type(name, pkey, san, NULL, issuer, issuer_key, seconds);
 }
 
 static inline void keys_init(void)

@@ -195,6 +195,10 @@ scp:
 #        - uri: https://nrf.localdomain
 #
 #  o Add client TLS verification
+#    With OAuth2, an NF compares the consumer of the access token with the NF
+#    Instance ID of the client certificate, if it has one. The certificate of the
+#    SCP needs the NF type "SCP" (id-pe-nftype, RFC 9310), as it sends the tokens
+#    of others.
 #  default:
 #    tls:
 #      server:

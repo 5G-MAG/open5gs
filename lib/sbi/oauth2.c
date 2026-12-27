@@ -560,8 +560,12 @@ static bool is_audience(const cJSON *aud)
 /*
  * TS 33.501 V19.7.0 clause 13.4.1.1.2: in direct communication, the subject has to be the NF of the TLS certificate of the client.
  *
- * [Implementation-defined] Jaime (UPV): a request with "Via" comes through an SCP, whose certificate is another one, and there the client
- * credentials assertion is the one that says who the consumer is. A certificate with no NF Instance ID says nothing either.
+ * TS 33.501 V19.7.0 clause 13.3.2.2: “In indirect communication scenarios, the NF Service Producer and NF Service Consumer shall use implicit authentication by relying on authentication between NF Service Consumer and SCP, and between SCP and NF Service Producer, provided by the transport layer protection solution, NDS/IP, or physical security.”
+ *
+ * [Implementation-defined] Jaime (UPV): "Via" alone does not tell that the client is an SCP or a SEPP, since any NF can write it: its certificate
+ * has to have that type in nfTypes, an extension that TS 33.310 clauses 6.1.3c.3 and 6.1.3c.4 make mandatory. The client credentials assertion, if
+ * it is there, is compared too. A certificate with no NF Instance ID does not follow that profile, and it says nothing: there, only
+ * sbi.client_credentials.required keeps out a token that is not of the consumer.
  */
 bool ogs_sbi_oauth2_is_from(const ogs_sbi_request_t *request, const char *nf_instance_id)
 {
@@ -569,7 +573,11 @@ bool ogs_sbi_oauth2_is_from(const ogs_sbi_request_t *request, const char *nf_ins
     bool found = false;
     int i;
 
-    if (!request->peer_cert || ogs_sbi_header_find(request->http.headers, OGS_SBI_VIA))
+    if (!request->peer_cert)
+        return true;
+    if (ogs_sbi_header_find(request->http.headers, OGS_SBI_VIA) &&
+        (ogs_sbi_x509_has_nf_type(request->peer_cert, OpenAPI_nf_type_ToString(OpenAPI_nf_type_SCP)) ||
+         ogs_sbi_x509_has_nf_type(request->peer_cert, OpenAPI_nf_type_ToString(OpenAPI_nf_type_SEPP))))
         return true;
     for (i = 0; !found && (id = ogs_sbi_x509_nf_instance_id(request->peer_cert, i)); i++) {
         found = !ogs_strcasecmp(id, nf_instance_id);
