@@ -45,6 +45,8 @@ void smf_pdu_set_marking_update(smf_sess_t *sess);
 
 int ngap_handle_handover_request_ack(
         smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_pkbuf_t *pkbuf);
+int ngap_handle_handover_resource_allocation_unsuccessful_transfer(
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_pkbuf_t *pkbuf);
 
 #ifdef __cplusplus
 }

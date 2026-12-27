@@ -1387,6 +1387,19 @@ ogs_pkbuf_t *ngap_build_path_switch_request_ack_transfer(smf_sess_t *sess)
             &asn_DEF_NGAP_PathSwitchRequestAcknowledgeTransfer, &message);
 }
 
+ogs_pkbuf_t *ngap_build_handover_preparation_unsuccessful_transfer(NGAP_Cause_PR group, long cause)
+{
+    NGAP_HandoverPreparationUnsuccessfulTransfer_t message;
+
+    memset(&message, 0, sizeof(message));
+    message.cause = CALLOC(1, sizeof(*message.cause));
+    ogs_assert(message.cause);
+    message.cause->present = group;
+    message.cause->choice.radioNetwork = cause;
+
+    return ogs_asn_encode(&asn_DEF_NGAP_HandoverPreparationUnsuccessfulTransfer, &message);
+}
+
 ogs_pkbuf_t *ngap_build_handover_command_transfer(smf_sess_t *sess)
 {
     NGAP_HandoverCommandTransfer_t message;

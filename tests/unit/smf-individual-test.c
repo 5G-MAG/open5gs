@@ -298,6 +298,7 @@ static ogs_sbi_server_t server;
 static ogs_sbi_server_actions_t server_actions;
 static struct {
     int count, status;
+    ogs_sbi_app_errno_e cause;
     ogs_pkbuf_t *n1, *n2;
 } answer;
 
@@ -315,6 +316,8 @@ static bool send_response(ogs_sbi_stream_t *to, ogs_sbi_response_t *response)
     answer.status = response->status;
     response->h.uri = ogs_strdup("/nsmf-pdusession/v1/sm-contexts/1/modify");
     if (ogs_sbi_parse_response(&message, response) == OGS_OK) {
+        if (message.SmContextUpdateError && message.SmContextUpdateError->error && message.SmContextUpdateError->error->cause)
+            answer.cause = ogs_sbi_app_errno(message.SmContextUpdateError->error->cause);
         part = ogs_sbi_find_part_by_content_id(&message, (char *)OGS_SBI_CONTENT_5GNAS_SM_ID);
         if (part)
             answer.n1 = ogs_pkbuf_copy(part);
@@ -1952,6 +1955,91 @@ static void test_n2_handover(void)
     end();
 }
 
+/* What the AMF sends to the state machine of the PDU session */
+static void amf_relays(smf_sess_t *sess, OpenAPI_n2_sm_info_type_e type, ogs_pkbuf_t *n2)
+{
+    smf_event_t e;
+
+    memset(&e, 0, sizeof(e));
+    e.h.id = SMF_EVT_NGAP_MESSAGE;
+    e.h.sbi.data = OGS_UINT_TO_POINTER(stream.common.id);
+    e.sess_id = sess->id;
+    e.pkbuf = n2;
+    e.ngap.type = type;
+    ogs_fsm_dispatch(&sess->sm, &e);
+    ogs_pkbuf_free(n2);
+}
+
+static ogs_pkbuf_t *allocation_unsuccessful(long cause)
+{
+    NGAP_HandoverResourceAllocationUnsuccessfulTransfer_t message;
+
+    memset(&message, 0, sizeof(message));
+    message.cause = CALLOC(1, sizeof(*message.cause));
+    message.cause->present = NGAP_Cause_PR_radioNetwork;
+    message.cause->choice.radioNetwork = cause;
+    return ogs_asn_encode(&asn_DEF_NGAP_HandoverResourceAllocationUnsuccessfulTransfer, &message);
+}
+
+/* TS 29.502 V19.8.0 clause 5.2.2.3.4.2 step 4b and clause 5.2.2.3.4.3: the target node refuses the PDU session, which goes on
+ * where it was, and is deactivated when the UE leaves with the others */
+static void test_n2_handover_refused_for_the_pdu_session(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    NGAP_HandoverPreparationUnsuccessfulTransfer_t transfer;
+    OpenAPI_sm_context_update_data_t data;
+    ogs_sbi_message_t message;
+    n4_message_t *sent = NULL;
+    uint8_t qfi[2];
+    ogs_pkbuf_t *garbage = NULL;
+
+    joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+    sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_operational;
+    ogs_pkbuf_free(ngap_build_pdu_session_resource_setup_request_transfer(sess));
+
+    forget_messages();
+    amf_relays(sess, OpenAPI_n2_sm_info_type_HANDOVER_RES_ALLOC_FAIL,
+            allocation_unsuccessful(NGAP_CauseRadioNetwork_no_radio_resources_available_in_target_cell));
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN && answer.n2);
+    CHECK(answer.cause == OGS_SBI_APP_ERRNO_HANDOVER_RESOURCE_ALLOCATION_FAILURE);
+    if (answer.n2 && ogs_asn_decode(&asn_DEF_NGAP_HandoverPreparationUnsuccessfulTransfer, &transfer, sizeof(transfer),
+                answer.n2) == OGS_OK) {
+        CHECK(transfer.cause && transfer.cause->present == NGAP_Cause_PR_radioNetwork && transfer.cause->choice.radioNetwork ==
+                NGAP_CauseRadioNetwork_no_radio_resources_available_in_target_cell);
+        ogs_asn_free(&asn_DEF_NGAP_HandoverPreparationUnsuccessfulTransfer, &transfer);
+    }
+    CHECK(num_of_n4 == 0 && has_rules(sess) && sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATED);
+    CHECK(OGS_FSM_CHECK(&sess->sm, smf_gsm_state_operational));
+
+    forget_messages();
+    memset(&data, 0, sizeof(data));
+    memset(&message, 0, sizeof(message));
+    data.cause = OpenAPI_cause_HO_FAILURE;
+    message.SmContextUpdateData = &data;
+    CHECK(smf_nsmf_handle_update_sm_context(sess, STREAM, &message));
+    sent = last_n4(upf, sess->upf_n4_seid);
+    CHECK(sent && sent->message->pfcp_session_modification_request.update_far[0].apply_action.u16 ==
+            (OGS_PFCP_APPLY_ACTION_BUFF|OGS_PFCP_APPLY_ACTION_NOCP));
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED);
+
+    /* one that is not of a handover, and one that cannot be read, get an answer too */
+    forget_messages();
+    amf_relays(sess, OpenAPI_n2_sm_info_type_SECONDARY_RAT_USAGE,
+            allocation_unsuccessful(NGAP_CauseRadioNetwork_unspecified));
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    garbage = ogs_pkbuf_alloc(NULL, 1);
+    ogs_pkbuf_put_u8(garbage, 0xff);
+    forget_messages();
+    amf_relays(sess, OpenAPI_n2_sm_info_type_HANDOVER_RES_ALLOC_FAIL, garbage);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+
+    remove_pdu_session(sess);
+    end();
+}
+
 /* === The join with the establishment, and before the start ============ */
 
 static void forget_subscription_data(smf_sess_t *sess)
@@ -3478,6 +3566,7 @@ int main(void)
     test_xn_handover();
     test_xn_handover_between_nodes_with_mbs();
     test_n2_handover();
+    test_n2_handover_refused_for_the_pdu_session();
     test_join_with_the_establishment();
     test_establishment_without_the_subscription_data();
     test_establishment_refused_by_the_ran();

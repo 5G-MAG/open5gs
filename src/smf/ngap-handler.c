@@ -1607,3 +1607,48 @@ cleanup:
     ogs_asn_free(&asn_DEF_NGAP_HandoverRequestAcknowledgeTransfer, &message);
     return rv;
 }
+
+/* The target NG-RAN node did not take the PDU session.
+ * TS 29.502 V19.8.0 clause 5.2.2.3.4.2: “the cause in the error attribute set to HANDOVER_RESOURCE_ALLOCATION_FAILURE, if the target 5G-AN failed to establish resources for the PDU session.”
+ * The PDU session goes on in the source node, and the AMF tells of the end of the handover. */
+int ngap_handle_handover_resource_allocation_unsuccessful_transfer(
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_pkbuf_t *pkbuf)
+{
+    NGAP_HandoverResourceAllocationUnsuccessfulTransfer_t message;
+    NGAP_Cause_PR group = NGAP_Cause_PR_misc;
+    long cause = NGAP_CauseMisc_unspecified;
+    smf_ue_t *smf_ue = NULL;
+    int rv;
+
+    ogs_assert(sess);
+    ogs_assert(stream);
+    ogs_assert(pkbuf);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_assert(smf_ue);
+
+    rv = ogs_asn_decode(&asn_DEF_NGAP_HandoverResourceAllocationUnsuccessfulTransfer, &message, sizeof(message), pkbuf);
+    if (rv != OGS_OK) {
+        ogs_error("[%s:%d] Cannot decode NGAP message", smf_ue->supi, sess->psi);
+        smf_sbi_send_sm_context_update_error_log(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                "Cannot decode the Handover Resource Allocation Unsuccessful Transfer", smf_ue->supi);
+        goto cleanup;
+    }
+
+    if (message.cause && message.cause->present != NGAP_Cause_PR_NOTHING &&
+            message.cause->present != NGAP_Cause_PR_choice_Extensions) {
+        group = message.cause->present;
+        cause = message.cause->choice.radioNetwork;
+    }
+    ogs_warn("[%s:%d] The target NG-RAN node refuses the PDU session, Cause[Group:%d Cause:%ld]",
+            smf_ue->supi, sess->psi, group, cause);
+
+    smf_sess_handover_forget(sess);
+    smf_sbi_send_sm_context_update_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN,
+            OGS_SBI_APP_ERRNO_HANDOVER_RESOURCE_ALLOCATION_FAILURE, "No resource in the target NG-RAN node", smf_ue->supi,
+            NULL, ngap_build_handover_preparation_unsuccessful_transfer(group, cause),
+            OpenAPI_n2_sm_info_type_HANDOVER_PREP_FAIL, OpenAPI_up_cnx_state_NULL);
+
+cleanup:
+    ogs_asn_free(&asn_DEF_NGAP_HandoverResourceAllocationUnsuccessfulTransfer, &message);
+    return rv;
+}

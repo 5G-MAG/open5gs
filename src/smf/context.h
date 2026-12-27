@@ -1414,6 +1414,8 @@ smf_sess_t *smf_sess_find_by_paging_n1n2message_location(
 
 /* Another QoS flow leaves the PDRs that a handover may need: the rules of the MBS sessions are in the same PFCP session */
 bool smf_sess_has_pdrs_for_qos_flow(smf_sess_t *sess);
+/* The N2 handover that was prepared does not take place for the PDU session: what was kept for the target NG-RAN node goes */
+void smf_sess_handover_forget(smf_sess_t *sess);
 void smf_sess_create_indirect_data_forwarding(smf_sess_t *sess);
 bool smf_sess_have_indirect_data_forwarding(smf_sess_t *sess);
 void smf_sess_delete_indirect_data_forwarding(smf_sess_t *sess);

@@ -2200,8 +2200,14 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
             }
             break;
 
+        case OpenAPI_n2_sm_info_type_HANDOVER_RES_ALLOC_FAIL:
+            ngap_handle_handover_resource_allocation_unsuccessful_transfer(sess, stream, pkbuf);
+            break;
+
         default:
             ogs_error("Unknown message[%d]", e->ngap.type);
+            smf_sbi_send_sm_context_update_error_log(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                    "The N2 SM information is not handled", smf_ue->supi);
         }
         break;
 

@@ -35,6 +35,7 @@
 #include "mbs-location.h"
 #include "mbs-n19mb.h"
 #include "mbs-nas.h"
+#include "mbs-individual.h"
 #include "mbs-nrf.h"
 #include "mbs-upf.h"
 #include "mbs-activity.h"
@@ -3182,6 +3183,21 @@ bool smf_sess_has_pdrs_for_qos_flow(smf_sess_t *sess)
     if (!smf_sess_have_indirect_data_forwarding(sess))
         needed += ogs_list_count(&sess->bearer_list) + 1;
     return ogs_pool_avail(&sess->pfcp.pdr_id_pool) >= needed;
+}
+
+void smf_sess_handover_forget(smf_sess_t *sess)
+{
+    smf_bearer_t *qos_flow = NULL;
+
+    ogs_assert(sess);
+
+    sess->handover.prepared = false;
+    sess->handover.pdu_set_known = false;
+    smf_mbs_individual_handover_cancelled(sess);
+    ogs_list_for_each(&sess->bearer_list, qos_flow) {
+        ogs_assert(qos_flow->dl_far);
+        qos_flow->dl_far->handover.prepared = false;
+    }
 }
 
 void smf_sess_create_indirect_data_forwarding(smf_sess_t *sess)

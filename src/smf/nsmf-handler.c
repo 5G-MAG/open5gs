@@ -760,7 +760,14 @@ bool smf_nsmf_handle_update_sm_context(
         ngap_send_to_n2sm(
                 sess, stream, SmContextUpdateData->n2_sm_info_type, n2smbuf);
 
-    } else if (SmContextUpdateData->up_cnx_state) {
+    } else if (SmContextUpdateData->up_cnx_state || SmContextUpdateData->cause == OpenAPI_cause_HO_FAILURE) {
+
+        /* TS 29.502 V19.8.0 clause 5.2.2.3.4.3: “The SMF shall then consider that the PDU session is deactivated and that the handover attempt is terminated for the PDU session.”
+         * [Implementation-defined] Jaime (UPV): of the two that the clause allows, the PDU session is kept and not released. */
+        if (SmContextUpdateData->cause == OpenAPI_cause_HO_FAILURE) {
+            smf_sess_handover_forget(sess);
+            SmContextUpdateData->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+        }
 
         sess->up_cnx_state = SmContextUpdateData->up_cnx_state;
 
@@ -1022,18 +1029,7 @@ bool smf_nsmf_handle_update_sm_context(
             }
         } else if (SmContextUpdateData->ho_state ==
                 OpenAPI_ho_state_CANCELLED) {
-            smf_bearer_t *qos_flow = NULL;
-
-            sess->handover.prepared = false;
-            sess->handover.pdu_set_known = false;
-            smf_mbs_individual_handover_cancelled(sess);
-
-            ogs_list_for_each(&sess->bearer_list, qos_flow) {
-                ogs_pfcp_far_t *dl_far = qos_flow->dl_far;
-                ogs_assert(dl_far);
-
-                dl_far->handover.prepared = false;
-            }
+            smf_sess_handover_forget(sess);
 
             if (smf_sess_have_indirect_data_forwarding(sess) == true) {
                 ogs_assert(OGS_OK ==
