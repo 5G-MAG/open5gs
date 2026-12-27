@@ -1903,6 +1903,7 @@ static struct {
     long procedure;
     char areas[32];     /* the Area Session IDs of the MBS Service Area, in order */
     char nid[OGS_NID_STRLEN+1];     /* the NID of the MBS Session ID */
+    uint8_t container;  /* the first byte of the N2 MBS SM container */
 } bc_sent[16];
 static int num_bc_sent;
 
@@ -1977,6 +1978,10 @@ static void read_areas(const NGAP_MBS_ServiceArea_t *area, char *areas, size_t s
             if (ie->id == NGAP_ProtocolIE_ID_id_MBS_ServiceArea) \
                 read_areas(ie->value.choice.MBS_ServiceArea, \
                         bc_sent[num_bc_sent].areas, sizeof(bc_sent[num_bc_sent].areas)); \
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestTransfer || \
+                    ie->id == NGAP_ProtocolIE_ID_id_MBSSessionModificationRequestTransfer) \
+                bc_sent[num_bc_sent].container = \
+                    ie->value.choice.OCTET_STRING_CONTAINING_MBSSessionSetupOrModRequestTransfer_.buf[0]; \
             if (ie->id == NGAP_ProtocolIE_ID_id_MBS_SessionID && ie->value.choice.MBS_SessionID->nID) { \
                 ogs_ngap_ASN_to_mbs_session_id(ie->value.choice.MBS_SessionID, &tmgi); \
                 ogs_cpystrn(bc_sent[num_bc_sent].nid, tmgi.nid, sizeof(bc_sent[num_bc_sent].nid)); \
@@ -2004,6 +2009,7 @@ int __wrap_ngap_send_to_gnb(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf, uint16_t stream_
         bc_sent[num_bc_sent].gnb = gnb;
         bc_sent[num_bc_sent].procedure = message.choice.initiatingMessage->procedureCode;
         bc_sent[num_bc_sent].areas[0] = bc_sent[num_bc_sent].nid[0] = 0;
+        bc_sent[num_bc_sent].container = 0;
         if (bc_sent[num_bc_sent].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup)
             READ_AREAS(BroadcastSessionSetupRequest);
         else if (bc_sent[num_bc_sent].procedure == NGAP_ProcedureCode_id_BroadcastSessionModification)
@@ -2751,13 +2757,13 @@ static void test_contexts_of_a_location_dependent_session(void)
     CHECK(num_bc_sent == 1 && bc_was_sent_areas(a, setup, "1"));
     num_bc_sent = 0;
     bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
-    CHECK(num_bc_sent == 2 && bc_was_sent_areas(a, setup, "2") && bc_was_sent_areas(b, setup, "2"));
+    CHECK(num_bc_sent == 2 && bc_was_sent_areas(a, modification, "2,1") && bc_was_sent_areas(b, setup, "2"));
     CHECK(bc_reply[0].status == 0 && ogs_list_count(&amf_self()->amf_mbs_context_list) == 2);
 
     bc_answer(a, BC_SETUP_RESPONSE);
     CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED && bc_reply[1].status == 0);
     bc_answer(b, BC_SETUP_FAILURE);
-    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
     CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_CREATED && strcmp(bc_reply[0].ref, bc_reply[1].ref) != 0);
     CHECK(strcmp(bc_reply[1].operation_status, "MBS_SESSION_START_COMPLETE") == 0 && num_bc_notified == 0);
 
@@ -2799,6 +2805,74 @@ static void test_contexts_of_a_location_dependent_session(void)
     bc_recording = false;
     amf_gnb_remove(a);
     amf_gnb_remove(b);
+}
+
+/* TS 38.413 V19.4.0 clause 8.17.2.1: “The purpose of the Broadcast Session Modification procedure is to request the NG-RAN node to
+ * update the MBS session resources or the area related to a previously established broadcast MBS session.” The second context of
+ * a session gives its areas to a node that has the first with those of both. When the node has none, as it refused the
+ * first or started anew, it gets a Setup Request: the operation of the MB-SMF is answered by that one. */
+static void test_area_is_added_to_the_session_of_a_node(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1);
+    const long setup = NGAP_ProcedureCode_id_BroadcastSessionSetup;
+    const long modification = NGAP_ProcedureCode_id_BroadcastSessionModification;
+    int restoration = amf_self()->mbs_restoration;
+    amf_mbs_context_t *second;
+
+    serve_tac_too(a, 2);
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
+    CHECK(num_bc_sent == 2 && bc_was_sent_areas(a, setup, "1") && bc_was_sent_areas(a, modification, "2,1"));
+
+    /* the node refuses the first area: it has no session to modify */
+    num_bc_sent = 0;
+    bc_answer(a, BC_SETUP_FAILURE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR && num_bc_sent == 0);
+    bc_answer(a, BC_MODIFICATION_FAILURE);
+    CHECK(num_bc_sent == 1 && bc_was_sent_areas(a, setup, "2") && bc_reply[1].status == 0);
+    bc_answer(a, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_CREATED);
+    CHECK(strcmp(bc_reply[1].operation_status, "MBS_SESSION_START_COMPLETE") == 0);
+
+    /* the node has the session, and refuses the area that is added: it goes on with the other */
+    num_bc_sent = 0;
+    bc_request(2, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    CHECK(num_bc_sent == 1 && bc_was_sent_areas(a, modification, "1,2"));
+    bc_answer(a, BC_MODIFICATION_FAILURE);
+    CHECK(num_bc_sent == 1 && bc_reply[2].status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_context_list) == 1);
+
+    /* the node starts anew on the same association: set up for one context, with the areas of both for the other, and with
+     * the container that came last, which has the transport of every area */
+    bc_request(3, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[3].status == OGS_SBI_HTTP_STATUS_CREATED);
+    bc_container = "\x05\x06\x07\x08";
+    bc_request(5, OGS_SBI_HTTP_METHOD_POST, bc_reply[1].ref, OGS_SBI_RESOURCE_NAME_UPDATE, "");
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[5].status == OGS_SBI_HTTP_STATUS_OK || bc_reply[5].status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    bc_container = "\x01\x02\x03\x04";
+    amf_self()->mbs_restoration = AMF_MBS_RESTORATION_BY_AMF;
+    num_bc_sent = num_bc_notified = 0;
+    amf_namf_handle_mbs_broadcast_ng_setup(a);
+    CHECK(num_bc_sent == 2 && bc_was_sent_areas(a, setup, "2") && bc_was_sent_areas(a, modification, "1,2"));
+    CHECK(bc_sent[0].container == 5 && bc_sent[1].container == 5);
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(num_bc_notified == 2 && bc_notified[0].containers == 1 && bc_notified[1].containers == 1);
+    amf_self()->mbs_restoration = restoration;
+
+    /* refused by the node, the added area is not one of those it goes on with */
+    bc_request(4, OGS_SBI_HTTP_METHOD_DELETE, bc_reply[3].ref, NULL, NULL);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[4].status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    second = amf_mbs_context_find_by_ref(bc_reply[1].ref);
+    CHECK(second && !amf_mbs_context_shares_gnb(second, a));
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
 }
 
 /* TS 23.247 V19.3.0 clause 6.5.2: "In SNPN (Stand-alone Non-Public Network), TMGI is used together with NID (Network
@@ -2947,7 +3021,7 @@ static void test_context_create_replaces_every_context_with_its_areas(void)
         CHECK(ogs_list_count(&amf_self()->amf_mbs_context_list) == 1);
 
         bc_answer(a, BC_SETUP_FAILURE);
-        bc_answer(a, BC_SETUP_FAILURE);
+        bc_answer(a, BC_MODIFICATION_FAILURE);
         CHECK(bc_reply[2].status == 0);
         bc_answer(a, BC_SETUP_RESPONSE);
         CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_CREATED);
@@ -2991,7 +3065,7 @@ static void test_node_asks_for_the_release_of_every_context(void)
     bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
     bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
     bc_answer(a, BC_SETUP_RESPONSE);
-    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
     bc_answer(b, BC_SETUP_RESPONSE);
 
     num_bc_sent = num_bc_notified = 0;
@@ -3128,7 +3202,7 @@ static void test_node_leaves_one_of_the_contexts(void)
     bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
     bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
     bc_answer(a, BC_SETUP_RESPONSE);
-    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
 
     num_bc_sent = 0;
     bc_request(2, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
@@ -3505,6 +3579,7 @@ int main(void)
     test_repeated_context_create_takes_the_nodes_of_the_replaced_one();
     test_late_setup_response_is_not_the_answer_to_the_release();
     test_contexts_of_a_location_dependent_session();
+    test_area_is_added_to_the_session_of_a_node();
     test_session_of_an_snpn();
     test_context_of_a_failed_amf_is_taken_over();
     test_context_create_replaces_every_context_with_its_areas();

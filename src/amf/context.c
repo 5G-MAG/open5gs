@@ -204,6 +204,19 @@ bool amf_mbs_gnb_take_answer(amf_mbs_gnb_t *involved, amf_mbs_request_e type, ui
     return false;
 }
 
+bool amf_mbs_gnb_answer_joins(const amf_mbs_gnb_t *involved, amf_mbs_request_e type)
+{
+    amf_mbs_gnb_request_t *request = NULL;
+
+    ogs_assert(involved);
+
+    ogs_list_for_each(&involved->request_list, request)
+        if (request->type == type)
+            return request->joins;
+
+    return false;
+}
+
 void amf_mbs_gnb_forget_requests(amf_mbs_gnb_t *involved)
 {
     amf_mbs_gnb_request_t *request = NULL, *next = NULL;
@@ -508,6 +521,7 @@ void amf_mbs_context_keep_update(amf_mbs_context_t *amf_mbs_context)
  */
 bool amf_mbs_context_store_n2_container(amf_mbs_context_t *amf_mbs_context, const ogs_pkbuf_t *container)
 {
+    static uint64_t last_order;
     ogs_pkbuf_t *copy = NULL;
 
     ogs_assert(amf_mbs_context);
@@ -523,6 +537,7 @@ bool amf_mbs_context_store_n2_container(amf_mbs_context_t *amf_mbs_context, cons
     if (amf_mbs_context->n2_mbs_sm_request)
         ogs_pkbuf_free(amf_mbs_context->n2_mbs_sm_request);
     amf_mbs_context->n2_mbs_sm_request = copy;
+    amf_mbs_context->n2_mbs_sm_request_order = ++last_order;
 
     return true;
 }

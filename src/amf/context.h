@@ -1153,6 +1153,7 @@ typedef struct amf_mbs_gnb_request_s {
     amf_mbs_request_e type;
     uint32_t operation;
     uint64_t order;         /* greater than that of any earlier request, of this context or of another */
+    bool joins;             /* it gives the gNB, which has the session for other contexts, the Area Session IDs of this one */
 } amf_mbs_gnb_request_t;
 
 typedef struct amf_mbs_gnb_s {
@@ -1311,6 +1312,7 @@ typedef struct amf_mbs_context_s {
      * or during a broadcast MBS session update." NULL until one has been stored.
      */
     ogs_pkbuf_t *n2_mbs_sm_request;
+    uint64_t n2_mbs_sm_request_order;   /* greater than that of any container received before, of this context or of another */
     amf_mbs_update_undo_t update_undo;
 
     /*
@@ -1675,6 +1677,8 @@ void amf_mbs_gnb_add_request(amf_mbs_gnb_t *involved, amf_mbs_request_e type, ui
 /* The answer to the oldest request of \p type has come: takes the request out and gives its operation in \p operation.
  * False when the gNB owes no such answer. */
 bool amf_mbs_gnb_take_answer(amf_mbs_gnb_t *involved, amf_mbs_request_e type, uint32_t *operation);
+/* Whether the request that the next answer to \p type is for has amf_mbs_gnb_request_t.joins */
+bool amf_mbs_gnb_answer_joins(const amf_mbs_gnb_t *involved, amf_mbs_request_e type);
 void amf_mbs_gnb_forget_requests(amf_mbs_gnb_t *involved);
 void amf_mbs_gnb_remove_all(ogs_list_t *gnb_list);
 void amf_mbs_context_take_gnbs(amf_mbs_context_t *amf_mbs_context, ogs_list_t *gnb_list);

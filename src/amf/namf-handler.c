@@ -2715,16 +2715,55 @@ static void amf_mbs_context_gnb_not_reached(amf_mbs_context_t *mbs_context, amf_
 }
 
 /*
- * The node of \p involved has been sent a Setup Request: it serves the session, whatever it asked for or failed before. An
- * answer it owes to the release of when it left the area still comes, before the one to this Setup.
+ * The node of \p involved has been sent a Setup Request, or with \p joins a Modification Request that gives it the Area Session
+ * IDs of this context too: it serves the session, whatever it asked for or failed before. An answer it owes to the release of
+ * when it left the area still comes, before the one to this request.
  */
-static void amf_mbs_gnb_add_setup(amf_mbs_gnb_t *involved, uint32_t operation)
+static void amf_mbs_gnb_add_setup(amf_mbs_gnb_t *involved, uint32_t operation, bool joins)
 {
-    amf_mbs_gnb_add_request(involved, AMF_MBS_REQUEST_SETUP, operation);
+    amf_mbs_gnb_add_request(involved, joins ? AMF_MBS_REQUEST_MODIFICATION : AMF_MBS_REQUEST_SETUP, operation);
+    ((amf_mbs_gnb_request_t *)ogs_list_last(&involved->request_list))->joins = joins;
     involved->release_required = false;
     involved->released = false;
     involved->setup_failed = false;
     involved->area_released = false;
+}
+
+/*
+ * Sets the session of \p mbs_context up in \p gnb, for \p operation, with \p setupreq, its Broadcast Session Setup Request.
+ * A node that has the session for the Area Session IDs of other contexts gets a Modification Request with those and the ones of
+ * this context, and \p container: TS 38.413 V19.4.0 clause 8.17.2.1: “The purpose of the Broadcast Session Modification
+ * procedure is to request the NG-RAN node to update the MBS session resources or the area related to a previously established
+ * broadcast MBS session.”
+ * [Not implemented] Jaime (UPV): with multicast transport over N3mb, the Area Session IDs of a node that come from two MB-SMFs.
+ * The container has the transport addresses of one of them, the node replaces those it had with them (clause 8.17.2.2), and the
+ * AMF cannot join two: clause 9.3.5.3: “This IE is transparent to the AMF.”
+ */
+static int amf_mbs_context_set_up_in_gnb(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb, uint32_t operation,
+        const ogs_pkbuf_t *setupreq, ogs_pkbuf_t *container)
+{
+    bool joins = amf_mbs_context_shares_gnb(mbs_context, gnb);
+    ogs_pkbuf_t *n2msgreq = NULL;
+
+    if (joins) {
+        ogs_list_t items;
+
+        amf_mbs_context_areas_in_gnb(mbs_context, gnb, true, &items);
+        n2msgreq = ngap_build_broadcast_session_areas_modification_request(&mbs_context->tmgi, &items, container);
+        amf_mbs_context_areas_in_gnb_free(&items);
+    } else
+        n2msgreq = ogs_pkbuf_copy((ogs_pkbuf_t *)setupreq);
+
+    if (!n2msgreq) {
+        ogs_error("MBS Broadcast [%s]: no message for gNB %i", mbs_context->mbs_context_ref, gnb->gnb_id);
+        return OGS_ERROR;
+    }
+    if (ngap_send_to_gnb(gnb, n2msgreq, NGAP_NON_UE_SIGNALLING) != OGS_OK) {
+        ogs_error("ngap_send_to_gnb() failed");
+        return OGS_ERROR;
+    }
+    amf_mbs_gnb_add_setup(amf_mbs_context_involve_gnb(mbs_context, gnb), operation, joins);
+    return OGS_OK;
 }
 
 static void amf_mbs_context_release_leaving(amf_mbs_context_t *mbs_context, const amf_mbs_update_plan_t *plan);
@@ -2787,7 +2826,6 @@ int amf_namf_handle_mbs_broadcast_context_create(
     ogs_assert(recvmsg);
 
     int rv = OGS_OK;
-    int gnb_rv = OGS_OK;
     int requested = 0;
 
     ogs_list_init(&replaced_gnb_list);
@@ -3019,23 +3057,13 @@ int amf_namf_handle_mbs_broadcast_context_create(
     ogs_list_for_each(&amf_self()->gnb_list, gnb) {
         if (!amf_gnb_takes_mbs_session(gnb, mbs_context))
             continue;
-        ogs_pkbuf_t *n2msgreq_copy = ogs_pkbuf_copy(n2msgreq);
-        if (!n2msgreq_copy) {
-            ogs_error("ogs_pkbuf_copy() failed");
-            amf_mbs_context_gnb_not_reached(mbs_context, gnb);
-            continue;
-        }
         ogs_debug("Sending N2 MBS SM info to gNB %i", gnb->gnb_id);
-        gnb_rv = ngap_send_to_gnb(gnb, n2msgreq_copy, NGAP_NON_UE_SIGNALLING);
-        if (gnb_rv != OGS_OK) {
-            ogs_error("ngap_send_to_gnb() failed");
+        if (amf_mbs_context_set_up_in_gnb(mbs_context, gnb, mbs_context->operation, n2msgreq, n2mbssmbuf) != OGS_OK) {
             amf_mbs_context_gnb_not_reached(mbs_context, gnb);
             continue;
-        } else {
-            ogs_debug("Sent to gnb [%i]", gnb->gnb_id);
-            requested++;
-            amf_mbs_gnb_add_setup(amf_mbs_context_involve_gnb(mbs_context, gnb), mbs_context->operation);
         }
+        ogs_debug("Sent to gnb [%i]", gnb->gnb_id);
+        requested++;
     }
     ogs_pkbuf_free(n2msgreq);
 
@@ -3657,18 +3685,22 @@ int amf_namf_handle_mbs_broadcast_context_update(
         }
         // The Setup Request carries the container of the request, or else the last one received (TS 23.527 V18.6.0
         // cl. 8.3.2.2 step 1).
-        if (action == AMF_MBS_UPDATE_SETUP && !n2setupreq) {
+        if (action == AMF_MBS_UPDATE_SETUP) {
             ogs_pkbuf_t *container = n2mbssmbuf ? n2mbssmbuf : mbs_context->n2_mbs_sm_request;
 
-            if (container)
+            if (container && !n2setupreq)
                 n2setupreq = ngap_build_broadcast_session_setup_request(mbs_context, container);
             if (!n2setupreq) {
                 ogs_error("MBS Broadcast ContextUpdate: the Broadcast Session Setup Request could not be built");
                 send_failed = true;
-                continue;
-            }
+            } else if (amf_mbs_context_set_up_in_gnb(mbs_context, gnb, operation, n2setupreq, container) != OGS_OK) {
+                send_failed = true;
+                amf_mbs_context_gnb_not_reached(mbs_context, gnb);
+            } else
+                requested++;
+            continue;
         }
-        if (action == AMF_MBS_UPDATE_MODIFY && has_service_area && amf_mbs_context_shares_gnb(mbs_context, gnb)) {
+        if (has_service_area && amf_mbs_context_shares_gnb(mbs_context, gnb)) {
             // The node goes on with the Area Session IDs that it has for other contexts of the session
             ogs_list_t items;
 
@@ -3676,7 +3708,7 @@ int amf_namf_handle_mbs_broadcast_context_update(
             n2msgreq_copy = ngap_build_broadcast_session_areas_modification_request(&mbs_context->tmgi, &items, n2mbssmbuf);
             amf_mbs_context_areas_in_gnb_free(&items);
         } else
-            n2msgreq_copy = ogs_pkbuf_copy(action == AMF_MBS_UPDATE_SETUP ? n2setupreq : n2msgreq);
+            n2msgreq_copy = ogs_pkbuf_copy(n2msgreq);
         if (!n2msgreq_copy) {
             ogs_error("MBS Broadcast ContextUpdate: no message for gNB %i", gnb->gnb_id);
             send_failed = true;
@@ -3691,13 +3723,8 @@ int amf_namf_handle_mbs_broadcast_context_update(
             amf_mbs_context_gnb_not_reached(mbs_context, gnb);
             continue;
         } else {
-            amf_mbs_gnb_t *involved = amf_mbs_context_involve_gnb(mbs_context, gnb);
-
             requested++;
-            if (action == AMF_MBS_UPDATE_SETUP)
-                amf_mbs_gnb_add_setup(involved, operation);
-            else
-                amf_mbs_gnb_add_request(involved, AMF_MBS_REQUEST_MODIFICATION, operation);
+            amf_mbs_gnb_add_request(amf_mbs_context_involve_gnb(mbs_context, gnb), AMF_MBS_REQUEST_MODIFICATION, operation);
         }
     }
     if (n2msgreq)
@@ -3821,6 +3848,20 @@ static void amf_namf_send_mbs_broadcast_context_update_response(amf_mbs_context_
     amf_namf_notify_remaining_n2_info(mbs_context, &rest, operation_status);
 }
 
+/* Sends \p gnb the Setup Request of the last container received, for \p operation */
+static bool amf_mbs_context_set_up_again_in_gnb(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb, uint32_t operation)
+{
+    ogs_pkbuf_t *setupreq = mbs_context->n2_mbs_sm_request ?
+        ngap_build_broadcast_session_setup_request(mbs_context, mbs_context->n2_mbs_sm_request) : NULL;
+    int rv = OGS_ERROR;
+
+    if (setupreq) {
+        rv = amf_mbs_context_set_up_in_gnb(mbs_context, gnb, operation, setupreq, mbs_context->n2_mbs_sm_request);
+        ogs_pkbuf_free(setupreq);
+    }
+    return rv == OGS_OK;
+}
+
 /*
  * Handles one NG-RAN node's response to a Broadcast Session Setup or Modification Request (\p type): a BROADCAST SESSION
  * SETUP or MODIFICATION RESPONSE (\p success) or FAILURE, with the MBS Session Setup or Modification Response or Failure
@@ -3842,7 +3883,7 @@ void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, 
     amf_mbs_gnb_t *involved = NULL;
     amf_mbs_n2_info_t *n2_info = NULL;
     uint32_t operation;
-    bool completed, update;
+    bool completed, update, joins = false;
 
     ogs_assert(mbs_context);
     ogs_assert(gnb);
@@ -3850,6 +3891,8 @@ void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, 
     // A response from a gNB that was not sent such a request, or a second response to the same request, is not one of
     // the responses the consumer waits for.
     involved = amf_mbs_context_find_involved_gnb(mbs_context, gnb);
+    if (involved)
+        joins = amf_mbs_gnb_answer_joins(involved, type);
     if (!involved || !amf_mbs_gnb_take_answer(involved, type, &operation)) {
         ogs_warn("MBS Broadcast [%s]: gNB %i answers a Broadcast Session %s Request that it has not outstanding, ignored",
                 mbs_context->mbs_context_ref, gnb->gnb_id, type == AMF_MBS_REQUEST_SETUP ? "Setup" : "Modification");
@@ -3873,6 +3916,12 @@ void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, 
         return;
     }
 
+    // The node did not have the session, as it refused or lost what the other contexts gave it: it is set up for this one
+    if (!success && joins && !involved->release_required && !involved->area_released && !involved->release_sent &&
+            !mbs_context->release_pending && !amf_mbs_context_shares_gnb(mbs_context, gnb) &&
+            amf_mbs_context_set_up_again_in_gnb(mbs_context, gnb, operation))
+        return;
+
     // The answer to the Setup Request that restores the session in a gNB that restarted is not one of the answers a
     // ContextCreate or ContextUpdate waits for.
     if (operation == AMF_MBS_OPERATION_RESTORATION) {
@@ -3887,7 +3936,7 @@ void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, 
     // it as it was.
     if (success)
         involved->setup_failed = false;
-    else if (type == AMF_MBS_REQUEST_SETUP)
+    else if (type == AMF_MBS_REQUEST_SETUP || joins)
         involved->setup_failed = true;
 
     completed = amf_mbs_context_operation_is_complete(mbs_context, operation);
@@ -4029,8 +4078,9 @@ void amf_namf_handle_mbs_broadcast_gnb_lost(amf_gnb_t *gnb)
  */
 static bool amf_mbs_context_restore_in_gnb(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb)
 {
+    amf_mbs_context_t *newest = mbs_context, *other = NULL;
     ogs_pkbuf_t *n2msgreq = NULL;
-    amf_mbs_gnb_t *involved = NULL;
+    int rv;
 
     ogs_assert(mbs_context);
     ogs_assert(gnb);
@@ -4046,16 +4096,20 @@ static bool amf_mbs_context_restore_in_gnb(amf_mbs_context_t *mbs_context, amf_g
         ogs_error("MBS Broadcast [%s]: the Broadcast Session Setup Request could not be built", mbs_context->mbs_context_ref);
         return false;
     }
-    if (ngap_send_to_gnb(gnb, n2msgreq, NGAP_NON_UE_SIGNALLING) != OGS_OK) {
-        ogs_error("MBS Broadcast [%s]: the Broadcast Session Setup Request could not be sent to gNB %i",
+    // The areas of this context added to those of others: the last container received is the one that knows them all
+    while ((other = amf_mbs_context_find_next_by_tmgi(&mbs_context->tmgi, other)))
+        if (other->n2_mbs_sm_request && other->n2_mbs_sm_request_order > newest->n2_mbs_sm_request_order)
+            newest = other;
+    rv = amf_mbs_context_set_up_in_gnb(
+            mbs_context, gnb, AMF_MBS_OPERATION_RESTORATION, n2msgreq, newest->n2_mbs_sm_request);
+    ogs_pkbuf_free(n2msgreq);
+    if (rv != OGS_OK) {
+        ogs_error("MBS Broadcast [%s]: the session could not be restored in gNB %i",
                 mbs_context->mbs_context_ref, gnb->gnb_id);
         amf_mbs_context_gnb_not_reached(mbs_context, gnb);
         return false;
     }
-
-    involved = amf_mbs_context_involve_gnb(mbs_context, gnb);
-    amf_mbs_gnb_add_setup(involved, AMF_MBS_OPERATION_RESTORATION);
-    involved->area_release_pending = false;
+    amf_mbs_context_find_involved_gnb(mbs_context, gnb)->area_release_pending = false;
 
     ogs_info("MBS Broadcast [%s]: the session is restored in gNB %i", mbs_context->mbs_context_ref, gnb->gnb_id);
     return true;
@@ -4142,6 +4196,17 @@ static void restore_sessions_in_gnb(amf_gnb_t *gnb, bool entering)
 
 void amf_namf_handle_mbs_broadcast_ng_setup(amf_gnb_t *gnb)
 {
+    amf_mbs_context_t *mbs_context = NULL;
+
+    // The node starts anew: the first context of a session sets it up, whatever the others had in the node
+    if (amf_self()->mbs_restoration == AMF_MBS_RESTORATION_BY_AMF) {
+        ogs_list_for_each(&amf_self()->amf_mbs_context_list, mbs_context) {
+            amf_mbs_gnb_t *involved = amf_mbs_context_find_involved_gnb(mbs_context, gnb);
+
+            if (involved && amf_mbs_gnb_holds_session(involved))
+                involved->setup_failed = true;
+        }
+    }
     restore_sessions_in_gnb(gnb, false);
 }
 
