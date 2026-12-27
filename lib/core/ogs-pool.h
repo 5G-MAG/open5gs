@@ -52,15 +52,15 @@ typedef int32_t ogs_pool_id_t;
 #define ogs_pool_init(pool, _size) do { \
     int i; \
     (pool)->name = #pool; \
-    (pool)->free = malloc(sizeof(*(pool)->free) * _size); \
+    (pool)->free = malloc(sizeof(*(pool)->free) * (_size)); \
     ogs_assert((pool)->free); \
-    (pool)->array = malloc(sizeof(*(pool)->array) * _size); \
+    (pool)->array = malloc(sizeof(*(pool)->array) * (_size)); \
     ogs_assert((pool)->array); \
-    (pool)->index = malloc(sizeof(*(pool)->index) * _size); \
+    (pool)->index = malloc(sizeof(*(pool)->index) * (_size)); \
     ogs_assert((pool)->index); \
-    (pool)->size = (pool)->avail = _size; \
+    (pool)->size = (pool)->avail = (_size); \
     (pool)->head = (pool)->tail = 0; \
-    for (i = 0; i < _size; i++) { \
+    for (i = 0; i < (_size); i++) { \
         (pool)->free[i] = &((pool)->array[i]); \
         (pool)->index[i] = NULL; \
     } \
@@ -94,15 +94,15 @@ typedef int32_t ogs_pool_id_t;
 #define ogs_pool_create(pool, _size) do { \
     int i; \
     (pool)->name = #pool; \
-    (pool)->free = ogs_malloc(sizeof(*(pool)->free) * _size); \
+    (pool)->free = ogs_malloc(sizeof(*(pool)->free) * (_size)); \
     ogs_assert((pool)->free); \
-    (pool)->array = ogs_malloc(sizeof(*(pool)->array) * _size); \
+    (pool)->array = ogs_malloc(sizeof(*(pool)->array) * (_size)); \
     ogs_assert((pool)->array); \
-    (pool)->index = ogs_malloc(sizeof(*(pool)->index) * _size); \
+    (pool)->index = ogs_malloc(sizeof(*(pool)->index) * (_size)); \
     ogs_assert((pool)->index); \
-    (pool)->size = (pool)->avail = _size; \
+    (pool)->size = (pool)->avail = (_size); \
     (pool)->head = (pool)->tail = 0; \
-    for (i = 0; i < _size; i++) { \
+    for (i = 0; i < (_size); i++) { \
         (pool)->free[i] = &((pool)->array[i]); \
         (pool)->index[i] = NULL; \
     } \
