@@ -51,6 +51,8 @@ static int num_of_pending;
 /* the paths of the requests that ask for the answer with a Server header field of the NF or without */
 #define TEST_PATH_OWN_SERVER "/server/own"
 #define TEST_PATH_UNSUPPORTED "/unsupported"
+/* a request with this header field goes to the handler of the NFs, and what the NF would take is answered 200 here */
+#define TEST_HANDLER_HEADER "x-test-handler"
 #define TEST_OWN_SERVER "MBSF-5f4e3b6a-0000-4000-8000-000000000001"
 
 static volatile bool running;
@@ -78,6 +80,16 @@ static int server_cb(ogs_sbi_request_t *request, void *data)
     /* the path of the test of the content that the NFs do not support: the one that the NFs have */
     if (request->h.uri && !strcmp(request->h.uri, TEST_PATH_UNSUPPORTED))
         return ogs_sbi_server_handler(request, data);
+
+    if (ogs_sbi_header_find(request->http.headers, TEST_HANDLER_HEADER)) {
+        ogs_event_t *e = NULL;
+        int rv = ogs_sbi_server_handler(request, data);
+
+        /* The handler answered: an error. If not, the request is in the queue of the NF and the test answers it like the others */
+        if (OGS_OK != ogs_queue_trypop(ogs_app()->queue, (void **)&e))
+            return rv;
+        ogs_event_free(e);
+    }
 
     ogs_assert(num_of_pending < (int)OGS_ARRAY_SIZE(pending_id));
     pending_id[num_of_pending] = OGS_POINTER_TO_UINT(data);
@@ -659,6 +671,95 @@ static void sbi_server_unsupported_content_test(abts_case *tc, void *data)
     }
 }
 
+/* A request to \p path, of \p method, with an Accept header field of \p accept (none if NULL), to the handler of the NFs. What it answers. */
+static long handler_status(int port, bool h2, const char *method, const char *path, const char *accept)
+{
+    CURL *easy = curl_easy_init();
+    struct curl_slist *list = NULL;
+    struct transfer t = { .h2 = h2 };
+    char url[128], header[128];
+    long code = 0;
+
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d%s", port, path);
+    list = curl_slist_append(list, TEST_HANDLER_HEADER ": 1");
+    list = curl_slist_append(list, "Content-Type: application/json");
+    /* Without the field that curl adds by itself */
+    snprintf(header, sizeof(header), accept ? "Accept: %s" : "Accept:", accept);
+    list = curl_slist_append(list, header);
+    curl_easy_setopt(easy, CURLOPT_URL, url);
+    if (h2)
+        curl_easy_setopt(easy, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
+    curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, method);
+    curl_easy_setopt(easy, CURLOPT_HTTPHEADER, list);
+    if (strcmp(method, "GET") && strcmp(method, "DELETE"))
+        curl_easy_setopt(easy, CURLOPT_POSTFIELDS, "{}");
+    curl_easy_setopt(easy, CURLOPT_TIMEOUT, 20L);
+    curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(easy, CURLOPT_WRITEDATA, &t);
+    if (curl_easy_perform(easy) == CURLE_OK)
+        curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &code);
+    curl_easy_cleanup(easy);
+    curl_slist_free_all(list);
+    return code;
+}
+
+/*
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “A request using an HTTP method which is not supported by any resource of a given 5GC SBI API shall be rejected with the HTTP status code "501 Not Implemented".”
+ */
+static void sbi_server_unsupported_method_test(abts_case *tc, void *data)
+{
+    static const struct {
+        const char *method;
+        const char *path;
+        int status;
+    } cases[] = {
+        /* The methods of the OpenAPI specification of the API (Release 19) */
+        { "POST", "/nmbsmf-mbssession/v1/mbs-sessions", 200 },
+        { "PATCH", "/nmbsmf-mbssession/v1/mbs-sessions/1", 200 },
+        { "PUT", "/nmbsmf-mbssession/v1/mbs-sessions/1", 501 },
+        { "GET", "/nmbsmf-mbssession/v1/mbs-sessions/1", 501 },
+        { "PATCH", "/nsmf-pdusession/v1/sm-contexts/1", 501 },
+        { "DELETE", "/npcf-smpolicycontrol/v1/sm-policies/1", 501 },
+        { "PUT", "/nausf-auth/v1/ue-authentications/1/5g-aka-confirmation", 200 },
+        { "PATCH", "/nudm-ueau/v1/x", 501 },
+        /* An API that is not in the list takes all the methods, and a name that only starts like one of them is not of it */
+        { "DELETE", "/nudr-dr/v2/x", 200 },
+        { "PUT", "/nmbsmf-mbssessionx/v1/x", 200 },
+        { "PUT", "/nmbsmf-mbssession", 501 },
+    };
+    int i, j;
+
+    for (j = 0; j < 2; j++)
+        for (i = 0; i < (int)OGS_ARRAY_SIZE(cases); i++) {
+            ABTS_INT_EQUAL(tc, cases[i].status, (int)handler_status(j ? TEST_H1_PORT : TEST_H2_PORT, j == 0, cases[i].method, cases[i].path, NULL));
+        }
+}
+
+/* RFC 9110 section 12.5.1 and clause 5.2.7.1 of TS 29.500: a GET is answered with JSON, a client that does not accept it gets 406. */
+static void sbi_server_not_acceptable_test(abts_case *tc, void *data)
+{
+    static const struct {
+        const char *accept;
+        int status;
+    } cases[] = {
+        { NULL, 200 }, { "application/json", 200 }, { "text/html, Application/JSON;q=0.5", 200 },
+        { "application/3gpphal+json", 200 }, { "application/*", 200 }, { "text/plain,*/*;q=0.1", 200 },
+        { "application/json , application/problem+json", 200 },
+        { "text/plain", 406 }, { "application/json;q=0", 406 }, { "application/problem+json", 406 },
+        { "application/jsonx", 406 }, { "text/html; q=0.9, application/json; q=0.0", 406 },
+    };
+    int i, j;
+
+    for (j = 0; j < 2; j++)
+        for (i = 0; i < (int)OGS_ARRAY_SIZE(cases); i++) {
+            int port = j ? TEST_H1_PORT : TEST_H2_PORT;
+
+            ABTS_INT_EQUAL(tc, cases[i].status, (int)handler_status(port, j == 0, "GET", "/nudr-dr/v2/x", cases[i].accept));
+            /* Only a GET has to be answered with a content */
+            ABTS_INT_EQUAL(tc, 200, (int)handler_status(port, j == 0, "PATCH", "/nudr-dr/v2/x", cases[i].accept));
+        }
+}
+
 static void add_northbound_server(void)
 {
     ogs_yaml_iter_t root_iter, section_iter;
@@ -748,6 +849,8 @@ int main(int argc, const char *const argv[])
     abts_run_test(suite, sbi_server_client_keeps_headers_test, NULL);
     abts_run_test(suite, sbi_server_client_keeps_server_header_test, NULL);
     abts_run_test(suite, sbi_server_unsupported_content_test, NULL);
+    abts_run_test(suite, sbi_server_unsupported_method_test, NULL);
+    abts_run_test(suite, sbi_server_not_acceptable_test, NULL);
 
     running = false;
     ogs_thread_destroy(thread);
