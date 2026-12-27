@@ -121,7 +121,7 @@ bool smf_nmbsmf_handle_tmgi_allocate(
             ogs_sbi_parse_tmgi(&tmgi_received, Tmgi_received);
             tmgi_found = smf_tmgi_find_by_tmgi(&tmgi_received);
 
-            // TS 29.532 V18.6.0 cl. 6.1.3.2.3.1: "UNKNOWN_TMGI, if the TMGI to be refreshed is expired or not found in the MB-SMF."
+            // TS 29.532 V19.3.0 cl. 6.1.3.2.3.1: "UNKNOWN_TMGI, if the TMGI to be refreshed is expired or not found in the MB-SMF."
             if (!tmgi_found || smf_tmgi_is_expired(tmgi_found)) {
                 ogs_error("TMGI Allocate: refresh error, TMGI not present or expired");
                 // TMGI not found, send error (404 + UNKNOWN_TMGI)
@@ -138,7 +138,7 @@ bool smf_nmbsmf_handle_tmgi_allocate(
     if (TmgiAllocate->is_tmgi_number) {
         /* The ceiling is the smaller of what the attribute may carry and what this MB-SMF could ever
          * hold: a tmgiNumber above either is a request that no amount of waiting would satisfy, which
-         * is what TS 29.532 V18.6.0 table 6.1.3.2.3.1-3 answers with 403 MANDATORY_IE_INCORRECT in the
+         * is what TS 29.532 V19.3.0 table 6.1.3.2.3.1-3 answers with 403 MANDATORY_IE_INCORRECT in the
          * else branch below. Being merely unsatisfiable right now is a different answer, handled inside. */
         if (TmgiAllocate->tmgi_number >= NMBSMF_TMGI_MIN_TMGI_NUMBER &&
                 TmgiAllocate->tmgi_number <=
@@ -153,10 +153,10 @@ bool smf_nmbsmf_handle_tmgi_allocate(
                 ogs_error("TMGI Allocate: Cannot allocate %d TMGIs", TmgiAllocate->tmgi_number);
                 /* 500, not 403: the request is within the ceiling checked above, so it is a valid request
                  * that cannot be met at this moment, and repeating it later may succeed once TMGIs are
-                 * released. TS 29.532 V18.6.0 table 6.1.3.2.3.1-3 lists no application error for this
+                 * released. TS 29.532 V19.3.0 table 6.1.3.2.3.1-3 lists no application error for this
                  * case, so the status comes from the common table.
                  *
-                 * TS 29.500 V18.10.0 table 5.2.7.2-1, row INSUFFICIENT_RESOURCES, gives "500 Internal
+                 * TS 29.500 V19.7.1 table 5.2.7.2-1, row INSUFFICIENT_RESOURCES, gives "500 Internal
                  * Server Error" for "The request is rejected due to insufficient resources." */
                 ogs_sbi_server_send_error(stream,
                     OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
@@ -167,7 +167,7 @@ bool smf_nmbsmf_handle_tmgi_allocate(
             }
         } else {
             ogs_error("TMGI Allocate: allocate error, incorrect number in tmgi_number");
-            /* 403 Forbidden, not 400: TS 29.532 V18.6.0 table 6.1.3.2.3.1-3, the POST /tmgi response
+            /* 403 Forbidden, not 400: TS 29.532 V19.3.0 table 6.1.3.2.3.1-3, the POST /tmgi response
              * table, maps MANDATORY_IE_INCORRECT, "if the required TMGI number for TMGI allocation is
              * not valid," to 403 Forbidden. */
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN,
@@ -215,7 +215,7 @@ bool smf_nmbsmf_handle_tmgi_allocate(
             tmgi_allocated = smf_tmgi_allocate(expiration_time);
             if (!tmgi_allocated) {
                 ogs_error("TMGI Allocate: smf_tmgi_allocate() failed");
-                /* TS 29.500 V18.10.0 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error":
+                /* TS 29.500 V19.7.1 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error":
                  * "The request is rejected due to generic error condition in the NF." */
                 ogs_sbi_server_send_error(stream,
                     OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
@@ -233,7 +233,7 @@ bool smf_nmbsmf_handle_tmgi_allocate(
         }
     }
 
-    /* TS 29.532 V18.6.0 table 6.1.6.2.3-1, row nid: "When present, this IE shall contain the NID, which together
+    /* TS 29.532 V19.3.0 table 6.1.6.2.3-1, row nid: "When present, this IE shall contain the NID, which together
      * with the PLMN ID included in the TMGIs, identifies the SNPN which allocated the TMGIs." Present when the
      * MB-SMF belongs to an SNPN (smf.nid), absent for a PLMN. */
     TmgiAllocated = OpenAPI_tmgi_allocated_create(tmgi_list, ogs_strdup(expiration_time),
@@ -510,7 +510,7 @@ static bool flow_take_address(char **tokens, int count, int *pos, const char **f
 }
 
 /*
- * One Flow-Description of the MBS service information against the restrictions of TS 29.214 V18.4.0 cl. 5.3.8.
+ * One Flow-Description of the MBS service information against the restrictions of TS 29.214 V19.3.0 cl. 5.3.8.
  * The IPFilterRule is "action dir proto from src [src port] to dst [dst port] [options]". A restriction that is
  * not respected is reported first, whichever other fault the description has: the shape of the rule is checked
  * only as far as it is needed to find the parts the restrictions speak of.
@@ -667,9 +667,9 @@ smf_nmbsmf_flow_desc_result_e smf_nmbsmf_mbs_flow_descriptions_check(
     return SMF_NMBSMF_FLOW_DESC_OK;
 }
 
-/* TS 29.571 V18.12.0 table 5.2.2-1, Uint16 (the type of AreaSessionPolicyId): "Integer where the allowed values
+/* TS 29.571 V19.8.0 table 5.2.2-1, Uint16 (the type of AreaSessionPolicyId): "Integer where the allowed values
  * correspond to the value range of an unsigned 16-bit integer, i.e. 0 to 65535." A value outside it is an erroneous
- * input (TS 29.532 V18.6.0 table 6.2.7.3-1, ERROR_INPUT_PARAMETERS). */
+ * input (TS 29.532 V19.3.0 table 6.2.7.3-1, ERROR_INPUT_PARAMETERS). */
 bool smf_nmbsmf_area_session_policy_id_is_valid(const OpenAPI_ext_mbs_session_t *session)
 {
     return !session->is_area_session_policy_id ||
@@ -689,7 +689,7 @@ void smf_nmbsmf_take_area_session_policy_id(smf_mbs_sess_t *mbs_sess, const Open
 }
 
 /* The Associated Session ID of a Create request (a copy; the request keeps its own), for the ContextCreate that the
- * MB-SMF sends to the AMF (TS 29.532 V18.6.0 cl. 5.3.2.2.1 lists it for a broadcast MBS session) */
+ * MB-SMF sends to the AMF (TS 29.532 V19.3.0 cl. 5.3.2.2.1 lists it for a broadcast MBS session) */
 void smf_nmbsmf_take_associated_session_id(smf_mbs_sess_t *mbs_sess, const OpenAPI_ext_mbs_session_t *session)
 {
     ogs_assert(mbs_sess);
@@ -748,7 +748,7 @@ void smf_nmbsmf_take_fsa_ids(smf_mbs_sess_t *mbs_sess, const OpenAPI_ext_mbs_ses
         }
     }
 
-    /* TS 23.247 V18.8.0 cl. 7.1.1.2 step 11: "For broadcast communication, if no MBS FSA ID(s) have been received, the
+    /* TS 23.247 V19.3.0 cl. 7.1.1.2 step 11: "For broadcast communication, if no MBS FSA ID(s) have been received, the
      * MB-SMF selects MBS FSA ID(s) for the Broadcast MBS session based on local configuration." (the Create response
      * and the N2 information carry the list of the session) */
     if (!is_multicast)
@@ -854,8 +854,8 @@ bool smf_nmbsmf_handle_mbs_session_create(
         goto cleanup;
     }
 
-    /* TS 29.571 V18.12.0 Nid, pattern '^[A-Fa-f0-9]{11}$': a NID that is not 11 hexadecimal digits is an
-     * erroneous input (TS 29.532 V18.6.0 table 6.2.7.3-1, ERROR_INPUT_PARAMETERS: "the provided set of input
+    /* TS 29.571 V19.8.0 Nid, pattern '^[A-Fa-f0-9]{11}$': a NID that is not 11 hexadecimal digits is an
+     * erroneous input (TS 29.532 V19.3.0 table 6.2.7.3-1, ERROR_INPUT_PARAMETERS: "the provided set of input
      * parameters are incomplete, erroneous or missing necessary information"). */
     if (CreateReqData->mbs_session->mbs_session_id &&
             CreateReqData->mbs_session->mbs_session_id->nid &&
@@ -877,8 +877,8 @@ bool smf_nmbsmf_handle_mbs_session_create(
         goto cleanup;
     }
 
-    /* TS 29.532 V18.6.0 cl. 5.3.2.2.1, step 1: "-MBS start time; -MBS termination time;" are DateTime attributes
-     * (TS 29.571 V18.12.0 DateTime, RFC 3339 date-time); one that is not a date-time is an erroneous input. */
+    /* TS 29.532 V19.3.0 cl. 5.3.2.2.1, step 1: "-MBS start time; -MBS termination time;" are DateTime attributes
+     * (TS 29.571 V19.8.0 DateTime, RFC 3339 date-time); one that is not a date-time is an erroneous input. */
     if ((CreateReqData->mbs_session->start_time &&
                 !smf_is_date_time(CreateReqData->mbs_session->start_time)) ||
             (CreateReqData->mbs_session->termination_time &&
@@ -891,7 +891,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
         goto cleanup;
     }
 
-    /* TS 29.532 V18.6.0 table 6.2.7.3-1, INVALID_MBS_SERVICE_INFO: "The HTTP request is rejected because the provided
+    /* TS 29.532 V19.3.0 table 6.2.7.3-1, INVALID_MBS_SERVICE_INFO: "The HTTP request is rejected because the provided
      * MBS Service Information is invalid (e.g. invalid QoS reference), incorrect or insufficient to perform MBS
      * policy authorization." */
     {
@@ -907,7 +907,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
         }
     }
 
-    /* TS 29.532 V18.6.0 table 6.2.7.3-1, FILTER_RESTRICTIONS_NOT_RESPECTED: "the MBS IP flow(s) description provided
+    /* TS 29.532 V19.3.0 table 6.2.7.3-1, FILTER_RESTRICTIONS_NOT_RESPECTED: "the MBS IP flow(s) description provided
      * within the MBS Service Information cannot be handled due to the restrictions defined in clause 5.3.8 of 3GPP
      * TS 29.214 [24] not being respected" */
     {
@@ -929,12 +929,12 @@ bool smf_nmbsmf_handle_mbs_session_create(
         }
     }
 
-    /* TS 29.571 V18.12.0 MbsFsaId: pattern '^[A-Fa-f0-9]{6}$'. An entry of the list of MBS FSA IDs that is not six
-     * hexadecimal digits is rejected as the Update rejects it: TS 29.532 V18.6.0 table 6.2.7.3-1 is the table of the
+    /* TS 29.571 V19.8.0 MbsFsaId: pattern '^[A-Fa-f0-9]{6}$'. An entry of the list of MBS FSA IDs that is not six
+     * hexadecimal digits is rejected as the Update rejects it: TS 29.532 V19.3.0 table 6.2.7.3-1 is the table of the
      * application errors, and ERROR_INPUT_PARAMETERS is the 400 this MB-SMF answers for an erroneous attribute. */
     if (CreateReqData->mbs_session->mbs_fsa_id_list &&
             CreateReqData->mbs_session->mbs_fsa_id_list->count > SMF_MBS_MAX_FSA_IDS) {
-        /* TS 38.413 V18.8.0 clause 9.3.5.3: "MBS Session FSA ID List | | 0..<maxnoofMBSFSAs>", "maxnoofMBSFSAs |
+        /* TS 38.413 V19.4.0 clause 9.3.5.3: "MBS Session FSA ID List | | 0..<maxnoofMBSFSAs>", "maxnoofMBSFSAs |
          * Maximum no. of FSA IDs for one MBS session. Value is 64." */
         ogs_error("MBS Session Create: mbsFsaIdList has more than %d entries", SMF_MBS_MAX_FSA_IDS);
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Invalid MBS FSA ID list",
@@ -958,10 +958,10 @@ bool smf_nmbsmf_handle_mbs_session_create(
         }
     }
 
-    /* TS 29.532 V18.6.0 cl. 5.3.2.2.1 step 1: "an MBS session status subscription request, including the list of MBS
+    /* TS 29.532 V19.3.0 cl. 5.3.2.2.1 step 1: "an MBS session status subscription request, including the list of MBS
      * session events requested to be subscribed, a Notify Correlation ID, the Notification URI where to receive MBS
      * session status notifications and the NF instance ID of the subscribing NF". The Notification URI and the
-     * events are what the subscription cannot do without (TS 29.571 V18.12.0 table 5.9.4.7-1: eventList and notifyUri
+     * events are what the subscription cannot do without (TS 29.571 V19.8.0 table 5.9.4.7-1: eventList and notifyUri
      * are "M"). */
     if (CreateReqData->mbs_session->mbs_session_subsc) {
         OpenAPI_mbs_session_subscription_t *subsc = CreateReqData->mbs_session->mbs_session_subsc;
@@ -1053,7 +1053,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
 
         if (smf_tmgi_count() >= ogs_global_conf()->max.mbs.tmgis) {
             ogs_error("MBS Session Create: Cannot allocate TMGI");
-            /* No TMGI left: TS 29.500 V18.10.0 table 5.2.7.2-1, row INSUFFICIENT_RESOURCES, "500 Internal Server
+            /* No TMGI left: TS 29.500 V19.7.1 table 5.2.7.2-1, row INSUFFICIENT_RESOURCES, "500 Internal Server
              * Error": "The request is rejected due to insufficient resources.", as the Nmbsmf_TMGI service answers */
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
                 message, "Insufficient resources", "Cannot allocate a TMGI", NMBSMF_MBSSESSION_INSUFFICIENT_RESOURCES);
@@ -1066,7 +1066,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
         tmgi = smf_tmgi_allocate(expiration_time);
         if (!tmgi) {
             ogs_error("MBS Session Create: smf_tmgi_allocate() failed");
-            /* TS 29.500 V18.10.0 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error":
+            /* TS 29.500 V19.7.1 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error":
              * "The request is rejected due to generic error condition in the NF." */
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
                 message, "System failure", "Cannot allocate a TMGI",
@@ -1112,7 +1112,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
                 }
             }
 
-            /* TS 29.532 V18.6.0 cl. 5.3.2.2.1: "For a location dependent broadcast MBS session, based on operator's
+            /* TS 29.532 V19.3.0 cl. 5.3.2.2.1: "For a location dependent broadcast MBS session, based on operator's
              * policy, the MB-SMF shall accept a TMGI value allocated by another MB-SMF." */
             if (!tmgi && CreateReqData->mbs_session->mbs_session_id->tmgi) {
                 switch (smf_nmbsmf_accept_foreign_tmgi(CreateReqData->mbs_session, &tmgi_received,
@@ -1262,7 +1262,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
         // TMGI is itself the MBS Session ID (is_tmgi), so a MULTICAST session using SSM as its MBS Session ID
         // alongside a separate explicit TMGI would go unchecked.
     /* A location dependent session is judged by smf_mbs_sess_create(), per MBS session ID and service area
-     * (TS 29.532 V18.6.0 table 6.2.7.3-1, MBS_SESSION_ALREADY_CREATED): another part of the same MBS session
+     * (TS 29.532 V19.3.0 table 6.2.7.3-1, MBS_SESSION_ALREADY_CREATED): another part of the same MBS session
      * with another area is not "already created". */
     if (tmgi && (!CreateReqData->mbs_session->is_tmgi_alloc_req ||
                 CreateReqData->mbs_session->tmgi_alloc_req == 0) &&
@@ -1323,7 +1323,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
         switch (create_result) {
         case SMF_MBS_SESS_CREATE_POOL_FULL:
             ogs_error("MBS Session Create: no free MBS Session");
-            /* TS 29.500 V18.10.0 table 5.2.7.2-1, row INSUFFICIENT_RESOURCES, "500 Internal Server Error": "The
+            /* TS 29.500 V19.7.1 table 5.2.7.2-1, row INSUFFICIENT_RESOURCES, "500 Internal Server Error": "The
              * request is rejected due to insufficient resources." The MBS session was not created because the
              * MB-SMF is full, not because it already exists. */
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
@@ -1347,7 +1347,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
         goto cleanup;
     }
 
-    /* TMGI and NID together identify the MBS session of an SNPN (TS 23.003 V18.8.0 cl. 30.2: "In a SNPN
+    /* TMGI and NID together identify the MBS session of an SNPN (TS 23.003 V19.9.0 cl. 30.2: "In a SNPN
      * (Stand-alone Non-Public Network), TMGI is used together with NID (Network Identifier) to identify an
      * MBS Session."): the NID of the request, else the one of this MB-SMF; none for a PLMN. */
     if (mbs_sess->mbs_session_id.is_tmgi) {
@@ -1362,7 +1362,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
         }
     }
 
-    /* TS 29.532 V18.6.0 cl. 5.3.2.2.1, step 1, "The content of the POST request may further contain the following
+    /* TS 29.532 V19.3.0 cl. 5.3.2.2.1, step 1, "The content of the POST request may further contain the following
      * parameters: ... DNN; S-NSSAI;". Both go to the MB-UPF in the N4mb Session Establishment Request (TS 29.244
      * V18.10.0 table 7.5.2.1-1: the S-NSSAI IE "shall indicate the S-NSSAI of the PDU session or MBS session") and
      * the S-NSSAI to the AMF in the Namf_MBSBroadcast ContextCreate request. */
@@ -1386,7 +1386,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
     mbs_sess->ingress_tun_addr_req = (CreateReqData->mbs_session->is_ingress_tun_addr_req &&
                                       CreateReqData->mbs_session->ingress_tun_addr_req != 0);
 
-    // TS 23.247 V18.8.0 cl.7.2.1.3 step 4: "The SMF determines whether the user is authorized to
+    // TS 23.247 V19.3.0 cl.7.2.1.3 step 4: "The SMF determines whether the user is authorized to
     // join the Multicast MBS session taking into account the MBS subscription data received from
     // the UDM and the Any UE indication if received from the MB-SMF." Stored here so a later join
     // request's own authorization check (smf_ue_mbs_join_authorized(), src/smf/mbs-join.h) can
@@ -1395,7 +1395,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
                             CreateReqData->mbs_session->any_ue_ind != 0);
 
         // locationDependent and areaSessionId in the response reflect what was requested: smf_mbs_sess_create()
-        // sets the first and allocates the Area Session ID (TS 29.532 V18.6.0 cl. 5.3.2.2.1: "the MB-SMF shall
+        // sets the first and allocates the Area Session ID (TS 29.532 V19.3.0 cl. 5.3.2.2.1: "the MB-SMF shall
         // allocate a unique Area Session ID within the MBS session for the MBS Service Area").
 
     /* [Implementation-defined] Jaime (UPV): without activityStatus a multicast MBS session is created active.
@@ -1447,7 +1447,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
         mbs_sess->features_negotiated = true;
     }
 
-    /* TS 29.532 V18.6.0 cl. 5.3.2.2.1: the Create request of a broadcast session may carry the "NR RedCap UE
+    /* TS 29.532 V19.3.0 cl. 5.3.2.2.1: the Create request of a broadcast session may carry the "NR RedCap UE
      * information"; the MB-SMF forwards it in the N2 SM information (see the builder of the transfer). */
     mbs_sess->nr_red_cap_ue_info = smf_mbs_nr_red_cap_from_string(
             CreateReqData->mbs_session->nr_red_cap_ue_info == OpenAPI_nr_red_cap_ue_info_NULL ? NULL :
@@ -1459,7 +1459,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
 
     if (!smf_mbs_sess_create_mbs_data_forwarding(mbs_sess)) {
         /* The request is valid but this MB-SMF has no MB-UPF, or it provisions at most OGS_MAX_NUM_OF_QER QoS flows
-         * per MBS session over N4mb (one QER each, in a PFCP message that holds that many). TS 29.500 V18.10.0 table
+         * per MBS session over N4mb (one QER each, in a PFCP message that holds that many). TS 29.500 V19.7.1 table
          * 5.2.7.2-1, row INSUFFICIENT_RESOURCES, "500 Internal Server Error": "The request is rejected due to
          * insufficient resources." */
         ogs_error("MBS Session Create: %s", mbs_sess->pfcp_node ?
@@ -1495,7 +1495,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
     if (is_multicast_service && mbs_sess->location_dependent)
         smf_mbs_location_area_changed(mbs_sess);
 
-    /* TS 23.247 V18.8.0 clause 7.1.1.3 steps 21 and 22 (with dynamic PCC deployed): "The MB-SMF discovers the PCF using
+    /* TS 23.247 V19.3.0 clause 7.1.1.3 steps 21 and 22 (with dynamic PCC deployed): "The MB-SMF discovers the PCF using
      * NRF." and "The MB-SMF sends an Npcf_MBSPolicyControl_Create Request (MBS Session ID, [Area Session policy ID], [MBS
      * Service Information (as defined in clause 6.14)]) for the MBS session towards the PCF.", before the steps "Same
      * as steps 14-22 in Figure 7.1.1.2-1", which set up the user plane. */
@@ -1604,7 +1604,7 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
 
     ogs_assert(mbs_sess);
 
-    /* TS 29.532 V18.6.0 cl. 5.3.2.8.1: the subscribers are told "the new broadcast delivery status (e.g. the MBS
+    /* TS 29.532 V19.3.0 cl. 5.3.2.8.1: the subscribers are told "the new broadcast delivery status (e.g. the MBS
      * session has been STARTED or TERMINATED)" */
     if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0)
         smf_mbs_sess_report_broadcast_delivery_status(mbs_sess, OpenAPI_broadcast_delivery_status_TERMINATED);
@@ -1613,7 +1613,7 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
 
     /* The AMFs and the MB-UPF are told while the session is still there, and it is freed when the MB-UPF has answered
      * the deletion (smf_n4mb_handle_session_deletion_response()). A multicast session, or a broadcast one that got no
-     * mbsContextRef, has no context to release at an AMF. TS 23.247 V18.8.0 clause 7.3.2 step 3: "MB-SMF sends
+     * mbsContextRef, has no context to release at an AMF. TS 23.247 V19.3.0 clause 7.3.2 step 3: "MB-SMF sends
      * Namf_MBSBroadcast_ContextRelease request (TMGI) to the AMF(s) that has been involved in the MBS Session." */
     smf_sbi_send_mbs_broadcast_context_delete_all(mbs_sess);
 
@@ -1672,7 +1672,7 @@ bool smf_nmbsmf_handle_mbs_session_release(
     }
     smf_mbs_pcf_report_abandon(mbs_sess);
     /* The MBS Policy Association is being created or updated at the PCF: the release waits for the answer, which the
-     * consumer asks again for. TS 29.500 V18.10.0 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error": "The
+     * consumer asks again for. TS 29.500 V19.7.1 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error": "The
      * request is rejected due to generic error condition in the NF." (no clause names a cause for this case) */
     if (mbs_sess->pcf_pending) {
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, message,
@@ -1698,7 +1698,7 @@ void smf_nmbsmf_mbs_session_release_start(smf_mbs_sess_t *mbs_sess, ogs_sbi_stre
      * procedures to remove all joined UEs from the MBS session." */
     smf_mbs_context_report_release(mbs_sess);
 
-    /* TS 23.247 V18.8.0 clause 7.1.1.5 (MBS Session Deletion with PCC): "The MB-SMF sends the Npcf_MBSPolicyControl_Delete
+    /* TS 23.247 V19.3.0 clause 7.1.1.5 (MBS Session Deletion with PCC): "The MB-SMF sends the Npcf_MBSPolicyControl_Delete
      * Request to request the deletion of the SM Policy Association with the PCF.", then steps "Same as steps 5-14 in
      * Figure 7.1.1.4-1": the release of the AMFs and the MB-UPF, and the answer to the consumer. The release goes on
      * whatever the PCF answers. */
@@ -1789,7 +1789,7 @@ static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
             update->security_changed)
         smf_mbs_chf_session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_CONTEXT_UPDATE);
 
-    /* TS 23.247 V18.8.0 cl. 7.1.1.6 steps 5-6: "MB-SMF may need to update MB-UPF, e.g. if new MBS QoS Flow is to be
+    /* TS 23.247 V19.3.0 cl. 7.1.1.6 steps 5-6: "MB-SMF may need to update MB-UPF, e.g. if new MBS QoS Flow is to be
      * created, or existing MBS QoS Flow is to be deleted." */
     if (update->flow_change.num_added || update->flow_change.num_removed || update->flow_change.num_updated ||
             update->flow_change.num_refiltered) {
@@ -1807,7 +1807,7 @@ static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
             smf_mbs_sess_send_apply_action(mbs_sess);
     }
 
-    /* TS 23.247 V18.8.0 cl. 7.3.3 step 2: for a broadcast MBS session "The MB-SMF sends Namf_MBSBroadcast_
+    /* TS 23.247 V19.3.0 cl. 7.3.3 step 2: for a broadcast MBS session "The MB-SMF sends Namf_MBSBroadcast_
      * ContextUpdate Request (TMGI, N2 SM information (...), [updated MBS service area]) to the AMFs." The updated
      * area is sent when the area changed; the N2 information says whether it changed. */
     if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0) {
@@ -1876,9 +1876,9 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
 
     memset(&sendmsg, 0, sizeof(sendmsg));
 
-    /* The attributes of the Update are applied together: all or none (TS 29.500 V18.10.0 cl. 5.2.7.2: a request
+    /* The attributes of the Update are applied together: all or none (TS 29.500 V19.7.1 cl. 5.2.7.2: a request
      * that cannot be fulfilled is rejected with the most similar status code, "400 Bad Request" for what the
-     * client caused and "500 Server Internal Error" for the server). The causes are those of TS 29.532 V18.6.0
+     * client caused and "500 Server Internal Error" for the server). The causes are those of TS 29.532 V19.3.0
      * table 6.2.3.3.3.1-3 (INVALID_MBS_SERVICE_INFO, ERROR_INPUT_PARAMETERS) and of TS 29.500 table 5.2.7.2-1
      * (INVALID_MSG_FORMAT, INSUFFICIENT_RESOURCES). */
     memset(&update, 0, sizeof(update));
@@ -1887,7 +1887,7 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
     if (patch_update_refused(stream, message, update_result, update_detail))
         return false;
 
-    /* TS 29.532 V18.6.0 cl. 5.3.2.3.1 step 2b: the "200 OK" response carries "the representation of the updated
+    /* TS 29.532 V19.3.0 cl. 5.3.2.3.1 step 2b: the "200 OK" response carries "the representation of the updated
      * MBS session including the reduced MBS service area in the redMbsServArea attribute", step 2a, otherwise, "204
      * No Content". (Status codes are named without quotation marks here: the specification writes them inside
      * its own quotation marks, which cannot nest inside a quoted sentence.) */
@@ -1951,7 +1951,7 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
     ogs_assert(message);
     ogs_assert(mbs_sess);
 
-    /* A session whose release has begun is no longer there to be updated: TS 29.532 V18.6.0 table 6.2.3.3.3.1-3,
+    /* A session whose release has begun is no longer there to be updated: TS 29.532 V19.3.0 table 6.2.3.3.3.1-3,
      * 404: "UNKNOWN_MBS_SESSION, if the indicated MBS session is not found in the MB-SMF." */
     if (mbs_sess->release_triggered) {
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message, "Not Found",
@@ -1961,7 +1961,7 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
     }
 
     /* The MBS Policy Association is being created, updated or deleted at the PCF: the answer of the PCF is waited for
-     * before another change is taken in. TS 29.500 V18.10.0 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server
+     * before another change is taken in. TS 29.500 V19.7.1 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server
      * Error": "The request is rejected due to generic error condition in the NF." (no clause names a cause for this
      * case) */
     if (mbs_sess->pcf_pending) {
@@ -1971,9 +1971,9 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
         return false;
     }
 
-    /* The PFCP session of the MBS session is being restored at the MB-UPF after its restart (TS 23.527 V18.6.0 clause
+    /* The PFCP session of the MBS session is being restored at the MB-UPF after its restart (TS 23.527 V19.5.0 clause
      * 8.2.2) and is not there to be told of a change of the QoS flows: the update is refused instead of being applied
-     * to the MB-SMF alone. TS 29.500 V18.10.0 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error": "The
+     * to the MB-SMF alone. TS 29.500 V19.7.1 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error": "The
      * request is rejected due to generic error condition in the NF." (no clause names a cause for this case) */
     if (mbs_sess->restoring || mbs_sess->relocating) {
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, message,
@@ -1999,7 +1999,7 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
                     "INVALID_MSG_FORMAT");
             return false;
         }
-        /* The attributes TS 29.532 V18.6.0 cl. 5.3.2.3.1 lets a consumer modify for a broadcast session (the
+        /* The attributes TS 29.532 V19.3.0 cl. 5.3.2.3.1 lets a consumer modify for a broadcast session (the
          * MBS service area, the MBS service information, the list of MBS FSA IDs) and contactPcfInd are applied
          * together, below. */
         if (!strncmp(patch_item->path, "/mbsSecurityContext", strlen("/mbsSecurityContext")) &&
@@ -2057,7 +2057,7 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
             }
         END
     }
-    /* TS 23.247 V18.8.0 clause 7.1.1.7 step 8 (MBS Session Update with PCC): the MB-SMF sends an
+    /* TS 23.247 V19.3.0 clause 7.1.1.7 step 8 (MBS Session Update with PCC): the MB-SMF sends an
      * Npcf_MBSPolicyControl_Update Request "(MBS Policy Association ID, [MBS Service Information])" towards the PCF, before
      * the user plane and the AMFs are told (steps 11-16, "Same as steps 5-10 in Figure 7.1.1.6-1"). */
     if (has_modifications && smf_mbs_pcf_update_wanted(mbs_sess, message->PatchItemList)) {
