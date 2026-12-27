@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "nnrf-handler.h"
+#include "access-token.h"
 
 void nrf_state_initial(ogs_fsm_t *s, nrf_event_t *e)
 {
@@ -72,6 +73,11 @@ void nrf_state_operational(ogs_fsm_t *s, nrf_event_t *e)
         stream = ogs_sbi_stream_find_by_id(stream_id);
         if (!stream) {
             ogs_error("STREAM has already been removed [%d]", stream_id);
+            break;
+        }
+
+        if (nrf_access_token_handles(request)) {
+            nrf_access_token_handle_request(stream, request);
             break;
         }
 

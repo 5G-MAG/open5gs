@@ -21,6 +21,7 @@
 
 #include "sbi-path.h"
 #include "nnrf-handler.h"
+#include "access-token.h"
 
 void nrf_nf_fsm_init(ogs_sbi_nf_instance_t *nf_instance)
 {
@@ -79,9 +80,24 @@ void nrf_nf_state_final(ogs_fsm_t *s, nrf_event_t *e)
     ogs_timer_delete(nf_instance->t_no_heartbeat);
 }
 
+/*
+ * The NFProfile as it was sent, which has to be taken before the response:
+ * the request is freed with it. The one of a multipart body is made again.
+ */
+static cJSON *copy_profile(const nrf_event_t *e)
+{
+    cJSON *profile = cJSON_Parse(e->h.sbi.request->http.content);
+
+    if (!profile && e->h.sbi.message->NFProfile)
+        profile = OpenAPI_nf_profile_convertToJSON(
+                e->h.sbi.message->NFProfile);
+    return profile;
+}
+
 void nrf_nf_state_will_register(ogs_fsm_t *s, nrf_event_t *e)
 {
     bool handled = false;
+    cJSON *profile = NULL;
     ogs_sbi_nf_instance_t *nf_instance = NULL;
 
     ogs_sbi_stream_t *stream = NULL;
@@ -129,12 +145,16 @@ void nrf_nf_state_will_register(ogs_fsm_t *s, nrf_event_t *e)
                 SWITCH(message->h.method)
                 CASE(OGS_SBI_HTTP_METHOD_PUT)
 
+                    profile = copy_profile(e);
                     handled = nrf_nnrf_handle_nf_register(
                             nf_instance, stream, message);
-                    if (handled == true)
+                    if (handled == true) {
+                        nrf_access_token_set_profile(nf_instance, profile);
                         OGS_FSM_TRAN(s, nrf_nf_state_registered);
-                    else
+                    } else {
+                        cJSON_Delete(profile);
                         OGS_FSM_TRAN(s, nrf_nf_state_exception);
+                    }
                     break;
 
                 DEFAULT
@@ -187,6 +207,7 @@ void nrf_nf_state_will_register(ogs_fsm_t *s, nrf_event_t *e)
 void nrf_nf_state_registered(ogs_fsm_t *s, nrf_event_t *e)
 {
     bool handled;
+    cJSON *profile = NULL;
     ogs_sbi_nf_instance_t *nf_instance = NULL;
 
     ogs_sbi_stream_t *stream = NULL;
@@ -264,6 +285,8 @@ void nrf_nf_state_registered(ogs_fsm_t *s, nrf_event_t *e)
                                     no_heartbeat_margin));
                     }
 
+                    if (!strcmp(message->h.method, OGS_SBI_HTTP_METHOD_PUT))
+                        profile = copy_profile(e);
                     handled = nrf_nnrf_handle_nf_update(
                             nf_instance, stream, message);
                     if (handled == false) {
@@ -292,7 +315,9 @@ void nrf_nf_state_registered(ogs_fsm_t *s, nrf_event_t *e)
                          * nrf_nf_state_registered (the registration is
                          * still valid - only this one update was bad).
                          */
-                    }
+                        cJSON_Delete(profile);
+                    } else if (profile)
+                        nrf_access_token_set_profile(nf_instance, profile);
                     break;
 
                 CASE(OGS_SBI_HTTP_METHOD_DELETE)

@@ -21,6 +21,7 @@ libnrf_sources = files('''
     timer.c
 
     nnrf-handler.c
+    access-token.c
     nnrf-build.c
     mbs-info.c
     sbi-path.c

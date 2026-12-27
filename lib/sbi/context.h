@@ -211,6 +211,8 @@ typedef struct ogs_sbi_nf_instance_s {
     ogs_list_t nf_info_list;
     ogs_list_t collocated_nf_list;
 
+    cJSON *profile;     /* NRF Only: the NFProfile that the NF registered */
+
 #define NF_INSTANCE_CLIENT(__nFInstance) \
     ((__nFInstance) ? ((__nFInstance)->client) : NULL)
     void *client;                       /* only used in CLIENT */
