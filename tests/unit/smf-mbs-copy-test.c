@@ -20,6 +20,7 @@
 #include "smf-mbs-harness.h"
 #include "mbs-join.h"
 #include "mbs-context-update.h"
+#include "mbs-assoc.h"
 #include "mbs-n19mb.h"
 #include "nas-path.h"
 
@@ -581,6 +582,71 @@ static void test_the_tunnels_of_the_upfs_go_to_the_mb_smf(void)
     end(sess);
 }
 
+static int num_of_flows(smf_sess_t *sess, smf_mbs_sess_t *copy)
+{
+    smf_mbs_assoc_t *assoc = smf_mbs_assoc_find(sess, copy);
+
+    return assoc ? ogs_list_count(&assoc->flow_list) : -1;
+}
+
+#define AMF_ID "33333333-2222-41ed-8000-000000000001"
+#define AMF_SERVICE(name) "\"" name "\":{\"serviceInstanceId\":\"" name "\",\"serviceName\":\"" name "\",\"versions\":[{" \
+    "\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\"," \
+    "\"ipEndPoints\":[{\"ipv4Address\":\"127.0.0.5\",\"port\":7777}]}"
+#define AMF "{\"nfInstanceId\":\"" AMF_ID "\",\"nfType\":\"AMF\",\"nfStatus\":\"REGISTERED\"," \
+    "\"ipv4Addresses\":[\"127.0.0.5\"],\"amfInfo\":{\"amfRegionId\":\"02\",\"amfSetId\":\"001\",\"guamiList\":[{" PLMN \
+    ",\"amfId\":\"020041\"}]},\"nfServiceList\":{" AMF_SERVICE("namf-evts") "," AMF_SERVICE("namf-comm") "}}"
+
+/* What the MB-SMF says of the MBS session is brought to the PDU sessions that joined it, as with a session of this MB-SMF:
+ * TS 23.247 V19.3.0 clause 7.2.6 for the QoS, the area and the MSK, and clauses 7.2.5.2 and 7.2.5.3 for the activity */
+static void test_the_pdu_sessions_follow_the_mb_smf(void)
+{
+    smf_sess_t *sess = new_pdu_session("imsi-001010000000012");
+    sent_request_t *request = join_up_to_the_subscription(sess, 0xabcd0b, SEARCH_RESULT("ABCD0B"));
+    smf_mbs_sess_t *copy = NULL;
+    smf_mbs_assoc_t *assoc = NULL;
+    char path[128];
+
+    sess->pfcp_node = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
+    sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    CHECK(smf_mbs_individual_delivery_configure("true", NULL));
+    CHECK(receive_request("POST", "/nnrf-nfm/v1/nf-status-notify", "{\"event\":\"NF_REGISTERED\",\"nfInstanceUri\":"
+                "\"http://127.0.0.10:7777/nnrf-nfm/v1/nf-instances/" AMF_ID "\",\"nfProfile\":" AMF "}", NULL) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    notify_path(request, path, sizeof(path));
+    answer_sent(request, OGS_SBI_HTTP_STATUS_CREATED, THE_SUBSCRIPTION, CONTEXT("ABCD0B"));
+    copy = copy_of("ABCD0B");
+    ogs_assert(copy);
+    assoc = smf_mbs_assoc_find(sess, copy);
+    CHECK(assoc && !assoc->active && num_of_flows(sess, copy) == 1);
+    if (!assoc)
+        return;
+
+    CHECK(notify(path, "\"eventType\":\"STATUS_INFO\",\"statusInfo\":\"ACTIVE\"") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(assoc->active);
+    CHECK(notify(path, "\"eventType\":\"STATUS_INFO\",\"statusInfo\":\"INACTIVE\"") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(!assoc->active);
+
+    CHECK(notify(path, "\"eventType\":\"QOS_INFO\",\"qosInfo\":{\"qosFlowsAddModRequestList\":[{\"qfi\":4,"
+                "\"qosFlowProfile\":{\"5qi\":9}}]}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(num_of_flows(sess, copy) == 2);
+
+    /* "the SMF updates the subscription with the new MBS Service Area as area of interest" */
+    forget_sent();
+    CHECK(notify(path, "\"eventType\":\"SERVICE_AREA_INFO\",\"mbsServiceArea\":" AREA("000009")) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    request = find_sent("POST", "/namf-evts/v1/subscriptions");
+    CHECK(request && strstr(request->body, "000009"));
+
+    forget_sent();
+    CHECK(notify(path, "\"eventType\":\"SECURITY_INFO\",\"mbsSecurityContext\":{\"keyList\":{\"a\":{\"keyDomainId\":\"AQEB\","
+                "\"mskId\":\"AQEBAQ==\",\"msk\":\"AQEBAQEBAQEBAQEBAQEBAQ==\"}}}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(find_sent("POST", "/n1-n2-messages") != NULL);
+
+    end(sess);
+    CHECK(smf_mbs_individual_delivery_configure(NULL, NULL));
+}
+
 /* A UE that names the session by its source specific IP multicast address: the SMF learns its TMGI */
 static void test_join_by_ssm(void)
 {
@@ -628,6 +694,7 @@ int main(void)
     test_location_dependent_session();
     test_the_smf_asks_for_the_delivery_to_a_upf();
     test_the_tunnels_of_the_upfs_go_to_the_mb_smf();
+    test_the_pdu_sessions_follow_the_mb_smf();
     test_join_by_ssm();
 
     printf("smf-mbs-copy: %d checks, %d failed\n", checks, failures);

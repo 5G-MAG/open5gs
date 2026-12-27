@@ -18,6 +18,8 @@
  */
 
 #include "mbs-subsc-copy.h"
+#include "mbs-individual.h"
+#include "mbs-location.h"
 #include "mbs-security.h"
 #include "mbs-join.h"
 #include "mbs-nas.h"
@@ -318,16 +320,19 @@ static void take_reports(context_copy_t *copy, OpenAPI_list_t *reports, bool not
         case OpenAPI_context_status_event_type_QOS_INFO:
             for (; part && report->qos_info; part = next_part(copy, part))
                 take_qos_info(part, report->qos_info);
+            for (part = next_part(copy, NULL); part && report->qos_info; part = next_part(copy, part))
+                smf_mbs_individual_session_changed(part);
             break;
         case OpenAPI_context_status_event_type_STATUS_INFO:
             for (; part && report->status_info; part = next_part(copy, part)) {
-                bool activated = report->status_info == OpenAPI_mbs_session_activity_status_ACTIVE &&
-                    part->activity_status != OpenAPI_mbs_session_activity_status_ACTIVE;
+                bool changed = report->status_info != part->activity_status;
 
                 part->activity_status = report->status_info;
                 /* TS 23.247 V19.3.0 clause 7.2.5.2 step 3 */
-                if (activated && notified)
+                if (changed && notified && report->status_info == OpenAPI_mbs_session_activity_status_ACTIVE)
                     smf_mbs_activate_joined_ues(part);
+                if (changed)
+                    smf_mbs_individual_session_changed(part);
             }
             break;
         case OpenAPI_context_status_event_type_SERVICE_AREA_INFO:
@@ -335,6 +340,10 @@ static void take_reports(context_copy_t *copy, OpenAPI_list_t *reports, bool not
                 take_area_info_list(copy, part, report->mbs_service_area_info_list);
             else if (report->mbs_service_area && take_area(part, report->mbs_service_area) && notified)
                 smf_mbs_send_service_area_update(part);     /* clause 7.2.6 step 12 */
+            /* one call is for all the parts */
+            part = next_part(copy, NULL);
+            if (part)
+                smf_mbs_location_area_changed(part);
             break;
         case OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE:
             if (!report->multicast_trans_add_info)
