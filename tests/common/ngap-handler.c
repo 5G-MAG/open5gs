@@ -762,6 +762,34 @@ void testngap_handle_handover_request(
     }
 }
 
+static void record_sessions_to_release(
+        test_ue_t *test_ue, NGAP_PDUSessionResourceToReleaseListHOCmd_t *list)
+{
+    int i;
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(list); i++) {
+        NGAP_HandoverPreparationUnsuccessfulTransfer_t message;
+        NGAP_PDUSessionResourceToReleaseItemHOCmd_t *item =
+            (NGAP_PDUSessionResourceToReleaseItemHOCmd_t *)OGS_ASN_LIST_GET(list, i);
+        test_sess_t *sess = test_sess_find_by_psi(test_ue, item->pDUSessionID);
+        ogs_pkbuf_t *transfer = ogs_pkbuf_alloc(NULL, OGS_MAX_SDU_LEN);
+
+        ogs_assert(sess);
+        ogs_assert(transfer);
+        ogs_pkbuf_put_data(transfer, item->handoverPreparationUnsuccessfulTransfer.buf,
+                item->handoverPreparationUnsuccessfulTransfer.size);
+        ogs_assert(OGS_OK == ogs_asn_decode(&asn_DEF_NGAP_HandoverPreparationUnsuccessfulTransfer,
+                    &message, sizeof(message), transfer));
+
+        sess->handover.to_release = true;
+        if (message.cause && message.cause->present == NGAP_Cause_PR_radioNetwork)
+            sess->handover.release_cause = message.cause->choice.radioNetwork;
+
+        ogs_asn_free(&asn_DEF_NGAP_HandoverPreparationUnsuccessfulTransfer, &message);
+        ogs_pkbuf_free(transfer);
+    }
+}
+
 void testngap_handle_handover_command(
         test_ue_t *test_ue, ogs_ngap_message_t *message)
 {
@@ -803,6 +831,10 @@ void testngap_handle_handover_command(
             break;
         case NGAP_ProtocolIE_ID_id_PDUSessionResourceHandoverList:
             PDUSessionList = ie->value.choice.PDUSessionResourceHandoverList;
+            break;
+        case NGAP_ProtocolIE_ID_id_PDUSessionResourceToReleaseListHOCmd:
+            record_sessions_to_release(test_ue, ie->value.choice.PDUSessionResourceToReleaseListHOCmd);
+            break;
         default:
             break;
         }

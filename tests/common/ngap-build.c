@@ -33,6 +33,8 @@ static ogs_pkbuf_t *testngap_build_handover_required_transfer(
         test_sess_t *sess, bool direct);
 static ogs_pkbuf_t *testngap_build_handover_request_ack_transfer(
         test_sess_t *sess);
+static void add_not_admitted_sessions(
+        test_ue_t *test_ue, NGAP_HandoverRequestAcknowledge_t *HandoverRequestAcknowledge);
 
 ogs_pkbuf_t *testngap_build_ng_setup_request(uint32_t gnb_id, uint8_t bitsize)
 {
@@ -2466,6 +2468,9 @@ ogs_pkbuf_t *testngap_build_handover_request_ack(test_ue_t *test_ue)
         OCTET_STRING_t *transfer = NULL;
         ogs_pkbuf_t *n2smbuf = NULL;
 
+        if (sess->handover.not_admitted)
+            continue;
+
         if (!PDUSessionList) {
             ie = CALLOC(1, sizeof(NGAP_HandoverRequestAcknowledgeIEs_t));
             ogs_assert(ie);
@@ -2495,6 +2500,8 @@ ogs_pkbuf_t *testngap_build_handover_request_ack(test_ue_t *test_ue)
         memcpy(transfer->buf, n2smbuf->data, transfer->size);
         ogs_pkbuf_free(n2smbuf);
     }
+
+    add_not_admitted_sessions(test_ue, HandoverRequestAcknowledge);
 
     ie = CALLOC(1, sizeof(NGAP_HandoverRequestAcknowledgeIEs_t));
     ogs_assert(ie);
@@ -3187,6 +3194,56 @@ static ogs_pkbuf_t *testngap_build_handover_required_transfer(
     }
 
     return ogs_asn_encode(&asn_DEF_NGAP_HandoverRequiredTransfer, &message);
+}
+
+static void add_not_admitted_sessions(
+        test_ue_t *test_ue, NGAP_HandoverRequestAcknowledge_t *HandoverRequestAcknowledge)
+{
+    test_sess_t *sess = NULL;
+    NGAP_HandoverRequestAcknowledgeIEs_t *ie = NULL;
+    NGAP_PDUSessionResourceFailedToSetupListHOAck_t *list = NULL;
+
+    ogs_list_for_each(&test_ue->sess_list, sess) {
+        NGAP_PDUSessionResourceFailedToSetupItemHOAck_t *item = NULL;
+        NGAP_HandoverResourceAllocationUnsuccessfulTransfer_t message;
+        ogs_pkbuf_t *transfer = NULL;
+
+        if (!sess->handover.not_admitted)
+            continue;
+
+        if (!list) {
+            ie = CALLOC(1, sizeof(NGAP_HandoverRequestAcknowledgeIEs_t));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(HandoverRequestAcknowledge->protocolIEs, ie);
+
+            ie->id = NGAP_ProtocolIE_ID_id_PDUSessionResourceFailedToSetupListHOAck;
+            ie->criticality = NGAP_Criticality_ignore;
+            ie->value.present =
+                NGAP_HandoverRequestAcknowledgeIEs__value_PR_PDUSessionResourceFailedToSetupListHOAck;
+
+            list = CALLOC(1, sizeof(*list));
+            ogs_assert(list);
+            ie->value.choice.PDUSessionResourceFailedToSetupListHOAck = list;
+        }
+
+        memset(&message, 0, sizeof(message));
+        message.cause = CALLOC(1, sizeof(*message.cause));
+        ogs_assert(message.cause);
+        message.cause->present = NGAP_Cause_PR_radioNetwork;
+        message.cause->choice.radioNetwork =
+            NGAP_CauseRadioNetwork_no_radio_resources_available_in_target_cell;
+        transfer = ogs_asn_encode(
+                &asn_DEF_NGAP_HandoverResourceAllocationUnsuccessfulTransfer, &message);
+        ogs_assert(transfer);
+
+        item = CALLOC(1, sizeof(*item));
+        ogs_assert(item);
+        ASN_SEQUENCE_ADD(&list->list, item);
+        item->pDUSessionID = sess->psi;
+        ogs_asn_buffer_to_OCTET_STRING(transfer->data, transfer->len,
+                &item->handoverResourceAllocationUnsuccessfulTransfer);
+        ogs_pkbuf_free(transfer);
+    }
 }
 
 static ogs_pkbuf_t *testngap_build_handover_request_ack_transfer(

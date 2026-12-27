@@ -454,6 +454,9 @@ typedef struct test_sess_s {
         /* Indirect DL Forwarding */
         uint32_t upf_dl_teid;
         ogs_ip_t upf_dl_ip;
+        bool not_admitted;      /* the target gNB refuses it */
+        bool to_release;        /* PDU Session Resource to Release List of the HANDOVER COMMAND, with its cause */
+        long release_cause;
     } handover;
 
     /* ePDG */

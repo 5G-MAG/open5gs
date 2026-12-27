@@ -3613,6 +3613,7 @@ void ngap_handle_handover_required(
     NGAP_SourceToTarget_TransparentContainer_t
         *SourceToTarget_TransparentContainer = NULL;
 
+    amf_sess_t *sess = NULL;
     amf_nsmf_pdusession_sm_context_param_t param;
 
     ogs_assert(gnb);
@@ -3908,8 +3909,11 @@ void ngap_handle_handover_required(
     OGS_ASN_STORE_DATA(&amf_ue->handover.container,
             SourceToTarget_TransparentContainer);
 
+    ogs_list_for_each(&amf_ue->sess_list, sess)
+        sess->handover_refused = false;
+    AMF_UE_CLEAR_N2_TRANSFER(amf_ue, handover_preparation_unsuccessful);
+
     for (i = 0; i < OGS_ASN_LIST_COUNT(PDUSessionList); i++) {
-        amf_sess_t *sess = NULL;
         PDUSessionItem = (NGAP_PDUSessionResourceItemHORqd_t *)
             OGS_ASN_LIST_GET(PDUSessionList, i);
 
@@ -4014,6 +4018,52 @@ void ngap_handle_handover_required(
     }
 }
 
+static void send_handover_resource_allocation(
+        ran_ue_t *target_ue, amf_sess_t *sess, OpenAPI_n2_sm_info_type_e type, const OCTET_STRING_t *transfer)
+{
+    int r;
+    amf_nsmf_pdusession_sm_context_param_t param;
+
+    memset(&param, 0, sizeof(param));
+    param.n2smbuf = ogs_pkbuf_alloc(NULL, OGS_MAX_SDU_LEN);
+    ogs_assert(param.n2smbuf);
+    param.n2SmInfoType = type;
+    ogs_pkbuf_put_data(param.n2smbuf, transfer->buf, transfer->size);
+
+    param.hoState = OpenAPI_ho_state_PREPARED;
+
+    r = amf_sess_sbi_discover_and_send(OpenAPI_service_name_nsmf_pdusession, NULL,
+            amf_nsmf_pdusession_build_update_sm_context,
+            target_ue, sess, AMF_UPDATE_SM_CONTEXT_HANDOVER_REQ_ACK, &param);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+
+    ogs_pkbuf_free(param.n2smbuf);
+}
+
+/* TS 38.413 V19.4.0 clause 8.4.2.2: “For each PDU session resource which failed to be setup, the Handover Resource Allocation Unsuccessful Transfer IE shall be included in the HANDOVER REQUEST ACKNOWLEDGE message containing a cause value that should be precise enough to enable the SMF to know the reason for the unsuccessful establishment.” */
+static void handle_sessions_not_admitted(
+        ran_ue_t *target_ue, amf_ue_t *amf_ue, const NGAP_PDUSessionResourceFailedToSetupListHOAck_t *list)
+{
+    int i;
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(list); i++) {
+        NGAP_PDUSessionResourceFailedToSetupItemHOAck_t *item =
+            (NGAP_PDUSessionResourceFailedToSetupItemHOAck_t *)OGS_ASN_LIST_GET(list, i);
+        amf_sess_t *sess = item ? amf_sess_find_by_psi(amf_ue, item->pDUSessionID) : NULL;
+
+        if (!sess || !SESSION_CONTEXT_IN_SMF(sess)) {
+            ogs_error("[%s] Unknown PDU Session ID [%d] that is not admitted",
+                    amf_ue->supi, item ? (int)item->pDUSessionID : 0);
+            continue;
+        }
+        sess->handover_refused = true;
+        target_ue->psimask.activated &= ~(1 << sess->psi);
+        send_handover_resource_allocation(target_ue, sess, OpenAPI_n2_sm_info_type_HANDOVER_RES_ALLOC_FAIL,
+                &item->handoverResourceAllocationUnsuccessfulTransfer);
+    }
+}
+
 void ngap_handle_handover_request_ack(
         amf_gnb_t *gnb, ogs_ngap_message_t *message)
 {
@@ -4023,7 +4073,6 @@ void ngap_handle_handover_request_ack(
     amf_ue_t *amf_ue = NULL;
     ran_ue_t *source_ue = NULL, *target_ue = NULL;
     uint64_t amf_ue_ngap_id;
-    amf_nsmf_pdusession_sm_context_param_t param;
 
     NGAP_SuccessfulOutcome_t *successfulOutcome = NULL;
     NGAP_HandoverRequestAcknowledge_t *HandoverRequestAcknowledge = NULL;
@@ -4033,6 +4082,7 @@ void ngap_handle_handover_request_ack(
     NGAP_AMF_UE_NGAP_ID_t *AMF_UE_NGAP_ID = NULL;
     NGAP_PDUSessionResourceAdmittedList_t *PDUSessionList = NULL;
     NGAP_PDUSessionResourceAdmittedItem_t *PDUSessionItem = NULL;
+    NGAP_PDUSessionResourceFailedToSetupListHOAck_t *FailedList = NULL;
     OCTET_STRING_t *transfer = NULL;
 
     NGAP_TargetToSource_TransparentContainer_t
@@ -4060,6 +4110,9 @@ void ngap_handle_handover_request_ack(
             break;
         case NGAP_ProtocolIE_ID_id_PDUSessionResourceAdmittedList:
             PDUSessionList = ie->value.choice.PDUSessionResourceAdmittedList;
+            break;
+        case NGAP_ProtocolIE_ID_id_PDUSessionResourceFailedToSetupListHOAck:
+            FailedList = ie->value.choice.PDUSessionResourceFailedToSetupListHOAck;
             break;
         case NGAP_ProtocolIE_ID_id_TargetToSource_TransparentContainer:
             TargetToSource_TransparentContainer = ie->value.choice.TargetToSource_TransparentContainer;
@@ -4253,24 +4306,12 @@ void ngap_handle_handover_request_ack(
             return;
         }
 
-        memset(&param, 0, sizeof(param));
-        param.n2smbuf = ogs_pkbuf_alloc(NULL, OGS_MAX_SDU_LEN);
-        ogs_assert(param.n2smbuf);
-        param.n2SmInfoType = OpenAPI_n2_sm_info_type_HANDOVER_REQ_ACK;
-        ogs_pkbuf_put_data(param.n2smbuf, transfer->buf, transfer->size);
-
-        param.hoState = OpenAPI_ho_state_PREPARED;
-
-        r = amf_sess_sbi_discover_and_send(
-                OpenAPI_service_name_nsmf_pdusession, NULL,
-                amf_nsmf_pdusession_build_update_sm_context,
-                target_ue, sess,
-                AMF_UPDATE_SM_CONTEXT_HANDOVER_REQ_ACK, &param);
-        ogs_expect(r == OGS_OK);
-        ogs_assert(r != OGS_ERROR);
-
-        ogs_pkbuf_free(param.n2smbuf);
+        send_handover_resource_allocation(
+                target_ue, sess, OpenAPI_n2_sm_info_type_HANDOVER_REQ_ACK, transfer);
     }
+
+    if (FailedList)
+        handle_sessions_not_admitted(target_ue, amf_ue, FailedList);
 }
 
 void ngap_handle_handover_failure(
@@ -4904,7 +4945,12 @@ void ngap_handle_handover_notification(
         }
 
         memset(&param, 0, sizeof(param));
-        param.hoState = OpenAPI_ho_state_COMPLETED;
+        if (sess->handover_refused)
+            /* TS 23.502 V19.10.0 clause 4.9.1.3.3: “A PDU Session handled by that SMF is considered deactivated and handover attempt is terminated for that PDU Session.” */
+            param.cause = OpenAPI_cause_HO_FAILURE;
+        else
+            param.hoState = OpenAPI_ho_state_COMPLETED;
+        sess->handover_refused = false;
         param.ue_location = true;
 
         r = amf_sess_sbi_discover_and_send(

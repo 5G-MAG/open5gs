@@ -3576,6 +3576,66 @@ ogs_pkbuf_t *ngap_build_handover_preparation_failure(
     return ogs_ngap_encode(&pdu);
 }
 
+static ogs_pkbuf_t *build_handover_preparation_unsuccessful_transfer(void)
+{
+    NGAP_HandoverPreparationUnsuccessfulTransfer_t message;
+
+    memset(&message, 0, sizeof(message));
+    message.cause = CALLOC(1, sizeof(*message.cause));
+    ogs_assert(message.cause);
+    message.cause->present = NGAP_Cause_PR_radioNetwork;
+    message.cause->choice.radioNetwork = NGAP_CauseRadioNetwork_ho_failure_in_target_5GC_ngran_node_or_target_system;
+
+    return ogs_asn_encode(&asn_DEF_NGAP_HandoverPreparationUnsuccessfulTransfer, &message);
+}
+
+/* TS 38.413 V19.4.0 clause 8.4.1.2: “If there are any PDU sessions that could not be admitted in the target, they shall be indicated in the PDU Session Resource to Release List IE.” */
+static void add_sessions_to_release(NGAP_HandoverCommand_t *HandoverCommand, amf_ue_t *amf_ue)
+{
+    amf_sess_t *sess = NULL;
+    NGAP_HandoverCommandIEs_t *ie = NULL;
+    NGAP_PDUSessionResourceToReleaseListHOCmd_t *list = NULL;
+
+    ogs_list_for_each(&amf_ue->sess_list, sess) {
+        NGAP_PDUSessionResourceToReleaseItemHOCmd_t *item = NULL;
+        ogs_pkbuf_t *transfer = NULL;
+
+        if (!sess->handover_refused)
+            continue;
+
+        /* the SMF may not have answered */
+        transfer = sess->transfer.handover_preparation_unsuccessful ?
+            ogs_pkbuf_copy(sess->transfer.handover_preparation_unsuccessful) :
+            build_handover_preparation_unsuccessful_transfer();
+        if (!transfer) {
+            ogs_error("[%s:%d] No Handover Preparation Unsuccessful Transfer", amf_ue->supi, sess->psi);
+            continue;
+        }
+
+        if (!list) {
+            ie = CALLOC(1, sizeof(NGAP_HandoverCommandIEs_t));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(HandoverCommand->protocolIEs, ie);
+
+            ie->id = NGAP_ProtocolIE_ID_id_PDUSessionResourceToReleaseListHOCmd;
+            ie->criticality = NGAP_Criticality_ignore;
+            ie->value.present = NGAP_HandoverCommandIEs__value_PR_PDUSessionResourceToReleaseListHOCmd;
+
+            list = CALLOC(1, sizeof(*list));
+            ogs_assert(list);
+            ie->value.choice.PDUSessionResourceToReleaseListHOCmd = list;
+        }
+
+        item = CALLOC(1, sizeof(*item));
+        ogs_assert(item);
+        ASN_SEQUENCE_ADD(&list->list, item);
+        item->pDUSessionID = sess->psi;
+        ogs_asn_buffer_to_OCTET_STRING(
+                transfer->data, transfer->len, &item->handoverPreparationUnsuccessfulTransfer);
+        ogs_pkbuf_free(transfer);
+    }
+}
+
 ogs_pkbuf_t *ngap_build_handover_command(ran_ue_t *source_ue)
 {
     amf_ue_t *amf_ue = NULL;
@@ -3697,6 +3757,8 @@ ogs_pkbuf_t *ngap_build_handover_command(ran_ue_t *source_ue)
         memcpy(transfer->buf,
                 sess->transfer.handover_command->data, transfer->size);
     }
+
+    add_sessions_to_release(HandoverCommand, amf_ue);
 
     ie = CALLOC(1, sizeof(NGAP_HandoverCommandIEs_t));
     ogs_assert(ie);

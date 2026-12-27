@@ -276,6 +276,84 @@ static void accept_if_sessions_are_done(amf_ue_t *amf_ue, ran_ue_t *ran_ue, int 
     AMF_UE_CLEAR_N2_TRANSFER(amf_ue, pdu_session_resource_setup_request);
 }
 
+static void handover_preparation_fails(ran_ue_t *source_ue, ran_ue_t *target_ue)
+{
+    int r;
+    NGAP_Cause_t cause;
+
+    memset(&cause, 0, sizeof(cause));
+    cause.present = NGAP_Cause_PR_radioNetwork;
+    cause.choice.radioNetwork = NGAP_CauseRadioNetwork_ho_failure_in_target_5GC_ngran_node_or_target_system;
+    r = ngap_send_handover_preparation_failure(source_ue, &cause);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+
+    if (target_ue->ran_ue_ngap_id == INVALID_UE_NGAP_ID) {
+        /* the target NG-RAN node knows nothing of the UE yet */
+        source_ue_deassociate_target_ue(target_ue);
+        ran_ue_remove(target_ue);
+        return;
+    }
+    r = ngap_send_ran_ue_context_release_command(target_ue, NGAP_Cause_PR_radioNetwork,
+            NGAP_CauseRadioNetwork_ho_failure_in_target_5GC_ngran_node_or_target_system,
+            NGAP_UE_CTX_REL_NG_HANDOVER_FAILURE, 0);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+}
+
+/* The HANDOVER REQUEST or the HANDOVER COMMAND, once every SMF has answered, with the PDU sessions that go on.
+ * TS 38.413 V19.4.0 clause 8.4.1.3: “If the 5GC or the target side is not able to accept any of the PDU session resources or a failure occurs during the Handover Preparation, the AMF sends the HANDOVER PREPARATION FAILURE message with an appropriate cause value to the source NG-RAN node.” */
+static void handover_goes_on_if_sessions_are_done(amf_ue_t *amf_ue, int state)
+{
+    int r;
+    bool accepted = false;
+    amf_sess_t *sess = NULL;
+    ran_ue_t *source_ue = NULL, *target_ue = NULL;
+
+    if (!AMF_SESSION_SYNC_DONE(amf_ue, state))
+        return;
+
+    source_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    if (source_ue)
+        target_ue = ran_ue_find_by_id(source_ue->target_ue_id);
+
+    ogs_list_for_each(&amf_ue->sess_list, sess)
+        if (state == AMF_UPDATE_SM_CONTEXT_HANDOVER_REQUIRED ?
+                sess->transfer.handover_request : sess->transfer.handover_command)
+            accepted = true;
+
+    if (!target_ue) {
+        ogs_warn("[%s] The handover has ended before its preparation", amf_ue->supi);
+    } else if (!accepted) {
+        handover_preparation_fails(source_ue, target_ue);
+    } else {
+        if (state == AMF_UPDATE_SM_CONTEXT_HANDOVER_REQUIRED)
+            r = ngap_send_handover_request(amf_ue, NULL);
+        else
+            r = ngap_send_handover_command(amf_ue);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+    }
+
+    if (state == AMF_UPDATE_SM_CONTEXT_HANDOVER_REQUIRED) {
+        AMF_UE_CLEAR_N2_TRANSFER(amf_ue, handover_request);
+    } else {
+        AMF_UE_CLEAR_N2_TRANSFER(amf_ue, handover_command);
+        AMF_UE_CLEAR_N2_TRANSFER(amf_ue, handover_preparation_unsuccessful);
+    }
+}
+
+/* \p transfer is the Handover Preparation Unsuccessful Transfer of the SMF, NULL if there is none */
+static void handover_refused_for_session(amf_ue_t *amf_ue, amf_sess_t *sess, int state, ogs_pkbuf_t *transfer)
+{
+    ogs_warn("[%s:%d] PDU session is not handed over", amf_ue->supi, sess->psi);
+
+    sess->handover_refused = true;
+    if (transfer)
+        AMF_SESS_STORE_N2_TRANSFER(sess, handover_preparation_unsuccessful, ogs_pkbuf_copy(transfer));
+    handover_goes_on_if_sessions_are_done(amf_ue, state);
+}
+
 int amf_nsmf_pdusession_handle_update_sm_context(
         amf_ue_t *amf_ue, ran_ue_t *ran_ue, amf_sess_t *sess,
         int state, ogs_sbi_message_t *recvmsg)
@@ -386,15 +464,7 @@ int amf_nsmf_pdusession_handle_update_sm_context(
                 } else if (state == AMF_UPDATE_SM_CONTEXT_HANDOVER_REQUIRED) {
                     AMF_SESS_STORE_N2_TRANSFER(
                             sess, handover_request, ogs_pkbuf_copy(n2smbuf));
-
-                    if (AMF_SESSION_SYNC_DONE(amf_ue,
-                                AMF_UPDATE_SM_CONTEXT_HANDOVER_REQUIRED)) {
-                        r = ngap_send_handover_request(amf_ue, NULL);
-                        ogs_expect(r == OGS_OK);
-                        ogs_assert(r != OGS_ERROR);
-
-                        AMF_UE_CLEAR_N2_TRANSFER(amf_ue, handover_request);
-                    }
+                    handover_goes_on_if_sessions_are_done(amf_ue, state);
                 } else {
     /*
      * [Issue #4408]
@@ -540,14 +610,7 @@ int amf_nsmf_pdusession_handle_update_sm_context(
 
                 AMF_SESS_STORE_N2_TRANSFER(
                         sess, handover_command, ogs_pkbuf_copy(n2smbuf));
-
-                if (AMF_SESSION_SYNC_DONE(amf_ue, state)) {
-                    r = ngap_send_handover_command(amf_ue);
-                    ogs_expect(r == OGS_OK);
-                    ogs_assert(r != OGS_ERROR);
-
-                    AMF_UE_CLEAR_N2_TRANSFER(amf_ue, handover_command);
-                }
+                handover_goes_on_if_sessions_are_done(amf_ue, state);
                 break;
 
             default:
@@ -797,15 +860,11 @@ int amf_nsmf_pdusession_handle_update_sm_context(
                 /* Not reached here */
                 ogs_assert_if_reached();
 
-            } else if (state == AMF_UPDATE_SM_CONTEXT_HANDOVER_REQUIRED) {
+            } else if (state == AMF_UPDATE_SM_CONTEXT_HANDOVER_REQUIRED ||
+                    state == AMF_UPDATE_SM_CONTEXT_HANDOVER_REQ_ACK) {
 
-                /* Not reached here */
-                ogs_assert_if_reached();
-
-            } else if (state == AMF_UPDATE_SM_CONTEXT_HANDOVER_REQ_ACK) {
-
-                /* Not reached here */
-                ogs_assert_if_reached();
+                ogs_error("[%s:%d] No N2 SM information for the handover", amf_ue->supi, sess->psi);
+                handover_refused_for_session(amf_ue, sess, state, NULL);
 
             } else if (state == AMF_UPDATE_SM_CONTEXT_HANDOVER_CANCEL) {
 
@@ -1087,6 +1146,17 @@ int amf_nsmf_pdusession_handle_update_sm_context(
             return OGS_OK;
         }
 
+        if (state == AMF_UPDATE_SM_CONTEXT_HANDOVER_REQUIRED || state == AMF_UPDATE_SM_CONTEXT_HANDOVER_REQ_ACK) {
+            OpenAPI_ref_to_binary_data_t *n2SmInfo = SmContextUpdateError ? SmContextUpdateError->n2_sm_info : NULL;
+
+            ogs_error("[%s:%d] HANDOVER FAILED [%d:%s]", amf_ue->supi, sess->psi, recvmsg->res_status,
+                    ProblemDetails && ProblemDetails->cause ? ProblemDetails->cause : "Unknown");
+            handover_refused_for_session(amf_ue, sess, state, n2SmInfo && n2SmInfo->content_id &&
+                    SmContextUpdateError->n2_sm_info_type == OpenAPI_n2_sm_info_type_HANDOVER_PREP_FAIL ?
+                    ogs_sbi_find_part_by_content_id(recvmsg, n2SmInfo->content_id) : NULL);
+            return OGS_OK;
+        }
+
         if (!SmContextUpdateError) {
             ogs_error("[%d:%d] No SmContextUpdateError [%d]",
                     sess->psi, sess->pti, recvmsg->res_status);
@@ -1184,6 +1254,10 @@ bool amf_nsmf_pdusession_handle_no_answer(
     case AMF_UPDATE_SM_CONTEXT_REGISTRATION_REQUEST:
     case AMF_UPDATE_SM_CONTEXT_SERVICE_REQUEST:
         accept_if_sessions_are_done(amf_ue, ran_ue, state);
+        return true;
+    case AMF_UPDATE_SM_CONTEXT_HANDOVER_REQUIRED:
+    case AMF_UPDATE_SM_CONTEXT_HANDOVER_REQ_ACK:
+        handover_refused_for_session(amf_ue, sess, state, NULL);
         return true;
     default:
         return false;
