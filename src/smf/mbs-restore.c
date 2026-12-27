@@ -19,6 +19,7 @@
 
 #include "context.h"
 #include "mbs-restore.h"
+#include "mbs-legs.h"
 #include "mbs-n3mb.h"
 #include "sbi-path.h"
 #include "event.h"
@@ -687,7 +688,7 @@ bool smf_mbs_node_has_sessions(ogs_pfcp_node_t *node)
     ogs_assert(node);
 
     ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess)
-        if (mbs_sess->pfcp_node == node)
+        if (smf_mbs_sess_mb_upfs_on_node(mbs_sess, node, NULL, 0) > 0)
             return true;
     return false;
 }
@@ -721,9 +722,16 @@ int smf_mbs_node_report_path_failure(ogs_pfcp_node_t *node, const ogs_ip_t *peer
         smf_namf_context_update_param_t param;
         const char *ran_ids[1];
 
-        if (mbs_sess->pfcp_node != node || mbs_sess->release_triggered)
+        if (mbs_sess->release_triggered)
             continue;
-        tunnel = smf_mbs_sess_dl_tunnel_find_by_peer(mbs_sess, peer);
+        /* the MB-UPF that reports the path failure is the one that sends to the NG-RAN node: the one the tunnel is of */
+        ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
+            if (smf_mbs_sess_mb_upf_pfcp_node(mbs_sess, tunnel->mb_upf) != node)
+                continue;
+            if ((peer->ipv4 && tunnel->addr.ipv4 && peer->addr == tunnel->addr.addr) ||
+                (peer->ipv6 && tunnel->addr.ipv6 && memcmp(peer->addr6, tunnel->addr.addr6, OGS_IPV6_LEN) == 0))
+                break;
+        }
         if (!tunnel)
             continue;
 
@@ -864,31 +872,75 @@ int smf_mbs_sess_relocate_n4mb(smf_mbs_sess_t *mbs_sess, ogs_pfcp_node_t *altern
     return OGS_OK;
 }
 
+/* The alternative MB-UPF for the MB-UPF in hand, which failed: one that serves the tracking areas of the MB-UPF of a leg (a leg has the
+ * tracking areas of the MBS service area that its MB-UPF serves, and another MB-UPF that serves none of them would not do), and for the
+ * session's own MB-UPF any other, as before. */
+static ogs_pfcp_node_t *alternative_upf_in_hand(smf_mbs_sess_t *mbs_sess, ogs_pfcp_node_t *failed)
+{
+    ogs_pfcp_node_t *node = NULL;
+    const smf_mbs_leg_t *leg = mbs_sess->leg;
+    int i;
+
+    if (!leg)
+        return smf_mbs_alternative_upf(failed);
+
+    ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node) {
+        bool serves = true;
+
+        if (node == failed || !OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated))
+            continue;
+        for (i = 0; i < leg->num_tai && serves; i++)
+            serves = smf_mbs_node_serves_5gs_tai(node, &leg->tai[i]);
+        if (serves)
+            return node;
+    }
+    return NULL;
+}
+
 int smf_mbs_node_failed(ogs_pfcp_node_t *failed)
 {
     smf_mbs_sess_t *mbs_sess = NULL, *next = NULL;
-    ogs_pfcp_node_t *alternative = NULL;
     int sent = 0;
 
     ogs_assert(failed);
 
     ogs_list_for_each_safe(&smf_self()->smf_mbs_sess_list, next, mbs_sess) {
-        if (mbs_sess->pfcp_node != failed || mbs_sess->release_triggered || mbs_sess->restoring ||
-                mbs_sess->relocating)
-            continue;
-        if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") != 0)
-            continue;
+        int mb_upfs[SMF_MBS_MAX_UPF_PARTS + 1];
+        int num, k;
 
-        alternative = smf_mbs_alternative_upf(failed);
-        if (!alternative) {
-            ogs_warn("MBS Session mbsSessionRef[%s]: its MB-UPF failed and there is no alternative MB-UPF",
-                    mbs_sess->mbs_session_ref);
+        if (mbs_sess->release_triggered || ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") != 0)
             continue;
+        num = smf_mbs_sess_mb_upfs_on_node(mbs_sess, failed, mb_upfs, SMF_MBS_MAX_UPF_PARTS + 1);
+
+        /*
+         * Why: each MB-UPF of the session that failed is replaced by an alternative that serves its tracking areas, and the PFCP session
+         * of the session is restored there, while the others keep theirs.
+         * Basis: 3GPP TS 23.527 V19.5.0, clause 8.2.3.
+         */
+        for (k = 0; k < num && k < SMF_MBS_MAX_UPF_PARTS + 1; k++) {
+            ogs_pfcp_node_t *alternative = NULL;
+            int previous = smf_mbs_sess_mb_upf_switch(mbs_sess, mb_upfs[k]);
+            int rv = OGS_OK;
+            bool pending = mbs_sess->restoring || mbs_sess->relocating;
+
+            if (!pending) {
+                alternative = alternative_upf_in_hand(mbs_sess, failed);
+                if (!alternative)
+                    ogs_warn("MBS Session mbsSessionRef[%s]: its MB-UPF failed and there is no alternative MB-UPF",
+                            mbs_sess->mbs_session_ref);
+                else
+                    rv = smf_mbs_sess_relocate_n4mb(mbs_sess, alternative);
+            }
+            smf_mbs_sess_mb_upf_switch(mbs_sess, previous);
+            if (pending || !alternative)
+                continue;
+            if (rv == OGS_OK) {
+                sent++;
+            } else {
+                smf_mbs_sess_release_lost(mbs_sess);
+                break;
+            }
         }
-        if (smf_mbs_sess_relocate_n4mb(mbs_sess, alternative) == OGS_OK)
-            sent++;
-        else
-            smf_mbs_sess_release_lost(mbs_sess);
     }
 
     return sent;

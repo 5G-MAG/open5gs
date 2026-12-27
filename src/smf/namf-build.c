@@ -522,8 +522,34 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_delete_request(
  * the maxResponseTime IE in the request". The resource is {apiRoot}/namf-mbs-bc/<apiVersion>/mbscontexts/
  * {mbsContextRef}/update (table 6.5.3.2.4.1-1, custom operation "update", POST).
  */
+static ogs_sbi_request_t *build_mbs_broadcast_context_update_request(smf_mbs_sess_t *mbs_sess, void *data);
+
+/* A ContextUpdate has the MBS Session Modification Request Transfer of the MB-UPF that serves the AMF, as the ContextCreate has: the MBS
+ * session is built with that MB-UPF in hand.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6, NOTE 2. */
 ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
         smf_mbs_sess_t *mbs_sess, void *data)
+{
+    const smf_namf_context_update_param_t *param = data;
+    smf_mbs_leg_t *leg = NULL;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(param);
+
+    if (param->amf && param->amf->has_tai && !mbs_sess->leg)
+        leg = smf_mbs_sess_leg_of_tai(mbs_sess, &param->amf->tai);
+
+    if (leg)
+        smf_mbs_sess_leg_enter(mbs_sess, leg);
+    request = build_mbs_broadcast_context_update_request(mbs_sess, data);
+    if (leg)
+        smf_mbs_sess_leg_leave(mbs_sess);
+
+    return request;
+}
+
+static ogs_sbi_request_t *build_mbs_broadcast_context_update_request(smf_mbs_sess_t *mbs_sess, void *data)
 {
     smf_namf_context_update_param_t *param = data;
     ogs_sbi_message_t message;

@@ -24,6 +24,7 @@
 #include "mbs-join.h"
 #include "mbs-aoi.h"
 #include "mbs-subsc.h"
+#include "mbs-legs.h"
 #include "mbs-redirect.h"
 #include "mbs-features.h"
 
@@ -2200,8 +2201,8 @@ int smf_sbi_send_mbs_broadcast_context_update(smf_mbs_sess_t *mbs_sess, smf_namf
             mbs_sess, NULL, param->amf->id, param);
 }
 
-int smf_sbi_send_mbs_broadcast_context_update_all(
-        smf_mbs_sess_t *mbs_sess, bool service_area, bool n2_info_changed)
+/* \p only_mb_upf: the number of the MB-UPF whose AMFs are updated (smf_mbs_sess_mb_upf_of_amf()), -1 for all of them */
+static int context_update_amfs(smf_mbs_sess_t *mbs_sess, bool service_area, bool n2_info_changed, int only_mb_upf)
 {
     smf_mbs_amf_t *amf = NULL;
     int failures = 0;
@@ -2217,6 +2218,8 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
         smf_namf_context_update_param_t param;
 
         if (!amf->mbs_context_ref || amf->releasing)
+            continue;
+        if (only_mb_upf >= 0 && smf_mbs_sess_mb_upf_of_amf(mbs_sess, amf) != only_mb_upf)
             continue;
 
         memset(&param, 0, sizeof(param));
@@ -2242,6 +2245,17 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
         smf_mbs_sess_area_changed(mbs_sess);
 
     return failures;
+}
+
+int smf_sbi_send_mbs_broadcast_context_update_all(
+        smf_mbs_sess_t *mbs_sess, bool service_area, bool n2_info_changed)
+{
+    return context_update_amfs(mbs_sess, service_area, n2_info_changed, -1);
+}
+
+int smf_sbi_send_mbs_broadcast_context_update_mb_upf(smf_mbs_sess_t *mbs_sess, int mb_upf)
+{
+    return context_update_amfs(mbs_sess, false, true, mb_upf);
 }
 
 /* Whether a PDU session joined to \p mbs_sess before \p join, whose user plane is deactivated, has the AMF \p amf_nf_id */

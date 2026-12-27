@@ -1686,6 +1686,9 @@ typedef struct smf_mbs_upf_part_s {
     const ogs_tai_t **tai;  /* the TAI of each, valid as long as the service area is */
 } smf_mbs_upf_part_t;
 
+/* Whether the MB-UPF \p node can serve the tracking area \p tai: its TAC is among the node's, or the node has none in its configuration */
+bool smf_mbs_node_serves_5gs_tai(const ogs_pfcp_node_t *node, const ogs_5gs_tai_t *tai);
+
 /* Fills \p parts (at most \p max) and returns their number: the MB-UPF that serves the most of the tracking areas that no part has, again and
  * again (among those that serve the DNN of the session, when some do); so 1 when a single MB-UPF serves the whole area, 0 when the
  * session has no service area or no node serves any of it. Free the parts with smf_mbs_upf_parts_free(). */

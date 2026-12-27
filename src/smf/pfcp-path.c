@@ -20,6 +20,7 @@
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "mbs-legs.h"
+#include "mbs-restore.h"
 #include "n4mb-handler.h"
 #include "mbs-chf.h"
 
@@ -1336,6 +1337,13 @@ static void mbs_sess_5gc_timeout_in_scope(ogs_pfcp_xact_t *xact, void *data)
         /* the consumer of a Create gets an answer; a restoration is handled by the PFCP state machine */
         if (smf_n4mb_handle_session_establishment_failure(mbs_sess, stream))
             break;
+
+        /* the event is the PFCP state machine's, which has the restoration of the session's own MB-UPF: the one of a leg, which is in
+         * hand here, is lost with its MB-UPF as the other is */
+        if (mbs_sess->leg && (mbs_sess->restoring || mbs_sess->relocating)) {
+            smf_mbs_sess_restoration_response(mbs_sess, OGS_PFCP_CAUSE_REQUEST_REJECTED);
+            break;
+        }
 
         e = smf_event_new(SMF_EVT_N4_TIMER);
         ogs_assert(e);

@@ -20,6 +20,7 @@
 #include "mbs-legs.h"
 #include "pfcp-path.h"
 #include "mbs-chf.h"
+#include "mbs-restore.h"
 
 /* The N4mb state of the session and of a leg: the fields that the leg has of the session's own */
 #define LEG_SWAP(a, b, field) do { __typeof__((a)->field) t_ = (a)->field; (a)->field = (b)->field; (b)->field = t_; } while (0)
@@ -258,6 +259,39 @@ int smf_mbs_sess_mb_upf_of_amf(const smf_mbs_sess_t *mbs_sess, const smf_mbs_amf
     return smf_mbs_sess_mb_upf_of_leg(mbs_sess, smf_mbs_sess_leg_of_tai(mbs_sess, &amf->tai));
 }
 
+ogs_pfcp_node_t *smf_mbs_sess_mb_upf_pfcp_node(const smf_mbs_sess_t *mbs_sess, int mb_upf)
+{
+    smf_mbs_leg_t *leg = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (mb_upf == smf_mbs_sess_mb_upf_in_hand(mbs_sess))
+        return mbs_sess->pfcp_node;
+    /* the session's own state is in the leg that is in hand */
+    if (mb_upf == 0)
+        return mbs_sess->leg->pfcp_node;
+    leg = smf_mbs_sess_leg_of_mb_upf(mbs_sess, mb_upf);
+    return leg ? leg->pfcp_node : NULL;
+}
+
+int smf_mbs_sess_mb_upfs_on_node(const smf_mbs_sess_t *mbs_sess, const ogs_pfcp_node_t *node, int *mb_upfs, int max)
+{
+    int n, num, found = 0;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(mb_upfs || max == 0);
+
+    num = smf_mbs_sess_num_n4mb(mbs_sess);
+    for (n = 0; n < num; n++) {
+        if (smf_mbs_sess_mb_upf_pfcp_node(mbs_sess, n) != node)
+            continue;
+        if (found < max)
+            mb_upfs[found] = n;
+        found++;
+    }
+    return found;
+}
+
 int smf_mbs_sess_mb_upf_switch(smf_mbs_sess_t *mbs_sess, int mb_upf)
 {
     int previous;
@@ -487,4 +521,51 @@ bool smf_mbs_sess_del_answered(smf_mbs_sess_t *mbs_sess)
     if (mbs_sess->del_pending > 0)
         mbs_sess->del_pending--;
     return mbs_sess->del_pending == 0;
+}
+
+int smf_mbs_node_restarted(ogs_pfcp_node_t *node)
+{
+    smf_mbs_sess_t *mbs_sess = NULL, *next = NULL;
+    int sent = 0;
+
+    ogs_assert(node);
+
+    ogs_list_for_each_safe(&smf_self()->smf_mbs_sess_list, next, mbs_sess) {
+        int mb_upfs[SMF_MBS_MAX_UPF_PARTS + 1];
+        int num, k;
+        bool lost = false;
+
+        num = smf_mbs_sess_mb_upfs_on_node(mbs_sess, node, mb_upfs, SMF_MBS_MAX_UPF_PARTS + 1);
+        if (num == 0)
+            continue;
+
+        if (mbs_sess->release_triggered) {
+            /* Already being torn down via an explicit release in flight -- don't double-release. */
+            continue;
+        }
+
+        /*
+         * Why: each MB-UPF that restarted has lost the PFCP sessions it held, and the PFCP session of each MB-UPF of an MBS session is restored
+         * at its own MB-UPF, with the state of that MB-UPF (its SEIDs, its addresses, the DL tunnels it sends to).
+         * Basis: 3GPP TS 23.527 V19.5.0, clause 8.2.2.
+         * The multicast ones and a restoration that cannot be started are released, as before: nothing is left to tell the UPF (no
+         * valid N4mb session exists there), and the TMGI/SSM become free again. */
+        if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") != 0)
+            lost = true;
+        for (k = 0; k < num && k < SMF_MBS_MAX_UPF_PARTS + 1 && !lost; k++) {
+            int previous = smf_mbs_sess_mb_upf_switch(mbs_sess, mb_upfs[k]);
+            int rv = smf_mbs_sess_restore_n4mb(mbs_sess);
+
+            smf_mbs_sess_mb_upf_switch(mbs_sess, previous);
+            if (rv == OGS_OK)
+                sent++;
+            else
+                lost = true;
+        }
+
+        if (lost)
+            smf_mbs_sess_release_lost(mbs_sess);
+    }
+
+    return sent;
 }

@@ -662,28 +662,9 @@ static void pfcp_restoration(ogs_pfcp_node_t *node)
  */
 static void pfcp_mbs_restoration(ogs_pfcp_node_t *node)
 {
-    smf_mbs_sess_t *mbs_sess = NULL, *next_mbs_sess = NULL;
-
     ogs_assert(node);
 
-    ogs_list_for_each_safe(&smf_self()->smf_mbs_sess_list, next_mbs_sess, mbs_sess) {
-        if (node != mbs_sess->pfcp_node)
-            continue;
-
-        if (mbs_sess->release_triggered) {
-            /* Already being torn down via an explicit release in flight -- don't double-release. */
-            continue;
-        }
-
-        /* TS 23.527 V18.6.0 clause 8.2.2: the broadcast MBS sessions are restored at the MB-UPF. The multicast ones
-         * and a restoration that cannot be started are released, as before: nothing is left to tell the UPF (no
-         * valid N4mb session exists there), and the TMGI/SSM become free again. */
-        if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0 &&
-                smf_mbs_sess_restore_n4mb(mbs_sess) == OGS_OK)
-            continue;
-
-        smf_mbs_sess_release_lost(mbs_sess);
-    }
+    smf_mbs_node_restarted(node);
 }
 
 static void reselect_upf(ogs_pfcp_node_t *node)

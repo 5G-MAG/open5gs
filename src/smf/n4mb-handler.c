@@ -822,7 +822,7 @@ uint8_t smf_n4mb_handle_session_restoration_response(
              * the AF/NEF/MBSF about the new N6mb/Nmb9 ingress tunnel address ... by sending an Nmbsmf_MBSSession_
              * StatusNotify request including an "Ingress Tunnel Address Change" event". */
             if (mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6)
-                smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, false, true);
+                smf_sbi_send_mbs_broadcast_context_update_mb_upf(mbs_sess, smf_mbs_sess_mb_upf_in_hand(mbs_sess));
             if (ingress_changed)
                 smf_mbs_sess_report_ingress_tunnel_change(mbs_sess);
         }

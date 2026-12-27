@@ -68,6 +68,10 @@ smf_mbs_leg_t *smf_mbs_sess_leg_of_mb_upf(const smf_mbs_sess_t *mbs_sess, int mb
 /* The number of the MB-UPF that serves the NG-RAN nodes of the AMF entry \p amf: that of the tracking area it was discovered for; 0 when
  * there is none */
 int smf_mbs_sess_mb_upf_of_amf(const smf_mbs_sess_t *mbs_sess, const smf_mbs_amf_t *amf);
+/* The PFCP node of the MB-UPF number \p mb_upf (whatever is in hand) */
+ogs_pfcp_node_t *smf_mbs_sess_mb_upf_pfcp_node(const smf_mbs_sess_t *mbs_sess, int mb_upf);
+/* The numbers of the MB-UPFs of the session whose PFCP node is \p node go to \p mb_upfs (room for \p max); returns how many there are */
+int smf_mbs_sess_mb_upfs_on_node(const smf_mbs_sess_t *mbs_sess, const ogs_pfcp_node_t *node, int *mb_upfs, int max);
 /* Puts the MB-UPF number \p mb_upf in hand (the one in hand goes out first); returns the number of the one that was in hand, to be put
  * back with the same function */
 int smf_mbs_sess_mb_upf_switch(smf_mbs_sess_t *mbs_sess, int mb_upf);
@@ -111,6 +115,11 @@ bool smf_mbs_sess_est_succeeded(smf_mbs_sess_t *mbs_sess);
 void smf_mbs_sess_est_failed(smf_mbs_sess_t *mbs_sess);
 /* The consumer of the Create, once: NULL when it was answered already (or is gone) */
 ogs_sbi_stream_t *smf_mbs_sess_est_take_stream(smf_mbs_sess_t *mbs_sess);
+
+/* The MB-UPF \p node restarted: the broadcast MBS sessions that have an N4mb session at it, the session's own or a leg's, are restored
+ * there (smf_mbs_sess_restore_n4mb()), one request for each; the others that have one (a multicast one) are released. Returns the number
+ * of restorations sent. */
+int smf_mbs_node_restarted(ogs_pfcp_node_t *node);
 
 /* One N4mb Session Deletion Response is in: true when it was the last of those that were due, and the session is to be released */
 bool smf_mbs_sess_del_answered(smf_mbs_sess_t *mbs_sess);

@@ -6313,6 +6313,19 @@ static bool mbs_upf_node_serves_tai(const ogs_pfcp_node_t *node, const ogs_tai_t
     return false;
 }
 
+bool smf_mbs_node_serves_5gs_tai(const ogs_pfcp_node_t *node, const ogs_5gs_tai_t *tai)
+{
+    int i;
+
+    /* a node that has no TAC in its configuration is not known to serve other areas than any: it is taken for one that serves it */
+    if (node->num_of_tac == 0)
+        return true;
+    for (i = 0; i < node->num_of_tac; i++)
+        if (node->tac[i] == tai->tac.v)
+            return true;
+    return false;
+}
+
 /* Whether every cell of the list is an NR cell that the node serves (smf.pfcp.client.upf[].nr_cell_id); false for an empty list */
 static bool mbs_upf_node_serves_cells(const ogs_pfcp_node_t *node, const ogs_ncgi_tai_t *ncgi_tai)
 {

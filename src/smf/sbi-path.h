@@ -334,6 +334,10 @@ bool smf_sbi_send_amf_event_update(smf_sess_t *sess, smf_mbs_aoi_t *aoi);
 int smf_sbi_send_mbs_broadcast_context_update_all(
         smf_mbs_sess_t *mbs_sess, bool service_area, bool n2_info_changed);
 
+/* The AMFs that the MB-UPF number \p mb_upf serves (smf_mbs_sess_mb_upf_of_amf()) are told that the N2 MBS Session Management information
+ * changed: the MB-UPF of a leg was replaced, and the others' AMFs have nothing to be told. Returns how many sends failed. */
+int smf_sbi_send_mbs_broadcast_context_update_mb_upf(smf_mbs_sess_t *mbs_sess, int mb_upf);
+
 /*
  * TS 23.247 V19.3.0 clauses 7.2.5.2 step 11 and 7.2.5.3 step 5: the Namf_MBSCommunication_N2MessageTransfer of a multicast MBS
  * session (\p ngap_ie_type MBS_SES_ACT_REQ or MBS_SES_DEACT_REQ) goes to each AMF that has the shared delivery of the session

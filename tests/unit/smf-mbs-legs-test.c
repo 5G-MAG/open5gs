@@ -24,6 +24,7 @@
 #include "mbs-subsc.h"
 #include "mbs-n3mb.h"
 #include "mbs-update.h"
+#include "mbs-restore.h"
 #include "namf-build.h"
 #include "asn1c/util/conv.h"
 #include "asn_internal.h"
@@ -252,6 +253,23 @@ int __wrap_ogs_pfcp_xact_update_tx(ogs_pfcp_xact_t *xact, ogs_pfcp_header_t *hde
         message = ogs_pfcp_parse_msg(pkbuf);
         if (message && message->pfcp_session_establishment_request.cp_f_seid.presence)
             s->cp_f_seid = be64toh(((ogs_pfcp_f_seid_t *)message->pfcp_session_establishment_request.cp_f_seid.data)->seid);
+        if (message && message->pfcp_session_establishment_request.create_far[0].presence) {
+            ogs_pfcp_tlv_create_far_t *far = &message->pfcp_session_establishment_request.create_far[0];
+            int k;
+
+            if (far->apply_action.presence) {
+                s->has_apply_action = true;
+                s->apply_action = far->apply_action.u16;
+            }
+            for (k = 0; k < 8; k++) {
+                if (!far->add_mbs_unicast_parameters[k].presence)
+                    continue;
+                if (!s->added)
+                    s->added_id = (((uint8_t *)far->add_mbs_unicast_parameters[k].mbs_unicast_parameters_id.data)[0] << 8) |
+                            ((uint8_t *)far->add_mbs_unicast_parameters[k].mbs_unicast_parameters_id.data)[1];
+                s->added++;
+            }
+        }
         if (message)
             ogs_pfcp_message_free(message);
     }
@@ -310,16 +328,16 @@ ogs_pool_id_t __wrap_ogs_sbi_id_from_stream(ogs_sbi_stream_t *stream)
     return stream == (ogs_sbi_stream_t *)&fake_stream ? FAKE_STREAM_ID : OGS_INVALID_POOL_ID;
 }
 
-/* The MB-UPFs: the first serves TAC 1 and 2, the second TAC 3, the third TAC 9 (it serves nothing of the area) */
-static ogs_pfcp_node_t nodes[3];
-static const char *node_ip[3] = { "127.0.1.1", "127.0.1.2", "127.0.1.3" };
+/* The MB-UPFs: the first serves TAC 1 and 2, the second TAC 3, the third and the fourth TAC 9 (they serve nothing of the area) */
+static ogs_pfcp_node_t nodes[4];
+static const char *node_ip[4] = { "127.0.1.1", "127.0.1.2", "127.0.1.3", "127.0.1.4" };
 
 static void nodes_add(void)
 {
     int i;
 
     memset(nodes, 0, sizeof(nodes));
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < 4; i++) {
         nodes[i].sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
         ogs_assert(OGS_OK == ogs_addaddrinfo(&nodes[i].addr_list, AF_INET, node_ip[i], 8805, 0));
         ogs_list_add(&ogs_pfcp_self()->pfcp_peer_list, &nodes[i]);
@@ -327,13 +345,14 @@ static void nodes_add(void)
     nodes[0].num_of_tac = 2; nodes[0].tac[0] = 1; nodes[0].tac[1] = 2;
     nodes[1].num_of_tac = 1; nodes[1].tac[0] = 3;
     nodes[2].num_of_tac = 1; nodes[2].tac[0] = 9;
+    nodes[3].num_of_tac = 1; nodes[3].tac[0] = 9;
 }
 
 static void nodes_remove(void)
 {
     int i;
 
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < 4; i++) {
         ogs_list_remove(&ogs_pfcp_self()->pfcp_peer_list, &nodes[i]);
         ogs_freeaddrinfo(nodes[i].addr_list);
     }
@@ -842,6 +861,7 @@ static void test_7ba40fb27217_an_amf_is_given_the_transfer_of_the_mb_upf_of_its_
 static const char *ran_text_a = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}";
 static const char *ran_text_b = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000002\"}}";
 static const char *ran_text_c = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000003\"}}";
+static const char *ran_text_d = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000004\"}}";
 
 static ogs_pkbuf_t *encode_response_transfer(const char *addr, uint32_t teid)
 {
@@ -1017,6 +1037,21 @@ static void test_7ba40fb27217_the_dl_tunnel_of_an_ng_ran_goes_to_the_mb_upf_of_i
     }
     CHECK(found_own == 1 && found_leg == 1);
 
+    /* an NG-RAN node that comes under the AMF of the other MB-UPF: its tunnel is given to that MB-UPF and taken from the first */
+    CHECK(ngran_answers(s, &amf_leg, ran_text_c, "10.50.0.3", 0xc1, &ch) == 1);
+    CHECK(smf_mbs_sess_send_tunnel_changes(s, &ch) == 0);
+    num_sent = 0;
+    CHECK(ngran_answers(s, &amf_own, ran_text_c, "10.50.0.3", 0xc1, &ch) == 1 && ch.count == 2);
+    CHECK(smf_mbs_sess_send_tunnel_changes(s, &ch) == 0 && num_sent == 2);
+    for (i = 0, found_own = found_leg = 0; i < num_sent; i++) {
+        if (sent[i].node == own && sent[i].added == 1 && sent[i].removed == 0)
+            found_own++;
+        if (sent[i].node == leg->pfcp_node && sent[i].removed == 1 && sent[i].added == 0 && sent[i].has_apply_action &&
+                sent[i].apply_action == OGS_PFCP_APPLY_ACTION_DROP)
+            found_leg++;
+    }
+    CHECK(found_own == 1 && found_leg == 1);
+
     /*
      * The PFCP session of the leg's MB-UPF is being restored: the changes for it wait, the other MB-UPF is told of its own.
      * TS 23.527 V19.5.0 clause 8.2.2: "the MB-SMF may start restoring the PFCP sessions of the affected MBS sessions in the MB-UPF".
@@ -1037,6 +1072,283 @@ static void test_7ba40fb27217_the_dl_tunnel_of_an_ng_ran_goes_to_the_mb_upf_of_i
     nodes_remove();
 }
 
+/* The answer of an MB-UPF to the establishment of the restoration of a PFCP session (the PFCP state machine hands it over with the leg
+ * of the SEID in hand) */
+static void restoration_answer(smf_mbs_sess_t *s, uint64_t smf_seid, uint8_t cause, uint64_t upf_seid)
+{
+    ogs_pfcp_session_establishment_response_t rsp;
+    ogs_pfcp_f_seid_t f_seid;
+    ogs_pfcp_xact_t xact;
+    smf_mbs_leg_scope_t scope;
+
+    memset(&rsp, 0, sizeof(rsp));
+    memset(&xact, 0, sizeof(xact));
+    memset(&f_seid, 0, sizeof(f_seid));
+    xact.local_seid = smf_seid;
+    rsp.cause.presence = 1;
+    rsp.cause.u8 = cause;
+    f_seid.ipv4 = 1;
+    f_seid.seid = htobe64(upf_seid);
+    f_seid.addr = inet_addr("127.0.9.9");
+    rsp.up_f_seid.presence = 1;
+    rsp.up_f_seid.data = &f_seid;
+    rsp.up_f_seid.len = 1 + 8 + 4;
+
+    smf_mbs_leg_scope_begin(&scope, s, smf_seid);
+    if (s->restoring || s->relocating)
+        smf_n4mb_handle_session_restoration_response(s, &xact, &rsp);
+    smf_mbs_leg_scope_end(&scope);
+}
+
+/* A broadcast session with the MB-UPFs of two nodes (the session's own and one leg) whose NG-RAN nodes A (of the session's own MB-UPF)
+ * and B (of the leg) gave their tunnels through their AMFs, which hold a context of the session */
+typedef struct two_upfs_s {
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    ogs_pfcp_node_t *own;
+    uint64_t own_seid, leg_seid;
+    smf_mbs_amf_t *amf_own, *amf_leg;
+} two_upfs_t;
+
+static bool two_upfs_setup(two_upfs_t *t)
+{
+    smf_mbs_tunnel_changes_t ch;
+    const char *own_tac, *leg_tac;
+
+    memset(t, 0, sizeof(*t));
+    t->s = new_session_of_type("BROADCAST");
+    CHECK(t->s != NULL);
+    if (!t->s)
+        return false;
+    t->leg = first_leg(t->s);
+    CHECK(t->leg != NULL);
+    own_tac = tac_served_by(t->s, true);
+    leg_tac = tac_served_by(t->s, false);
+    if (!t->leg || !own_tac || !leg_tac) {
+        smf_mbs_sess_release(t->s);
+        return false;
+    }
+    t->own = t->s->pfcp_node;
+    t->own_seid = t->s->smf_n4mb_seid;
+    t->leg_seid = t->leg->smf_n4mb_seid;
+    t->s->upf_n4mb_seid = 0x111;
+    t->leg->upf_n4mb_seid = 0x222;
+
+    t->amf_own = smf_mbs_sess_amf_add(t->s);
+    t->amf_own->mbs_context_ref = ogs_strdup("ctx-own");
+    t->amf_own->has_tai = true;
+    ogs_plmn_id_build(&t->amf_own->tai.plmn_id, 1, 1, 2);
+    t->amf_own->tai.tac = ogs_uint24_from_string_hexadecimal((char *)own_tac);
+    t->amf_leg = smf_mbs_sess_amf_add(t->s);
+    t->amf_leg->mbs_context_ref = ogs_strdup("ctx-leg");
+    t->amf_leg->has_tai = true;
+    ogs_plmn_id_build(&t->amf_leg->tai.plmn_id, 1, 1, 2);
+    t->amf_leg->tai.tac = ogs_uint24_from_string_hexadecimal((char *)leg_tac);
+
+    CHECK(smf_mbs_sess_drop_until_dl_tunnels(t->s));
+    smf_mbs_sess_leg_enter(t->s, t->leg);
+    CHECK(smf_mbs_sess_drop_until_dl_tunnels(t->s));
+    smf_mbs_sess_leg_leave(t->s);
+    ngran_answers(t->s, t->amf_own, ran_text_a, "10.50.0.1", 0xa1, &ch);
+    smf_mbs_sess_send_tunnel_changes(t->s, &ch);
+    ngran_answers(t->s, t->amf_leg, ran_text_b, "10.50.0.2", 0xb1, &ch);
+    smf_mbs_sess_send_tunnel_changes(t->s, &ch);
+    return true;
+}
+
+static uint16_t tunnel_id_at(smf_mbs_sess_t *s, int mb_upf)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+
+    ogs_list_for_each(&s->dl_tunnel_list, tunnel)
+        if (tunnel->mb_upf == mb_upf)
+            return tunnel->unicast_params_id;
+    return 0;
+}
+
+/*
+ * Case 7ba40fb27217, the restoration of a leg: the MB-UPF of a leg restarts. Its PFCP session is restored there, with the DL tunnels that
+ * its NG-RAN nodes gave, and the MB-UPF of the session's own is left alone; the changes that come while the restoration is pending wait.
+ * TS 23.527 V19.5.0 clause 8.2.2: “Immediately after the re-establishment of a PFCP association between the MB-SMF and the MB-UPF, the MB-SMF may start restoring the PFCP sessions of the affected MBS sessions in the MB-UPF”.
+ */
+static void test_7ba40fb27217_the_pfcp_session_of_a_leg_is_restored_after_the_restart_of_its_mb_upf(void)
+{
+    two_upfs_t t;
+    smf_mbs_tunnel_changes_t ch;
+    ogs_pfcp_node_t *own_node;
+
+    nodes_add();
+    if (!two_upfs_setup(&t)) { nodes_remove(); return; }
+    own_node = t.own;
+
+    /* the restart of the leg's MB-UPF: its N4mb session alone is restored, with the SEID of the SMF it has and the tunnel of NG-RAN B */
+    num_sent = 0;
+    CHECK(smf_mbs_node_restarted(t.leg->pfcp_node) == 1);
+    CHECK(num_sent == 1 && sent[0].type == OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE && sent[0].node == t.leg->pfcp_node);
+    CHECK(sent[0].seid == 0 && sent[0].local_seid == t.leg_seid && sent[0].cp_f_seid == t.leg_seid);
+    CHECK(sent[0].added == 1 && sent[0].added_id == tunnel_id_at(t.s, 1) && sent[0].has_apply_action &&
+            sent[0].apply_action == OGS_PFCP_APPLY_ACTION_MBSU);
+    CHECK(t.leg->restoring && !t.leg->relocating && !t.s->restoring && !t.s->relocating && t.s->leg == NULL);
+    CHECK(t.leg->upf_n4mb_seid == 0 && t.s->upf_n4mb_seid == 0x111 && smf_mbs_sess_restoring_any(t.s));
+
+    /* a tunnel of the leg's MB-UPF waits for it, one of the session's own is sent at once */
+    num_sent = 0;
+    CHECK(ngran_answers(t.s, t.amf_leg, ran_text_c, "10.50.0.3", 0xc1, &ch) == 1);
+    CHECK(smf_mbs_sess_send_tunnel_changes(t.s, &ch) == 0 && num_sent == 0 && t.leg->deferred_tunnel_changes.count == 1);
+    CHECK(ngran_answers(t.s, t.amf_own, ran_text_d, "10.50.0.4", 0xd1, &ch) == 1);
+    CHECK(smf_mbs_sess_send_tunnel_changes(t.s, &ch) == 0 && num_sent == 1 && sent[0].node == own_node && sent[0].seid == 0x111);
+
+    /* the answer: the session is restored, and the change that waited is given to that MB-UPF with its new SEID */
+    num_sent = 0;
+    restoration_answer(t.s, t.leg_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x333);
+    CHECK(!t.leg->restoring && !smf_mbs_sess_restoring_any(t.s) && t.leg->upf_n4mb_seid == 0x333 && t.s->upf_n4mb_seid == 0x111);
+    CHECK(num_sent == 1 && sent[0].type == OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE && sent[0].node == t.leg->pfcp_node &&
+            sent[0].seid == 0x333 && sent[0].added == 1);
+    CHECK(t.leg->deferred_tunnel_changes.count == 0 && t.s->leg == NULL);
+
+    /* the restart of the session's own MB-UPF: that one alone */
+    num_sent = 0;
+    CHECK(smf_mbs_node_restarted(own_node) == 1);
+    CHECK(num_sent == 1 && sent[0].node == own_node && sent[0].local_seid == t.own_seid && t.s->restoring && !t.leg->restoring);
+    restoration_answer(t.s, t.own_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x444);
+    CHECK(!t.s->restoring && t.s->upf_n4mb_seid == 0x444 && t.leg->upf_n4mb_seid == 0x333);
+
+    smf_mbs_sess_release(t.s);
+    nodes_remove();
+}
+
+/*
+ * Case 7ba40fb27217, the restoration of a leg: the MB-UPF of a leg fails without restart. The PFCP session is established at an alternative
+ * MB-UPF that serves the tracking areas of the leg (and not at the MB-UPF of the session's own, nor one that serves none of the area), and
+ * the session's own MB-UPF is left alone.
+ * TS 23.527 V19.5.0 clause 8.2.3: “Upon detecting that an MB-UPF fails without restart, the MB-SMF may restore the MBS sessions that were served by the failed MB-UPF by selecting an alternative MB-UPF and by restoring the PFCP sessions of the MBS sessions in the alternative MB-UPF”.
+ */
+static void test_7ba40fb27217_the_pfcp_session_of_a_leg_goes_to_an_alternative_mb_upf_when_its_mb_upf_fails(void)
+{
+    two_upfs_t t;
+    ogs_pfcp_node_t *failed, *own_node;
+    int i;
+
+    nodes_add();
+    if (!two_upfs_setup(&t)) { nodes_remove(); return; }
+    failed = t.leg->pfcp_node;
+    own_node = t.own;
+
+    /* the fourth MB-UPF serves the tracking areas of the leg, the third (which is before it) serves none of the area */
+    nodes[3].num_of_tac = failed->num_of_tac;
+    for (i = 0; i < failed->num_of_tac; i++)
+        nodes[3].tac[i] = failed->tac[i];
+    t.s->ll_ssm.dest_ip_addr.ipv4 = 1; t.s->ll_ssm.dest_ip_addr.len = 4; t.s->ll_ssm.dest_ip_addr.addr = inet_addr("239.1.1.1");
+    t.leg->ll_ssm.dest_ip_addr.ipv4 = 1; t.leg->ll_ssm.dest_ip_addr.len = 4; t.leg->ll_ssm.dest_ip_addr.addr = inet_addr("239.2.2.2");
+
+    num_sent = 0;
+    CHECK(smf_mbs_node_failed(failed) == 1);
+    CHECK(num_sent == 1 && sent[0].type == OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE && sent[0].node == &nodes[3]);
+    CHECK(sent[0].seid == 0 && sent[0].local_seid == t.leg_seid);
+    CHECK(t.leg->pfcp_node == &nodes[3] && t.leg->relocating && !t.s->relocating && t.s->pfcp_node == own_node && t.s->leg == NULL);
+    /* what the failed MB-UPF gave is forgotten, what the session's own MB-UPF gave is kept */
+    CHECK(!t.leg->ll_ssm.dest_ip_addr.ipv4 && t.leg->upf_n4mb_seid == 0);
+    CHECK(t.s->ll_ssm.dest_ip_addr.ipv4 && t.s->upf_n4mb_seid == 0x111);
+
+    /* it is not asked again while it is pending, and the answer ends it */
+    num_sent = 0;
+    CHECK(smf_mbs_node_failed(failed) == 0 && num_sent == 0);
+    restoration_answer(t.s, t.leg_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x555);
+    CHECK(!t.leg->relocating && t.leg->upf_n4mb_seid == 0x555 && !smf_mbs_sess_restoring_any(t.s));
+
+    smf_mbs_sess_release(t.s);
+    nodes_remove();
+}
+
+static int path_failure_calls;
+static smf_mbs_amf_t *path_failure_amf;
+
+static int test_context_update_sender(smf_mbs_sess_t *s, smf_namf_context_update_param_t *param)
+{
+    (void)s;
+    path_failure_calls++;
+    path_failure_amf = param->amf;
+    return OGS_OK;
+}
+
+/*
+ * Case 7ba40fb27217, the legs: the N3mb path failure that an MB-UPF reports towards an NG-RAN node is of the sessions whose tunnel to that
+ * NG-RAN node the MB-UPF holds: the one of the leg that serves the AMF of the NG-RAN node, not the one of the session's own.
+ * TS 23.527 V19.5.0 clause 8.5 has the MB-SMF determine the NG-RAN affected “based on the IP address of the remote GTP-U peer”.
+ */
+static void test_7ba40fb27217_an_n3mb_path_failure_is_of_the_mb_upf_that_sends_to_the_ng_ran(void)
+{
+    two_upfs_t t;
+    ogs_ip_t peer;
+
+    nodes_add();
+    if (!two_upfs_setup(&t)) { nodes_remove(); return; }
+    memset(&peer, 0, sizeof(peer));
+    peer.ipv4 = 1;
+    peer.addr = inet_addr("10.50.0.2");     /* NG-RAN B of the leg's MB-UPF */
+    peer.len = OGS_IPV4_LEN;
+    smf_mbs_set_context_update_sender(test_context_update_sender);
+
+    path_failure_calls = 0;
+    CHECK(smf_mbs_node_report_path_failure(t.leg->pfcp_node, &peer) == 1);
+    CHECK(path_failure_calls == 1 && path_failure_amf == t.amf_leg);
+    path_failure_calls = 0;
+    CHECK(smf_mbs_node_report_path_failure(t.own, &peer) == 0 && path_failure_calls == 0);
+    CHECK(smf_mbs_node_has_sessions(t.own) && smf_mbs_node_has_sessions(t.leg->pfcp_node) && !smf_mbs_node_has_sessions(&nodes[3]));
+
+    smf_mbs_set_context_update_sender(NULL);
+    smf_mbs_sess_release(t.s);
+    nodes_remove();
+}
+
+/*
+ * Case 7ba40fb27217, the legs: a ContextUpdate of the AMF of a tracking area of a leg has the MBS Session Modification Request Transfer of the
+ * MB-UPF that serves it (its low layer SSM), as the ContextCreate has.
+ * TS 29.571 V19.8.0 Table 5.9.4.6-1: “an AMF in an AMF set shall receive only one MBS Session Information Request Transfer for an MBS session in the MBS Session Context Create/Update Request message”.
+ */
+static void test_7ba40fb27217_a_context_update_has_the_transfer_of_the_mb_upf_of_the_amf(void)
+{
+    two_upfs_t t;
+    smf_namf_context_update_param_t param;
+    ogs_sbi_request_t *request;
+    int i, own = 0, other = 0;
+
+    nodes_add();
+    if (!two_upfs_setup(&t)) { nodes_remove(); return; }
+    t.s->ll_ssm.dest_ip_addr.ipv4 = 1; t.s->ll_ssm.dest_ip_addr.len = 4; t.s->ll_ssm.dest_ip_addr.addr = inet_addr("239.1.1.1");
+    t.s->ll_ssm.src_ip_addr.ipv4 = 1; t.s->ll_ssm.src_ip_addr.len = 4; t.s->ll_ssm.src_ip_addr.addr = inet_addr("10.1.1.1");
+    t.leg->ll_ssm.dest_ip_addr.ipv4 = 1; t.leg->ll_ssm.dest_ip_addr.len = 4; t.leg->ll_ssm.dest_ip_addr.addr = inet_addr("239.2.2.2");
+    t.leg->ll_ssm.src_ip_addr.ipv4 = 1; t.leg->ll_ssm.src_ip_addr.len = 4; t.leg->ll_ssm.src_ip_addr.addr = inet_addr("10.2.2.2");
+
+    memset(&param, 0, sizeof(param));
+    param.amf = t.amf_leg;
+    param.n2_info_changed = true;
+    num_ips = 0;
+    request = smf_namf_build_mbs_broadcast_context_update_request(t.s, &param);
+    CHECK(request != NULL && t.s->leg == NULL);
+    if (request) ogs_sbi_request_free(request);
+    for (i = 0; i < num_ips; i++) {
+        if (ips[i] == inet_addr("239.2.2.2")) other++;
+        if (ips[i] == inet_addr("239.1.1.1")) own++;
+    }
+    CHECK(other >= 1 && own == 0);
+
+    param.amf = t.amf_own;
+    num_ips = 0;
+    request = smf_namf_build_mbs_broadcast_context_update_request(t.s, &param);
+    CHECK(request != NULL);
+    if (request) ogs_sbi_request_free(request);
+    own = other = 0;
+    for (i = 0; i < num_ips; i++) {
+        if (ips[i] == inet_addr("239.2.2.2")) other++;
+        if (ips[i] == inet_addr("239.1.1.1")) own++;
+    }
+    CHECK(own >= 1 && other == 0);
+
+    smf_mbs_sess_release(t.s);
+    nodes_remove();
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -1051,6 +1363,10 @@ int main(void)
     test_7ba40fb27217_the_session_is_deleted_at_every_mb_upf();
     test_7ba40fb27217_an_amf_is_given_the_transfer_of_the_mb_upf_of_its_tracking_area();
     test_7ba40fb27217_the_dl_tunnel_of_an_ng_ran_goes_to_the_mb_upf_of_its_amf();
+    test_7ba40fb27217_the_pfcp_session_of_a_leg_is_restored_after_the_restart_of_its_mb_upf();
+    test_7ba40fb27217_the_pfcp_session_of_a_leg_goes_to_an_alternative_mb_upf_when_its_mb_upf_fails();
+    test_7ba40fb27217_an_n3mb_path_failure_is_of_the_mb_upf_that_sends_to_the_ng_ran();
+    test_7ba40fb27217_a_context_update_has_the_transfer_of_the_mb_upf_of_the_amf();
 
     answer_clear();
     printf("smf-mbs-legs: %d checks, %d failed\n", checks, failures);
