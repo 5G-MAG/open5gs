@@ -2115,6 +2115,59 @@ static void test_data_forwarding_is_of_one_handover(void)
     end();
 }
 
+/* The UPF of an EPC session gives its S5-U address: an IPv6 one that the bearer had is freed, whatever comes instead of it */
+static void test_s5u_address_replaced(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_bearer_t *bearer = smf_default_bearer_in_sess(sess);
+    ogs_pfcp_xact_t *xact = ogs_pfcp_xact_local_create(upf, NULL, NULL);
+    ogs_pfcp_session_establishment_response_t rsp;
+    ogs_pfcp_session_modification_response_t modification;
+    ogs_pfcp_f_seid_t f_seid;
+    ogs_pfcp_f_teid_t f_teid;
+    size_t blocks[3];
+    int i;
+
+    memset(&rsp, 0, sizeof(rsp));
+    memset(&f_seid, 0, sizeof(f_seid));
+    memset(&f_teid, 0, sizeof(f_teid));
+    f_teid.ipv6 = 1;
+    f_teid.teid = htobe32(0x11);
+    f_teid.addr6[0] = 0x20;
+    rsp.cause.presence = 1;
+    rsp.cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    rsp.up_f_seid.presence = 1;
+    rsp.up_f_seid.data = &f_seid;
+    rsp.up_f_seid.len = 13;
+    rsp.created_pdr[0].presence = 1;
+    rsp.created_pdr[0].pdr_id.presence = 1;
+    rsp.created_pdr[0].pdr_id.u16 = bearer->ul_pdr->id;
+    rsp.created_pdr[0].local_f_teid.presence = 1;
+    rsp.created_pdr[0].local_f_teid.data = &f_teid;
+    rsp.created_pdr[0].local_f_teid.len = 21;
+
+    memset(&modification, 0, sizeof(modification));
+    modification.cause = rsp.cause;
+    modification.created_pdr[0] = rsp.created_pdr[0];
+    xact->modify_flags = OGS_PFCP_MODIFY_URR;
+    xact->data = OGS_UINT_TO_POINTER(bearer->id);
+
+    for (i = 0; i < 3; i++) {
+        CHECK(smf_epc_n4_handle_session_establishment_response(sess, xact, &rsp) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+        CHECK(!bearer->pgw_s5u_addr && bearer->pgw_s5u_addr6 && bearer->pgw_s5u_teid == 0x11);
+
+        ogs_list_init(&xact->pdr_to_create_list);
+        ogs_list_add(&xact->pdr_to_create_list, &bearer->ul_pdr->to_create_node);
+        smf_epc_n4_handle_session_modification_response(sess, xact, NULL, &modification);
+        CHECK(!bearer->pgw_s5u_addr && bearer->pgw_s5u_addr6);
+        blocks[i] = talloc_total_blocks(__ogs_talloc_core);
+    }
+    CHECK(blocks[2] == blocks[1]);
+
+    remove_pdu_session(sess);
+    end();
+}
+
 /* === The join with the establishment, and before the start ============ */
 
 static void forget_subscription_data(smf_sess_t *sess)
@@ -3644,6 +3697,7 @@ int main(void)
     test_n2_handover_refused_for_the_pdu_session();
     test_indirect_data_forwarding_without_pdrs();
     test_data_forwarding_is_of_one_handover();
+    test_s5u_address_replaced();
     test_join_with_the_establishment();
     test_establishment_without_the_subscription_data();
     test_establishment_refused_by_the_ran();
