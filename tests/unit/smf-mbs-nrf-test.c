@@ -62,6 +62,27 @@ void __wrap_ogs_log_printf(ogs_log_level_e level, int id, ogs_err_t err, const c
     va_end(ap);
 }
 
+/* Without a slice in smf.info, the default S-NSSAI is the first of smf.mbsInfo, and an MBS session is created with it */
+static void test_default_s_nssai_of_mbs_info(void)
+{
+    ogs_sbi_nf_info_t *nf_info = ogs_list_first(&ogs_sbi_self()->nf_instance->nf_info_list);
+    int num_of_slice = nf_info->smf.num_of_slice;
+
+    CHECK(smf_mbs_default_s_nssai() == &nf_info->smf.slice[0].s_nssai);
+    nf_info->smf.num_of_slice = 0;
+    CHECK(smf_mbs_default_s_nssai()->sst == 1 && smf_mbs_default_s_nssai()->sd.v == 1);
+    receive_request("POST", "/nmbsmf-mbssession/v1/mbs-sessions",
+            "{\"mbsSession\":{\"tmgiAllocReq\":true,\"serviceType\":\"BROADCAST\",\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":"
+            "{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}}}", NULL);
+    mb_upf_accept_all();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_CREATED);
+    if (answer.location)
+        receive_request("DELETE", strstr(answer.location, "/nmbsmf-mbssession"), NULL, NULL);
+    mb_upf_accept_all();
+    forget_sent();
+    nf_info->smf.num_of_slice = num_of_slice;
+}
+
 /* TS 29.510 V19.8.0 table 6.1.6.2.99-1: “the NF service consumer shall trigger a separate discovery procedure using the
  * nfType and nfInstanceId in the CollocatedNfInstance data type” (NOTE 1) */
 static void test_mb_smf_is_registered_as_an_nf_of_its_own(void)
@@ -242,6 +263,7 @@ int main(void)
 
     CHECK(unknown_keys == 0);
 
+    test_default_s_nssai_of_mbs_info();
     test_mb_smf_is_registered_as_an_nf_of_its_own();
     test_mb_smf_heartbeat();
     test_sessions_served_are_registered();

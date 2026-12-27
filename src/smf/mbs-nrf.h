@@ -36,6 +36,9 @@ void smf_mbs_nrf_final(void);
 /* The first and the last MBS Service ID that the MB-SMF allocates */
 void smf_mbs_nrf_tmgi_range(uint32_t *first, uint32_t *last);
 
+/* The first slice of `smf.mbsInfo`, NULL when it has none */
+const ogs_s_nssai_t *smf_mbs_nrf_first_s_nssai(void);
+
 /* The NF instance with the services of the MB-SMF, before the registration of the SMF */
 void smf_mbs_nrf_open(void);
 

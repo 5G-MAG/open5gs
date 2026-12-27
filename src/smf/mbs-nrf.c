@@ -28,6 +28,8 @@ static struct {
     bool has_tmgi_range;
     uint32_t tmgi_first, tmgi_last;
     cJSON *snssai_info_list;    /* sNssaiInfoList of the MbSmfInfo */
+    bool has_first_s_nssai;
+    ogs_s_nssai_t first_s_nssai;
 } config;
 
 /* === Configuration ================================================================================================ */
@@ -153,6 +155,11 @@ static bool parse_s_nssai_list(ogs_yaml_iter_t *iter)
                     "and a dnn");
             return false;
         }
+        if (!config.has_first_s_nssai) {
+            config.has_first_s_nssai = true;
+            config.first_s_nssai.sst = atoi(sst);
+            config.first_s_nssai.sd = ogs_s_nssai_sd_from_string(sd);
+        }
         cJSON_AddNumberToObject(s_nssai, "sst", atoi(sst));
         if (sd)
             cJSON_AddStringToObject(s_nssai, "sd", sd);
@@ -174,6 +181,11 @@ void smf_mbs_nrf_tmgi_range(uint32_t *first, uint32_t *last)
 
     *first = config.has_tmgi_range ? config.tmgi_first : 0;
     *last = config.has_tmgi_range ? config.tmgi_last : OGS_MAX_MBS_SERVICE_ID;
+}
+
+const ogs_s_nssai_t *smf_mbs_nrf_first_s_nssai(void)
+{
+    return config.has_first_s_nssai ? &config.first_s_nssai : NULL;
 }
 
 /* === NF instance of the MB-SMF ==================================================================================== */

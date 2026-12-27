@@ -294,7 +294,7 @@ static bool serves_s_nssai(const mb_upf_t *mb_upf, const smf_mbs_sess_t *mbs_ses
     const ogs_s_nssai_t *s_nssai = mbs_sess->has_s_nssai ? &mbs_sess->s_nssai : smf_mbs_default_s_nssai();
     int i;
 
-    if (!mb_upf->num_of_s_nssai || !s_nssai)
+    if (!mb_upf->num_of_s_nssai)
         return true;
     for (i = 0; i < mb_upf->num_of_s_nssai; i++)
         if (mb_upf->s_nssai[i].sst == s_nssai->sst && mb_upf->s_nssai[i].sd.v == s_nssai->sd.v)
