@@ -18,7 +18,7 @@
  */
 
 
-/* What the client does with the 3xx responses, with HTTP servers of this process */
+/* What the client does with the 3xx, 429 and 503 responses, with HTTP servers of this process */
 
 #include <unistd.h>
 
@@ -47,6 +47,8 @@ static struct {
     int status;
     const char *location;
     const char *body;
+    const char *retry_after;
+    const char *via;
 
     int num_of_request;
     char uri[128];
@@ -69,6 +71,10 @@ static int server_cb(ogs_sbi_request_t *request, void *data)
     response->status = server[i].status;
     if (server[i].location)
         ogs_sbi_header_set(response->http.headers, OGS_SBI_LOCATION, server[i].location);
+    if (server[i].retry_after)
+        ogs_sbi_header_set(response->http.headers, OGS_SBI_RETRY_AFTER, server[i].retry_after);
+    if (server[i].via)
+        ogs_sbi_header_set(response->http.headers, OGS_SBI_VIA, server[i].via);
     if (server[i].body) {
         response->http.content = ogs_strdup(server[i].body);
         response->http.content_length = strlen(server[i].body);
@@ -165,6 +171,60 @@ static void test_redirection(void)
     CHECK(ask(false) == 307 && server[0].num_of_request + server[1].num_of_request == OGS_SBI_MAX_REDIRECTIONS + 1);
 }
 
+/* The server answers this, and then if the client sends it one more request */
+static bool is_held_back(int status, const char *retry_after, const char *via)
+{
+    answers(0, status, NULL, NULL);
+    server[0].retry_after = retry_after;
+    server[0].via = via;
+    client->overloaded_until = 0;
+    CHECK(ask(false) == status && server[0].num_of_request == 1);
+    answers(0, 200, NULL, NULL);
+    server[0].retry_after = server[0].via = NULL;
+    if (ask(false) == 200) {
+        CHECK(server[0].num_of_request == 1);
+        return false;
+    }
+    CHECK(server[0].num_of_request == 0);
+    return true;
+}
+
+static ogs_sbi_nf_instance_t *add_mb_smf(const char *id, const char *uri)
+{
+    ogs_sbi_nf_instance_t *nf_instance = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_service_t *nf_service = NULL;
+
+    ogs_sbi_nf_instance_set_id(nf_instance, (char *)id);
+    ogs_sbi_nf_instance_set_type(nf_instance, OpenAPI_nf_type_MB_SMF);
+    ogs_sbi_nf_instance_set_status(nf_instance, OpenAPI_nf_status_REGISTERED);
+    nf_service = ogs_sbi_nf_service_add(nf_instance, (char *)id, OpenAPI_service_name_nmbsmf_mbssession, OpenAPI_uri_scheme_http);
+    nf_service->client = ogs_sbi_client_from_uri(uri);
+    return nf_instance;
+}
+
+static void test_overload(void)
+{
+    ogs_sbi_nf_instance_t *a = NULL, *b = NULL;
+
+    CHECK(is_held_back(503, "20", NULL) && is_held_back(429, "20", NULL));
+    CHECK(client->overloaded_until - ogs_get_monotonic_time() <= ogs_time_from_sec(20));
+    CHECK(is_held_back(503, "Fri, 31 Dec 2100 23:59:59 GMT", NULL));
+    CHECK(client->overloaded_until - ogs_get_monotonic_time() <= ogs_time_from_sec(600));
+    CHECK(!is_held_back(503, "Fri, 31 Dec 1999 23:59:59 GMT", NULL) && !is_held_back(503, "-1", NULL) && !is_held_back(503, "a", NULL));
+    CHECK(!is_held_back(503, NULL, NULL) && !is_held_back(500, "20", NULL));
+    /* The server that is overloaded is another one */
+    CHECK(!is_held_back(503, "20", "2.0 SCP-scp.example"));
+
+    /* Another NF instance is preferred, if there is one */
+    a = add_mb_smf("1cb58eca-4e84-41ed-aa10-9f892634b770", ROOT_A);
+    CHECK(is_held_back(503, "20", NULL));
+    CHECK(ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, NULL) == a);
+    b = add_mb_smf("2cb58eca-4e84-41ed-aa10-9f892634b770", ROOT_B);
+    CHECK(ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, NULL) == b);
+    client->overloaded_until = 0;
+    CHECK(ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, NULL) == a);
+}
+
 int main(void)
 {
     static char file[] = "/tmp/open5gs-test-XXXXXX";
@@ -185,6 +245,7 @@ int main(void)
     ogs_assert(client);
 
     test_redirection();
+    test_overload();
 
     ogs_sbi_server_stop_all();
     ogs_sbi_context_final();
