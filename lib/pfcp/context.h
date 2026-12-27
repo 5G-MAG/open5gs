@@ -573,6 +573,8 @@ int ogs_pfcp_setup_pdr_gtpu_node(ogs_pfcp_pdr_t *pdr);
 
 void ogs_pfcp_sess_clear(ogs_pfcp_sess_t *sess);
 
+/* The PDRs that may still be added to the PFCP session */
+int ogs_pfcp_pdr_avail(ogs_pfcp_sess_t *sess);
 ogs_pfcp_pdr_t *ogs_pfcp_pdr_add(ogs_pfcp_sess_t *sess);
 ogs_pfcp_pdr_t *ogs_pfcp_pdr_find(
         ogs_pfcp_sess_t *sess, ogs_pfcp_pdr_id_t id);

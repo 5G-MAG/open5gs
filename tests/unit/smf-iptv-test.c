@@ -644,25 +644,49 @@ static void test_qos_flow_in_the_answer_to_a_report(void)
     end(sess);
 }
 
-/* More rules than the PDRs of a PDU session */
+/* The rules from \p first to \p last, each with a channel */
+static void decide_channels(smf_sess_t *sess, int first, int last)
+{
+    char *rules = ogs_strdup("");
+    char *decision = NULL;
+    int i;
+
+    for (i = first; i <= last; i++)
+        rules = ogs_mstrcatf(rules, "%s" RULE("r%d", "allow", "%d", FLOW("any", "239.1.1.%d")),
+                i == first ? "" : ",", i, i, i, i);
+    ogs_assert(rules);
+    decision = ogs_msprintf("{'pccRules':{%s},'traffContDecs':{" ALLOW "}}", rules);
+    ogs_assert(decision);
+    decide(sess, decision);
+    ogs_free(decision);
+    ogs_free(rules);
+}
+
+static int created_pdrs(void)
+{
+    ogs_pfcp_session_modification_request_t *req = &n4[0].message->pfcp_session_modification_request;
+    int created = 0;
+
+    CHECK(num_of_n4 == 1);
+    while (num_of_n4 && created < OGS_ARRAY_SIZE(req->create_pdr) && req->create_pdr[created].presence)
+        created++;
+    return created;
+}
+
+/* Channels that need more than 16 PDRs, and more rules than the PDRs of a PDU session */
 static void test_more_rules_than_pdrs(void)
 {
     smf_sess_t *sess = pdu_session(OGS_PDU_SESSION_TYPE_IPV4);
-    ogs_pfcp_session_modification_request_t *req = NULL;
-    int created = 0;
 
-    decide(sess, "{'pccRules':{"
-            RULE("r1", "allow", "1", FLOW("any", "239.1.1.1")) "," RULE("r2", "allow", "2", FLOW("any", "239.1.1.2")) ","
-            RULE("r3", "allow", "3", FLOW("any", "239.1.1.3")) "," RULE("r4", "allow", "4", FLOW("any", "239.1.1.4")) ","
-            RULE("r5", "allow", "5", FLOW("any", "239.1.1.5")) "," RULE("r6", "allow", "6", FLOW("any", "239.1.1.6")) ","
-            RULE("r7", "allow", "7", FLOW("any", "239.1.1.7")) "," RULE("r8", "allow", "8", FLOW("any", "239.1.1.8"))
-            "},'traffContDecs':{" ALLOW "}}");
-    CHECK(num_of_n4 == 1);
-    req = &n4[0].message->pfcp_session_modification_request;
-    while (created < OGS_ARRAY_SIZE(req->create_pdr) && req->create_pdr[created].presence)
-        created++;
-    CHECK(created >= 8 && created <= 14);
-    CHECK(strstr(to_pcf, "RES_LIM") && strstr(to_pcf, "\"r8\"") && !strstr(to_pcf, "\"r1\""));
+    decide_channels(sess, 1, 10);
+    /* two for each rule, and that of the messages of other channels */
+    CHECK(created_pdrs() == 21);
+    CHECK(!strstr(to_pcf, "RES_LIM"));
+    upf_answers(sess, 0, ACCEPTED);
+
+    decide_channels(sess, 11, 20);
+    CHECK(created_pdrs() >= 2);
+    CHECK(strstr(to_pcf, "RES_LIM") && strstr(to_pcf, "\"r20\"") && !strstr(to_pcf, "\"r1\""));
     upf_answers(sess, 0, ACCEPTED);
     CHECK(num_of_n4 == 1);
     CHECK(smf_sess_has_pdrs_for_qos_flow(sess));

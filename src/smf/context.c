@@ -3187,7 +3187,7 @@ bool smf_sess_has_pdrs_for_qos_flow(smf_sess_t *sess)
     /* the indirect data forwarding of a handover takes one for each QoS flow */
     if (!smf_sess_have_indirect_data_forwarding(sess))
         needed += ogs_list_count(&sess->bearer_list) + 1;
-    return ogs_pool_avail(&sess->pfcp.pdr_id_pool) >= needed;
+    return ogs_pfcp_pdr_avail(&sess->pfcp) >= needed;
 }
 
 void smf_sess_handover_forget(smf_sess_t *sess)

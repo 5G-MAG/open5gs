@@ -52,6 +52,8 @@ ogs_tlv_desc_t ogs_tlv_desc_more15 = {
     OGS_TLV_MORE, "More", 0, 15, 0, 0, { NULL } };
 ogs_tlv_desc_t ogs_tlv_desc_more16 = {
     OGS_TLV_MORE, "More", 0, 16, 0, 0, { NULL } };
+ogs_tlv_desc_t ogs_tlv_desc_more32 = {
+    OGS_TLV_MORE, "More", 0, 32, 0, 0, { NULL } };
 
 /* Return specific TLV mode based on its TLV description type and the msg
  * provided mode (used to know the type length) */

@@ -91,6 +91,7 @@ extern ogs_tlv_desc_t ogs_tlv_desc_more13;
 extern ogs_tlv_desc_t ogs_tlv_desc_more14;
 extern ogs_tlv_desc_t ogs_tlv_desc_more15;
 extern ogs_tlv_desc_t ogs_tlv_desc_more16;
+extern ogs_tlv_desc_t ogs_tlv_desc_more32;
 
 typedef uint64_t ogs_tlv_presence_t;
 

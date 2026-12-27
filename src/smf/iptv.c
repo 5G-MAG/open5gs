@@ -661,7 +661,7 @@ static void pdr_remove(ogs_pfcp_pdr_t *pdr)
 static bool add_pdr(smf_sess_t *sess, entry_t *entry)
 {
     /* those that a new QoS flow and the forwarding of data in a handover need are left */
-    if (ogs_pool_avail(&sess->pfcp.pdr_id_pool) <= ogs_list_count(&sess->bearer_list) + 3)
+    if (ogs_pfcp_pdr_avail(&sess->pfcp) <= ogs_list_count(&sess->bearer_list) + 3)
         return false;
     entry->pdr = ogs_pfcp_pdr_add(&sess->pfcp);
     ogs_assert(entry->pdr);

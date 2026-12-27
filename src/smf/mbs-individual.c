@@ -648,7 +648,7 @@ static bool add_rules(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, smf_mbs_assoc_
     if (!qos_flow || !qos_flow->dl_far || !qos_flow->dl_pdr || !ref_of(mbs_sess, &ref))
         return false;
     /* the PDRs that the forwarding of data in a handover may need are left */
-    if (ogs_pool_avail(&sess->pfcp.pdr_id_pool) <= ogs_list_count(&sess->bearer_list) ||
+    if (ogs_pfcp_pdr_avail(&sess->pfcp) <= ogs_list_count(&sess->bearer_list) ||
             !ogs_pool_avail(&sess->pfcp.qer_id_pool) || !ogs_pool_avail(&sess->pfcp.urr_id_pool)) {
         ogs_warn("[%d] MBS Session[%d]: no PFCP rules are left for its QoS flow [%d]", sess->psi, mbs_sess->index, flow->mbs.qfi);
         return false;

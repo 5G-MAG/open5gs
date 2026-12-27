@@ -75,7 +75,7 @@ void ogs_pfcp_context_init(void)
             num_of_sess * OGS_MAX_NUM_OF_BAR);
 
     ogs_pool_init(&ogs_pfcp_pdr_pool,
-            num_of_sess * OGS_MAX_NUM_OF_PDR);
+            num_of_sess * OGS_POOL_NUM_OF_PDR);
     /* one for each PDR and one for the N19mb DL tunnel of each MBS session */
     ogs_pool_init(&ogs_pfcp_pdr_teid_pool, (ogs_pfcp_pdr_pool.size + ogs_global_conf()->max.mbs.mbs_sessions));
     ogs_pool_random_id_generate(&ogs_pfcp_pdr_teid_pool);
@@ -88,7 +88,7 @@ void ogs_pfcp_context_init(void)
 
     ogs_pool_init(&ogs_pfcp_rule_pool,
             num_of_sess *
-            OGS_MAX_NUM_OF_PDR * OGS_MAX_NUM_OF_FLOW_IN_PDR);
+            OGS_POOL_NUM_OF_PDR * OGS_MAX_NUM_OF_FLOW_IN_PDR);
 
     ogs_pool_init(&ogs_pfcp_dev_pool, OGS_MAX_NUM_OF_DEV);
     ogs_pool_init(&ogs_pfcp_subnet_pool, OGS_MAX_NUM_OF_SUBNET);
@@ -1379,6 +1379,13 @@ static int precedence_compare(ogs_pfcp_pdr_t *pdr1, ogs_pfcp_pdr_t *pdr2)
         return -1;
     else
         return 1;
+}
+
+int ogs_pfcp_pdr_avail(ogs_pfcp_sess_t *sess)
+{
+    ogs_assert(sess);
+
+    return ogs_min(ogs_pool_avail(&sess->pdr_id_pool), ogs_pool_avail(&ogs_pfcp_pdr_pool));
 }
 
 ogs_pfcp_pdr_t *ogs_pfcp_pdr_add(ogs_pfcp_sess_t *sess)

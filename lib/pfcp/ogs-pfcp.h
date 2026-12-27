@@ -26,7 +26,11 @@
 
 #define OGS_PFCP_UDP_PORT               8805
 
-#define OGS_MAX_NUM_OF_PDR              16
+/* [Implementation-defined] Jaime (UPV): the PDRs that a PFCP session may have, for which no limit is given.
+ * TS 29.244 V19.6.0 table 7.5.2.1-1: “Several IEs with the same IE type may be present to represent multiple PDRs.” Each PCC rule of IPTV takes two. */
+#define OGS_MAX_NUM_OF_PDR              32
+/* the PDRs that there are for each PFCP session, in the pool that they all share */
+#define OGS_POOL_NUM_OF_PDR             16
 #define OGS_MAX_NUM_OF_FAR              16
 #define OGS_MAX_NUM_OF_URR              16
 #define OGS_MAX_NUM_OF_QER              8

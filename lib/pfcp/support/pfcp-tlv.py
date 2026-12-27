@@ -367,7 +367,7 @@ def get_cells(cells):
 
     tlv_more = "0"  # PFCP has no tlv_more
     if ie_type == 'Create PDR' or ie_type == 'Created PDR' or ie_type == 'Update PDR' or ie_type == "Remove PDR":
-        tlv_more = "15"
+        tlv_more = "31"
     if ie_type == 'Create FAR' or ie_type == 'Update FAR' or ie_type == "Remove FAR":
         tlv_more = "15"
     if ie_type == 'Create URR' or ie_type == 'Update URR' or ie_type == "Remove URR":
