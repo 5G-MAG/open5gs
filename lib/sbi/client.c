@@ -49,8 +49,7 @@ typedef struct connection_s {
     size_t size;
     bool memory_overflow;
 
-    char *location;
-    char *producer_id;
+    ogs_hash_t *response_headers;
 
     ogs_timer_t *timer;
     CURL *easy;
@@ -609,10 +608,8 @@ static void connection_free(connection_t *conn)
     if (conn->content)
         ogs_free(conn->content);
 
-    if (conn->location)
-        ogs_free(conn->location);
-    if (conn->producer_id)
-        ogs_free(conn->producer_id);
+    if (conn->response_headers)
+        ogs_sbi_http_hash_free(conn->response_headers);
 
     if (conn->memory)
         ogs_free(conn->memory);
@@ -729,15 +726,14 @@ static void check_multi_info(ogs_sbi_client_t *client)
                 response->h.uri = ogs_strdup(url);
                 ogs_assert(response->h.uri);
 
+                if (conn->response_headers) {
+                    ogs_sbi_http_hash_free(response->http.headers);
+                    response->http.headers = conn->response_headers;
+                    conn->response_headers = NULL;
+                }
                 if (content_type)
                     ogs_sbi_header_set(response->http.headers,
                             OGS_SBI_CONTENT_TYPE, content_type);
-                if (conn->location)
-                    ogs_sbi_header_set(response->http.headers,
-                            OGS_SBI_LOCATION, conn->location);
-                if (conn->producer_id)
-                    ogs_sbi_header_set(response->http.headers,
-                            OGS_SBI_CUSTOM_PRODUCER_ID, conn->producer_id);
 
                 if (conn->memory_overflow == true)
                     level = OGS_LOG_ERROR;
@@ -887,43 +883,81 @@ static size_t write_cb(void *contents, size_t size, size_t nmemb, void *data)
     return realsize;
 }
 
+/*
+ * The names of the header fields are the ones that the library uses, whatever
+ * the case in which they are received: HTTP/2 has them in lower case.
+ */
+static const char *response_header_name(const char *name)
+{
+    static const char *names[] = {
+        OGS_SBI_LOCATION, OGS_SBI_ALLOW, OGS_SBI_ACCEPT_ENCODING,
+        OGS_SBI_RETRY_AFTER, OGS_SBI_WWW_AUTHENTICATE, OGS_SBI_CACHE_CONTROL,
+        OGS_SBI_PRAGMA, OGS_SBI_SERVER, OGS_SBI_VIA, OGS_SBI_ETAG,
+        OGS_SBI_LAST_MODIFIED, OGS_SBI_AGE,
+        OGS_SBI_CUSTOM_MESSAGE_PRIORITY,
+        OGS_SBI_CUSTOM_BINDING, OGS_SBI_CUSTOM_PRODUCER_ID, OGS_SBI_CUSTOM_OCI,
+        OGS_SBI_CUSTOM_TARGET_NF_ID, OGS_SBI_CUSTOM_ACCESS_TOKEN,
+    };
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(names); i++)
+        if (!ogs_strcasecmp(name, names[i]))
+            return names[i];
+    if (!ogs_strncasecmp(name, OGS_SBI_CUSTOM_3GPP_COMMON,
+                strlen(OGS_SBI_CUSTOM_3GPP_COMMON)))
+        return name;
+    return NULL;
+}
+
+/*
+ * One line of the header section, without a zero at the end: "Name: value".
+ * The header fields that are only for this connection or this message, such as
+ * Content-Length or Date, are not kept: a response can be sent on by the SCP.
+ */
 static size_t header_cb(void *ptr, size_t size, size_t nmemb, void *data)
 {
     connection_t *conn = NULL;
+    const char *name = NULL, *old = NULL;
+    char *line = NULL, *value = NULL, *end = NULL;
 
     conn = data;
     ogs_assert(conn);
 
-    if (ogs_strncasecmp(ptr, OGS_SBI_LOCATION, strlen(OGS_SBI_LOCATION)) == 0) {
-    /* ptr : "Location: http://xxx/xxx/xxx\r\n"
-       We need to truncate "Location" + ": " + "\r\n" in 'ptr' string */
-        int len = strlen(ptr) - strlen(OGS_SBI_LOCATION) - 2 - 2;
-        if (len) {
-            /* Only copy http://xxx/xxx/xxx" from 'ptr' string */
-            conn->location = ogs_memdup(
-                    (char *)ptr + strlen(OGS_SBI_LOCATION) + 2,
-                    len+1);
-            ogs_assert(conn->location);
-            conn->location[len] = 0;
-        }
-    } else if (ogs_strncasecmp(ptr,
-                OGS_SBI_CUSTOM_PRODUCER_ID,
-                strlen(OGS_SBI_CUSTOM_PRODUCER_ID)) == 0) {
-    /* ptr : "3gpp-Sbi-Producer-Id: 0cb58eca-4e84-41ed-aa10-9f892634b770\r\n"
-       We need to truncate "3gpp-Sbi-Producer-Id" + ": " + "\r\n"
-       in 'ptr' string */
-        int len = strlen(ptr) - strlen(OGS_SBI_CUSTOM_PRODUCER_ID) - 2 - 2;
-        if (len) {
-            /* Only copy  0cb58eca-4e84-41ed-aa10-9f892634b770from 'ptr' string */
-            conn->producer_id = ogs_memdup(
-                    (char *)ptr + strlen(OGS_SBI_CUSTOM_PRODUCER_ID) + 2,
-                    len+1);
-            ogs_assert(conn->producer_id);
-            conn->producer_id[len] = 0;
-        }
+    line = ogs_strndup(ptr, size * nmemb);
+    ogs_assert(line);
+
+    if (!conn->response_headers || !strncmp(line, "HTTP/", strlen("HTTP/"))) {
+        /* The status line: what came before is of an interim response */
+        if (conn->response_headers)
+            ogs_sbi_http_hash_free(conn->response_headers);
+        conn->response_headers = ogs_hash_make();
+        ogs_assert(conn->response_headers);
     }
 
-    return (nmemb*size);
+    value = strchr(line, ':');
+    if (value) {
+        *value++ = 0;
+        value += strspn(value, " \t");
+        for (end = value + strlen(value);
+                end > value && strchr(" \t\r\n", end[-1]); end--)
+            end[-1] = 0;
+        name = response_header_name(line);
+    }
+    if (name && *value) {
+        old = ogs_sbi_header_get(conn->response_headers, name);
+        if (old) {
+            /* RFC 9110 section 5.3: the same field in several lines is a list */
+            char *list = ogs_msprintf("%s, %s", old, value);
+
+            ogs_assert(list);
+            ogs_sbi_header_replace(conn->response_headers, name, list);
+            ogs_free(list);
+        } else
+            ogs_sbi_header_set(conn->response_headers, name, value);
+    }
+    ogs_free(line);
+
+    return size * nmemb;
 }
 
 static void event_cb(short when, ogs_socket_t fd, void *data)

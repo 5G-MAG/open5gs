@@ -668,6 +668,8 @@ static bool server_send_rspmem_persistent(
     char datebuf[DATE_STRLEN];
     char srv_version[128];
     char clen[128];
+    /* The one of a response that is relayed is of its originator */
+    bool has_server = false;
 
     ogs_assert(response);
 
@@ -686,7 +688,9 @@ static bool server_send_rspmem_persistent(
     fd = sock->fd;
     ogs_assert(fd != INVALID_SOCKET); /* Check if session is removed */
 
-    nvlen = 3; /* :status && server && date */
+    has_server = ogs_sbi_header_find(
+            response->http.headers, OGS_SBI_SERVER) != NULL;
+    nvlen = has_server ? 2 : 3; /* :status && server && date */
 
     for (hi = ogs_hash_first(response->http.headers);
             hi; hi = ogs_hash_next(hi))
@@ -714,7 +718,8 @@ static bool server_send_rspmem_persistent(
 
     ogs_snprintf(srv_version, sizeof(srv_version),
             "Open5GS %s", ogs_app()->version ? ogs_app()->version : "TEST");
-    add_header(&nva[i++], "server", srv_version);
+    if (!has_server)
+        add_header(&nva[i++], "server", srv_version);
     add_header(&nva[i++], "date", get_date_string(datebuf));
 
     if (response->http.content && response->http.content_length) {
@@ -1544,7 +1549,7 @@ static int on_frame_recv(nghttp2_session *session,
 
         if (frame->headers.cat == NGHTTP2_HCAT_REQUEST) {
             const char *expect100 =
-                ogs_sbi_header_get(request->http.headers, OGS_SBI_EXPECT);
+                ogs_sbi_header_find(request->http.headers, OGS_SBI_EXPECT);
             if (expect100 && ogs_strcasecmp(expect100, "100-continue") == 0) {
                 nghttp2_nv nva;
 
