@@ -1940,6 +1940,61 @@ void ngap_handle_ue_context_release_request(
     }
 }
 
+/* false if it is the last known location, of a time that has passed */
+static bool store_user_location(
+        amf_gnb_t *gnb, ran_ue_t *ran_ue, amf_ue_t *amf_ue, const NGAP_UserLocationInformationNR_t *nr)
+{
+    ogs_ngap_ASN_to_nr_cgi(nr->nR_CGI, &ran_ue->saved.nr_cgi);
+    ran_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
+    ogs_ngap_ASN_to_5gs_tai(nr->tAI, &ran_ue->saved.nr_tai);
+    amf_ue->nr_tai = ran_ue->saved.nr_tai;
+    amf_ue->nr_cgi = ran_ue->saved.nr_cgi;
+    amf_ue->nr_cgi_gnb_id_length = ran_ue->saved.nr_cgi_gnb_id_length;
+    amf_ue->ue_location_timestamp = ogs_time_now();
+
+    /* A last known location comes with its time (TS 38.413 V19.4.0 clause 9.3.1.75: the first four octets of an NTP
+     * timestamp, the seconds since 1900) */
+    if (nr->timeStamp && nr->timeStamp->size == 4) {
+        uint32_t seconds = 0;
+
+        memcpy(&seconds, nr->timeStamp->buf, sizeof(seconds));
+        seconds = be32toh(seconds);
+        if (seconds > OGS_1970_1900_SEC_DIFF && ogs_time_from_sec(
+                    (ogs_time_t)seconds - OGS_1970_1900_SEC_DIFF) < amf_ue->ue_location_timestamp) {
+            amf_ue->ue_location_timestamp = ogs_time_from_sec((ogs_time_t)seconds - OGS_1970_1900_SEC_DIFF);
+            return false;
+        }
+    }
+    return true;
+}
+
+/* TS 38.413 V19.4.0 clause 8.3.3.2: “If the User Location Information IE is included in the UE CONTEXT RELEASE COMPLETE message, the AMF shall handle this information as specified in TS 23.502 [10].” */
+static void location_at_release(
+        amf_gnb_t *gnb, ran_ue_t *ran_ue, const NGAP_UserLocationInformation_t *UserLocationInformation)
+{
+    amf_ue_t *amf_ue = amf_ue_find_by_id(ran_ue->amf_ue_id);
+    const NGAP_UserLocationInformationNR_t *nr = NULL;
+    ogs_5gs_tai_t nr_tai;
+
+    /* the NG connection that a handover leaves has not the location of the UE */
+    if (!amf_ue || amf_ue->ran_ue_id != ran_ue->id)
+        return;
+
+    if (UserLocationInformation->present == NGAP_UserLocationInformation_PR_userLocationInformationNR)
+        nr = UserLocationInformation->choice.userLocationInformationNR;
+    if (!nr || !nr->nR_CGI || !nr->tAI) {
+        ogs_error("No UserLocationInformationNR");
+        return;
+    }
+    ogs_ngap_ASN_to_5gs_tai(nr->tAI, &nr_tai);
+    if (amf_find_served_tai(&nr_tai) < 0) {
+        ogs_error("Cannot find Served TAI[PLMN_ID:%06x,TAC:%d]", ogs_plmn_id_hexdump(&nr_tai.plmn_id), nr_tai.tac.v);
+        return;
+    }
+    if (store_user_location(gnb, ran_ue, amf_ue, nr))
+        amf_evts_ue_changed(amf_ue);
+}
+
 void ngap_handle_ue_context_release_complete(
         amf_gnb_t *gnb, ogs_ngap_message_t *message)
 {
@@ -1955,6 +2010,7 @@ void ngap_handle_ue_context_release_complete(
     NGAP_UEContextReleaseComplete_IEs_t *ie = NULL;
     NGAP_RAN_UE_NGAP_ID_t *RAN_UE_NGAP_ID = NULL;
     NGAP_AMF_UE_NGAP_ID_t *AMF_UE_NGAP_ID = NULL;
+    NGAP_UserLocationInformation_t *UserLocationInformation = NULL;
 
     ogs_assert(gnb);
     ogs_assert(gnb->sctp.sock);
@@ -1975,6 +2031,9 @@ void ngap_handle_ue_context_release_complete(
             break;
         case NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID:
             AMF_UE_NGAP_ID = ie->value.choice.AMF_UE_NGAP_ID;
+            break;
+        case NGAP_ProtocolIE_ID_id_UserLocationInformation:
+            UserLocationInformation = ie->value.choice.UserLocationInformation;
             break;
         default:
             break;
@@ -2024,6 +2083,9 @@ void ngap_handle_ue_context_release_complete(
         ogs_assert(r != OGS_ERROR);
         return;
     }
+
+    if (UserLocationInformation)
+        location_at_release(gnb, ran_ue, UserLocationInformation);
 
     ngap_handle_ue_context_release_action(ran_ue);
 }
@@ -6589,6 +6651,7 @@ void ngap_handle_location_report(amf_gnb_t *gnb, ogs_ngap_message_t *message)
     NGAP_UserLocationInformationNR_t *nr = NULL;
     NGAP_UEPresenceInAreaOfInterestList_t *presence = NULL;
     ogs_5gs_tai_t nr_tai;
+    bool located;
 
     ogs_assert(gnb);
     ogs_assert(message);
@@ -6649,31 +6712,12 @@ void ngap_handle_location_report(amf_gnb_t *gnb, ogs_ngap_message_t *message)
         return;
     }
 
-    ogs_ngap_ASN_to_nr_cgi(nr->nR_CGI, &ran_ue->saved.nr_cgi);
-    ran_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
-    ran_ue->saved.nr_tai = nr_tai;
-    amf_ue->nr_tai = ran_ue->saved.nr_tai;
-    amf_ue->nr_cgi = ran_ue->saved.nr_cgi;
-    amf_ue->nr_cgi_gnb_id_length = ran_ue->saved.nr_cgi_gnb_id_length;
-    amf_ue->ue_location_timestamp = ogs_time_now();
-
+    located = store_user_location(gnb, ran_ue, amf_ue, nr);
     amf_location_reporting_received(ran_ue, presence);
-
-    /* A last known location comes with its time (TS 38.413 V19.4.0 clause 9.3.1.75: the first four octets of an NTP
-     * timestamp, the seconds since 1900) */
-    if (nr->timeStamp && nr->timeStamp->size == 4) {
-        uint32_t seconds = 0;
-
-        memcpy(&seconds, nr->timeStamp->buf, sizeof(seconds));
-        seconds = be32toh(seconds);
-        if (seconds > OGS_1970_1900_SEC_DIFF && ogs_time_from_sec(
-                    (ogs_time_t)seconds - OGS_1970_1900_SEC_DIFF) < amf_ue->ue_location_timestamp) {
-            amf_ue->ue_location_timestamp = ogs_time_from_sec((ogs_time_t)seconds - OGS_1970_1900_SEC_DIFF);
-            amf_evts_ue_not_located(amf_ue);
-            return;
-        }
-    }
-    amf_evts_ue_changed(amf_ue);
+    if (located)
+        amf_evts_ue_changed(amf_ue);
+    else
+        amf_evts_ue_not_located(amf_ue);
 }
 
 /* TS 38.413 V19.4.0 clause 8.12.2 */

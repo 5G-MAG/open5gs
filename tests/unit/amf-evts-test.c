@@ -489,6 +489,55 @@ static void location_report(amf_gnb_t *gnb, amf_ue_t *amf_ue, uint32_t tac, uint
     ogs_ngap_free(&pdu);
 }
 
+/* The UE CONTEXT RELEASE COMPLETE of \p ran_ue, with the location of the UE \p age seconds ago */
+static void release_complete(amf_gnb_t *gnb, ran_ue_t *ran_ue, ogs_5gs_tai_t tai, uint32_t tac, uint64_t cell, int age)
+{
+    ogs_ngap_message_t pdu;
+    NGAP_UEContextReleaseComplete_t *message = CALLOC(1, sizeof(*message));
+    NGAP_UEContextReleaseComplete_IEs_t *ie = NULL;
+    NGAP_UserLocationInformationNR_t *nr = CALLOC(1, sizeof(*nr));
+    ogs_nr_cgi_t cgi;
+
+    memset(&cgi, 0, sizeof(cgi));
+    cgi.plmn_id = tai.plmn_id;
+    cgi.cell_id = cell;
+    tai.tac.v = tac;
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_successfulOutcome;
+    pdu.choice.successfulOutcome = CALLOC(1, sizeof(NGAP_SuccessfulOutcome_t));
+    pdu.choice.successfulOutcome->procedureCode = NGAP_ProcedureCode_id_UEContextRelease;
+    pdu.choice.successfulOutcome->value.present = NGAP_SuccessfulOutcome__value_PR_UEContextReleaseComplete;
+    pdu.choice.successfulOutcome->value.choice.UEContextReleaseComplete = message;
+    message->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_UEContextReleaseComplete);
+
+    ie = CALLOC(1, sizeof(*ie));
+    ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID;
+    ie->value.present = NGAP_UEContextReleaseComplete_IEs__value_PR_AMF_UE_NGAP_ID;
+    ie->value.choice.AMF_UE_NGAP_ID = CALLOC(1, sizeof(NGAP_AMF_UE_NGAP_ID_t));
+    asn_uint642INTEGER(ie->value.choice.AMF_UE_NGAP_ID, ran_ue->amf_ue_ngap_id);
+    ie = CALLOC(1, sizeof(*ie));
+    ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_UserLocationInformation;
+    ie->value.present = NGAP_UEContextReleaseComplete_IEs__value_PR_UserLocationInformation;
+    ie->value.choice.UserLocationInformation = CALLOC(1, sizeof(NGAP_UserLocationInformation_t));
+    ie->value.choice.UserLocationInformation->present = NGAP_UserLocationInformation_PR_userLocationInformationNR;
+    ie->value.choice.UserLocationInformation->choice.userLocationInformationNR = nr;
+    nr->nR_CGI = CALLOC(1, sizeof(*nr->nR_CGI));
+    ogs_ngap_nr_cgi_to_ASN(&cgi, nr->nR_CGI);
+    nr->tAI = CALLOC(1, sizeof(*nr->tAI));
+    ogs_ngap_5gs_tai_to_ASN(&tai, nr->tAI);
+    if (age) {
+        uint32_t seconds = htobe32(ogs_time_ntp32_now() - age);
+
+        nr->timeStamp = CALLOC(1, sizeof(*nr->timeStamp));
+        ogs_asn_buffer_to_OCTET_STRING(&seconds, sizeof(seconds), nr->timeStamp);
+    }
+
+    ngap_handle_ue_context_release_complete(gnb, &pdu);
+    ogs_ngap_free(&pdu);
+}
+
 static void location_failure(amf_gnb_t *gnb, amf_ue_t *amf_ue)
 {
     ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
@@ -845,6 +894,52 @@ static void test_location_of_a_ue(amf_gnb_t *gnb)
     remove_ue(amf_ue);
 }
 
+/* TS 23.502 V19.10.0 clause 4.2.6: the N2 UE Context Release Complete has the location of the UE and its age */
+static void test_location_at_the_release(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 1, SUPI_1, 1, 0x100);
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id), *old_ran_ue = NULL;
+
+    num_notified = 0;
+    CHECK(subscribe(ONE(SUPI_1), PRESENCE(TAC_1, NOW), CONTINUOUS) == OGS_SBI_HTTP_STATUS_CREATED);
+    ran_ue->ue_ctx_rel_action = NGAP_UE_CTX_REL_NG_REMOVE_AND_UNLINK;
+    release_complete(gnb, ran_ue, amf_ue->nr_tai, 2, 0x500, 0);
+    CHECK(amf_ue->ran_ue_id == OGS_INVALID_POOL_ID);
+    CHECK(amf_ue->nr_tai.tac.v == 2 && amf_ue->nr_cgi.cell_id == 0x500);
+    CHECK(num_notified >= 1);
+    CHECK(unsubscribe() == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    remove_ue(amf_ue);
+
+    /* the last known one, of an hour ago */
+    amf_ue = add_ue(gnb, 1, SUPI_1, 1, 0x100);
+    ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    ran_ue->ue_ctx_rel_action = NGAP_UE_CTX_REL_NG_REMOVE_AND_UNLINK;
+    release_complete(gnb, ran_ue, amf_ue->nr_tai, 2, 0x500, 3600);
+    CHECK(amf_ue->nr_cgi.cell_id == 0x500);
+    CHECK(ogs_time_now() - amf_ue->ue_location_timestamp >= ogs_time_from_sec(3599) &&
+            ogs_time_now() - amf_ue->ue_location_timestamp <= ogs_time_from_sec(3602));
+    remove_ue(amf_ue);
+
+    /* a TAI that the AMF does not serve, which does not stop the release */
+    amf_ue = add_ue(gnb, 1, SUPI_1, 1, 0x100);
+    ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    ran_ue->ue_ctx_rel_action = NGAP_UE_CTX_REL_NG_REMOVE_AND_UNLINK;
+    release_complete(gnb, ran_ue, amf_ue->nr_tai, 0x777, 0x500, 0);
+    CHECK(amf_ue->ran_ue_id == OGS_INVALID_POOL_ID);
+    CHECK(amf_ue->nr_tai.tac.v == 1 && amf_ue->nr_cgi.cell_id == 0x100);
+    remove_ue(amf_ue);
+
+    /* the NG connection that the UE has left */
+    amf_ue = add_ue(gnb, 1, SUPI_1, 1, 0x100);
+    old_ran_ue = ran_ue_add(gnb, 77);
+    ogs_assert(old_ran_ue);
+    old_ran_ue->amf_ue_id = amf_ue->id;
+    old_ran_ue->ue_ctx_rel_action = NGAP_UE_CTX_REL_NG_CONTEXT_REMOVE;
+    release_complete(gnb, old_ran_ue, amf_ue->nr_tai, 2, 0x500, 0);
+    CHECK(amf_ue->nr_tai.tac.v == 1 && amf_ue->nr_cgi.cell_id == 0x100);
+    remove_ue(amf_ue);
+}
+
 /* PERIODIC, and the expiry of the subscription */
 static void test_periodic_location(amf_gnb_t *gnb)
 {
@@ -1120,6 +1215,7 @@ int main(void)
     test_update(gnb);
     test_ng_ran_reports_the_presence(gnb);
     test_location_of_a_ue(gnb);
+    test_location_at_the_release(gnb);
     test_periodic_location(gnb);
     test_subscription_of_a_ue_goes_to_the_new_amf(gnb);
     test_old_amf_goes_on_without_the_transfer(gnb);
