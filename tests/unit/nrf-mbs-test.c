@@ -129,6 +129,26 @@ static int patch(ogs_sbi_nf_instance_t *nf_instance, const char *json)
     return last_status;
 }
 
+/* The services of a UDM that an NF knows of after a discovery that returns one of them */
+static int num_of_services_after(const char *service)
+{
+#define UDM_ID "7cb58eca-4e84-41ed-aa10-9f892634b770"
+    char *text = ogs_msprintf("{\"validityPeriod\":30,\"nfInstances\":[{\"nfInstanceId\":\"" UDM_ID "\",\"nfType\":\"UDM\",\"nfStatus\":\"REGISTERED\","
+            "\"ipv4Addresses\":[\"127.0.0.12\"],\"nfServices\":[{\"serviceInstanceId\":\"%s\",\"serviceName\":\"%s\",\"versions\":[{\"apiVersionInUri\":\"v1\","
+            "\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\"}]}]}", service, service);
+    cJSON *json = cJSON_Parse(text);
+    OpenAPI_search_result_t *result = OpenAPI_search_result_parseFromJSON(json);
+    ogs_sbi_nf_instance_t *udm = NULL;
+
+    ogs_assert(result);
+    ogs_nnrf_disc_handle_nf_discover_search_result(result);
+    OpenAPI_search_result_free(result);
+    cJSON_Delete(json);
+    ogs_free(text);
+    udm = ogs_sbi_nf_instance_find((char *)UDM_ID);
+    return udm ? ogs_list_count(&udm->nf_service_list) : -1;
+}
+
 /* The number of profiles that the NRF returns for the query, which goes as the NF would send it */
 static int discover(OpenAPI_nf_type_e target, const char *query)
 {
@@ -269,6 +289,11 @@ static void test_patch_of_the_nf_profile(void)
     CHECK(patch(amf, "[{\"op\":\"remove\",\"path\":\"/allowedNfTypes\"}]") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(discover(OpenAPI_nf_type_AMF, "{}") == 1);
     CHECK(patch(amf, "[{\"op\":\"remove\",\"path\":\"/nfServiceList/1\"}]") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(ogs_list_count(&amf->nf_service_list) == 0);
+
+    /* The profile of a discovery only has the services of the query */
+    CHECK(num_of_services_after("nudm-sdm") == 1);
+    CHECK(num_of_services_after("nudm-uecm") == 2);
 
     /* all of them or none */
     CHECK(patch(amf, "[{\"op\":\"replace\",\"path\":\"/capacity\",\"value\":80},"

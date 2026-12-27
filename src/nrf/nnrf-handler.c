@@ -168,6 +168,7 @@ bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
 
         return false;
     }
+    ogs_nnrf_nfm_remove_old_services(nf_instance, NFProfile);
     ogs_sbi_client_associate(nf_instance);
 
     /* ---------------------------------------------------------- */
@@ -421,6 +422,7 @@ static const char *take_profile(ogs_sbi_nf_instance_t *nf_instance,
     else if (!ogs_nnrf_nfm_handle_nf_profile(nf_instance, NFProfile))
         error = "Invalid NFProfile";
     else {
+        ogs_nnrf_nfm_remove_old_services(nf_instance, NFProfile);
         ogs_sbi_client_associate(nf_instance);
         assume_plmn_of_nrf(nf_instance, NFProfile);
         /* It is the one that the NF was given */

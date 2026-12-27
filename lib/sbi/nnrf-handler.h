@@ -28,6 +28,12 @@ void ogs_nnrf_nfm_handle_nf_register(
         ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_message_t *recvmsg);
 bool ogs_nnrf_nfm_handle_nf_profile(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_profile_t *NFProfile);
+/*
+ * The services that the NF instance had, and the new profile does not have.
+ * Not for the profile of a discovery, which only has the services of the query.
+ */
+void ogs_nnrf_nfm_remove_old_services(ogs_sbi_nf_instance_t *nf_instance,
+        const OpenAPI_nf_profile_t *NFProfile);
 
 void ogs_nnrf_nfm_handle_nf_status_subscribe(
         ogs_sbi_subscription_data_t *subscription_data,

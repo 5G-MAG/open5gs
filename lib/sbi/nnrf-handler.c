@@ -362,6 +362,35 @@ bool ogs_nnrf_nfm_handle_nf_profile(
     return true;
 }
 
+void ogs_nnrf_nfm_remove_old_services(ogs_sbi_nf_instance_t *nf_instance,
+        const OpenAPI_nf_profile_t *NFProfile)
+{
+    ogs_sbi_nf_service_t *nf_service = NULL, *next = NULL;
+    OpenAPI_lnode_t *node = NULL;
+
+    ogs_list_for_each_safe(&nf_instance->nf_service_list, next, nf_service) {
+        bool found = false;
+
+        OpenAPI_list_for_each(NFProfile->nf_services, node) {
+            const OpenAPI_nf_service_t *NFService = node->data;
+
+            if (NFService && NFService->service_instance_id &&
+                !strcmp(NFService->service_instance_id, nf_service->id))
+                found = true;
+        }
+        OpenAPI_list_for_each(NFProfile->nf_service_list, node) {
+            const OpenAPI_map_t *map = node->data;
+            const OpenAPI_nf_service_t *NFService = map ? map->value : NULL;
+
+            if (NFService && NFService->service_instance_id &&
+                !strcmp(NFService->service_instance_id, nf_service->id))
+                found = true;
+        }
+        if (!found)
+            ogs_sbi_nf_service_remove(nf_service);
+    }
+}
+
 static void handle_nf_service(
         ogs_sbi_nf_service_t *nf_service, OpenAPI_nf_service_t *NFService)
 {
@@ -1383,6 +1412,8 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
             ogs_sbi_header_free(&header);
             return false;
         }
+
+        ogs_nnrf_nfm_remove_old_services(nf_instance, NFProfile);
 
         ogs_info("[%s] (NRF-notify) NF Profile updated [type:%s]",
                     nf_instance->id,
