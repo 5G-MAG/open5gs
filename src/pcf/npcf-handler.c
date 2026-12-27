@@ -20,6 +20,7 @@
 #include "sbi-path.h"
 
 #include "npcf-handler.h"
+#include "iptv.h"
 
 static cJSON *flows_of_rules(pcf_app_t *app, OpenAPI_list_t *rule_ids);
 static void app_usage_apply(pcf_sess_t *sess, pcf_app_t *app, bool thresholds_given);
@@ -797,6 +798,19 @@ bool pcf_npcf_smpolicycontrol_handle_create(pcf_sess_t *sess,
         }
     }
 
+    OpenAPI_clear_and_free_string_list(sess->internal_group_ids);
+    sess->internal_group_ids = NULL;
+    if (SmPolicyContextData->inter_grp_ids &&
+        SmPolicyContextData->inter_grp_ids->count) {
+        OpenAPI_lnode_t *node = NULL;
+
+        sess->internal_group_ids = OpenAPI_list_create();
+        ogs_assert(sess->internal_group_ids);
+        OpenAPI_list_for_each(SmPolicyContextData->inter_grp_ids, node)
+            OpenAPI_list_add(
+                    sess->internal_group_ids, ogs_strdup(node->data));
+    }
+
     sess->s_nssai.sst = sliceInfo->sst;
     sess->s_nssai.sd = ogs_s_nssai_sd_from_string(sliceInfo->sd);
 
@@ -883,6 +897,8 @@ bool pcf_npcf_smpolicycontrol_handle_delete(pcf_sess_t *sess,
         status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
         goto cleanup;
     }
+
+    pcf_iptv_stop(sess);
 
     ogs_list_for_each(&sess->app_list, app_session) {
         /* the SMF indicated the termination of the SM Policy Context (TS 29.514 clause 4.2.5.3) */
@@ -3700,6 +3716,7 @@ bool pcf_npcf_smpolicycontrol_handle_update(pcf_sess_t *sess,
     qnc_reports_notify(sess, content);
     qos_mon_reports_notify(sess, content);
     l4s_reports_notify(sess, content);
+    pcf_iptv_handle_update(sess, UpdateData);
 
     /*
      * accuUsageReports (clause 4.2.4.10): the usage of the sponsored data connectivity goes to the application function, in the

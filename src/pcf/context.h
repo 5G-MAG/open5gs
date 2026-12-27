@@ -211,6 +211,10 @@ struct pcf_sess_s {
 
     ogs_list_t app_list;
 
+    /* The internal group IDs of the UE for this PDU session, NULL if the SMF gives none */
+    OpenAPI_list_t *internal_group_ids;
+    struct pcf_iptv_s *iptv;
+
     /* Related Context */
     ogs_pool_id_t pcf_ue_sm_id;
 };

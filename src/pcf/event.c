@@ -52,6 +52,10 @@ const char *pcf_event_get_name(pcf_event_t *e)
 
     case PCF_EVENT_MBS_CLIENT_TIMEOUT:
         return "PCF_EVENT_MBS_CLIENT_TIMEOUT";
+    case PCF_EVENT_IPTV_NO_RESPONSE:
+        return "PCF_EVENT_IPTV_NO_RESPONSE";
+    case PCF_EVENT_IPTV_PREVIEW_END:
+        return "PCF_EVENT_IPTV_PREVIEW_END";
 
     default:
         break;

@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "nnrf-handler.h"
+#include "iptv.h"
 #include "mbs-policy.h"
 
 void pcf_nnrf_handle_nf_discover(
@@ -79,6 +80,8 @@ void pcf_nnrf_handle_nf_discover(
         ogs_assert(pcf_ue_sm);
     } else if (sbi_object->type == OGS_SBI_OBJ_MBS_POLICY_TYPE) {
         ogs_debug("(NF discover) MBS session [%s]", OpenAPI_service_name_ToString(service_name));
+    } else if (sbi_object->type == OGS_SBI_OBJ_IPTV_TYPE) {
+        ogs_debug("(NF discover) IPTV [%s]", OpenAPI_service_name_ToString(service_name));
     } else {
         ogs_fatal("(NF discover) Not implemented [%s:%d]",
             OpenAPI_service_name_ToString(service_name), sbi_object->type);
@@ -92,6 +95,11 @@ void pcf_nnrf_handle_nf_discover(
     if (!nf_instance && sbi_object->type == OGS_SBI_OBJ_MBS_POLICY_TYPE) {
         ogs_error("(NF discover) No [%s] for an MBS session", OpenAPI_service_name_ToString(service_name));
         pcf_mbs_policy_handle_no_response(xact);
+        return;
+    }
+    if (!nf_instance && sbi_object->type == OGS_SBI_OBJ_IPTV_TYPE) {
+        ogs_error("(NF discover) No [%s] for IPTV", OpenAPI_service_name_ToString(service_name));
+        pcf_iptv_handle_no_response(xact);
         return;
     }
     if (!nf_instance) {

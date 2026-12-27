@@ -21,6 +21,7 @@
 #include "sbi-path.h"
 #include "npcf-handler.h"
 #include "bdt.h"
+#include "iptv.h"
 #include "mbs-policy.h"
 #include "mbs-qos.h"
 
@@ -99,6 +100,7 @@ void pcf_context_final(void)
 {
     ogs_assert(context_initialized == 1);
 
+    pcf_iptv_final();
     pcf_ue_am_remove_all();
     pcf_ue_sm_remove_all();
 
@@ -153,7 +155,7 @@ static int pcf_context_prepare(void)
 
 static int pcf_context_validation(void)
 {
-    return OGS_OK;
+    return pcf_iptv_check_config() ? OGS_OK : OGS_ERROR;
 }
 
 static int slice_conf_prepare(void)
@@ -582,6 +584,12 @@ int pcf_context_parse_config(void)
                         ogs_error("pcf_mbs_parse_config() failed");
                         return rv;
                     }
+                } else if (!strcmp(pcf_key, "iptv")) {
+                    rv = pcf_iptv_parse_config(&pcf_iter);
+                    if (rv != OGS_OK) {
+                        ogs_error("pcf_iptv_parse_config() failed");
+                        return rv;
+                    }
                 } else if (!strcmp(pcf_key, "bdt")) {
                     rv = pcf_bdt_parse_config(&pcf_iter);
                     if (rv != OGS_OK) {
@@ -785,6 +793,9 @@ pcf_sess_t *pcf_sess_add(pcf_ue_sm_t *pcf_ue_sm, uint8_t psi)
             OGS_SBI_NPCF_SMPOLICYCONTROL_SPONSORED_CONNECTIVITY);
     OGS_SBI_FEATURES_SET(sess->smpolicycontrol_features,
             OGS_SBI_NPCF_SMPOLICYCONTROL_QOS_MONITORING);
+    if (pcf_iptv_is_enabled())
+        OGS_SBI_FEATURES_SET(sess->smpolicycontrol_features,
+                OGS_SBI_NPCF_SMPOLICYCONTROL_WWC);
     /* the alternative QoS parameter sets of the AF (TS 29.514 V19.8.0 clause 4.2.2.32, TS 29.512 V19.7.0 clause 4.2.6.2.1) */
     OGS_SBI_FEATURES_SET(sess->smpolicycontrol_features,
             OGS_SBI_NPCF_SMPOLICYCONTROL_AUTHORIZATION_WITH_REQUIRED_QOS);
@@ -846,6 +857,8 @@ void pcf_sess_remove(pcf_sess_t *sess)
     pcf_ue_sm = pcf_ue_sm_find_by_id(sess->pcf_ue_sm_id);
     ogs_assert(pcf_ue_sm);
 
+    pcf_iptv_stop(sess);
+
     ogs_list_remove(&pcf_ue_sm->sess_list, sess);
 
     memset(&e, 0, sizeof(e));
@@ -882,6 +895,7 @@ void pcf_sess_remove(pcf_sess_t *sess)
 
     OpenAPI_clear_and_free_string_list(sess->ipv4_frame_route_list);
     OpenAPI_clear_and_free_string_list(sess->ipv6_frame_route_list);
+    OpenAPI_clear_and_free_string_list(sess->internal_group_ids);
 
     if (sess->subscribed_sess_ambr)
         OpenAPI_ambr_free(sess->subscribed_sess_ambr);

@@ -137,6 +137,8 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_APPLICATION_DATA      "application-data"
 #define OGS_SBI_RESOURCE_NAME_IPTV_CONFIG_DATA      "iptvConfigData"
 #define OGS_SBI_RESOURCE_NAME_SUBS_TO_NOTIFY        "subs-to-notify"
+/* The resource of the PCF for the notifications of the UDR: the notificationUri is chosen by the consumer */
+#define OGS_SBI_RESOURCE_NAME_APPLICATION_DATA_NOTIFY "application-data-notify"
 #define OGS_SBI_RESOURCE_NAME_AM_DATA               "am-data"
 
 #define OGS_SBI_RESOURCE_NAME_SM_CONTEXTS           "sm-contexts"

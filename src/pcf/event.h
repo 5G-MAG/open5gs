@@ -35,6 +35,8 @@ typedef enum {
     PCF_EVENT_BASE = OGS_MAX_NUM_OF_PROTO_EVENT,
 
     PCF_EVENT_MBS_CLIENT_TIMEOUT,
+    PCF_EVENT_IPTV_NO_RESPONSE,
+    PCF_EVENT_IPTV_PREVIEW_END,
 
     MAX_NUM_OF_PCF_EVENT,
 } pcf_event_e;
@@ -47,6 +49,7 @@ typedef struct pcf_event_s {
     ogs_pool_id_t sess_id;
     pcf_app_t *app;
     ogs_pool_id_t mbs_client_id;
+    ogs_pool_id_t iptv_id;
 } pcf_event_t;
 
 OGS_STATIC_ASSERT(OGS_EVENT_SIZE >= sizeof(pcf_event_t));

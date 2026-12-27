@@ -18,6 +18,7 @@
  */
 
 #include "nsmf-build.h"
+#include "iptv.h"
 
 ogs_sbi_request_t *pcf_nsmf_callback_build_smpolicycontrol_update(
         pcf_sess_t *sess, void *data)
@@ -59,6 +60,9 @@ ogs_sbi_request_t *pcf_nsmf_callback_build_smpolicycontrol_update(
 
     SmPolicyDecision = data;
     ogs_assert(SmPolicyDecision);
+
+    if (SmPolicyDecision->policy_ctrl_req_triggers)
+        pcf_iptv_add_triggers(sess, SmPolicyDecision->policy_ctrl_req_triggers);
 
     SmPolicyNotification.sm_policy_decision = SmPolicyDecision;
 

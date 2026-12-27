@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "npcf-handler.h"
+#include "iptv.h"
 
 int pcf_sbi_open(void)
 {
@@ -357,6 +358,36 @@ bool pcf_sbi_send_am_policy_control_notify(pcf_ue_am_t *pcf_ue_am)
     return rc;
 }
 
+/* Put the items of a list also in another one, that is created if it is NULL */
+static OpenAPI_list_t *append_items(
+        OpenAPI_list_t *list, OpenAPI_list_t *items)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!list && items->count) {
+        list = OpenAPI_list_create();
+        ogs_assert(list);
+    }
+    OpenAPI_list_for_each(items, node)
+        OpenAPI_list_add(list, node->data);
+    return list;
+}
+
+/* Undo append_items() */
+static void remove_items(OpenAPI_list_t *list, OpenAPI_list_t *items)
+{
+    OpenAPI_lnode_t *item = NULL, *node = NULL;
+
+    OpenAPI_list_for_each(items, item) {
+        OpenAPI_list_for_each(list, node) {
+            if (node->data == item->data) {
+                OpenAPI_list_remove(list, node);
+                break;
+            }
+        }
+    }
+}
+
 bool pcf_sbi_send_smpolicycontrol_create_response(
         pcf_sess_t *sess, ogs_sbi_stream_t *stream)
 {
@@ -394,12 +425,18 @@ bool pcf_sbi_send_smpolicycontrol_create_response(
 
     OpenAPI_list_t *PolicyCtrlReqTriggers = NULL;
 
+    OpenAPI_sm_policy_decision_t *IptvDecision = NULL;
+
     ogs_assert(sess);
     pcf_ue_sm = pcf_ue_sm_find_by_id(sess->pcf_ue_sm_id);
     ogs_assert(pcf_ue_sm);
     ogs_assert(stream);
     server = ogs_sbi_server_from_stream(stream);
     ogs_assert(server);
+
+    /* The answer waits for the IPTV configurations of the UE */
+    if (pcf_iptv_prepare(sess, stream))
+        return true;
 
     memset(&session_data, 0, sizeof(ogs_session_data_t));
 
@@ -587,6 +624,19 @@ bool pcf_sbi_send_smpolicycontrol_create_response(
     if (QosDecisionList->count)
         SmPolicyDecision.qos_decs = QosDecisionList;
 
+    /* IPTV */
+    IptvDecision = pcf_iptv_first_decision(sess);
+    if (IptvDecision) {
+        IptvDecision->pcc_rules =
+            append_items(IptvDecision->pcc_rules, PccRuleList);
+        IptvDecision->qos_decs =
+            append_items(IptvDecision->qos_decs, QosDecisionList);
+        SmPolicyDecision.pcc_rules = IptvDecision->pcc_rules;
+        SmPolicyDecision.qos_decs = IptvDecision->qos_decs;
+        SmPolicyDecision.traff_cont_decs = IptvDecision->traff_cont_decs;
+    }
+    pcf_iptv_add_triggers(sess, PolicyCtrlReqTriggers);
+
     /* Policy Control Request Triggers */
     if (PolicyCtrlReqTriggers->count)
         SmPolicyDecision.policy_ctrl_req_triggers = PolicyCtrlReqTriggers;
@@ -615,6 +665,12 @@ bool pcf_sbi_send_smpolicycontrol_create_response(
     ogs_assert(true == ogs_sbi_server_send_response(stream, response));
 
     ogs_free(sendmsg.http.location);
+
+    if (IptvDecision) {
+        remove_items(IptvDecision->pcc_rules, PccRuleList);
+        remove_items(IptvDecision->qos_decs, QosDecisionList);
+        OpenAPI_sm_policy_decision_free(IptvDecision);
+    }
 
     OpenAPI_list_for_each(SessRuleList, node) {
         SessRuleMap = node->data;

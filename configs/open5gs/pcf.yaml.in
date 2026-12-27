@@ -168,6 +168,23 @@ pcf:
 #      metering_method: VOLUME
 
 ################################################################################
+# IPTV: IP multicast over the PDU sessions
+################################################################################
+#
+# The PCF reads the IPTV configurations of the UE and of its internal groups at the UDR (TS 29.519 clause 6.2.11) when the SMF supports the
+# feature WWC (smf.iptv), and authorizes or not the multicast channels that they have (TS 29.512 clause C.3.6.1).
+#
+# enabled          : false by default
+# preview_duration : seconds from 1 to 86400 that a UE can watch a channel with the access right PREVIEW_ALLOWED, from the first time that it
+#                    joins it in a PDU session; 180 by default
+# qos_reference    : one of the qos_profiles, with arp and precedence, for the QoS of the channels; by default they use the default QoS flow
+#
+#  iptv:
+#    enabled: true
+#    preview_duration: 180
+#    qos_reference: live
+
+################################################################################
 # PCF Policy Configuration: UE Home PLMN and SUPI Range Based Policies
 ################################################################################
 #

@@ -451,6 +451,17 @@ pcf_mbs_unit_exe = executable('pcf-mbs',
 
 test('pcf-mbs', pcf_mbs_unit_exe, is_parallel : false, suite: 'unit')
 
+pcf_iptv_unit_exe = executable('pcf-iptv',
+    sources : files('pcf-iptv-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_discover_and_send',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libpcf_dep)
+
+test('pcf-iptv', pcf_iptv_unit_exe, is_parallel : false, suite: 'unit')
+
 udr_mbs_unit_exe = executable('udr-mbs',
     sources : files('udr-mbs-test.c'),
     include_directories : include_directories('../../src/udr'),

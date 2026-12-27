@@ -230,6 +230,8 @@ typedef enum {
     OGS_SBI_OBJ_MBS_POLICY_TYPE,
     /* A request of the UDM to the Nudr_DataRepository for the MBS data of a UE or of a group */
     OGS_SBI_OBJ_MBS_DATA_TYPE,
+    /* The IPTV of a PDU session of the PCF, for the Nudr_DataRepository */
+    OGS_SBI_OBJ_IPTV_TYPE,
 
     OGS_SBI_OBJ_TOP,
 } ogs_sbi_obj_type_e;

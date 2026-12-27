@@ -20,6 +20,7 @@
 #include "sbi-path.h"
 #include "nnrf-handler.h"
 #include "bdt.h"
+#include "iptv.h"
 #include "mbs-policy.h"
 
 void pcf_state_initial(ogs_fsm_t *s, pcf_event_t *e)
@@ -190,6 +191,14 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             break;
 
         case OpenAPI_service_name_npcf_smpolicycontrol:
+            if (message.h.resource.component[0] &&
+                !strcmp(message.h.resource.component[0],
+                    OGS_SBI_RESOURCE_NAME_APPLICATION_DATA_NOTIFY)) {
+                pcf_iptv_handle_notification(
+                        stream, &message, request->http.content);
+                break;
+            }
+
             SWITCH(message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_SM_POLICIES)
                 if (!message.h.resource.component[1]) {
@@ -400,6 +409,17 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             sbi_xact = ogs_sbi_xact_find_by_id(OGS_POINTER_TO_UINT(e->h.sbi.data));
             if (sbi_xact)
                 pcf_mbs_policy_handle_response(sbi_xact, &message, response->http.content);
+            else
+                ogs_error("SBI transaction has already been removed [%d]", (int)OGS_POINTER_TO_UINT(e->h.sbi.data));
+            ogs_sbi_message_free(&message);
+            ogs_sbi_response_free(response);
+            break;
+        }
+
+        if (pcf_iptv_is_response(&message)) {
+            sbi_xact = ogs_sbi_xact_find_by_id(OGS_POINTER_TO_UINT(e->h.sbi.data));
+            if (sbi_xact)
+                pcf_iptv_handle_response(sbi_xact, &message, response->http.content);
             else
                 ogs_error("SBI transaction has already been removed [%d]", (int)OGS_POINTER_TO_UINT(e->h.sbi.data));
             ogs_sbi_message_free(&message);
@@ -812,6 +832,10 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                 pcf_mbs_policy_handle_no_response(sbi_xact);
                 break;
             }
+            if (sbi_object->type == OGS_SBI_OBJ_IPTV_TYPE) {
+                pcf_iptv_handle_no_response(sbi_xact);
+                break;
+            }
 
             ogs_assert(sbi_xact->assoc_stream_id >= OGS_MIN_POOL_ID &&
                     sbi_xact->assoc_stream_id <= OGS_MAX_POOL_ID);
@@ -879,6 +903,11 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
 
     case PCF_EVENT_MBS_CLIENT_TIMEOUT:
         pcf_mbs_policy_handle_timeout(e->mbs_client_id);
+        break;
+
+    case PCF_EVENT_IPTV_NO_RESPONSE:
+    case PCF_EVENT_IPTV_PREVIEW_END:
+        pcf_iptv_handle_timeout(e->iptv_id, e->h.id == PCF_EVENT_IPTV_PREVIEW_END);
         break;
 
     default:
