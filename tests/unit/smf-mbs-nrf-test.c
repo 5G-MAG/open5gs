@@ -247,6 +247,10 @@ int main(void)
     test_sessions_served_are_registered();
     test_mb_smf_is_deregistered_with_the_smf();
 
+    CHECK(smf_self()->mbs_service_area != NULL);
+    smf_context_final();
+    CHECK(smf_self()->mbs_service_area == NULL);
+
     printf("smf-mbs-nrf: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

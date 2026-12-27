@@ -206,6 +206,8 @@ void smf_context_final(void)
     smf_mbs_nrf_final();
     smf_mbs_upf_final();
     smf_pdu_charging_final();
+    ogs_mbs_service_area_free(self.mbs_service_area);
+    self.mbs_service_area = NULL;
 
     if (self.nid) {
         ogs_free(self.nid);
