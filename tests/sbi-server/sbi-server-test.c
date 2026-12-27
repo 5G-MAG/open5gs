@@ -50,6 +50,7 @@ static int num_of_pending;
 
 /* the paths of the requests that ask for the answer with a Server header field of the NF or without */
 #define TEST_PATH_OWN_SERVER "/server/own"
+#define TEST_PATH_UNSUPPORTED "/unsupported"
 #define TEST_OWN_SERVER "MBSF-5f4e3b6a-0000-4000-8000-000000000001"
 
 static volatile bool running;
@@ -73,6 +74,10 @@ static int server_cb(ogs_sbi_request_t *request, void *data)
     /* "?flag" has no value; it has to reach the request on both servers */
     if (ogs_sbi_header_get(request->http.params, "flag"))
         num_of_flag++;
+
+    /* the path of the test of the content that the NFs do not support: the one that the NFs have */
+    if (request->h.uri && !strcmp(request->h.uri, TEST_PATH_UNSUPPORTED))
+        return ogs_sbi_server_handler(request, data);
 
     ogs_assert(num_of_pending < (int)OGS_ARRAY_SIZE(pending_id));
     pending_id[num_of_pending] = OGS_POINTER_TO_UINT(data);
@@ -596,6 +601,64 @@ static void sbi_server_client_keeps_server_header_test(abts_case *tc, void *data
     curl_slist_free_all(list);
 }
 
+static size_t accept_patch_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    const char name[] = "accept-patch:";
+    size_t n = size * nmemb;
+
+    if (n > sizeof(name) - 1 && !strncasecmp(ptr, name, sizeof(name) - 1))
+        snprintf(userdata, 128, "%.*s", (int)(n - sizeof(name) + 1), ptr + sizeof(name) - 1);
+    return n;
+}
+
+/* A request of \p method, with a body of \p type, to the handler of the NFs. What it answers. */
+static long unsupported_content(int port, bool h2, const char *method, const char *type, char *accept_patch)
+{
+    CURL *easy = curl_easy_init();
+    struct curl_slist *list = NULL;
+    struct transfer t = { .h2 = h2 };
+    char url[64], header[64];
+    long code = 0;
+
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d" TEST_PATH_UNSUPPORTED, port);
+    snprintf(header, sizeof(header), "Content-Type: %s", type);
+    list = curl_slist_append(list, header);
+    accept_patch[0] = 0;
+    curl_easy_setopt(easy, CURLOPT_URL, url);
+    if (h2)
+        curl_easy_setopt(easy, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
+    curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, method);
+    curl_easy_setopt(easy, CURLOPT_HTTPHEADER, list);
+    curl_easy_setopt(easy, CURLOPT_POSTFIELDS, "x");
+    curl_easy_setopt(easy, CURLOPT_TIMEOUT, 20L);
+    curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, accept_patch_cb);
+    curl_easy_setopt(easy, CURLOPT_HEADERDATA, accept_patch);
+    curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(easy, CURLOPT_WRITEDATA, &t);
+    if (curl_easy_perform(easy) == CURLE_OK)
+        curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &code);
+    curl_easy_cleanup(easy);
+    curl_slist_free_all(list);
+    return code;
+}
+
+/* TS 29.500 V19.7.1 clause 5.2.7.2: “If the received HTTP request contains unsupported content format, the NF shall reject the HTTP request with the HTTP status code "415 Unsupported Media Type".” */
+static void sbi_server_unsupported_content_test(abts_case *tc, void *data)
+{
+    char accept_patch[128];
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        int port = i ? TEST_H1_PORT : TEST_H2_PORT;
+
+        ABTS_INT_EQUAL(tc, 415, (int)unsupported_content(port, i == 0, "POST", "text/plain", accept_patch));
+        ABTS_STR_EQUAL(tc, "", accept_patch);
+        ABTS_INT_EQUAL(tc, 415, (int)unsupported_content(port, i == 0, "PATCH", "application/xml", accept_patch));
+        ABTS_PTR_NOTNULL(tc, strstr(accept_patch, "application/json-patch+json"));
+        ABTS_PTR_NOTNULL(tc, strstr(accept_patch, "application/merge-patch+json"));
+    }
+}
+
 static void add_northbound_server(void)
 {
     ogs_yaml_iter_t root_iter, section_iter;
@@ -684,6 +747,7 @@ int main(int argc, const char *const argv[])
     abts_run_test(suite, sbi_server_client_upgrade_test, NULL);
     abts_run_test(suite, sbi_server_client_keeps_headers_test, NULL);
     abts_run_test(suite, sbi_server_client_keeps_server_header_test, NULL);
+    abts_run_test(suite, sbi_server_unsupported_content_test, NULL);
 
     running = false;
     ogs_thread_destroy(thread);

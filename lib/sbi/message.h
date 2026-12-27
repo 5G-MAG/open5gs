@@ -365,6 +365,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_ETAG                                "ETag"
 #define OGS_SBI_IF_MATCH                            "If-Match"
 #define OGS_SBI_ACCEPT_ENCODING                     "Accept-Encoding"
+#define OGS_SBI_ACCEPT_PATCH                        "Accept-Patch"
 #define OGS_SBI_USER_AGENT                          "User-Agent"
 #define OGS_SBI_CONTENT_TYPE                        "Content-Type"
 #define OGS_SBI_LOCATION                            "Location"
@@ -595,6 +596,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_APPLICATION_TYPE "/" OGS_SBI_APPLICATION_PATCH_TYPE
 #define OGS_SBI_CONTENT_MERGE_PATCH_TYPE            \
     OGS_SBI_APPLICATION_TYPE "/" OGS_SBI_APPLICATION_MERGE_PATCH_TYPE
+#define OGS_SBI_CONTENT_FORM_TYPE                   "application/x-www-form-urlencoded"
 #define OGS_SBI_CONTENT_3GPPHAL_TYPE                \
     OGS_SBI_APPLICATION_TYPE "/" OGS_SBI_APPLICATION_3GPPHAL_TYPE
 #define OGS_SBI_CONTENT_5GNAS_TYPE                  \
