@@ -809,6 +809,8 @@ bool ogs_sbi_client_transmit(
     ogs_assert(request->h.uri);
     ogs_debug("[%s] %s", request->h.method, request->h.uri);
 
+    ogs_sbi_cca_add(client, request);
+
     conn = connection_add(client, client_cb, request, data);
     if (!conn) {
         ogs_error("connection_add() failed");

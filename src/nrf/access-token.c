@@ -166,6 +166,8 @@ static bool is_from_consumer(const ogs_sbi_request_t *request, const cJSON *form
 {
     const char *id = ogs_sbi_json_get_string(form, "nfInstanceId");
 
+    if (id && request->cca_subject && ogs_strcasecmp(request->cca_subject, id))
+        return refuse(refusal, "invalid_client", "nfInstanceId is not the one of the client credentials assertion");
     if (id && !ogs_sbi_oauth2_is_from(request, id))
         return refuse(refusal, "invalid_client", "nfInstanceId is not the one of the certificate");
     return true;

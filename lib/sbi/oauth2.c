@@ -118,11 +118,26 @@ int ogs_sbi_oauth2_parse_config(ogs_yaml_iter_t *parent)
 
 int ogs_sbi_oauth2_validate(void)
 {
+    const char *file = ogs_sbi_self()->tls.client.cert;
     ogs_sbi_server_t *server = NULL;
 
     if (!config.enabled)
         return OGS_OK;
 
+    /* The other NFs compare the NF Instance ID of the token with the one of the certificate */
+    if (file) {
+        X509 *cert = ogs_sbi_x509_load(file, NULL);
+        int rv;
+
+        if (!cert) {
+            ogs_error("[%s] cannot be read as a certificate", file);
+            return OGS_ERROR;
+        }
+        rv = ogs_sbi_identity_from_cert(cert, file);
+        X509_free(cert);
+        if (rv != OGS_OK)
+            return rv;
+    }
     if (config.private_key && ogs_strcasecmp(ogs_sbi_self()->nf_instance->id, config.issuer[0])) {
         ogs_error("sbi.oauth2.issuer is not the NF Instance ID of the certificates of the NRF, [%s]", ogs_sbi_self()->nf_instance->id);
         return OGS_ERROR;
@@ -436,6 +451,14 @@ static bool verify_token(const char *token, const ogs_sbi_request_t *request, co
         mismatch(reject, "aud");
     } else if (!ogs_sbi_oauth2_is_from(request, sub)) {
         mismatch(reject, "sub");
+    } else if (request->cca_subject && ogs_strcasecmp(request->cca_subject, sub)) {
+        /*
+         * TS 29.500 V19.7.1 clause 6.7.5.1: “If the subject claim (i.e., the NF Instance Id of the NF Service Consumer) in the access token does
+         * not match the subject claim in the CCA at the receiving entity (e.g. NRF or NF service producer), a "403 Forbidden" response shall be
+         * returned with the cause attribute set to "TOKEN_CCA_MISMATCH ".”
+         */
+        mismatch(reject, NULL);
+        reject->cause = "TOKEN_CCA_MISMATCH";
     } else if (snssais && !serves_snssai(snssais)) {
         mismatch(reject, "producerSnssaiList");
     } else if (plmn && !serves_plmn(plmn)) {

@@ -841,6 +841,8 @@ typedef struct ogs_sbi_request_s {
     bool tls;
     /* Set by the server: the TLS certificate of the client, NULL if there is none */
     X509 *peer_cert;
+    /* The NF Instance ID of the client credentials assertion, once it is verified; NULL if there is none */
+    char *cca_subject;
 } ogs_sbi_request_t;
 
 typedef struct ogs_sbi_response_s {

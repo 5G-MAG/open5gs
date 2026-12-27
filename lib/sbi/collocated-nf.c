@@ -33,6 +33,8 @@ ogs_sbi_nf_instance_t *ogs_sbi_collocated_nf_add(OpenAPI_nf_type_e nf_type)
     ogs_assert(nf_instance);
     ogs_uuid_get(&uuid);
     ogs_uuid_format(id, &uuid);
+    if (ogs_sbi_identity_of_collocated())
+        ogs_cpystrn(id, ogs_sbi_identity_of_collocated(), sizeof(id));
     ogs_sbi_nf_instance_set_id(nf_instance, id);
     ogs_sbi_nf_instance_set_type(nf_instance, nf_type);
     ogs_sbi_nf_instance_build_default(nf_instance);

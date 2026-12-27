@@ -383,7 +383,8 @@ int sepp_context_parse_config(void)
                                             YAML_SEQUENCE_NODE);
                                 }
                             }
-                        } else if (!strcmp(sbi_key, "oauth2")) {
+                        } else if (!strcmp(sbi_key, "oauth2") ||
+                                !strcmp(sbi_key, "client_credentials")) {
                             /* handle config in sbi library */
                         } else
                             ogs_warn("unknown key `%s`", sbi_key);

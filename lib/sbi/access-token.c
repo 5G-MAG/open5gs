@@ -428,7 +428,8 @@ static bool ask_token(access_t *access)
 {
     ogs_sbi_client_t *client = NF_INSTANCE_CLIENT(ogs_sbi_self()->nrf_instance);
     ogs_sbi_request_t *request = NULL;
-    char *apiroot = NULL;
+    char *apiroot = NULL, *assertion = NULL;
+    const OpenAPI_nf_type_e audience[] = { OpenAPI_nf_type_NRF, OpenAPI_nf_type_NULL };
     bool rc = false;
 
     if (!client)
@@ -447,6 +448,10 @@ static bool ask_token(access_t *access)
     request->h.uri = ogs_msprintf("%s/%s", apiroot, OGS_SBI_ACCESS_TOKEN_PATH);
     ogs_assert(request->h.uri);
     ogs_free(apiroot);
+    assertion = ogs_sbi_cca_create(access->consumer->id, audience);
+    ogs_sbi_header_replace(request->http.headers, OGS_SBI_CUSTOM_CLIENT_CREDENTIALS, assertion);
+    if (assertion)
+        ogs_free(assertion);
 
     rc = ogs_sbi_send_request_to_nrf(OpenAPI_service_name_nnrf_oauth2, NULL, token_cb, request, access);
     access->asking = rc;

@@ -94,6 +94,7 @@ void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id)
 }
 
 static X509 *peer_cert;             /* That the consumer has in TLS */
+static const char *cca_subject;     /* That its client credentials assertion has */
 
 static int request(const char *method, const char *uri, const char *type, const char *body)
 {
@@ -115,6 +116,8 @@ static int request(const char *method, const char *uri, const char *type, const 
         X509_up_ref(peer_cert);
         request->peer_cert = peer_cert;
     }
+    if (cca_subject)
+        request->cca_subject = ogs_strdup(cca_subject);
     CHECK(nrf_access_token_handles(request));
     nrf_access_token_handle_request((ogs_sbi_stream_t *)&fake_stream, request);
     ogs_sbi_request_free(request);
@@ -233,6 +236,12 @@ static void test_request(void)
     test_authenticated("smf", "URI:urn:uuid:" SMF_ID, true);
     test_authenticated("udm", "URI:urn:uuid:" UDM_ID, false);
     test_authenticated("none", "DNS:udm.example", true);
+    cca_subject = SMF_ID;
+    CHECK(token(BASE "&targetNfType=UDM&scope=nudm-sdm") == 200);
+    cca_subject = UDM_ID;
+    token(BASE "&targetNfType=UDM&scope=nudm-sdm");
+    CHECK(is_error(400, "invalid_client"));
+    cca_subject = NULL;
 
     CHECK(request("GET", "/oauth2/token", NULL, NULL) == 405 && !strcmp(answer.allow, "POST"));
     CHECK(request("POST", "/oauth2/token", "application/json", "{}") == 415);

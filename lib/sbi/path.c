@@ -35,12 +35,13 @@ int ogs_sbi_server_handler(ogs_sbi_request_t *request, void *data)
     ogs_assert(request);
     ogs_assert(data);
 
-    if (ogs_sbi_oauth2_config()->enabled) {
+    if (ogs_sbi_oauth2_config()->enabled || ogs_sbi_cca_config()->store) {
         ogs_sbi_stream_t *stream =
             ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
 
         ogs_assert(stream);
-        if (!ogs_sbi_oauth2_authorize(request, stream))
+        if (!ogs_sbi_cca_authenticate(request, stream) ||
+            !ogs_sbi_oauth2_authorize(request, stream))
             return OGS_OK;
     }
 
@@ -874,6 +875,8 @@ bool ogs_sbi_send_request_to_nrf(
 
     scp_client = NF_INSTANCE_CLIENT(ogs_sbi_self()->scp_instance);
     nrf_client = NF_INSTANCE_CLIENT(ogs_sbi_self()->nrf_instance);
+
+    ogs_sbi_cca_add_of_proxy(request);
 
     /* Decide which delegated mode to use */
     if (nrf_service_name == OpenAPI_service_name_nnrf_nfm ||

@@ -71,6 +71,7 @@ void ogs_sbi_context_init(OpenAPI_nf_type_e nf_type)
     ogs_sbi_nf_instance_set_type(self.nf_instance, nf_type);
 
     ogs_sbi_oauth2_init();
+    ogs_sbi_cca_init();
     ogs_sbi_access_token_init();
 
     /* Add NRF NF-Instance */
@@ -104,6 +105,7 @@ void ogs_sbi_context_final(void)
 
     ogs_sbi_access_token_final();
     ogs_sbi_oauth2_final();
+    ogs_sbi_cca_final();
 
     ogs_sbi_nf_instance_remove_all();
 
@@ -408,6 +410,13 @@ int ogs_sbi_context_parse_config(
                             rv = ogs_sbi_oauth2_parse_config(&sbi_iter);
                             if (rv != OGS_OK) {
                                 ogs_error("ogs_sbi_oauth2_parse_config() "
+                                        "failed");
+                                return rv;
+                            }
+                        } else if (!strcmp(sbi_key, "client_credentials")) {
+                            rv = ogs_sbi_cca_parse_config(&sbi_iter);
+                            if (rv != OGS_OK) {
+                                ogs_error("ogs_sbi_cca_parse_config() "
                                         "failed");
                                 return rv;
                             }

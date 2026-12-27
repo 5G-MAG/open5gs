@@ -417,6 +417,8 @@ void ogs_sbi_request_free(ogs_sbi_request_t *request)
     http_message_free(&request->http);
 
     X509_free(request->peer_cert);
+    if (request->cca_subject)
+        ogs_free(request->cca_subject);
 
     ogs_pool_free(&request_pool, request);
 }

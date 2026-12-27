@@ -156,6 +156,13 @@ nrf_mbs_unit_exe = executable('nrf-mbs',
 
 test('nrf-mbs', nrf_mbs_unit_exe, is_parallel : false, suite: 'unit')
 
+sbi_cca_unit_exe = executable('sbi-cca',
+    sources : files('sbi-cca-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsbi_dep)
+
+test('sbi-cca', sbi_cca_unit_exe, is_parallel : false, suite: 'unit')
+
 sbi_problem_unit_exe = executable('sbi-problem',
     sources : files('sbi-problem-test.c'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
