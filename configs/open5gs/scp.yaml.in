@@ -61,6 +61,18 @@ scp:
 #          https: 6666
 #
 ################################################################################
+# Redirection to a different SCP
+################################################################################
+#  o Off unless uri is given. A service request is answered with 307 (the default
+#    of status) or 308, a Location made of the request URI with the apiRoot of the
+#    other SCP, and a RedirectResponse (cause SCP_REDIRECTION, targetScp: that
+#    apiRoot). uri is an http or https apiRoot without a path (TS 29.500 clause
+#    6.10.9.1, where the choice to redirect is of the local policy).
+#  redirect:
+#    uri: http://scp2.localdomain:7777
+#    status: 307
+#
+################################################################################
 # SBI Server
 ################################################################################
 #  o Bind to the address on the eth0 and advertise as open5gs-scp.svc.local

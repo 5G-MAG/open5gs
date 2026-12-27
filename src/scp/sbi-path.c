@@ -18,6 +18,7 @@
  */
 
 #include "sbi-path.h"
+#include "redirect.h"
 
 static int request_handler(ogs_sbi_request_t *request, void *data);
 static int response_handler(
@@ -461,6 +462,20 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
         }
 
         discovery_presence = true;
+    }
+
+    /*
+     * Why: a service request that this SCP is set to redirect goes to the other SCP; the NF status notifications of the NRF,
+     * which are for this SCP, are not service requests.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.10.9.1.
+     */
+    if (scp_redirect_is_enabled() && (discovery_presence || headers.target_apiroot)) {
+        ogs_sbi_response_t *redirect_response = scp_redirect_response(request);
+
+        scp_assoc_remove(assoc);
+        ogs_assert(redirect_response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, redirect_response));
+        return OGS_OK;
     }
 
     /**************************************

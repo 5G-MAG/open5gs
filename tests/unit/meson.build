@@ -557,6 +557,14 @@ nef_redirect_unit_exe = executable('nef-redirect',
 
 test('nef-redirect', nef_redirect_unit_exe, is_parallel : false, suite: 'unit')
 
+scp_redirect_unit_exe = executable('scp-redirect',
+    sources : files('scp-redirect-test.c'),
+    include_directories : include_directories('../../src/scp'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libscp_dep)
+
+test('scp-redirect', scp_redirect_unit_exe, is_parallel : false, suite: 'unit')
+
 nef_mbs_pp_unit_exe = executable('nef-mbs-pp',
     sources : files('nef-mbs-pp-test.c'),
     include_directories : include_directories('../../src/nef'),

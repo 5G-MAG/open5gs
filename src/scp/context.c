@@ -18,6 +18,7 @@
  */
 
 #include "context.h"
+#include "redirect.h"
 
 static scp_context_t self;
 
@@ -150,6 +151,30 @@ int scp_context_parse_config(void)
                     /* handle config in sbi library */
                 } else if (!strcmp(scp_key, "oauth2")) {
                     /* handle config in sbi library */
+                } else if (!strcmp(scp_key, "redirect")) {
+                    /* Off unless `uri` is given: the other SCP that a service request is redirected to.
+                     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.10.9.1. */
+                    ogs_yaml_iter_t redirect_iter;
+                    const char *uri = NULL, *status = NULL;
+
+                    ogs_yaml_iter_recurse(&scp_iter, &redirect_iter);
+                    while (ogs_yaml_iter_next(&redirect_iter)) {
+                        const char *redirect_key = ogs_yaml_iter_key(&redirect_iter);
+                        ogs_assert(redirect_key);
+                        if (!strcmp(redirect_key, "uri")) {
+                            uri = ogs_yaml_iter_value(&redirect_iter);
+                        } else if (!strcmp(redirect_key, "status")) {
+                            status = ogs_yaml_iter_value(&redirect_iter);
+                        } else {
+                            ogs_error("unknown key `scp.redirect.%s`", redirect_key);
+                            return OGS_ERROR;
+                        }
+                    }
+                    if (!scp_redirect_configure(uri, status)) {
+                        ogs_error("`scp.redirect` [uri: %s, status: %s] is not acceptable: uri is an http or https "
+                                "apiRoot without a path; status is 307 or 308", uri ? uri : "", status ? status : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(scp_key, "info")) {
                     ogs_sbi_nf_instance_t *nf_instance = NULL;
                     ogs_sbi_nf_info_t *nf_info = NULL;
