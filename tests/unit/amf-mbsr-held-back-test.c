@@ -558,6 +558,76 @@ static void rat_restriction_notification(amf_ue_t *amf_ue)
     cJSON_Delete(json);
 }
 
+/* The notification of the UDM (Nudm_SDM) with one change of the access and mobility subscription data of the UE; the status
+ * that the AMF answers is returned */
+static int subscription_changes(amf_ue_t *amf_ue, const char *change)
+{
+    char text[512];
+    cJSON *json;
+    OpenAPI_modification_notification_t *notification;
+    ogs_sbi_message_t recvmsg;
+    int status = 0;
+
+    snprintf(text, sizeof(text), "{\"notifyItems\":[{\"resourceId\":\"%s/am-data\",\"changes\":[%s]}]}", amf_ue->supi, change);
+    json = cJSON_Parse(text);
+    CHECK(json != NULL);
+    if (!json)
+        return 0;
+    notification = OpenAPI_modification_notification_parseFromJSON(json);
+    CHECK(notification != NULL);
+    if (notification) {
+        memset(&recvmsg, 0, sizeof(recvmsg));
+        recvmsg.ModificationNotification = notification;
+
+        sent_status = 0;
+        amf_namf_callback_handle_sdm_data_change_notify((ogs_sbi_stream_t *)&recvmsg, &recvmsg);
+        status = sent_status;
+        OpenAPI_modification_notification_free(notification);
+    }
+    cJSON_Delete(json);
+    return status;
+}
+
+#define REPLACE(path, value) "{\"op\":\"REPLACE\",\"path\":\"" path "\",\"newValue\":" value "}"
+
+/* These are the RAT restrictions of the UE, in this order; there are two if the third is 0 */
+static bool rat_restrictions(const amf_ue_t *amf_ue, long first, long second, long third)
+{
+    const long expected[] = { first, second, third };
+    OpenAPI_lnode_t *node = NULL;
+    int n = 0;
+
+    OpenAPI_list_for_each(amf_ue->rat_restrictions, node)
+        if (n >= 3 || (long)node->data != expected[n++])
+            return false;
+    return n == (third ? 3 : 2);
+}
+
+/* A change of one of the RAT restrictions of a UE is made in the place that its index names (ADD inserts there, REPLACE
+ * replaces what is there, REMOVE removes it), and an index that is not in the list is refused. The restrictions here are none
+ * of the RAT that the UE uses, so the UE stays registered. */
+static void test_the_rat_restrictions_are_changed_by_their_index(void)
+{
+    amf_gnb_t *gnb = add_gnb(0x112, 4503);
+    amf_ue_t *amf_ue = known_plain_ue(gnb, 50, "imsi-999700000000050");
+
+    CHECK(amf_ue != NULL);
+    if (!amf_ue)
+        return;
+
+    CHECK(subscription_changes(amf_ue, REPLACE("/ratRestrictions", "[\"EUTRA\",\"WLAN\"]")) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(subscription_changes(amf_ue, "{\"op\":\"ADD\",\"path\":\"/ratRestrictions/1\",\"newValue\":\"NBIOT\"}") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(rat_restrictions(amf_ue, OpenAPI_rat_type_EUTRA, OpenAPI_rat_type_NBIOT, OpenAPI_rat_type_WLAN));
+    CHECK(subscription_changes(amf_ue, REPLACE("/ratRestrictions/2", "\"WIRELINE\"")) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(rat_restrictions(amf_ue, OpenAPI_rat_type_EUTRA, OpenAPI_rat_type_NBIOT, OpenAPI_rat_type_WIRELINE));
+    CHECK(subscription_changes(amf_ue, "{\"op\":\"REMOVE\",\"path\":\"/ratRestrictions/0\"}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(rat_restrictions(amf_ue, OpenAPI_rat_type_NBIOT, OpenAPI_rat_type_WIRELINE, 0));
+    CHECK(subscription_changes(amf_ue, "{\"op\":\"REMOVE\",\"path\":\"/ratRestrictions/2\"}") == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(rat_restrictions(amf_ue, OpenAPI_rat_type_NBIOT, OpenAPI_rat_type_WIRELINE, 0));
+    drain(gnb);
+}
+
 /*
  * Case 0778a77ad1b7: whatever triggers the Network-initiated Deregistration of an MBSR that is registered with
  * authorization (here: the Deregistration notification of the UDM), the NG-RAN node is first updated with the UE CONTEXT
@@ -715,6 +785,7 @@ int main(void)
 
     test_0778a77ad1b7_the_deregistration_of_an_authorized_mbsr_waits_for_the_ng_ran_node();
     test_c85afec07bcd_an_mbsr_that_is_not_allowed_as_a_ue_is_deregistered_without_re_registration();
+    test_the_rat_restrictions_are_changed_by_their_index();
 
     amf_context_final();
     ogs_sbi_context_final();

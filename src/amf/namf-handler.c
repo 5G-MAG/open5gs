@@ -762,7 +762,8 @@ cleanup:
 }
 
 static int update_rat_res_add_one(cJSON *restriction,
-                                  OpenAPI_list_t *restrictions, long index)
+                                  OpenAPI_list_t *restrictions, long index,
+                                  bool replace)
 {
     void *restr;
 
@@ -779,7 +780,9 @@ static int update_rat_res_add_one(cJSON *restriction,
 
     if (index == restrictions->count) {
         OpenAPI_list_add(restrictions, restr);
-    } else if (restrictions->count < index && index <= 0) {
+    } else if (replace && index >= 0 && index < restrictions->count) {
+        OpenAPI_list_find(restrictions, index)->data = restr;
+    } else if (index >= 0 && index < restrictions->count) {
         OpenAPI_list_insert_prev(
             restrictions, OpenAPI_list_find(restrictions, index), restr);
     } else {
@@ -803,7 +806,7 @@ static int update_rat_res_array(cJSON *json_restrictions,
 
     cJSON_ArrayForEach(restriction, json_restrictions) {
         if (update_rat_res_add_one(restriction, restrictions,
-                                   restrictions->count) != OGS_OK) {
+                                   restrictions->count, false) != OGS_OK) {
             return OGS_ERROR;
         }
     }
@@ -850,7 +853,8 @@ static int update_rat_res(OpenAPI_change_item_t *item_change,
             char *index = item_change->path + strlen("/ratRestrictions/");
             long i = strcmp(index, "-") ? atol(index) : restrictions->count;
 
-            return update_rat_res_add_one(json, restrictions, i);
+            return update_rat_res_add_one(json, restrictions, i,
+                    item_change->op == OpenAPI_change_type_REPLACE);
         }
         return OGS_OK;
     }
@@ -867,11 +871,11 @@ static int update_rat_res(OpenAPI_change_item_t *item_change,
             char *index = item_change->path + strlen("/ratRestrictions/");
             long i = atol(index);
 
-            if (restrictions->count < i && i <= 0) {
-            OpenAPI_list_remove(
-                restrictions, OpenAPI_list_find(restrictions, i));
+            if (i >= 0 && i < restrictions->count) {
+                OpenAPI_list_remove(
+                    restrictions, OpenAPI_list_find(restrictions, i));
             } else {
-                ogs_error("Can't add RAT restriction to invalid index");
+                ogs_error("Can't remove RAT restriction to invalid index");
                 return OGS_ERROR;
             }
         }
