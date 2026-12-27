@@ -2669,6 +2669,7 @@ void smf_sess_remove(smf_sess_t *sess)
     smf_pdu_charging_release(sess);
     smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
     smf_mbs_nas_session_info_list_free(&sess->mbs_removal_list);
+    smf_mbs_nas_session_info_list_free(&sess->mbs_removal_sent_list);
     smf_mbs_location_remove_all(sess);
     smf_mbs_assoc_remove_all(sess);
 

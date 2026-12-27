@@ -909,6 +909,8 @@ typedef struct smf_sess_s {
     ogs_list_t      mbs_request_list;
     /* the released MBS sessions (mbs-nas.h) that the UE is still to be informed of */
     ogs_list_t      mbs_removal_list;
+    /* the MBS sessions (mbs-nas.h) that the NG-RAN was told to remove the UE from, until it answers */
+    ogs_list_t      mbs_removal_sent_list;
     /* a joined MBS session is now the one of another Area Session ID, which the NG-RAN of the active user plane was not told */
     bool            mbs_area_session_changed;
     /* 5GC Individual MBS traffic delivery (mbs-individual.h): what the NG-RAN node that serves the PDU session said of MBS, the

@@ -957,6 +957,7 @@ void smf_5gc_n4_handle_session_modification_response(
 
             smf_sbi_send_sm_context_updated_data_n2smbuf(sess, stream,
                 OpenAPI_n2_sm_info_type_PATH_SWITCH_REQ_ACK, n2smbuf);
+            smf_mbs_send_removals(sess);
             smf_mbs_send_area_session_changes(sess);
             smf_mbs_individual_update(sess);
         } else if (flags & OGS_PFCP_MODIFY_N2_HANDOVER) {
@@ -971,6 +972,7 @@ void smf_5gc_n4_handle_session_modification_response(
 
             smf_sbi_send_sm_context_updated_data_ho_state(
                     sess, stream, OpenAPI_ho_state_COMPLETED);
+            smf_mbs_send_removals(sess);
             smf_mbs_send_area_session_changes(sess);
             smf_mbs_individual_update(sess);
         } else {

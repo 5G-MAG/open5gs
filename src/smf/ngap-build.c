@@ -477,11 +477,20 @@ static void associated_qos_flows_release(NGAP_PDUSessionResourceModifyRequestTra
     ogs_list_for_each(mbs_nas_session_info_list, info) {
         smf_mbs_assoc_t *assoc = smf_mbs_assoc_find_by_info(sess, info);
         smf_mbs_assoc_flow_t *flow = NULL;
+        uint64_t to_release = 0;
+        int qfi;
 
-        if (!assoc)
-            continue;
-        ogs_list_for_each(&assoc->flow_list, flow) {
-            if (!smf_mbs_assoc_flow_to_release_in_ran(sess, assoc, flow))
+        /* those of a removal that the NG-RAN refused, unless another QoS flow took the QFI */
+        for (qfi = 1; info->released_qfi && qfi <= OGS_MAX_QOS_FLOW_ID; qfi++)
+            if ((info->released_qfi & 1ULL << qfi) && !smf_qos_flow_find_by_qfi(sess, qfi) &&
+                    !smf_mbs_assoc_flow_find_by_qfi(sess, qfi))
+                to_release |= 1ULL << qfi;
+        if (assoc)
+            ogs_list_for_each(&assoc->flow_list, flow)
+                if (smf_mbs_assoc_flow_to_release_in_ran(sess, assoc, flow))
+                    to_release |= 1ULL << flow->qfi;
+        for (qfi = 1; qfi <= OGS_MAX_QOS_FLOW_ID; qfi++) {
+            if (!(to_release & 1ULL << qfi))
                 continue;
             if (!list) {
                 NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = CALLOC(1, sizeof(*ie));
@@ -495,7 +504,7 @@ static void associated_qos_flows_release(NGAP_PDUSessionResourceModifyRequestTra
                 ogs_assert(list);
                 ie->value.choice.QosFlowListWithCause = list;
             }
-            qos_flow_with_cause_add(list, flow->qfi);
+            qos_flow_with_cause_add(list, qfi);
         }
     }
 }

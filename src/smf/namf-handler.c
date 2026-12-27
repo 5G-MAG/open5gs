@@ -26,6 +26,7 @@
 #include "mbs-join.h"
 #include "mbs-nas.h"
 #include "ngap-build.h"
+#include "mbs-assoc.h"
 #include "mbs-individual.h"
 #include "mbs-location.h"
 
@@ -1110,7 +1111,7 @@ void smf_mbs_send_removals(smf_sess_t *sess)
 {
     smf_mbs_nas_session_info_t *info = NULL;
     smf_n1_n2_message_transfer_param_t param;
-    bool ran_informed = false;
+    bool ue_informed = false, ran_informed = false;
 
     ogs_assert(sess);
 
@@ -1120,12 +1121,16 @@ void smf_mbs_send_removals(smf_sess_t *sess)
     smf_mbs_individual_prepare(sess, &sess->mbs_removal_list);
     memset(&param, 0, sizeof(param));
     param.state = SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION;
-    param.n1smbuf = gsm_build_pdu_session_modification_command_mbs_removal(sess, &sess->mbs_removal_list);
-    ogs_assert(param.n1smbuf);
-
-    ogs_list_for_each(&sess->mbs_removal_list, info)
+    ogs_list_for_each(&sess->mbs_removal_list, info) {
+        if (!info->ue_left)
+            ue_informed = true;
         if (info->accepted)
             ran_informed = true;
+    }
+    if (ue_informed) {
+        param.n1smbuf = gsm_build_pdu_session_modification_command_mbs_removal(sess, &sess->mbs_removal_list);
+        ogs_assert(param.n1smbuf);
+    }
     if (ran_informed) {
         param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(sess, &sess->mbs_removal_list);
         ogs_assert(param.n2smbuf);
@@ -1134,8 +1139,102 @@ void smf_mbs_send_removals(smf_sess_t *sess)
     ogs_info("[%d] Removal from MBS sessions: PDU Session Modification sent", sess->psi);
     smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
 
-    smf_mbs_individual_signalled(sess, &sess->mbs_removal_list, true, ran_informed);
+    smf_mbs_removals_sent_to_ran(sess, &sess->mbs_removal_list, false);
+    smf_mbs_individual_signalled(sess, &sess->mbs_removal_list, ue_informed, ran_informed);
     smf_mbs_nas_session_info_list_free(&sess->mbs_removal_list);
+}
+
+void smf_mbs_removals_sent_to_ran(smf_sess_t *sess, ogs_list_t *mbs_list, bool ue_left)
+{
+    smf_mbs_nas_session_info_t *info = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(mbs_list);
+
+    ogs_list_for_each(mbs_list, info) {
+        smf_mbs_nas_session_info_t *sent = NULL;
+        smf_mbs_assoc_t *assoc = NULL;
+        smf_mbs_assoc_flow_t *flow = NULL;
+
+        if (!info->recognized || !info->accepted || info->operation != SMF_MBS_NAS_OPERATION_LEAVE)
+            continue;
+        sent = ogs_calloc(1, sizeof(*sent));
+        ogs_assert(sent);
+        smf_mbs_nas_session_info_set_tmgi(sent, &info->tmgi);
+        sent->operation = info->operation;
+        sent->mbs_sess_found = true;
+        sent->accepted = true;
+        sent->rejection_cause = info->rejection_cause;
+        sent->has_area_session_id = info->has_area_session_id;
+        sent->area_session_id = info->area_session_id;
+        sent->ue_left = ue_left || info->ue_left;
+        sent->ran_refusals = info->ran_refusals;
+        sent->released_qfi = info->released_qfi;
+        assoc = smf_mbs_assoc_find_by_info(sess, info);
+        if (assoc)
+            ogs_list_for_each(&assoc->flow_list, flow)
+                if (smf_mbs_assoc_flow_to_release_in_ran(sess, assoc, flow))
+                    sent->released_qfi |= 1ULL << flow->qfi;
+        ogs_list_add(&sess->mbs_removal_sent_list, &sent->lnode);
+    }
+}
+
+void smf_mbs_removals_taken_by_ran(smf_sess_t *sess)
+{
+    ogs_assert(sess);
+
+    smf_mbs_nas_session_info_list_free(&sess->mbs_removal_sent_list);
+}
+
+/* TS 38.413 V19.4.0 clause 8.2.3.2: “For a PDU session or a QoS flow which failed to be modified, the NG-RAN node shall fall back to the configuration of the PDU session or the QoS flow as it was configured prior to the reception of the PDU SESSION RESOURCE MODIFY REQUEST message.”
+ * TS 23.502 V19.10.0 clause 4.3.3.2: “If the N2 SM information indicates failure of whole N2 SM request (i.e. no part of the N2 SM request is successful in (R)AN), the SMF assumes that the NAS PDU, if provided in step 3, was not forwarded by NG-RAN to UE, as described in TS 38.413 [10].”
+ *
+ * [Implementation-defined] Jaime (UPV): the UE stays out of the MBS session at the SMF, and the modification is sent once more:
+ * no clause says what to do with a removal that the NG-RAN refuses. After another refusal the UE, if it was still to be told, gets
+ * the command without N2 SM information, and the NG-RAN keeps what it has until the PDU session is set up again. */
+void smf_mbs_removals_refused_by_ran(smf_sess_t *sess, bool handover)
+{
+    smf_mbs_nas_session_info_t *info = NULL, *next = NULL;
+
+    ogs_assert(sess);
+
+    ogs_list_for_each_safe(&sess->mbs_removal_sent_list, next, info) {
+        ogs_list_remove(&sess->mbs_removal_sent_list, &info->lnode);
+        if (!handover)
+            info->ran_refusals++;
+        info->accepted = info->ran_refusals < 2;
+        if (!info->accepted)
+            ogs_error("[%d] The NG-RAN does not remove the UE from the MBS session of TMGI[%s]", sess->psi,
+                    info->tmgi.mbs_service_id);
+        if (info->accepted || !info->ue_left)
+            ogs_list_add(&sess->mbs_removal_list, &info->lnode);
+        else
+            smf_mbs_nas_session_info_free(info);
+    }
+    if (!handover)
+        smf_mbs_send_removals(sess);
+}
+
+static void forget_in(ogs_list_t *list, const ogs_tmgi_t *tmgi)
+{
+    smf_mbs_nas_session_info_t *info = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(list, next, info) {
+        if (memcmp(&info->tmgi.plmn_id, &tmgi->plmn_id, OGS_PLMN_ID_LEN) ||
+                strcmp(info->tmgi.mbs_service_id, tmgi->mbs_service_id))
+            continue;
+        ogs_list_remove(list, &info->lnode);
+        smf_mbs_nas_session_info_free(info);
+    }
+}
+
+void smf_mbs_removals_forget(smf_sess_t *sess, const ogs_tmgi_t *tmgi)
+{
+    ogs_assert(sess);
+    ogs_assert(tmgi);
+
+    forget_in(&sess->mbs_removal_list, tmgi);
+    forget_in(&sess->mbs_removal_sent_list, tmgi);
 }
 
 void smf_namf_mt_handle_enable_group_reachability_response(

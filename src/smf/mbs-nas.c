@@ -669,6 +669,15 @@ void smf_mbs_nas_session_info_set_tmgi(smf_mbs_nas_session_info_t *info,
     info->recognized = true;
 }
 
+void smf_mbs_nas_session_info_free(smf_mbs_nas_session_info_t *info)
+{
+    ogs_assert(info);
+
+    if (info->tmgi.mbs_service_id)
+        ogs_free(info->tmgi.mbs_service_id);
+    ogs_free(info);
+}
+
 void smf_mbs_nas_session_info_list_free(ogs_list_t *list)
 {
     smf_mbs_nas_session_info_t *info = NULL, *next = NULL;
@@ -677,10 +686,6 @@ void smf_mbs_nas_session_info_list_free(ogs_list_t *list)
 
     ogs_list_for_each_safe(list, next, info) {
         ogs_list_remove(list, info);
-
-        if (info->tmgi.mbs_service_id)
-            ogs_free(info->tmgi.mbs_service_id);
-
-        ogs_free(info);
+        smf_mbs_nas_session_info_free(info);
     }
 }

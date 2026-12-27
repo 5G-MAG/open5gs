@@ -874,6 +874,7 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
             if (joined && joined != mbs_sess)
                 smf_mbs_sess_remove_joined_ue(joined, sess->id);
             smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
+            smf_mbs_removals_forget(sess, &info->tmgi);
             if (joined != mbs_sess)
                 smf_mbs_sess_join_awaits_ran(mbs_sess, sess->id);
             ogs_info("[%s:%d] MBS Session[%d]: joined (authorized)",
@@ -896,6 +897,7 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
         param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(sess, mbs_list);
         ogs_assert(param.n2smbuf);
         smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+        smf_mbs_removals_sent_to_ran(sess, mbs_list, true);
         smf_mbs_individual_signalled(sess, mbs_list, false, true);
     }
 
@@ -970,8 +972,11 @@ void gsm_send_pdu_session_modification_command(smf_sess_t *sess, ogs_sbi_stream_
     smf_sbi_send_sm_context_updated_data_n1_n2_message(sess, stream, n1smbuf,
             n2smbuf ? OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ : OpenAPI_n2_sm_info_type_NULL, n2smbuf);
 
-    if (mbs_list)
+    if (mbs_list) {
+        if (n2smbuf)
+            smf_mbs_removals_sent_to_ran(sess, mbs_list, true);
         smf_mbs_individual_signalled(sess, mbs_list, true, n2smbuf != NULL);
+    }
     gsm_mbs_joins_and_leaves_apply(sess, mbs_list, true);
     smf_mbs_individual_update(sess);
     activate_user_plane_for_joined(sess);

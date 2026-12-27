@@ -80,6 +80,15 @@ void smf_mbs_remove_ue_out_of_area(smf_mbs_sess_t *mbs_sess, smf_sess_t *sess);
 void smf_mbs_remove_unauthorized_ue(smf_ue_t *smf_ue);
 /* Informs the UE, and the NG-RAN, of the MBS sessions that the PDU session was removed from, if any */
 void smf_mbs_send_removals(smf_sess_t *sess);
+/* The NG-RAN is being told of the leaves and the removals of \p mbs_list, before smf_mbs_individual_signalled(). \p ue_left: the
+ * UE is out of the MBS sessions whatever the NG-RAN answers. */
+void smf_mbs_removals_sent_to_ran(smf_sess_t *sess, ogs_list_t *mbs_list, bool ue_left);
+/* The NG-RAN did what it was told, or nothing of it: then it is told again, and the UE is if it is still to leave the MBS session.
+ * \p handover: it refused because of a handover, and is told after it. */
+void smf_mbs_removals_taken_by_ran(smf_sess_t *sess);
+void smf_mbs_removals_refused_by_ran(smf_sess_t *sess, bool handover);
+/* The UE joins the MBS session of \p tmgi again: neither the UE nor the NG-RAN is to be told that it is out of it */
+void smf_mbs_removals_forget(smf_sess_t *sess, const ogs_tmgi_t *tmgi);
 
 /* Namf_MT UEReachabilityInfoNotify, served by this SMF (TS 29.518 cl.5.4.2.5.1) */
 void smf_namf_mt_handle_ue_reachability_info_notify(

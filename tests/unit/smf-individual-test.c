@@ -859,16 +859,21 @@ static void ran_refuses_setup(smf_sess_t *sess)
                 ogs_asn_encode(&asn_DEF_NGAP_PDUSessionResourceSetupUnsuccessfulTransfer, &message)) == OGS_OK);
 }
 
-static void ran_refuses_modification(smf_sess_t *sess)
+static void ran_refuses_modification_for(smf_sess_t *sess, long cause)
 {
     NGAP_PDUSessionResourceModifyUnsuccessfulTransfer_t message;
 
     memset(&message, 0, sizeof(message));
     message.cause = CALLOC(1, sizeof(*message.cause));
     message.cause->present = NGAP_Cause_PR_radioNetwork;
-    message.cause->choice.radioNetwork = NGAP_CauseRadioNetwork_radio_resources_not_available;
+    message.cause->choice.radioNetwork = cause;
     CHECK(ngap_handle_pdu_session_resource_modify_unsuccessful_transfer(sess, STREAM,
                 ogs_asn_encode(&asn_DEF_NGAP_PDUSessionResourceModifyUnsuccessfulTransfer, &message)) == OGS_OK);
+}
+
+static void ran_refuses_modification(smf_sess_t *sess)
+{
+    ran_refuses_modification_for(sess, NGAP_CauseRadioNetwork_radio_resources_not_available);
 }
 
 /* An Xn handover to a node at \p addr */
@@ -1274,6 +1279,85 @@ static void test_release_of_the_mbs_session_ends_the_individual_delivery(void)
     n2 = read_n2_modify(n1n2.n2);
     CHECK(n2.released_mbs_sessions == 1 && n2.released.num == 2);
     CHECK(rules_sent(sess).num_of_remove == 2 && !has_rules(sess));
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* The NG-RAN refuses the modification of a leave: the UE gets a REJECT and leaves locally, and the NG-RAN is told again, once */
+static void test_ran_refuses_the_leave(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    uint8_t qfi[2];
+    n2_content_t n2;
+
+    joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+    requested(sess, LEAVE, SERVICE_ID);
+    forget_messages();
+    ran_refuses_modification(sess);
+    CHECK(answer.count == 1 && answer.n1 && !answer.n2);
+    CHECK(n1n2.count == 1 && !n1n2.n1);
+    n2 = read_n2_modify(n1n2.n2);
+    CHECK(n2.released_mbs_sessions == 1 && n2.released.num == 2 && n2.released.qfi[0] == qfi[0] && n2.released.qfi[1] == qfi[1]);
+    CHECK(!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+    forget_messages();
+    ran_refuses_modification(sess);
+    CHECK(n1n2.count == 0);
+
+    /* one that joins again meanwhile is not removed */
+    requested(sess, JOIN, SERVICE_ID);
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+    requested(sess, LEAVE, SERVICE_ID);
+    requested(sess, JOIN, SERVICE_ID);
+    forget_messages();
+    ran_refuses_modification(sess);
+    CHECK(n1n2.count == 0 || read_n2_modify(n1n2.n2).released_mbs_sessions == 0);
+
+    /* taken: there is nothing to tell when it refuses another modification */
+    requested(sess, JOIN, SERVICE_ID);
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+    requested(sess, LEAVE, SERVICE_ID);
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+    forget_messages();
+    ran_refuses_modification(sess);
+    CHECK(n1n2.count == 0);
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* The NG-RAN refuses the modification of the removal from an MBS session, and the UE does not get the command that goes with it */
+static void test_ran_refuses_the_removal(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+
+    requested(sess, JOIN, SERVICE_ID);
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+    forget_messages();
+    smf_nmbsmf_mbs_session_release_start(mbs_sess, NULL);
+    CHECK(n1n2.count == 1 && n1n2.n1 && n1n2.n2);
+
+    /* because of a handover: after it */
+    forget_messages();
+    ran_refuses_modification_for(sess, NGAP_CauseRadioNetwork_xn_handover_triggered);
+    CHECK(n1n2.count == 0);
+    path_switched(sess, WITH_MBS, "127.0.0.24", NULL, 0);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    CHECK(n1n2.count == 1 && n1n2.n1 && read_n2_modify(n1n2.n2).released_mbs_sessions == 1);
+    CHECK(read_n1(n1n2.n1).container_length == 9);
+
+    /* another cause: at once, and then the UE is told by itself */
+    forget_messages();
+    ran_refuses_modification(sess);
+    CHECK(n1n2.count == 1 && n1n2.n1 && read_n2_modify(n1n2.n2).released_mbs_sessions == 1);
+    forget_messages();
+    ran_refuses_modification(sess);
+    CHECK(n1n2.count == 1 && n1n2.n1 && !n1n2.n2 && read_n1(n1n2.n1).container_length == 9);
+    forget_messages();
+    ran_refuses_modification(sess);
+    CHECK(n1n2.count == 0);
 
     remove_pdu_session(sess);
     end();
@@ -3676,6 +3760,8 @@ int main(void)
     test_ran_without_mbs_starts_the_individual_delivery();
     test_leave_ends_the_individual_delivery();
     test_release_of_the_mbs_session_ends_the_individual_delivery();
+    test_ran_refuses_the_leave();
+    test_ran_refuses_the_removal();
     test_ran_with_mbs_gets_the_shared_delivery();
     test_qos_flow_refused_by_the_ran_gets_no_rules();
     test_two_mbs_sessions();

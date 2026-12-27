@@ -25,6 +25,7 @@
 #include "local-path.h"
 #include "gsm-handler.h"
 #include "mbs-individual.h"
+#include "namf-handler.h"
 #include "nudm-handler.h"
 #include "nsmf-handler.h"
 
@@ -1042,6 +1043,7 @@ bool smf_nsmf_handle_update_sm_context(
                 smf_sbi_send_sm_context_updated_data_ho_state(
                         sess, stream, OpenAPI_ho_state_CANCELLED);
             }
+            smf_mbs_send_removals(sess);
 
         } else {
             char *strerror = ogs_msprintf("[%s:%d] Invalid hoState [%d]",

@@ -92,6 +92,11 @@ typedef struct smf_mbs_nas_session_info_s {
      * the Area Session ID of the part the UE joins or leaves. */
     bool has_area_session_id;
     uint16_t area_session_id;
+    /* Of a leave or a removal that the NG-RAN was told: whether the UE is out of the MBS session whatever the NG-RAN answers, how
+     * many times it refused, and the QoS flows of the MBS session that it was to release (a bit for each QFI). */
+    bool ue_left;
+    int ran_refusals;
+    uint64_t released_qfi;
 } smf_mbs_nas_session_info_t;
 
 /*
@@ -111,6 +116,7 @@ int smf_mbs_nas_parse_requested_mbs_container(
 void smf_mbs_nas_session_info_set_tmgi(smf_mbs_nas_session_info_t *info,
         const ogs_tmgi_t *tmgi);
 
+void smf_mbs_nas_session_info_free(smf_mbs_nas_session_info_t *info);
 /* Frees every entry of the list */
 void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
 

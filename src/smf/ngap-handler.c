@@ -117,6 +117,7 @@ static void handle_modification_taken(smf_sess_t *sess, struct NGAP_ProtocolExte
 
     sess->pti_awaiting_ran = OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED;
     smf_mbs_joins_answered_by_ran(sess->id, true);
+    smf_mbs_removals_taken_by_ran(sess);
 
     if (ext && setup) {
         NGAP_ProtocolExtensionContainer_14713P315_t *list = (NGAP_ProtocolExtensionContainer_14713P315_t *)ext;
@@ -866,6 +867,7 @@ int ngap_handle_pdu_session_resource_modify_unsuccessful_transfer(
 {
     smf_ue_t *smf_ue = NULL;
     ogs_pkbuf_t *n1smbuf = NULL;
+    bool handover = false;
     int rv;
 
     NGAP_PDUSessionResourceModifyUnsuccessfulTransfer_t message;
@@ -888,11 +890,17 @@ int ngap_handle_pdu_session_resource_modify_unsuccessful_transfer(
     ogs_warn("[%s:%d] The NG-RAN did not modify the PDU session: Cause[Group:%d Cause:%d]", smf_ue->supi, sess->psi,
             message.cause->present, (int)message.cause->choice.radioNetwork);
 
+    handover = message.cause->present == NGAP_Cause_PR_radioNetwork &&
+        (message.cause->choice.radioNetwork == NGAP_CauseRadioNetwork_ng_intra_system_handover_triggered ||
+         message.cause->choice.radioNetwork == NGAP_CauseRadioNetwork_ng_inter_system_handover_triggered ||
+         message.cause->choice.radioNetwork == NGAP_CauseRadioNetwork_xn_handover_triggered);
+
     smf_mbs_joins_answered_by_ran(sess->id, false);
     smf_mbs_individual_ran_refused(sess);
 
     if (sess->pti_awaiting_ran == OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED) {
         ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
+        smf_mbs_removals_refused_by_ran(sess, handover);
         smf_mbs_individual_update(sess);
         goto cleanup;
     }
@@ -902,6 +910,7 @@ int ngap_handle_pdu_session_resource_modify_unsuccessful_transfer(
     n1smbuf = gsm_build_pdu_session_modification_reject(sess, OGS_5GSM_CAUSE_REQUEST_REJECTED_UNSPECIFIED);
     ogs_assert(n1smbuf);
     smf_sbi_send_sm_context_updated_data_n1_n2_message(sess, stream, n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
+    smf_mbs_removals_refused_by_ran(sess, handover);
     smf_mbs_individual_update(sess);
 
 cleanup:
@@ -1311,6 +1320,7 @@ int ngap_handle_path_switch_request_transfer(
 
             smf_sbi_send_sm_context_updated_data_n2smbuf(sess, stream,
                 OpenAPI_n2_sm_info_type_PATH_SWITCH_REQ_ACK, n2smbuf);
+            smf_mbs_send_removals(sess);
             smf_mbs_send_area_session_changes(sess);
             smf_mbs_individual_update(sess);
         }
