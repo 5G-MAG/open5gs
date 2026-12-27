@@ -407,7 +407,7 @@ static void join(const char *trigger, const char *address)
     snprintf(path, sizeof(path), "%s/update", policy);
     snprintf(body, sizeof(body), "{\"repPolicyCtrlReqTriggers\":[\"%s\"],\"mulAddrInfos\":[%s]}", trigger, address);
     request("POST", path, body);
-    CHECK(answer.status == 204);
+    CHECK(answer.status == 200 && cJSON_IsObject(answer.body) && !answer.body->child);
 }
 
 static void wait_for_previews(int ms)
