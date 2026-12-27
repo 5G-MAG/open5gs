@@ -119,7 +119,7 @@ int ogs_sbi_server_handler(ogs_sbi_request_t *request, void *data)
     rv = ogs_queue_push(ogs_app()->queue, e);
     if (rv != OGS_OK) {
         ogs_error("ogs_queue_push() failed:%d", (int)rv);
-        ogs_sbi_request_free(request);
+        /* The request is of the stream, which frees it when it is closed */
         ogs_event_free(e);
         return OGS_ERROR;
     }

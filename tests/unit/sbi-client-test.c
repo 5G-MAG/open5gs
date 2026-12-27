@@ -18,7 +18,7 @@
  */
 
 
-/* What the client does with the 3xx, 429 and 503 responses, and the server with the content, with HTTP servers of this process */
+/* What the client does with the 3xx, 429, 503 and 504 responses, and the server with the content and the method, with HTTP servers of this process */
 
 #include <unistd.h>
 
@@ -49,6 +49,7 @@ static struct {
     const char *body;
     const char *retry_after;
     const char *via;
+    bool is_silent;
 
     int num_of_request;
     char uri[128];
@@ -59,6 +60,9 @@ static struct {
 /* NULL: JSON, for the servers of this test. Otherwise it is for the common handler of the NFs */
 static const char *content_type;
 static char accept_patch[128];
+static const char *method = OGS_SBI_HTTP_METHOD_PATCH;
+static const char *accept_types;
+static const char *service = "nmbsmf-mbssession";
 
 static int server_cb(ogs_sbi_request_t *request, void *data)
 {
@@ -74,6 +78,8 @@ static int server_cb(ogs_sbi_request_t *request, void *data)
     snprintf(server[i].method, sizeof(server[i].method), "%s", request->h.method);
     snprintf(server[i].content, sizeof(server[i].content), "%s", request->http.content ? request->http.content : "");
     CHECK(ogs_hash_count(request->http.params) == 1);
+    if (server[i].is_silent)
+        return OGS_OK;
     response = ogs_sbi_response_new();
     response->status = server[i].status;
     if (server[i].location)
@@ -97,24 +103,31 @@ static ogs_sbi_request_t *build(void *context, void *data)
     ogs_sbi_request_t *request = NULL;
 
     memset(&message, 0, sizeof(message));
-    message.h.method = (char *)OGS_SBI_HTTP_METHOD_PATCH;
-    message.h.service.name = (char *)"nmbsmf-mbssession";
+    message.h.method = (char *)method;
+    message.h.service.name = (char *)service;
     message.h.api.version = (char *)OGS_SBI_API_V1;
     message.h.resource.component[0] = (char *)"mbs-sessions";
     message.h.resource.component[1] = (char *)"7";
     request = ogs_sbi_build_request(&message);
     ogs_assert(request);
+    if (strcmp(service, "nmbsmf-mbssession"))    /* not the service of the transaction */
+        request->h.uri = ogs_msprintf(ROOT_A "/%s/v1/mbs-sessions/7", service);
     request->http.content = ogs_strdup("{\"a\":1}");
     request->http.content_length = strlen(request->http.content);
     ogs_sbi_header_set(request->http.params, "name", "value");
     if (content_type)
         ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, content_type);
+    if (accept_types)
+        ogs_sbi_header_set(request->http.headers, OGS_SBI_ACCEPT, accept_types);
     return request;
 }
 
 static ogs_sbi_client_t *client;
 static ogs_sbi_object_t object;
 static char sent_uri[128];      /* The last one, with the parameters */
+
+/* Sends to server A, or to the NF instance that is discovered */
+static bool is_discovered;
 
 /* The status of the response that the NF gets from server A, or from where it sends the request */
 static int ask(bool redirected_by_nf)
@@ -127,7 +140,10 @@ static int ask(bool redirected_by_nf)
     ogs_assert(xact);
     xact->redirected_by_nf = redirected_by_nf;
     server[0].num_of_request = server[1].num_of_request = 0;
-    CHECK(ogs_sbi_send_request_with_sepp_discovery(client, xact));
+    if (is_discovered)
+        CHECK(ogs_sbi_discover_and_send(xact) == OGS_OK);
+    else
+        CHECK(ogs_sbi_send_request_with_sepp_discovery(client, xact));
     while (!status && ogs_get_monotonic_time() < end) {
         ogs_pollset_poll(ogs_app()->pollset, ogs_time_from_msec(5));
         ogs_timer_mgr_expire(ogs_app()->timer_mgr);
@@ -217,6 +233,7 @@ static ogs_sbi_nf_instance_t *add_mb_smf(const char *id, const char *uri)
     ogs_sbi_nf_instance_set_type(nf_instance, OpenAPI_nf_type_MB_SMF);
     ogs_sbi_nf_instance_set_status(nf_instance, OpenAPI_nf_status_REGISTERED);
     nf_service = ogs_sbi_nf_service_add(nf_instance, (char *)id, OpenAPI_service_name_nmbsmf_mbssession, OpenAPI_uri_scheme_http);
+    ogs_sbi_nf_service_add_version(nf_service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
     nf_service->client = ogs_sbi_client_from_uri(uri);
     return nf_instance;
 }
@@ -242,6 +259,54 @@ static void test_overload(void)
     CHECK(ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, NULL) == b);
     client->overloaded_until = 0;
     CHECK(ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, NULL) == a);
+}
+
+static int last_result, last_status;
+
+static int client_cb(int result, ogs_sbi_response_t *response, void *data)
+{
+    CHECK(last_result == -100);
+    last_result = result;
+    last_status = response ? response->status : 0;
+    if (response)
+        ogs_sbi_response_free(response);
+    return OGS_OK;
+}
+
+/* What the callback of the client gets, within some seconds */
+static int send_and_wait(int seconds)
+{
+    ogs_sbi_request_t *request = build(NULL, NULL);
+    ogs_time_t end = ogs_get_monotonic_time() + ogs_time_from_sec(seconds);
+
+    last_result = -100;
+    CHECK(ogs_sbi_client_send_request(client, client_cb, request, NULL));
+    ogs_sbi_request_free(request);
+    while (last_result == -100 && ogs_get_monotonic_time() < end) {
+        ogs_pollset_poll(ogs_app()->pollset, ogs_time_from_msec(5));
+        ogs_timer_mgr_expire(ogs_app()->timer_mgr);
+    }
+    return last_result;
+}
+
+static void test_silent_server(void)
+{
+    client->overloaded_until = 0;
+    server[0].is_silent = true;
+    CHECK(send_and_wait(4) == OGS_TIMEUP);
+    server[0].is_silent = false;
+}
+
+/* The request is of the stream until the response has been sent */
+static void test_queue_that_fails(void)
+{
+    int i;
+
+    content_type = "application/json";
+    ogs_queue_term(ogs_app()->queue);
+    for (i = 0; i < 3; i++)
+        CHECK(send_and_wait(4) == OGS_OK && last_status == 500);
+    content_type = NULL;
 }
 
 static void test_content_type(void)
@@ -271,7 +336,7 @@ int main(void)
     FILE *fp = fdopen(mkstemp(file), "w");
 
     ogs_assert(fp);
-    fprintf(fp, "logger:\n  level: fatal\nnef:\n  sbi:\n    server:\n      - address: 127.0.0.1\n        port: %d\n"
+    fprintf(fp, "logger:\n  level: fatal\nnef:\n  time:\n    message:\n      duration: 1000\n  sbi:\n    server:\n      - address: 127.0.0.1\n        port: %d\n"
             "      - address: 127.0.0.1\n        port: %d\n    client:\n      nrf:\n        - uri: http://127.0.0.1:%d\n", A, B, B);
     fclose(fp);
     ogs_assert(ogs_app_initialize(NULL, NULL, argv) == OGS_OK);
@@ -286,6 +351,8 @@ int main(void)
     test_redirection();
     test_overload();
     test_content_type();
+    test_silent_server();
+    test_queue_that_fails();
 
     ogs_sbi_server_stop_all();
     ogs_sbi_context_final();
