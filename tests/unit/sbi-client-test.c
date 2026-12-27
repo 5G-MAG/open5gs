@@ -18,7 +18,7 @@
  */
 
 
-/* What the client does with the 3xx, 429 and 503 responses, with HTTP servers of this process */
+/* What the client does with the 3xx, 429 and 503 responses, and the server with the content, with HTTP servers of this process */
 
 #include <unistd.h>
 
@@ -56,11 +56,18 @@ static struct {
     char content[32];
 } server[2] = { { .port = A }, { .port = B } };
 
+/* NULL: JSON, for the servers of this test. Otherwise it is for the common handler of the NFs */
+static const char *content_type;
+static char accept_patch[128];
+
 static int server_cb(ogs_sbi_request_t *request, void *data)
 {
     ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
     ogs_sbi_response_t *response = NULL;
     int i = OGS_PORT(ogs_sbi_server_from_stream(stream)->node.addr) == B;
+
+    if (content_type)
+        return ogs_sbi_server_handler(request, data);
 
     server[i].num_of_request++;
     snprintf(server[i].uri, sizeof(server[i].uri), "%s", request->h.uri);
@@ -100,6 +107,8 @@ static ogs_sbi_request_t *build(void *context, void *data)
     request->http.content = ogs_strdup("{\"a\":1}");
     request->http.content_length = strlen(request->http.content);
     ogs_sbi_header_set(request->http.params, "name", "value");
+    if (content_type)
+        ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, content_type);
     return request;
 }
 
@@ -123,8 +132,18 @@ static int ask(bool redirected_by_nf)
         ogs_pollset_poll(ogs_app()->pollset, ogs_time_from_msec(5));
         ogs_timer_mgr_expire(ogs_app()->timer_mgr);
         while (ogs_queue_trypop(ogs_app()->queue, (void **)&e) == OGS_OK) {
+            if (e->id == OGS_EVENT_SBI_SERVER) {
+                ogs_sbi_response_t *response = ogs_sbi_response_new();
+
+                response->status = 200;
+                ogs_assert(ogs_sbi_server_send_response(ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(e->sbi.data)), response));
+                ogs_event_free(e);
+                continue;
+            }
             CHECK(e->id == OGS_EVENT_SBI_CLIENT && OGS_POINTER_TO_UINT(e->sbi.data) == xact->id);
             status = e->sbi.response->status;
+            snprintf(accept_patch, sizeof(accept_patch), "%s", ogs_sbi_header_find(e->sbi.response->http.headers, OGS_SBI_ACCEPT_PATCH) ?
+                    ogs_sbi_header_find(e->sbi.response->http.headers, OGS_SBI_ACCEPT_PATCH) : "");
             ogs_sbi_response_free(e->sbi.response);
             ogs_event_free(e);
         }
@@ -225,6 +244,26 @@ static void test_overload(void)
     CHECK(ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, NULL) == a);
 }
 
+static void test_content_type(void)
+{
+    static const char *supported[] = {
+        "application/json-patch+json", "Application/JSON", "application/merge-patch+json; charset=utf-8", "multipart/related; boundary=a"
+    };
+    static const char *unsupported[] = { "text/plain", "application/xml", "application/jsonx", "application" };
+    int i;
+
+    client->overloaded_until = 0;
+    for (i = 0; i < OGS_ARRAY_SIZE(supported); i++) {
+        content_type = supported[i];
+        CHECK(ask(false) == 200 && !accept_patch[0]);
+    }
+    for (i = 0; i < OGS_ARRAY_SIZE(unsupported); i++) {
+        content_type = unsupported[i];
+        CHECK(ask(false) == 415 && !strcmp(accept_patch, "application/json-patch+json, application/merge-patch+json"));
+    }
+    content_type = NULL;
+}
+
 int main(void)
 {
     static char file[] = "/tmp/open5gs-test-XXXXXX";
@@ -246,6 +285,7 @@ int main(void)
 
     test_redirection();
     test_overload();
+    test_content_type();
 
     ogs_sbi_server_stop_all();
     ogs_sbi_context_final();

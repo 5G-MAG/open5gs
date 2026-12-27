@@ -916,6 +916,7 @@ static const char *response_header_name(const char *name)
 {
     static const char *names[] = {
         OGS_SBI_LOCATION, OGS_SBI_ALLOW, OGS_SBI_ACCEPT_ENCODING,
+        OGS_SBI_ACCEPT_PATCH,
         OGS_SBI_RETRY_AFTER, OGS_SBI_WWW_AUTHENTICATE, OGS_SBI_CACHE_CONTROL,
         OGS_SBI_PRAGMA, OGS_SBI_SERVER, OGS_SBI_VIA, OGS_SBI_ETAG,
         OGS_SBI_LAST_MODIFIED, OGS_SBI_AGE,

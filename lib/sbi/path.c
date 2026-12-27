@@ -27,18 +27,83 @@ static void build_default_discovery_parameter(
         OpenAPI_service_name_e service_name,
         ogs_sbi_discovery_option_t *discovery_option);
 
+/*
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “If the received HTTP request contains
+ * unsupported content format, the NF shall reject the HTTP request with the
+ * HTTP status code "415 Unsupported Media Type".”
+ */
+static bool is_supported_content(const ogs_sbi_request_t *request)
+{
+    static const char *types[] = {
+        OGS_SBI_CONTENT_JSON_TYPE, OGS_SBI_CONTENT_PROBLEM_TYPE,
+        OGS_SBI_CONTENT_PATCH_TYPE, OGS_SBI_CONTENT_MERGE_PATCH_TYPE,
+        OGS_SBI_CONTENT_3GPPHAL_TYPE, OGS_SBI_CONTENT_MULTIPART_TYPE,
+        OGS_SBI_CONTENT_FORM_TYPE,
+    };
+    const char *type =
+        ogs_sbi_header_find(request->http.headers, OGS_SBI_CONTENT_TYPE);
+    size_t len;
+    int i;
+
+    if (!request->http.content_length || !type)
+        return true;
+    len = strcspn(type, "; \t");
+    for (i = 0; i < OGS_ARRAY_SIZE(types); i++)
+        if (len == strlen(types[i]) && !ogs_strncasecmp(type, types[i], len))
+            return true;
+    return false;
+}
+
+static void send_unsupported_content(
+        ogs_sbi_stream_t *stream, const ogs_sbi_request_t *request)
+{
+    OpenAPI_problem_details_t problem;
+    ogs_sbi_message_t message;
+    ogs_sbi_response_t *response = NULL;
+
+    memset(&problem, 0, sizeof(problem));
+    problem.is_status = true;
+    problem.status = OGS_SBI_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE;
+    problem.title = (char *)"Unsupported Media Type";
+    memset(&message, 0, sizeof(message));
+    message.http.content_type = (char *)OGS_SBI_CONTENT_PROBLEM_TYPE;
+    message.ProblemDetails = &problem;
+
+    response = ogs_sbi_build_response(&message, problem.status);
+    ogs_assert(response);
+    /*
+     * [Implementation-defined] Jaime (UPV): Accept-Patch has the patch
+     * documents that the NF reads, and not the one of the target resource,
+     * which is not known until the request is parsed.
+     */
+    if (request->h.method &&
+        !strcmp(request->h.method, OGS_SBI_HTTP_METHOD_PATCH))
+        ogs_sbi_header_set(response->http.headers, OGS_SBI_ACCEPT_PATCH,
+                OGS_SBI_CONTENT_PATCH_TYPE ", "
+                OGS_SBI_CONTENT_MERGE_PATCH_TYPE);
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+}
+
 int ogs_sbi_server_handler(ogs_sbi_request_t *request, void *data)
 {
     ogs_event_t *e = NULL;
+    ogs_sbi_stream_t *stream = NULL;
     int rv;
 
     ogs_assert(request);
     ogs_assert(data);
 
-    if (ogs_sbi_oauth2_config()->enabled || ogs_sbi_cca_config()->store) {
-        ogs_sbi_stream_t *stream =
-            ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
+    if (!is_supported_content(request)) {
+        ogs_error("[%s] %s: unsupported Content-Type",
+                request->h.method, request->h.uri);
+        stream = ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
+        ogs_assert(stream);
+        send_unsupported_content(stream, request);
+        return OGS_OK;
+    }
 
+    if (ogs_sbi_oauth2_config()->enabled || ogs_sbi_cca_config()->store) {
+        stream = ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
         ogs_assert(stream);
         if (!ogs_sbi_cca_authenticate(request, stream) ||
             !ogs_sbi_oauth2_authorize(request, stream))
