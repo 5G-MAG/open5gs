@@ -243,7 +243,9 @@ void smf_iptv_take_decision(smf_sess_t *sess, OpenAPI_sm_policy_decision_t *deci
     }
     if (!sess->iptv)
         return;
-    sess->iptv->refused = false;
+    /* an empty decision, which can be the answer to the report of the failure, is no reason to ask the UPF again */
+    if (decision->pcc_rules || decision->traff_cont_decs || decision->qos_decs)
+        sess->iptv->refused = false;
     ogs_list_for_each(&sess->iptv->rule_list, rule) {
         control_t *control = rule->tc_id ? control_find(sess->iptv, rule->tc_id) : NULL;
 

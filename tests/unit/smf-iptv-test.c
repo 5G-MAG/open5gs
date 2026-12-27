@@ -434,6 +434,40 @@ static void decide(smf_sess_t *sess, const char *decision)
     ogs_free(json);
 }
 
+/* The PCF answers a report of the SMF with a decision, "{}" when it does not change the policies */
+static void answer_report(smf_sess_t *sess, const char *decision)
+{
+    ogs_sbi_message_t message;
+    char *json = ogs_strdup(decision), *p = NULL;
+    cJSON *item = NULL;
+    smf_event_t e;
+
+    ogs_assert(json);
+    for (p = json; *p; p++)
+        if (*p == '\'')
+            *p = '"';
+    item = cJSON_Parse(json);
+    ogs_assert(item);
+    memset(&message, 0, sizeof(message));
+    message.h.service.name = OpenAPI_service_name_ToString(OpenAPI_service_name_npcf_smpolicycontrol);
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_SM_POLICIES;
+    message.h.resource.component[1] = (char *)"1";
+    message.h.resource.component[2] = (char *)OGS_SBI_RESOURCE_NAME_UPDATE;
+    message.res_status = OGS_SBI_HTTP_STATUS_OK;
+    message.SmPolicyDecision = OpenAPI_sm_policy_decision_parseFromJSON(item);
+    ogs_assert(message.SmPolicyDecision);
+    forget_messages();
+    memset(&e, 0, sizeof(e));
+    e.h.id = OGS_EVENT_SBI_CLIENT;
+    e.h.sbi.message = &message;
+    e.sess_id = sess->id;
+    sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_operational;
+    ogs_fsm_dispatch(&sess->sm, &e);
+    OpenAPI_sm_policy_decision_free(message.SmPolicyDecision);
+    cJSON_Delete(item);
+    ogs_free(json);
+}
+
 #define FLOW(source, group) "{'flowDescription':'permit out ip from " source " to " group "','flowDirection':'DOWNLINK'}"
 #define ALLOW "'allow':{'tcId':'allow','mulAccCtrl':'ALLOWED'}"
 #define DENY "'deny':{'tcId':'deny','mulAccCtrl':'NOT_ALLOWED'}"
@@ -570,6 +604,43 @@ static void test_crossing_and_refusal(void)
     IS(to_pcf, "{\"ruleReports\":[{\"pccRuleIds\":[\"two\"],\"ruleStatus\":\"INACTIVE\",\"failureCode\":\"NF_MAL\"}]}\n");
     decide(sess, "{'pccRules':{'two':null}}");
     CHECK(num_of_n4 == 0);
+    end(sess);
+}
+
+/* The PCF gives its policies with the answer to a report too */
+static void test_decision_in_the_answer_to_a_report(void)
+{
+    smf_sess_t *sess = pdu_session(OGS_PDU_SESSION_TYPE_IPV4);
+
+    decide(sess, "{'pccRules':{" RULE("one", "allow", "20", FLOW("any", "239.1.1.1")) "},'traffContDecs':{" ALLOW "}}");
+    upf_answers(sess, 0, OGS_PFCP_CAUSE_REQUEST_REJECTED);
+    IS(to_pcf, "{\"ruleReports\":[{\"pccRuleIds\":[\"one\"],\"ruleStatus\":\"INACTIVE\",\"failureCode\":\"NF_MAL\"}]}\n");
+
+    /* no change: the rule that failed is not asked for again */
+    answer_report(sess, "{}");
+    CHECK(num_of_n4 == 0 && to_pcf[0] == '\0');
+
+    answer_report(sess, "{'pccRules':{'one':null,"
+            RULE("two", "allow", "30", FLOW("any", "239.1.1.3")) "},'traffContDecs':{" ALLOW "}}");
+    CHECK(num_of_n4 == 1);
+    /* with what the UPF refused before and is still needed */
+    IS(rules(sess, 0), "+igmp accept 30: 239.1.1.3\n+data forward 30 QFI 1: 239.1.1.3\n+igmp deny 65534:\n3 FARs and a URR\n");
+    upf_answers(sess, 0, ACCEPTED);
+    end(sess);
+}
+
+/* The rule of a QoS flow in the answer to a report; then an answer without policies, which leaves the flow as it is */
+static void test_qos_flow_in_the_answer_to_a_report(void)
+{
+    smf_sess_t *sess = pdu_session(OGS_PDU_SESSION_TYPE_IPV4);
+
+    answer_report(sess, "{'pccRules':{'flow':{'pccRuleId':'flow','precedence':15,'refQosData':['q'],'flowInfos':[{"
+            "'flowDescription':'permit out 17 from 192.0.2.1 to assigned','flowDirection':'DOWNLINK'}]}},"
+            "'qosDecs':{'q':{'qosId':'q','5qi':2,'maxbrDl':'1 Mbps','maxbrUl':'1 Mbps','gbrDl':'1 Mbps','gbrUl':'1 Mbps'}}}");
+    CHECK(num_of_n4 == 1);
+    CHECK(smf_qos_flow_find_by_pcc_rule_id(sess, "flow") != NULL);
+    answer_report(sess, "{}");
+    CHECK(num_of_n4 == 0 && smf_qos_flow_find_by_pcc_rule_id(sess, "flow") != NULL);
     end(sess);
 }
 
@@ -859,6 +930,8 @@ int main(void)
     test_ipv4_only();
     test_memory();
     test_crossing_and_refusal();
+    test_decision_in_the_answer_to_a_report();
+    test_qos_flow_in_the_answer_to_a_report();
     test_more_rules_than_pdrs();
     test_upf_without_iptv();
     test_qos_of_a_rule();
