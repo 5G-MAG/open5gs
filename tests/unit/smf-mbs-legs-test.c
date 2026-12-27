@@ -24,6 +24,8 @@
 #include "mbs-subsc.h"
 #include "mbs-n3mb.h"
 #include "mbs-update.h"
+#include "namf-build.h"
+#include "asn1c/util/conv.h"
 
 static int checks, failures;
 
@@ -157,6 +159,21 @@ ogs_sbi_server_t *__wrap_ogs_sbi_server_from_stream(ogs_sbi_stream_t *stream);
 ogs_sbi_stream_t *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
 ogs_pool_id_t __wrap_ogs_sbi_id_from_stream(ogs_sbi_stream_t *stream);
 void __wrap_smf_mbs_nrf_session_created(smf_mbs_sess_t *mbs_sess);
+int __real_ogs_asn_ip_to_BIT_STRING(ogs_ip_t *ip, BIT_STRING_t *bit_string);
+int __wrap_ogs_asn_ip_to_BIT_STRING(ogs_ip_t *ip, BIT_STRING_t *bit_string);
+
+/* the IP addresses that the N2 containers are built with, in order */
+#define MAX_IPS 8
+static uint32_t ips[MAX_IPS];
+static int num_ips;
+
+int __wrap_ogs_asn_ip_to_BIT_STRING(ogs_ip_t *ip, BIT_STRING_t *bit_string)
+{
+    if (ip->ipv4 && num_ips < MAX_IPS)
+        ips[num_ips++] = ip->addr;
+    return __real_ogs_asn_ip_to_BIT_STRING(ip, bit_string);
+}
+
 /* the profile of the MB-SMF at the NRF is not under test (this SMF has none) */
 void __wrap_smf_mbs_nrf_session_created(smf_mbs_sess_t *mbs_sess)
 {
@@ -590,6 +607,72 @@ static void test_7ba40fb27217_a_leg_that_fails_the_create(void)
 }
 
 /*
+ * The change of the QoS flows and the Apply Action are the session's: every MB-UPF that holds it is told, each with the SEID that it gave. What
+ * is of one MB-UPF only (the answer of the leg, an N3mb DL tunnel) goes to that one.
+ */
+static void test_7ba40fb27217_a_change_of_the_session_goes_to_every_mb_upf(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    smf_n4mb_modification_t mod;
+    smf_mbs_tunnel_change_t tunnel;
+    ogs_pfcp_node_t *own;
+    int i, found_own = 0, found_leg = 0;
+
+    nodes_add();
+    s = new_session();
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    leg = first_leg(s);
+    CHECK(leg != NULL);
+    if (!leg) { smf_mbs_sess_release(s); nodes_remove(); return; }
+    own = s->pfcp_node;
+
+    /* the MB-UPF of the leg has not answered the establishment: there is nothing to modify there */
+    s->upf_n4mb_seid = 0x111;
+    num_sent = 0;
+    CHECK(smf_mbs_sess_send_apply_action(s) == OGS_OK);
+    CHECK(num_sent == 1 && sent[0].node == own && sent[0].seid == 0x111 && sent[0].type == OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE);
+
+    /* both hold the session: the Apply Action goes to both, with the SEID of each */
+    leg->upf_n4mb_seid = 0x222;
+    num_sent = 0;
+    CHECK(smf_mbs_sess_send_apply_action(s) == OGS_OK);
+    CHECK(num_sent == 2 && s->leg == NULL && s->upf_n4mb_seid == 0x111 && leg->upf_n4mb_seid == 0x222);
+    for (i = 0; i < num_sent; i++) {
+        if (sent[i].node == own && sent[i].seid == 0x111 && sent[i].local_seid == s->smf_n4mb_seid) found_own++;
+        if (sent[i].node == leg->pfcp_node && sent[i].seid == 0x222 && sent[i].local_seid == leg->smf_n4mb_seid) found_leg++;
+    }
+    CHECK(found_own == 1 && found_leg == 1);
+
+    /* with the leg in hand (the answer of its MB-UPF) it is the leg's MB-UPF alone */
+    {
+        smf_mbs_leg_scope_t scope;
+
+        smf_mbs_leg_scope_begin(&scope, s, leg->smf_n4mb_seid);
+        num_sent = 0;
+        CHECK(smf_mbs_sess_send_apply_action(s) == OGS_OK);
+        smf_mbs_leg_scope_end(&scope);
+        CHECK(num_sent == 1 && sent[0].node == leg->pfcp_node && sent[0].seid == 0x222 && s->leg == NULL);
+    }
+
+    /* an N3mb DL tunnel goes to the MB-UPF in hand, not to both */
+    memset(&mod, 0, sizeof(mod));
+    memset(&tunnel, 0, sizeof(tunnel));
+    tunnel.has_remove = true;
+    tunnel.remove_id = 1;
+    mod.tunnel = &tunnel;
+    num_sent = 0;
+    CHECK(smf_5gc_pfcp_n4mb_send_session_modification_request(s, &mod) == OGS_OK);
+    CHECK(num_sent == 1 && sent[0].node == own);
+
+    s->upf_n4mb_seid = 0;
+    leg->upf_n4mb_seid = 0;
+    smf_mbs_sess_release(s);
+    nodes_remove();
+}
+
+/*
  * The session is deleted at every MB-UPF that holds one, and released when the last answer is in.
  */
 static void test_7ba40fb27217_the_session_is_deleted_at_every_mb_upf(void)
@@ -632,6 +715,89 @@ static void test_7ba40fb27217_the_session_is_deleted_at_every_mb_upf(void)
     nodes_remove();
 }
 
+/*
+ * The MBS Session Information Request Transfer that an AMF is given is of the MB-UPF that serves the TAI the AMF was discovered for: the low
+ * layer SSM of that MB-UPF.
+ * TS 29.571 V19.8.0 Table 5.9.4.6-1: "an AMF in an AMF set shall receive only one MBS Session Information Request Transfer for an MBS session in the MBS Session Context Create/Update Request message".
+ */
+static void test_7ba40fb27217_an_amf_is_given_the_transfer_of_the_mb_upf_of_its_tracking_area(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    smf_mbs_amf_t amf;
+    ogs_sbi_request_t *request;
+    ogs_5gs_tai_t tai;
+
+    nodes_add();
+    s = new_session_of_type("BROADCAST");
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    leg = first_leg(s);
+    CHECK(leg != NULL);
+    if (!leg) { smf_mbs_sess_release(s); nodes_remove(); return; }
+
+    /* the low layer SSM that each MB-UPF gave: 239.1.1.1 the session's own, 239.2.2.2 the leg's */
+    s->ll_ssm.dest_ip_addr.ipv4 = 1; s->ll_ssm.dest_ip_addr.len = 4; s->ll_ssm.dest_ip_addr.addr = inet_addr("239.1.1.1");
+    s->ll_ssm.src_ip_addr.ipv4 = 1; s->ll_ssm.src_ip_addr.len = 4; s->ll_ssm.src_ip_addr.addr = inet_addr("10.1.1.1");
+    leg->ll_ssm.dest_ip_addr.ipv4 = 1; leg->ll_ssm.dest_ip_addr.len = 4; leg->ll_ssm.dest_ip_addr.addr = inet_addr("239.2.2.2");
+    leg->ll_ssm.src_ip_addr.ipv4 = 1; leg->ll_ssm.src_ip_addr.len = 4; leg->ll_ssm.src_ip_addr.addr = inet_addr("10.2.2.2");
+
+    memset(&amf, 0, sizeof(amf));
+    memset(&tai, 0, sizeof(tai));
+    ogs_plmn_id_build(&tai.plmn_id, 1, 1, 2);
+    amf.has_tai = true;
+
+    /* an AMF discovered for a TAI of the leg: the leg's address, and the session's own is not in the transfer */
+    tai.tac = leg->tai[0].tac;
+    amf.tai = tai;
+    num_ips = 0;
+    request = smf_namf_build_mbs_broadcast_context_create_request(s, &amf);
+    CHECK(request != NULL && s->leg == NULL);
+    if (request) ogs_sbi_request_free(request);
+    {
+        int i, own = 0, other = 0;
+
+        for (i = 0; i < num_ips; i++) {
+            if (ips[i] == inet_addr("239.2.2.2")) other++;
+            if (ips[i] == inet_addr("239.1.1.1")) own++;
+        }
+        CHECK(other >= 1 && own == 0);
+    }
+
+    /* an AMF discovered for a TAI of the session's own MB-UPF, and one without a TAI: the session's own */
+    {
+        const ogs_5gs_tai_t *own_tai = NULL;
+        ogs_5gs_tai_t t = tai;
+        int i;
+
+        /* the TAC 1 to 3 that the leg does not serve */
+        for (i = 1; i <= 3 && !own_tai; i++) {
+            t.tac = ogs_uint24_from_string_hexadecimal((char *)(i == 1 ? "1" : i == 2 ? "2" : "3"));
+            if (smf_mbs_sess_leg_of_tai(s, &t) == NULL)
+                own_tai = &t;
+        }
+        CHECK(own_tai != NULL);
+        if (own_tai) {
+            amf.tai = *own_tai;
+            num_ips = 0;
+            request = smf_namf_build_mbs_broadcast_context_create_request(s, &amf);
+            CHECK(request != NULL);
+            if (request) ogs_sbi_request_free(request);
+            for (i = 0; i < num_ips; i++)
+                CHECK(ips[i] != inet_addr("239.2.2.2"));
+            CHECK(num_ips >= 1);
+        }
+    }
+    num_ips = 0;
+    request = smf_namf_build_mbs_broadcast_context_create_request(s, NULL);
+    CHECK(request != NULL);
+    if (request) ogs_sbi_request_free(request);
+    CHECK(num_ips >= 1 && ips[0] != inet_addr("239.2.2.2"));
+
+    smf_mbs_sess_release(s);
+    nodes_remove();
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -642,7 +808,9 @@ int main(void)
     test_7ba40fb27217_the_session_has_an_n4mb_session_at_each_mb_upf();
     test_7ba40fb27217_the_create_is_answered_when_every_mb_upf_has_answered();
     test_7ba40fb27217_a_leg_that_fails_the_create();
+    test_7ba40fb27217_a_change_of_the_session_goes_to_every_mb_upf();
     test_7ba40fb27217_the_session_is_deleted_at_every_mb_upf();
+    test_7ba40fb27217_an_amf_is_given_the_transfer_of_the_mb_upf_of_its_tracking_area();
 
     answer_clear();
     printf("smf-mbs-legs: %d checks, %d failed\n", checks, failures);

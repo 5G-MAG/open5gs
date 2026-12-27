@@ -1638,10 +1638,37 @@ typedef struct n4mb_fan_s {
     int sent;
 } n4mb_fan_t;
 
+static void n4mb_modification_fn(smf_mbs_sess_t *mbs_sess, void *data)
+{
+    n4mb_fan_t *fan = data;
+    int rv = n4mb_send_session_modification_request(mbs_sess, fan->mod);
+
+    if (rv == OGS_OK)
+        fan->sent++;
+    else if (fan->rv == OGS_OK)
+        fan->rv = rv;
+}
+
 int smf_5gc_pfcp_n4mb_send_session_modification_request(
         smf_mbs_sess_t *mbs_sess, const smf_n4mb_modification_t *mod)
 {
-    return n4mb_send_session_modification_request(mbs_sess, mod);
+    n4mb_fan_t fan;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(mod);
+
+    /* a change that is not of the whole session goes to the MB-UPF in hand: the takeover of a PFCP session, the N3mb DL tunnel of an
+     * NG-RAN node, and what is sent while a leg is swapped in (the answer of its MB-UPF) */
+    if (ogs_list_empty(&mbs_sess->leg_list) || mbs_sess->leg || mod->takeover || mod->tunnel)
+        return n4mb_send_session_modification_request(mbs_sess, mod);
+
+    /* the QoS flows and the Apply Action are the session's: every MB-UPF that holds it is given the change.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6. */
+    memset(&fan, 0, sizeof(fan));
+    fan.mod = mod;
+    fan.rv = OGS_OK;
+    smf_mbs_sess_n4mb_foreach(mbs_sess, true, n4mb_modification_fn, &fan);
+    return fan.rv;
 }
 
 static void n4mb_deletion_fn(smf_mbs_sess_t *mbs_sess, void *data)

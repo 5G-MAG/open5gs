@@ -308,7 +308,8 @@ smf_mbs_legs_unit_exe = executable('smf-mbs-legs',
                  '-Wl,--wrap=ogs_sbi_server_from_stream',
                  '-Wl,--wrap=ogs_sbi_stream_find_by_id',
                  '-Wl,--wrap=ogs_sbi_id_from_stream',
-                 '-Wl,--wrap=smf_mbs_nrf_session_created'],
+                 '-Wl,--wrap=smf_mbs_nrf_session_created',
+                 '-Wl,--wrap=ogs_asn_ip_to_BIT_STRING'],
     dependencies : libsmf_dep)
 
 test('smf-mbs-legs', smf_mbs_legs_unit_exe, is_parallel : false, suite: 'unit')

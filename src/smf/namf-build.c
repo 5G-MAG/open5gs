@@ -18,6 +18,7 @@
  */
 
 #include "namf-build.h"
+#include "mbs-legs.h"
 #include "gsm-build.h"
 #include "ngap-build.h"
 #include "sbi-path.h"
@@ -302,8 +303,33 @@ static void smf_namf_build_mbs_service_area(smf_mbs_sess_t *mbs_sess, const char
 
 /* Namf_MBSBroadcast Service API */
 
+static ogs_sbi_request_t *build_mbs_broadcast_context_create_request(smf_mbs_sess_t *mbs_sess, void *data);
+
+/* The MBS Session Information Request Transfer of the ContextCreate is of the MB-UPF that serves the TAI that the AMF was discovered for:
+ * its ingress tunnel address and low layer SSM, and not another one's. The MBS session is built with that MB-UPF in hand.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6, NOTE 2. */
 ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_create_request(
         smf_mbs_sess_t *mbs_sess, void *data)
+{
+    const smf_mbs_amf_t *amf = data;
+    smf_mbs_leg_t *leg = NULL;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (amf && amf->has_tai && !mbs_sess->leg)
+        leg = smf_mbs_sess_leg_of_tai(mbs_sess, &amf->tai);
+
+    if (leg)
+        smf_mbs_sess_leg_enter(mbs_sess, leg);
+    request = build_mbs_broadcast_context_create_request(mbs_sess, data);
+    if (leg)
+        smf_mbs_sess_leg_leave(mbs_sess);
+
+    return request;
+}
+
+static ogs_sbi_request_t *build_mbs_broadcast_context_create_request(smf_mbs_sess_t *mbs_sess, void *data)
 {
     ogs_debug("Building MBS Broadcast ContextCreate request");
 
