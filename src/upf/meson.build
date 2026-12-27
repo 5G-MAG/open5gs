@@ -64,6 +64,8 @@ libupf_sources = files('''
     path-management.h
     mbs-report.h
     n19mb.h
+    igmp-mld.h
+    group-router.h
     mbs-charging.h
 
     rule-match.c
@@ -87,6 +89,8 @@ libupf_sources = files('''
     path-management.c
     mbs-report.c
     n19mb.c
+    igmp-mld.c
+    group-router.c
     mbs-charging.c
 '''.split())
 
