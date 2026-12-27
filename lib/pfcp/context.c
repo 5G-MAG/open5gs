@@ -1706,6 +1706,21 @@ void ogs_pfcp_pdr_associate_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer)
     pdr->qer = qer;
 }
 
+void ogs_pfcp_pdr_set_ip_multicast(ogs_pfcp_pdr_t *pdr, const ogs_pfcp_ip_multicast_flow_t *flow, int num_of_flow)
+{
+    ogs_assert(pdr);
+
+    if (pdr->ip_multicast)
+        ogs_free(pdr->ip_multicast);
+    pdr->ip_multicast = NULL;
+    pdr->num_of_ip_multicast = num_of_flow;
+    if (num_of_flow) {
+        ogs_assert(flow);
+        pdr->ip_multicast = ogs_memdup(flow, num_of_flow * sizeof(*flow));
+        ogs_assert(pdr->ip_multicast);
+    }
+}
+
 void ogs_pfcp_pdr_remove(ogs_pfcp_pdr_t *pdr)
 {
     int i;
@@ -1756,6 +1771,11 @@ void ogs_pfcp_pdr_remove(ogs_pfcp_pdr_t *pdr)
         }
         ogs_free(pdr->ipv6_framed_routes);
     }
+
+    ogs_pfcp_pdr_set_ip_multicast(pdr, NULL, 0);
+    for (i = 0; i < OGS_PFCP_MAX_PREDEFINED_RULE; i++)
+        if (pdr->predefined_rule[i])
+            ogs_free(pdr->predefined_rule[i]);
 
     ogs_pool_free(&ogs_pfcp_pdr_teid_pool, pdr->teid_node);
     ogs_pool_free(&ogs_pfcp_pdr_pool, pdr);

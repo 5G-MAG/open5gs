@@ -3307,6 +3307,7 @@ ogs_tlv_desc_t ogs_pfcp_tlv_desc_ip_multicast_addressing_info_within_pfcp_sessio
     {
         &ogs_pfcp_tlv_desc_ip_multicast_address,
         &ogs_pfcp_tlv_desc_source_ip_address,
+        &ogs_tlv_desc_more8,
         &ogs_pfcp_tlv_desc_source_ip_address,
         NULL,
     }
@@ -3392,6 +3393,7 @@ ogs_tlv_desc_t ogs_pfcp_tlv_desc_pdi =
         &ogs_tlv_desc_more8,
         &ogs_pfcp_tlv_desc__interface_type,
         &ogs_pfcp_tlv_desc_ip_multicast_addressing_info_within_pfcp_session_establishment_request,
+        &ogs_tlv_desc_more16,
         &ogs_pfcp_tlv_desc_dns_query_response_filter,
         &ogs_pfcp_tlv_desc_mbs_session_identifier,
         &ogs_pfcp_tlv_desc_area_session_id,
@@ -3435,11 +3437,13 @@ ogs_tlv_desc_t ogs_pfcp_tlv_desc_create_pdr =
         &ogs_tlv_desc_more8,
         &ogs_pfcp_tlv_desc_qer_id,
         &ogs_pfcp_tlv_desc_activate_predefined_rules,
+        &ogs_tlv_desc_more4,
         &ogs_pfcp_tlv_desc_activation_time,
         &ogs_pfcp_tlv_desc_deactivation_time,
         &ogs_pfcp_tlv_desc_mar_id,
         &ogs_pfcp_tlv_desc_packet_replication_and_detection_carry_on_information,
         &ogs_pfcp_tlv_desc_ip_multicast_addressing_info_within_pfcp_session_establishment_request,
+        &ogs_tlv_desc_more16,
         &ogs_pfcp_tlv_desc_ue_ip_address,
         &ogs_pfcp_tlv_desc_multipath_applicable_indication,
         &ogs_pfcp_tlv_desc_transport_delay_reporting,
@@ -3858,6 +3862,7 @@ ogs_tlv_desc_t ogs_pfcp_tlv_desc_join_ip_multicast_information_ie_within_usage_r
     {
         &ogs_pfcp_tlv_desc_ip_multicast_address,
         &ogs_pfcp_tlv_desc_source_ip_address,
+        &ogs_tlv_desc_more8,
         NULL,
     }
 };
@@ -3873,6 +3878,7 @@ ogs_tlv_desc_t ogs_pfcp_tlv_desc_leave_ip_multicast_information_ie_within_usage_
     {
         &ogs_pfcp_tlv_desc_ip_multicast_address,
         &ogs_pfcp_tlv_desc_source_ip_address,
+        &ogs_tlv_desc_more8,
         NULL,
     }
 };
@@ -3987,10 +3993,13 @@ ogs_tlv_desc_t ogs_pfcp_tlv_desc_update_pdr =
         &ogs_tlv_desc_more8,
         &ogs_pfcp_tlv_desc_qer_id,
         &ogs_pfcp_tlv_desc_activate_predefined_rules,
+        &ogs_tlv_desc_more4,
         &ogs_pfcp_tlv_desc_deactivate_predefined_rules,
+        &ogs_tlv_desc_more4,
         &ogs_pfcp_tlv_desc_activation_time,
         &ogs_pfcp_tlv_desc_deactivation_time,
         &ogs_pfcp_tlv_desc_ip_multicast_addressing_info_within_pfcp_session_establishment_request,
+        &ogs_tlv_desc_more16,
         &ogs_pfcp_tlv_desc_transport_delay_reporting,
         &ogs_pfcp_tlv_desc_rat_type,
         NULL,
@@ -4282,7 +4291,9 @@ ogs_tlv_desc_t ogs_pfcp_tlv_desc_usage_report_session_report_request =
         &ogs_pfcp_tlv_desc_time_stamp,
         &ogs_pfcp_tlv_desc_ethernet_traffic_information,
         &ogs_pfcp_tlv_desc_join_ip_multicast_information_ie_within_usage_report,
+        &ogs_tlv_desc_more16,
         &ogs_pfcp_tlv_desc_leave_ip_multicast_information_ie_within_usage_report,
+        &ogs_tlv_desc_more16,
         &ogs_pfcp_tlv_desc_predefined_rules_name,
         NULL,
     }

@@ -255,6 +255,13 @@ typedef struct ogs_pfcp_pdr_s {
     } ip_multicast_addressing_info;
     int                     ip_multicast_addressing_info_len;
 
+    /* The IP multicast flows of a PDR of a PDU session (TS 29.244 V19.6.0 clause 5.25): those that the IGMP or MLD messages of the
+     * UE are matched with, or, in a downlink PDR, those of the PDI. An array of num_of_ip_multicast elements. */
+    int                     num_of_ip_multicast;
+    ogs_pfcp_ip_multicast_flow_t *ip_multicast;
+
+    char                    *predefined_rule[OGS_PFCP_MAX_PREDEFINED_RULE];
+
     /* Related Context */
     ogs_pfcp_sess_t         *sess;
     void                    *gnode;         /* For CP-Function */
@@ -593,6 +600,8 @@ void ogs_pfcp_pdr_reorder_by_precedence(
 void ogs_pfcp_pdr_associate_far(ogs_pfcp_pdr_t *pdr, ogs_pfcp_far_t *far);
 void ogs_pfcp_pdr_associate_urr(ogs_pfcp_pdr_t *pdr, ogs_pfcp_urr_t *urr);
 void ogs_pfcp_pdr_associate_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer);
+/* The IP multicast flows of \p pdr are \p num_of_flow copies of \p flow, instead of those that it had */
+void ogs_pfcp_pdr_set_ip_multicast(ogs_pfcp_pdr_t *pdr, const ogs_pfcp_ip_multicast_flow_t *flow, int num_of_flow);
 void ogs_pfcp_pdr_remove(ogs_pfcp_pdr_t *pdr);
 void ogs_pfcp_pdr_remove_all(ogs_pfcp_sess_t *sess);
 

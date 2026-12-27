@@ -40,6 +40,7 @@ libpfcp_sources = files('''
     types.h
     conv.h
     mbs.h
+    ip-multicast.h
     build.h
     handler.h
     path.h
@@ -52,6 +53,7 @@ libpfcp_sources = files('''
     types.c
     conv.c
     mbs.c
+    ip-multicast.c
     build.c
     handler.c
     path.c

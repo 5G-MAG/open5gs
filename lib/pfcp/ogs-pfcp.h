@@ -38,6 +38,7 @@
 #include "pfcp/types.h"
 #include "pfcp/conv.h"
 #include "pfcp/mbs.h"
+#include "pfcp/ip-multicast.h"
 #include "pfcp/context.h"
 #include "pfcp/rule-match.h"
 #include "pfcp/build.h"

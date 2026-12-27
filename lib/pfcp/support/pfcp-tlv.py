@@ -387,6 +387,15 @@ def get_cells(cells):
         tlv_more = "7"
     if ie_type == 'MBS Session N4 Control Information' or ie_type == 'MBS Session N4 Information':
         tlv_more = "7"
+    if comment.find('Several IEs with the same IE type may be present') != -1:
+        if (ie_type == 'IP Multicast Addressing Info within PFCP Session Establishment Request' or
+            ie_type == 'Join IP Multicast Information IE within Usage Report' or
+            ie_type == 'Leave IP Multicast Information IE within Usage Report'):
+            tlv_more = "15"
+        if ie_type == 'Source IP Address':
+            tlv_more = "7"
+        if ie_type == 'Activate Predefined Rules' or ie_type == 'Deactivate Predefined Rules':
+            tlv_more = "3"
     if ie_type == 'URR ID' and comment.find('Several IEs within the same IE type may be present') != -1:
         tlv_more = "7"
 

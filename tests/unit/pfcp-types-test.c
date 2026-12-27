@@ -417,6 +417,232 @@ static void mbs_session_n4_information_func(abts_case *tc, void *data)
     ogs_free(message);
 }
 
+static ogs_ip_t ip_of(const char *address)
+{
+    ogs_ip_t ip;
+
+    memset(&ip, 0, sizeof(ip));
+    if (strchr(address, ':')) {
+        ip.ipv6 = 1;
+        ip.len = OGS_IPV6_LEN;
+        ogs_assert(inet_pton(AF_INET6, address, ip.addr6) == 1);
+    } else {
+        ip.ipv4 = 1;
+        ip.len = OGS_IPV4_LEN;
+        ip.addr = inet_addr(address);
+    }
+    return ip;
+}
+
+static bool flow_has(const ogs_pfcp_ip_multicast_flow_t *flow, const char *group, const char *source)
+{
+    ogs_ip_t g = ip_of(group), s;
+
+    if (source)
+        s = ip_of(source);
+    return ogs_pfcp_ip_multicast_flow_match(flow, g.ipv6 ? AF_INET6 : AF_INET,
+            g.ipv6 ? (void *)g.addr6 : (void *)&g.addr, !source ? NULL : s.ipv6 ? (void *)s.addr6 : (void *)&s.addr);
+}
+
+static ogs_pfcp_message_t *sent_and_read(ogs_pfcp_message_t *message, uint8_t type, ogs_pkbuf_t **pkbuf)
+{
+    message->h.type = type;
+    *pkbuf = ogs_pfcp_build_msg(message);
+    ogs_assert(*pkbuf);
+    ogs_pkbuf_push(*pkbuf, OGS_PFCP_HEADER_LEN);
+    memset((*pkbuf)->data, 0, OGS_PFCP_HEADER_LEN);
+    ((ogs_pfcp_header_t *)(*pkbuf)->data)->seid_presence = 1;
+    ((ogs_pfcp_header_t *)(*pkbuf)->data)->type = type;
+    return ogs_pfcp_parse_msg(*pkbuf);
+}
+
+/* TS 29.244 V19.6.0 clause 5.25: an uplink PDR that controls IGMP or MLD has its flows next to the PDI, a downlink one in it */
+static void ip_multicast_of_pdr_func(abts_case *tc, void *data)
+{
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message)), *parsed = NULL;
+    ogs_pfcp_session_modification_request_t *req = &message->pfcp_session_modification_request;
+    ogs_pfcp_ip_multicast_flow_t flow[3], read;
+    ogs_pfcp_pdr_t *pdr = ogs_calloc(2, sizeof(*pdr));
+    ogs_pfcp_far_t far;
+    ogs_pfcp_urr_t urr[2];
+    ogs_pfcp_sess_t sess;
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_ip_t group, source;
+    uint8_t cause = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    uint16_t offending = 0;
+    int i;
+
+    group = ip_of("239.1.1.1");
+    ogs_pfcp_ip_multicast_flow_set(&flow[0], &group, NULL);
+    group = ip_of("ff3e::1");
+    source = ip_of("2001:db8::1");
+    ogs_pfcp_ip_multicast_flow_set(&flow[1], &group, &source);
+    group = ip_of("232.0.0.0");
+    source = ip_of("10.1.0.0");
+    ogs_pfcp_ip_multicast_flow_set(&flow[2], &group, &source);
+    flow[2].group.range = true;
+    flow[2].group.end = ip_of("232.0.0.255");
+    flow[2].source[0].has_mask_prefix_len = true;
+    flow[2].source[0].mask_prefix_len = 17;
+    flow[2].source[1].addr = ip_of("192.0.2.7");
+    flow[2].num_of_source = 2;
+
+    memset(&far, 0, sizeof(far));
+    far.id = 1;
+    memset(urr, 0, sizeof(urr));
+    for (i = 0; i < 2; i++) {
+        urr[i].id = i + 1;
+        pdr[0].urr[i] = &urr[i];
+        pdr[i].id = i + 1;
+        pdr[i].far = &far;
+    }
+    pdr[0].num_of_urr = 2;
+    pdr[0].src_if = OGS_PFCP_INTERFACE_ACCESS;
+    pdr[0].predefined_rule[0] = (char *)"igmp";
+    pdr[0].predefined_rule[1] = (char *)"mld";
+    ogs_pfcp_pdr_set_ip_multicast(&pdr[0], flow, 3);
+    pdr[1].src_if = OGS_PFCP_INTERFACE_CORE;
+    ogs_pfcp_pdr_set_ip_multicast(&pdr[1], &flow[1], 1);
+
+    ogs_pfcp_pdrbuf_init();
+    for (i = 0; i < 2; i++)
+        ogs_pfcp_build_create_pdr(&req->create_pdr[i], i, &pdr[i]);
+    parsed = sent_and_read(message, OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE, &pkbuf);
+    ABTS_PTR_NOTNULL(tc, parsed);
+    ogs_pfcp_pdrbuf_clear();
+    req = &parsed->pfcp_session_modification_request;
+
+    ABTS_INT_EQUAL(tc, 0, req->create_pdr[0].pdi.ip_multicast_addressing_info[0].presence);
+    ABTS_INT_EQUAL(tc, 1, req->create_pdr[0].ip_multicast_addressing_info[2].presence);
+    ABTS_INT_EQUAL(tc, 0, req->create_pdr[0].ip_multicast_addressing_info[3].presence);
+    ABTS_INT_EQUAL(tc, 4, req->create_pdr[0].activate_predefined_rules[0].len);
+    ABTS_TRUE(tc, memcmp(req->create_pdr[0].activate_predefined_rules[1].data, "mld", 3) == 0);
+    ABTS_INT_EQUAL(tc, 0, req->create_pdr[1].ip_multicast_addressing_info[0].presence);
+    ABTS_INT_EQUAL(tc, 1, req->create_pdr[1].pdi.ip_multicast_addressing_info[0].presence);
+
+    for (i = 0; i < 3; i++) {
+        ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, ogs_pfcp_parse_ip_multicast_flow(&read,
+                &req->create_pdr[0].ip_multicast_addressing_info[i].ip_multicast_address,
+                req->create_pdr[0].ip_multicast_addressing_info[i].source_ip_address, &offending));
+        ABTS_INT_EQUAL(tc, flow[i].num_of_source, read.num_of_source);
+        ABTS_TRUE(tc, flow_has(&read, "239.1.1.1", NULL) == (i == 0));
+        ABTS_TRUE(tc, flow_has(&read, "239.1.1.1", "192.0.2.1") == (i == 0));
+        ABTS_TRUE(tc, flow_has(&read, "ff3e::1", "2001:db8::1") == (i == 1));
+        ABTS_TRUE(tc, !flow_has(&read, "ff3e::1", "2001:db8::2"));
+        ABTS_TRUE(tc, !flow_has(&read, "ff3e::1", NULL));
+        ABTS_TRUE(tc, flow_has(&read, "232.0.0.200", "10.1.127.1") == (i == 2));
+        ABTS_TRUE(tc, flow_has(&read, "232.0.0.0", "192.0.2.7") == (i == 2));
+        ABTS_TRUE(tc, !flow_has(&read, "232.0.0.200", "10.1.128.1"));
+        ABTS_TRUE(tc, !flow_has(&read, "232.0.1.0", "192.0.2.7"));
+    }
+
+    /* the flows of an Update PDR replace those of the PDR; without any the PDR keeps its own */
+    memset(message, 0, sizeof(*message));
+    req = &message->pfcp_session_modification_request;
+    ogs_pfcp_message_free(parsed);
+    ogs_pkbuf_free(pkbuf);
+    ogs_pfcp_pdr_set_ip_multicast(&pdr[0], &flow[2], 1);
+    ogs_pfcp_pdr_set_ip_multicast(&pdr[1], &flow[0], 2);
+    pdr[0].num_of_urr = 0;
+    ogs_pfcp_pdrbuf_init();
+    for (i = 0; i < 2; i++)
+        ogs_pfcp_build_update_pdr(&req->update_pdr[i], i, &pdr[i], OGS_PFCP_MODIFY_IP_MULTICAST);
+    req->update_pdr[2].presence = 1;
+    req->update_pdr[2].pdr_id.presence = 1;
+    req->update_pdr[2].pdr_id.u16 = 2;
+    parsed = sent_and_read(message, OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE, &pkbuf);
+    ABTS_PTR_NOTNULL(tc, parsed);
+    ogs_pfcp_pdrbuf_clear();
+    req = &parsed->pfcp_session_modification_request;
+
+    memset(&sess, 0, sizeof(sess));
+    for (i = 0; i < 2; i++) {
+        pdr[i].sess = &sess;
+        ogs_list_add(&sess.pdr_list, &pdr[i]);
+        ogs_pfcp_pdr_set_ip_multicast(&pdr[i], flow, 3);
+    }
+    for (i = 0; i < 3; i++)
+        ABTS_PTR_NOTNULL(tc, ogs_pfcp_handle_update_pdr(&sess, &req->update_pdr[i], &cause, &offending));
+    ABTS_INT_EQUAL(tc, 1, pdr[0].num_of_ip_multicast);
+    ABTS_TRUE(tc, flow_has(&pdr[0].ip_multicast[0], "232.0.0.200", "10.1.127.1"));
+    ABTS_INT_EQUAL(tc, 2, pdr[1].num_of_ip_multicast);
+    ABTS_TRUE(tc, flow_has(&pdr[1].ip_multicast[1], "ff3e::1", "2001:db8::1"));
+
+    /* an information without group, or that is shorter than its flags tell, refuses the request */
+    req->update_pdr[0].ip_multicast_addressing_info[0].source_ip_address[1].len -= 1;
+    ABTS_TRUE(tc, !ogs_pfcp_handle_update_pdr(&sess, &req->update_pdr[0], &cause, &offending));
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, cause);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_SOURCE_IP_ADDRESS_TYPE, offending);
+    req->update_pdr[1].pdi.ip_multicast_addressing_info[1].ip_multicast_address.presence = 0;
+    ABTS_TRUE(tc, !ogs_pfcp_handle_update_pdr(&sess, &req->update_pdr[1], &cause, &offending));
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_MANDATORY_IE_MISSING, cause);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_IP_MULTICAST_ADDRESS_TYPE, offending);
+    ABTS_INT_EQUAL(tc, 2, pdr[1].num_of_ip_multicast);
+
+    for (i = 0; i < 2; i++)
+        ogs_pfcp_pdr_set_ip_multicast(&pdr[i], NULL, 0);
+    ogs_pfcp_message_free(parsed);
+    ogs_pkbuf_free(pkbuf);
+    ogs_free(pdr);
+    ogs_free(message);
+}
+
+/* TS 29.244 V19.6.0 clause 5.25: the flows joined and left, in the Usage Report of the URR that reports them */
+static void ip_multicast_of_usage_report_func(abts_case *tc, void *data)
+{
+    ogs_pfcp_user_plane_report_t report;
+    ogs_pfcp_ip_multicast_flow_t join[2], leave, read;
+    ogs_pfcp_message_t *parsed = NULL;
+    ogs_pfcp_tlv_usage_report_session_report_request_t *usage = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_ip_t group, source;
+    uint16_t offending = 0;
+
+    group = ip_of("239.1.1.1");
+    ogs_pfcp_ip_multicast_flow_set(&join[0], &group, NULL);
+    source = ip_of("192.0.2.1");
+    group = ip_of("232.1.1.1");
+    ogs_pfcp_ip_multicast_flow_set(&join[1], &group, &source);
+    join[1].source[1].addr = ip_of("192.0.2.2");
+    join[1].num_of_source = 2;
+    group = ip_of("239.1.1.2");
+    ogs_pfcp_ip_multicast_flow_set(&leave, &group, NULL);
+
+    memset(&report, 0, sizeof(report));
+    report.type.usage_report = 1;
+    report.num_of_usage_report = 1;
+    report.usage_report[0].id = 3;
+    report.usage_report[0].rep_trigger.ip_multicast_join_leave = 1;
+    report.join = join;
+    report.num_of_join = 2;
+    report.leave = &leave;
+    report.num_of_leave = 1;
+    pkbuf = ogs_pfcp_build_session_report_request(OGS_PFCP_SESSION_REPORT_REQUEST_TYPE, &report);
+    ABTS_PTR_NOTNULL(tc, pkbuf);
+    ogs_pkbuf_push(pkbuf, OGS_PFCP_HEADER_LEN);
+    memset(pkbuf->data, 0, OGS_PFCP_HEADER_LEN);
+    ((ogs_pfcp_header_t *)pkbuf->data)->seid_presence = 1;
+    ((ogs_pfcp_header_t *)pkbuf->data)->type = OGS_PFCP_SESSION_REPORT_REQUEST_TYPE;
+    parsed = ogs_pfcp_parse_msg(pkbuf);
+    ABTS_PTR_NOTNULL(tc, parsed);
+    usage = &parsed->pfcp_session_report_request.usage_report[0];
+
+    ABTS_INT_EQUAL(tc, 0x000004, usage->usage_report_trigger.u24);
+    ABTS_INT_EQUAL(tc, 1, usage->join_ip_muticast_information[1].presence);
+    ABTS_INT_EQUAL(tc, 0, usage->join_ip_muticast_information[2].presence);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, ogs_pfcp_parse_ip_multicast_flow(&read,
+            &usage->join_ip_muticast_information[1].ip_multicast_address,
+            usage->join_ip_muticast_information[1].source_ip_address, &offending));
+    ABTS_TRUE(tc, flow_has(&read, "232.1.1.1", "192.0.2.2") && !flow_has(&read, "232.1.1.1", "192.0.2.3"));
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, ogs_pfcp_parse_ip_multicast_flow(&read,
+            &usage->leave_ip_muticast_information[0].ip_multicast_address,
+            usage->leave_ip_muticast_information[0].source_ip_address, &offending));
+    ABTS_TRUE(tc, flow_has(&read, "239.1.1.2", NULL));
+
+    ogs_pfcp_message_free(parsed);
+    ogs_pkbuf_free(pkbuf);
+}
+
 abts_suite *test_pfcp_types(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -428,6 +654,8 @@ abts_suite *test_pfcp_types(abts_suite *suite)
     abts_run_test(suite, sdf_filter_flow_description_func, NULL);
     abts_run_test(suite, empty_grouped_ie_func, NULL);
     abts_run_test(suite, mbs_session_n4_information_func, NULL);
+    abts_run_test(suite, ip_multicast_of_pdr_func, NULL);
+    abts_run_test(suite, ip_multicast_of_usage_report_func, NULL);
 
     return suite;
 }

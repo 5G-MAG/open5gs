@@ -502,6 +502,28 @@ int ogs_pfcp_check_sdf_filters(const ogs_pfcp_tlv_pdi_t *pdi)
     return OGS_OK;
 }
 
+/* The IP multicast flows of \p message, when there is one, are those of the PDR. TS 29.244 V19.6.0 table 7.5.4.2-1: “When present, the UPF shall replace any IP multicast address(es) previously stored for this PDR by the IP multicast address(es) received in this IE.” */
+static bool handle_ip_multicast(ogs_pfcp_pdr_t *pdr,
+        ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *message,
+        uint8_t *cause_value, uint16_t *offending_ie_value)
+{
+    ogs_pfcp_ip_multicast_flow_t flow[OGS_PFCP_MAX_IP_MULTICAST_FLOW];
+    int num = 0;
+
+    for (num = 0; num < OGS_PFCP_MAX_IP_MULTICAST_FLOW && message[num].presence; num++) {
+        uint8_t cause = ogs_pfcp_parse_ip_multicast_flow(&flow[num],
+                &message[num].ip_multicast_address, message[num].source_ip_address, offending_ie_value);
+
+        if (cause != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+            *cause_value = cause;
+            return false;
+        }
+    }
+    if (num)
+        ogs_pfcp_pdr_set_ip_multicast(pdr, flow, num);
+    return true;
+}
+
 ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
         ogs_pfcp_tlv_create_pdr_t *message,
         ogs_pfcp_sereq_flags_t *sereq_flags,
@@ -906,31 +928,21 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
         ogs_pfcp_pdr_associate_qer(pdr, qer);
     }
 
-    // IP Multicast Addressing Info in PDI IE
-    if (message->pdi.ip_multicast_addressing_info.presence) {
-        if (message->pdi.ip_multicast_addressing_info.ip_multicast_address.presence) {
-            pdr->ip_multicast_addressing_info.ip_multicast_address_len =
-            ogs_min(message->pdi.ip_multicast_addressing_info.ip_multicast_address.len,
-                    sizeof(pdr->ip_multicast_addressing_info.ip_multicast_address));
+    /* a PDR that is created again (PFCP session restoration) keeps none of them */
+    ogs_pfcp_pdr_set_ip_multicast(pdr, NULL, 0);
+    if (!handle_ip_multicast(pdr, message->pdi.ip_multicast_addressing_info, cause_value, offending_ie_value) ||
+        !handle_ip_multicast(pdr, message->ip_multicast_addressing_info, cause_value, offending_ie_value))
+        return NULL;
 
-            memcpy(&pdr->ip_multicast_addressing_info.ip_multicast_address,
-                message->pdi.ip_multicast_addressing_info.ip_multicast_address.data,
-                pdr->ip_multicast_addressing_info.ip_multicast_address_len);
+    for (i = 0; i < OGS_PFCP_MAX_PREDEFINED_RULE; i++) {
+        if (pdr->predefined_rule[i])
+            ogs_free(pdr->predefined_rule[i]);
+        pdr->predefined_rule[i] = NULL;
+        if (message->activate_predefined_rules[i].presence) {
+            pdr->predefined_rule[i] = ogs_strndup(
+                    message->activate_predefined_rules[i].data, message->activate_predefined_rules[i].len);
+            ogs_assert(pdr->predefined_rule[i]);
         }
-
-        if (message->pdi.ip_multicast_addressing_info.source_ip_address.presence) {
-            pdr->ip_multicast_addressing_info.source_ip_address_len =
-            ogs_min(message->pdi.ip_multicast_addressing_info.source_ip_address.len,
-                sizeof(pdr->ip_multicast_addressing_info.source_ip_address));
-
-            memcpy(&pdr->ip_multicast_addressing_info.source_ip_address,
-                message->pdi.ip_multicast_addressing_info.source_ip_address.data,
-                pdr->ip_multicast_addressing_info.source_ip_address_len);
-        }
-
-        pdr->ip_multicast_addressing_info_len =
-            pdr->ip_multicast_addressing_info.ip_multicast_address_len +
-            pdr->ip_multicast_addressing_info.source_ip_address_len;
     }
 
     return pdr;
@@ -1197,6 +1209,10 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
         if (message->pdi.protocol_description.presence)
             handle_protocol_description(pdr, &message->pdi.protocol_description);
     }
+
+    if (!handle_ip_multicast(pdr, message->pdi.ip_multicast_addressing_info, cause_value, offending_ie_value) ||
+        !handle_ip_multicast(pdr, message->ip_multicast_addressing_info, cause_value, offending_ie_value))
+        return NULL;
 
     if (message->outer_header_removal.presence) {
         pdr->outer_header_removal_len =

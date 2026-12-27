@@ -276,6 +276,7 @@ static struct {
     } protocol_description;
     uint8_t ip_multicast_address[OGS_PFCP_IP_MULTICAST_ADDRESS_MAX_LEN];
     uint8_t source_ip_address[OGS_PFCP_SOURCE_IP_ADDRESS_MAX_LEN];
+    ogs_pfcp_ip_multicast_flow_buf_t ip_multicast[OGS_PFCP_MAX_IP_MULTICAST_FLOW];
 } pdrbuf[OGS_MAX_NUM_OF_PDR];
 
 void ogs_pfcp_pdrbuf_init(void)
@@ -337,6 +338,25 @@ static void build_protocol_description(
             message->rtp_payload_information.rtp_payload_format.data = &pdrbuf[i].protocol_description.payload_format;
             message->rtp_payload_information.rtp_payload_format.len = 1;
         }
+    }
+}
+
+/* TS 29.244 V19.6.0 tables 7.5.2.2-1 and 7.5.2.2-2: in the PDI of a downlink PDR, and next to that of an uplink one */
+static void build_ip_multicast(
+    ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *uplink,
+    ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *downlink,
+    int i, ogs_pfcp_pdr_t *pdr)
+{
+    int j;
+
+    ogs_assert(pdr->num_of_ip_multicast <= OGS_PFCP_MAX_IP_MULTICAST_FLOW);
+    for (j = 0; j < pdr->num_of_ip_multicast; j++) {
+        ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *info =
+            pdr->src_if == OGS_PFCP_INTERFACE_ACCESS ? &uplink[j] : &downlink[j];
+
+        info->presence = 1;
+        ogs_pfcp_build_ip_multicast_flow(&info->ip_multicast_address, info->source_ip_address,
+                &pdr->ip_multicast[j], &pdrbuf[i].ip_multicast[j]);
     }
 }
 
@@ -465,9 +485,9 @@ void ogs_pfcp_build_create_pdr(
     }
 
     ogs_assert(pdr->num_of_urr <= OGS_ARRAY_SIZE(message->urr_id));
-    for (i = 0; i < pdr->num_of_urr; i++) {
-        message->urr_id[i].presence = 1;
-        message->urr_id[i].u32 = pdr->urr[i]->id;
+    for (j = 0; j < pdr->num_of_urr; j++) {
+        message->urr_id[j].presence = 1;
+        message->urr_id[j].u32 = pdr->urr[j]->id;
     }
 
     if (pdr->qer) {
@@ -480,16 +500,16 @@ void ogs_pfcp_build_create_pdr(
     if (pdr->ip_multicast_addressing_info_len) {
         int16_t len;
 
-        message->pdi.ip_multicast_addressing_info.presence = 1;
+        message->pdi.ip_multicast_addressing_info[0].presence = 1;
 
         if (pdr->ip_multicast_addressing_info.ip_multicast_address_len) {
             len = ogs_pfcp_build_ip_multicast_address(
                     pdrbuf[i].ip_multicast_address, &pdr->ip_multicast_addressing_info.ip_multicast_address);
             if (len > 0) {
-                message->pdi.ip_multicast_addressing_info.ip_multicast_address.presence = 1;
-                message->pdi.ip_multicast_addressing_info.ip_multicast_address.data =
+                message->pdi.ip_multicast_addressing_info[0].ip_multicast_address.presence = 1;
+                message->pdi.ip_multicast_addressing_info[0].ip_multicast_address.data =
                         pdrbuf[i].ip_multicast_address;
-                message->pdi.ip_multicast_addressing_info.ip_multicast_address.len = len;
+                message->pdi.ip_multicast_addressing_info[0].ip_multicast_address.len = len;
             } else {
                 ogs_error("The IP Multicast Address of PDR [%d] cannot be encoded", pdr->id);
             }
@@ -499,14 +519,22 @@ void ogs_pfcp_build_create_pdr(
             len = ogs_pfcp_build_source_ip_address(
                     pdrbuf[i].source_ip_address, &pdr->ip_multicast_addressing_info.source_ip_address);
             if (len > 0) {
-                message->pdi.ip_multicast_addressing_info.source_ip_address.presence = 1;
-                message->pdi.ip_multicast_addressing_info.source_ip_address.data =
+                message->pdi.ip_multicast_addressing_info[0].source_ip_address[0].presence = 1;
+                message->pdi.ip_multicast_addressing_info[0].source_ip_address[0].data =
                         pdrbuf[i].source_ip_address;
-                message->pdi.ip_multicast_addressing_info.source_ip_address.len = len;
+                message->pdi.ip_multicast_addressing_info[0].source_ip_address[0].len = len;
             } else {
                 ogs_error("The Source IP Address of PDR [%d] cannot be encoded", pdr->id);
             }
         }
+    }
+
+    build_ip_multicast(message->ip_multicast_addressing_info, message->pdi.ip_multicast_addressing_info, i, pdr);
+
+    for (j = 0; j < OGS_PFCP_MAX_PREDEFINED_RULE && pdr->predefined_rule[j]; j++) {
+        message->activate_predefined_rules[j].presence = 1;
+        message->activate_predefined_rules[j].data = pdr->predefined_rule[j];
+        message->activate_predefined_rules[j].len = strlen(pdr->predefined_rule[j]);
     }
 }
 
@@ -555,7 +583,8 @@ void ogs_pfcp_build_update_pdr(
              OGS_PFCP_MODIFY_TFT_REPLACE|OGS_PFCP_MODIFY_TFT_DELETE|
              OGS_PFCP_MODIFY_EPC_TFT_UPDATE|
              OGS_PFCP_MODIFY_OUTER_HEADER_REMOVAL|
-             OGS_PFCP_MODIFY_PDR_URR|OGS_PFCP_MODIFY_PDR_PROTO_DESC));
+             OGS_PFCP_MODIFY_PDR_URR|OGS_PFCP_MODIFY_PDR_PROTO_DESC|
+             OGS_PFCP_MODIFY_IP_MULTICAST));
 
     message->presence = 1;
     message->pdr_id.presence = 1;
@@ -569,8 +598,17 @@ void ogs_pfcp_build_update_pdr(
         build_protocol_description(&message->pdi.protocol_description, i, pdr);
     }
 
+    if (modify_flags & OGS_PFCP_MODIFY_IP_MULTICAST) {
+        if (pdr->src_if != OGS_PFCP_INTERFACE_ACCESS) {
+            message->pdi.presence = 1;
+            message->pdi.source_interface.presence = 1;
+            message->pdi.source_interface.u8 = pdr->src_if;
+        }
+        build_ip_multicast(message->ip_multicast_addressing_info, message->pdi.ip_multicast_addressing_info, i, pdr);
+    }
+
     /* the URRs of the PDR (TS 29.244 table 7.5.4.2-1, URR ID) */
-    if (modify_flags & OGS_PFCP_MODIFY_PDR_URR) {
+    if (modify_flags & (OGS_PFCP_MODIFY_PDR_URR|OGS_PFCP_MODIFY_IP_MULTICAST)) {
         ogs_assert(pdr->num_of_urr <= OGS_ARRAY_SIZE(message->urr_id));
         for (j = 0; j < pdr->num_of_urr; j++) {
             message->urr_id[j].presence = 1;
@@ -1148,6 +1186,7 @@ ogs_pkbuf_t *ogs_pfcp_build_session_report_request(
     ogs_pfcp_session_report_request_t *req = NULL;
     ogs_pkbuf_t *pkbuf = NULL;
     ogs_pfcp_downlink_data_service_information_t info;
+    ogs_pfcp_ip_multicast_flow_buf_t *multicast_buf = NULL;
     unsigned int i;
 
     ogs_assert(report);
@@ -1260,6 +1299,28 @@ ogs_pkbuf_t *ogs_pfcp_build_session_report_request(
                     report->usage_report[i].time_of_last_packet;
             }
         }
+
+        /* TS 29.244 V19.6.0 clause 5.25: the flows that the PDU session was added to or removed from, in the report of one URR */
+        if (report->num_of_join + report->num_of_leave) {
+            ogs_assert(report->num_of_join <= OGS_ARRAY_SIZE(req->usage_report[0].join_ip_muticast_information));
+            ogs_assert(report->num_of_leave <= OGS_ARRAY_SIZE(req->usage_report[0].leave_ip_muticast_information));
+            multicast_buf = ogs_calloc(report->num_of_join + report->num_of_leave, sizeof(*multicast_buf));
+            ogs_assert(multicast_buf);
+            for (i = 0; i < report->num_of_join; i++) {
+                req->usage_report[0].join_ip_muticast_information[i].presence = 1;
+                ogs_pfcp_build_ip_multicast_flow(
+                        &req->usage_report[0].join_ip_muticast_information[i].ip_multicast_address,
+                        req->usage_report[0].join_ip_muticast_information[i].source_ip_address,
+                        &report->join[i], &multicast_buf[i]);
+            }
+            for (i = 0; i < report->num_of_leave; i++) {
+                req->usage_report[0].leave_ip_muticast_information[i].presence = 1;
+                ogs_pfcp_build_ip_multicast_flow(
+                        &req->usage_report[0].leave_ip_muticast_information[i].ip_multicast_address,
+                        req->usage_report[0].leave_ip_muticast_information[i].source_ip_address,
+                        &report->leave[i], &multicast_buf[report->num_of_join + i]);
+            }
+        }
     }
 
     if (report->type.session_report) {
@@ -1299,6 +1360,8 @@ ogs_pkbuf_t *ogs_pfcp_build_session_report_request(
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
 
+    if (multicast_buf)
+        ogs_free(multicast_buf);
     ogs_free(pfcp_message);
 
     return pkbuf;
