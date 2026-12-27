@@ -1593,7 +1593,7 @@ static int on_frame_recv(nghttp2_session *session,
 
         if (frame->headers.cat == NGHTTP2_HCAT_REQUEST) {
             const char *expect100 =
-                ogs_sbi_header_get(request->http.headers, OGS_SBI_EXPECT);
+                ogs_sbi_header_find(request->http.headers, OGS_SBI_EXPECT);
             if (expect100 && ogs_strcasecmp(expect100, "100-continue") == 0) {
                 nghttp2_nv nva;
 

@@ -58,6 +58,11 @@ static int num_of_ids_seen;
 static ogs_pool_id_t ids_seen[TEST_NUM_OF_REQUESTS * 2];
 static bool duplicate_id;
 static int num_of_flag;
+/* What the servers answer if it is not NULL */
+static const struct header {
+    const char *name;
+    const char *value;
+} *answer_headers;
 
 static int server_cb(ogs_sbi_request_t *request, void *data)
 {
@@ -116,6 +121,9 @@ static void answer_pending(void)
         if (pending_own_server[i])
             ogs_sbi_header_set(
                     response->http.headers, "Server", TEST_OWN_SERVER);
+        for (j = 0; answer_headers && answer_headers[j].name; j++)
+            ogs_sbi_header_set(response->http.headers,
+                    answer_headers[j].name, answer_headers[j].value);
 
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
     }
@@ -125,11 +133,18 @@ static void answer_pending(void)
 static volatile bool client_is_asked, client_is_answered;
 static bool client_upgrade;
 static char client_body[16];
+static ogs_hash_t *client_headers;
 
 static int client_cb(int status, ogs_sbi_response_t *response, void *data)
 {
     if (status == OGS_OK && response && response->http.content)
         ogs_cpystrn(client_body, response->http.content, sizeof(client_body));
+    if (response && client_headers) {
+        ogs_hash_t *headers = client_headers;
+
+        client_headers = response->http.headers;
+        response->http.headers = headers;
+    }
     if (response)
         ogs_sbi_response_free(response);
     client_is_answered = true;
@@ -479,20 +494,106 @@ static void sbi_server_northbound_test(abts_case *tc, void *data)
     run_requests(tc, TEST_NORTHBOUND_PORT, TEST_NORTHBOUND_PORT);
 }
 
+static void ask_with_client(void)
+{
+    int wait;
+
+    client_is_answered = false;
+    client_body[0] = 0;
+    client_is_asked = true;
+    for (wait = 0; wait < 500 && !client_is_answered; wait++)
+        ogs_msleep(10);
+}
+
 /* a client starts with HTTP/2, or with HTTP/1.1 if the peer may not have it */
 static void sbi_server_client_upgrade_test(abts_case *tc, void *data)
 {
-    int i, wait;
+    int i;
 
     for (i = 0; i < 2; i++) {
         client_upgrade = i == 1;
-        client_is_answered = false;
-        client_body[0] = 0;
-        client_is_asked = true;
-        for (wait = 0; wait < 500 && !client_is_answered; wait++)
-            ogs_msleep(10);
+        ask_with_client();
         ABTS_STR_EQUAL(tc, client_upgrade ? "h1" : "h2", client_body);
     }
+}
+
+/* the client keeps the header fields that are for the consumer, once each and with the name that the library uses */
+static void sbi_server_client_keeps_headers_test(abts_case *tc, void *data)
+{
+    static const struct header headers[] = {
+        { "location", "http://peer/a" },
+        { "WWW-Authenticate", "Bearer realm=\"http://peer/a/v1\"" },
+        { "retry-after", "17" },
+        { "cache-control", "no-store" },
+        { "3gpp-sbi-target-nf-id", "nfinst=0cb58eca-4e84-41ed-aa10-9f892634b770" },
+        { "3gpp-Sbi-Producer-Id", "nfinst=1cb58eca-4e84-41ed-aa10-9f892634b770" },
+        { "server", "SCP-scp.example" },
+        { "x-other", "1" },
+        { NULL, NULL },
+    };
+    static const char *kept[] = {
+        "Location", "WWW-Authenticate", "Retry-After", "Cache-Control",
+        "3gpp-Sbi-Target-Nf-Id", "3gpp-Sbi-Producer-Id", "Server",
+    };
+    int i, j;
+
+    answer_headers = headers;
+    for (i = 0; i < 2; i++) {
+        client_upgrade = i == 1;
+        client_headers = ogs_hash_make();
+        ask_with_client();
+        ABTS_STR_EQUAL(tc, client_upgrade ? "h1" : "h2", client_body);
+        for (j = 0; j < (int)OGS_ARRAY_SIZE(kept); j++) {
+            const char *value = ogs_sbi_header_get(client_headers, kept[j]);
+
+            ABTS_PTR_NOTNULL(tc, value);
+            if (value)
+                ABTS_STR_EQUAL(tc, headers[j].value, value);
+        }
+        ABTS_STR_EQUAL(tc, "text/plain",
+                ogs_sbi_header_get(client_headers, "Content-Type"));
+        /* Those, Content-Type and the 3gpp-Sbi-NF-Peer-Info header that the server gives its responses (TS 29.500 V19.7.1 clause 5.2.3.2.21) */
+        ABTS_PTR_NOTNULL(tc, ogs_sbi_header_find(client_headers, OGS_SBI_CUSTOM_NF_PEER_INFO));
+        ABTS_INT_EQUAL(tc, (int)OGS_ARRAY_SIZE(kept) + 2,
+                ogs_hash_count(client_headers));
+        ogs_sbi_http_hash_free(client_headers);
+        client_headers = NULL;
+    }
+    answer_headers = NULL;
+}
+
+static size_t interim_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    if (size * nmemb >= 10 && !memcmp(ptr, "HTTP/2 100", 10))
+        *(int *)userdata += 1;
+    return size * nmemb;
+}
+
+/* HTTP/2 has the names of the header fields in lower case, "expect" too */
+static void sbi_server_client_keeps_server_header_test(abts_case *tc, void *data)
+{
+    CURL *easy = curl_easy_init();
+    struct curl_slist *list = curl_slist_append(NULL, "Expect: 100-continue");
+    struct transfer t = { .h2 = true };
+    char url[64];
+    int interim = 0;
+
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/test", TEST_H2_PORT);
+    curl_easy_setopt(easy, CURLOPT_URL, url);
+    curl_easy_setopt(easy, CURLOPT_HTTP_VERSION,
+            (long)CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
+    curl_easy_setopt(easy, CURLOPT_HTTPHEADER, list);
+    curl_easy_setopt(easy, CURLOPT_POSTFIELDS, "{}");
+    curl_easy_setopt(easy, CURLOPT_TIMEOUT, 20L);
+    curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, interim_cb);
+    curl_easy_setopt(easy, CURLOPT_HEADERDATA, &interim);
+    curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(easy, CURLOPT_WRITEDATA, &t);
+    ABTS_INT_EQUAL(tc, CURLE_OK, curl_easy_perform(easy));
+    ABTS_STR_EQUAL(tc, "h2", t.body);
+    ABTS_INT_EQUAL(tc, 1, interim);
+    curl_easy_cleanup(easy);
+    curl_slist_free_all(list);
 }
 
 static void add_northbound_server(void)
@@ -581,6 +682,8 @@ int main(int argc, const char *const argv[])
     abts_run_test(suite, sbi_server_test9, NULL);
     abts_run_test(suite, sbi_server_northbound_test, NULL);
     abts_run_test(suite, sbi_server_client_upgrade_test, NULL);
+    abts_run_test(suite, sbi_server_client_keeps_headers_test, NULL);
+    abts_run_test(suite, sbi_server_client_keeps_server_header_test, NULL);
 
     running = false;
     ogs_thread_destroy(thread);

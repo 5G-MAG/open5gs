@@ -370,6 +370,16 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_RETRY_AFTER                         "Retry-After"
 #define OGS_SBI_ALLOW                               "Allow"
 #define OGS_SBI_EXPECT                              "Expect"
+#define OGS_SBI_AUTHORIZATION                       "Authorization"
+#define OGS_SBI_WWW_AUTHENTICATE                    "WWW-Authenticate"
+#define OGS_SBI_RETRY_AFTER                         "Retry-After"
+#define OGS_SBI_CACHE_CONTROL                       "Cache-Control"
+#define OGS_SBI_PRAGMA                              "Pragma"
+#define OGS_SBI_SERVER                              "Server"
+#define OGS_SBI_VIA                                 "Via"
+#define OGS_SBI_ETAG                                "ETag"
+#define OGS_SBI_LAST_MODIFIED                       "Last-Modified"
+#define OGS_SBI_AGE                                 "Age"
 #define OGS_SBI_APPLICATION_TYPE                    "application"
 #define OGS_SBI_APPLICATION_JSON_TYPE               "json"
 #define OGS_SBI_APPLICATION_PROBLEM_TYPE            "problem+json"
@@ -1172,6 +1182,10 @@ void ogs_sbi_request_set_next_hop(
     ogs_hash_set(ht, ogs_strdup(key), strlen(key), ogs_strdup(val))
 #define ogs_sbi_header_get(ht, key) \
     ogs_hash_get(ht, key, strlen(key))
+/* The value of a header field, whatever the case of its name: HTTP/2 has the names in lower case */
+const char *ogs_sbi_header_find(ogs_hash_t *ht, const char *key);
+/* Set a header field in place of the one with the same name, if there is one; val can be NULL to remove it */
+void ogs_sbi_header_replace(ogs_hash_t *ht, const char *key, const char *val);
 
 ogs_pkbuf_t *ogs_sbi_find_part_by_content_id(
         ogs_sbi_message_t *message, char *content_id);

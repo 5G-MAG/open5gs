@@ -2544,6 +2544,44 @@ void ogs_sbi_header_free(ogs_sbi_header_t *h)
         ogs_free(h->resource.component[i]);
 }
 
+const char *ogs_sbi_header_find(ogs_hash_t *ht, const char *key)
+{
+    ogs_hash_index_t *hi = NULL;
+
+    ogs_assert(ht);
+    ogs_assert(key);
+
+    for (hi = ogs_hash_first(ht); hi; hi = ogs_hash_next(hi))
+        if (!ogs_strcasecmp(ogs_hash_this_key(hi), key))
+            return ogs_hash_this_val(hi);
+    return NULL;
+}
+
+void ogs_sbi_header_replace(ogs_hash_t *ht, const char *key, const char *val)
+{
+    ogs_hash_index_t *hi = NULL;
+    char *new_val = NULL;
+
+    ogs_assert(ht);
+    ogs_assert(key);
+
+    if (val) {
+        new_val = ogs_strdup(val);
+        ogs_assert(new_val);
+    }
+    for (hi = ogs_hash_first(ht); hi; hi = ogs_hash_next(hi)) {
+        char *old_key = (char *)ogs_hash_this_key(hi), *old_val = ogs_hash_this_val(hi);
+
+        if (ogs_strcasecmp(old_key, key))
+            continue;
+        ogs_hash_set(ht, old_key, ogs_hash_this_key_len(hi), NULL);
+        ogs_free(old_key);
+        ogs_free(old_val);
+    }
+    if (new_val)
+        ogs_hash_set(ht, ogs_strdup(key), strlen(key), new_val);
+}
+
 void ogs_sbi_http_hash_free(ogs_hash_t *hash)
 {
     ogs_hash_index_t *hi;

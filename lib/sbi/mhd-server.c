@@ -655,8 +655,8 @@ static _MHD_Result access_handler(
         request->h.uri = ogs_strdup(url);
         ogs_assert(request->h.uri);
 
-        if (ogs_sbi_header_get(request->http.headers, "Content-Length") ||
-            ogs_sbi_header_get(request->http.headers, "Transfer-Encoding")) {
+        if (ogs_sbi_header_find(request->http.headers, "Content-Length") ||
+            ogs_sbi_header_find(request->http.headers, "Transfer-Encoding")) {
 
             /* FIXME : check if POST_DATA is on MHD_POSTDATA_KIND */
             return MHD_YES;
