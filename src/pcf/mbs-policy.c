@@ -57,6 +57,7 @@ typedef enum {
     BINDING_NONE = 0,
     BINDING_PENDING,        /* waiting for the answer to the registration */
     BINDING_REGISTERED,
+    BINDING_OTHER_PCF,      /* waiting for the binding of the PCF that already serves the MBS session */
     BINDING_CLOSING,        /* waiting for the answer to the deregistration */
 } binding_state_e;
 
@@ -72,6 +73,7 @@ struct mbs_session_s {
     mbs_client_t bsf;
     binding_state_e binding;
     char *binding_uri;      /* Individual PCF for an MBS Session Binding */
+    cJSON *other_pcf;       /* of BINDING_OTHER_PCF: the MbsExtProblemDetails with its address */
     int holds;              /* it is not released meanwhile */
 };
 
@@ -284,6 +286,7 @@ static void session_free(mbs_session_t *session)
     client_final(&session->bsf);
     ogs_sbi_mbs_session_key_free(&session->key);
     cJSON_Delete(session->mbs_session_id);
+    cJSON_Delete(session->other_pcf);
     if (session->binding_uri)
         ogs_free(session->binding_uri);
     ogs_free(session);
@@ -455,9 +458,32 @@ static ogs_sbi_request_t *build_deregister(void *context, void *data)
     return ogs_sbi_build_request(&message);
 }
 
+/* TS 29.521 V19.7.0 clause 4.2.4.4 */
+static ogs_sbi_request_t *build_discover_binding(void *context, void *data)
+{
+    mbs_session_t *session = context;
+    char *id = cJSON_PrintUnformatted(session->mbs_session_id);
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request;
+
+    ogs_assert(id);
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_GET;
+    message.h.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_nbsf_management);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS;
+    request = ogs_sbi_build_request(&message);
+    if (request)
+        ogs_sbi_header_set(request->http.params, "mbs-session-id", id);
+    cJSON_free(id);
+    return request;
+}
+
 static void session_clear_binding(mbs_session_t *session)
 {
     session->binding = BINDING_NONE;
+    cJSON_Delete(session->other_pcf);
+    session->other_pcf = NULL;
     if (session->binding_uri)
         ogs_free(session->binding_uri);
     session->binding_uri = NULL;
@@ -503,7 +529,7 @@ static void session_release(mbs_session_t *session)
         return;
     if (ogs_list_first(&session->association_list) || ogs_list_first(&session->app_list) || ogs_list_first(&session->operation_list))
         return;
-    if (session->binding == BINDING_PENDING || session->binding == BINDING_CLOSING)
+    if (session->binding == BINDING_PENDING || session->binding == BINDING_OTHER_PCF || session->binding == BINDING_CLOSING)
         return;
     if (session->binding == BINDING_REGISTERED && session->binding_uri) {
         session->binding = BINDING_CLOSING;
@@ -513,24 +539,33 @@ static void session_release(mbs_session_t *session)
     session_free(session);
 }
 
-/* The apiRoot of the PCF that the BSF gives in a 403, NULL if it is not there. *own tells that it is that of this PCF. */
-static char *other_pcf_api_root(ogs_sbi_stream_t *stream, const cJSON *problem, bool *own)
+/* The address that the BSF gives in a 403 is that of this PCF */
+static bool is_own_address(const cJSON *problem)
+{
+    const char *fqdn = ogs_sbi_json_get_string(problem, "pcfFqdn");
+    cJSON *self = cJSON_CreateObject();
+    bool own;
+
+    ogs_assert(self);
+    add_own_address(self);
+    own = (fqdn && ogs_sbi_json_get_string(self, "pcfFqdn") && !ogs_strcasecmp(fqdn, ogs_sbi_json_get_string(self, "pcfFqdn"))) ||
+        (!fqdn && ogs_sbi_json_get(problem, "pcfIpEndPoints") &&
+         cJSON_Compare(ogs_sbi_json_get(problem, "pcfIpEndPoints"), ogs_sbi_json_get(self, "pcfIpEndPoints"), 1));
+    cJSON_Delete(self);
+    return own;
+}
+
+/* The apiRoot of the PCF that the BSF gives in a 403, NULL if it is not there */
+static char *other_pcf_api_root(ogs_sbi_stream_t *stream, const cJSON *problem)
 {
     const char *fqdn = ogs_sbi_json_get_string(problem, "pcfFqdn");
     const cJSON *end_point = NULL;
     ogs_sbi_server_t *server = ogs_sbi_server_from_stream(stream);
     const char *scheme;
-    cJSON *self = cJSON_CreateObject();
     char *api_root = NULL;
 
-    ogs_assert(self);
     ogs_assert(server);
     scheme = server->scheme == OpenAPI_uri_scheme_https ? "https" : "http";
-    add_own_address(self);
-    *own = (fqdn && ogs_sbi_json_get_string(self, "pcfFqdn") && !ogs_strcasecmp(fqdn, ogs_sbi_json_get_string(self, "pcfFqdn"))) ||
-        (!fqdn && ogs_sbi_json_get(problem, "pcfIpEndPoints") &&
-         cJSON_Compare(ogs_sbi_json_get(problem, "pcfIpEndPoints"), ogs_sbi_json_get(self, "pcfIpEndPoints"), 1));
-    cJSON_Delete(self);
 
     end_point = cJSON_GetArrayItem(ogs_sbi_json_get(problem, "pcfIpEndPoints"), 0);
     {
@@ -548,16 +583,34 @@ static char *other_pcf_api_root(ogs_sbi_stream_t *stream, const cJSON *problem, 
     return api_root;
 }
 
+static void send_redirection(ogs_sbi_stream_t *stream, const char *api_root, const char *pcf_id)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_response_t *response = NULL;
+
+    memset(&message, 0, sizeof(message));
+    message.http.location = (char *)api_root;
+    response = ogs_sbi_build_response(&message, OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT);
+    ogs_assert(response);
+    if (pcf_id) {
+        /* TS 29.500 V19.7.1 clause 5.2.3.2.13 */
+        char *target = ogs_msprintf("nfinst=%s", pcf_id);
+
+        ogs_assert(target);
+        ogs_sbi_header_set(response->http.headers, OGS_SBI_CUSTOM_TARGET_NF_ID, target);
+        ogs_free(target);
+    }
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+}
+
 /*
  * TS 29.537 V19.4.0 table 6.1.3.2.3.1-3: a 308 with the apiRoot of the PCF that already serves the MBS session.
  * [Implementation-defined] Jaime (UPV): also for the Npcf_MBSPolicyAuthorization, whose own table does not say it; otherwise two PCFs would
  * have policies for the MBS session.
  */
-static void session_redirect(mbs_session_t *session, const char *content)
+static void session_redirect(mbs_session_t *session, const cJSON *problem, const char *pcf_id)
 {
     mbs_operation_t *op = NULL, *next = NULL;
-    cJSON *problem = content ? cJSON_Parse(content) : NULL;
-    bool own = false;
 
     ogs_list_for_each_safe(&session->operation_list, next, op) {
         ogs_sbi_stream_t *stream;
@@ -566,16 +619,10 @@ static void session_redirect(mbs_session_t *session, const char *content)
         if (!op->waits_bsf)
             continue;
         stream = ogs_sbi_stream_find_by_id(op->stream_id);
-        api_root = stream ? other_pcf_api_root(stream, problem, &own) : NULL;
-        if (own) {
-            if (api_root)
-                ogs_free(api_root);
-            break;
-        }
+        api_root = stream ? other_pcf_api_root(stream, problem) : NULL;
         if (stream && api_root) {
             ogs_info("Another PCF serves the MBS session [%s]", api_root);
-            ogs_assert(true == ogs_sbi_server_send_json(
-                    stream, OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT, OGS_SBI_CONTENT_JSON_TYPE, api_root, NULL));
+            send_redirection(stream, api_root, pcf_id);
         } else if (stream) {
             send_error(stream, NULL, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL, "The BSF does not say which PCF serves the MBS session");
         }
@@ -583,13 +630,45 @@ static void session_redirect(mbs_session_t *session, const char *content)
             ogs_free(api_root);
         operation_free(op);
     }
-    cJSON_Delete(problem);
-    /* a binding with the address of this PCF that it does not know of: it is from before a restart */
-    session_binding_done(session, own ? BINDING_REGISTERED : BINDING_NONE);
+    session_binding_done(session, BINDING_NONE);
+}
+
+/*
+ * There is a binding for the MBS session. If it is of another PCF, the BSF only says its address, and it is asked for its NF Instance ID, which
+ * is in the binding.
+ *
+ * TS 29.500 V19.7.1 clause 6.10.9.1: “When redirecting a request to a different NF instance (e.g. in a same NF set), the NF (service) instance ID of the target NF (service) instance towards which the request is redirected should be indicated in the 3gpp-Sbi-Target-Nf-Id header”
+ */
+static void session_find_other_pcf(mbs_session_t *session, const char *content)
+{
+    session->other_pcf = content ? cJSON_Parse(content) : NULL;
+    if (is_own_address(session->other_pcf)) {
+        /* this PCF does not know of it: it is from before a restart */
+        session_binding_done(session, BINDING_REGISTERED);
+        return;
+    }
+    client_stop(&session->bsf);
+    session->binding = BINDING_OTHER_PCF;
+    if (!client_send(&session->bsf, OpenAPI_service_name_nbsf_management, build_discover_binding, session))
+        session_redirect(session, session->other_pcf, NULL);
+}
+
+static void session_other_pcf_found(mbs_session_t *session, int status, const char *content)
+{
+    cJSON *bindings = status == OGS_SBI_HTTP_STATUS_OK && content ? cJSON_Parse(content) : NULL;
+    const cJSON *binding = cJSON_IsArray(bindings) ? cJSON_GetArrayItem(bindings, 0) : NULL;
+    const char *pcf_id = ogs_sbi_json_get_string(binding, "pcfId");
+
+    session_redirect(session, session->other_pcf, pcf_id);
+    cJSON_Delete(bindings);
 }
 
 static void session_handle_bsf(mbs_session_t *session, int status, const char *location, const char *content)
 {
+    if (session->binding == BINDING_OTHER_PCF) {
+        session_other_pcf_found(session, status, content);
+        return;
+    }
     if (session->binding == BINDING_CLOSING) {
         if (status != OGS_SBI_HTTP_STATUS_NO_CONTENT && status != OGS_SBI_HTTP_STATUS_NOT_FOUND)
             ogs_warn("The BSF does not remove the MBS session binding [%d]", status);
@@ -600,7 +679,7 @@ static void session_handle_bsf(mbs_session_t *session, int status, const char *l
             ogs_assert(session->binding_uri);
             session_binding_done(session, BINDING_REGISTERED);
         } else if (status == OGS_SBI_HTTP_STATUS_FORBIDDEN) {
-            session_redirect(session, content);
+            session_find_other_pcf(session, content);
         } else {
             /* [Implementation-defined] Jaime (UPV): without an answer of the BSF the PCF serves the MBS session, as with no BSF */
             ogs_warn("The PCF is not registered at the BSF for the MBS session [%d]", status);
@@ -733,7 +812,7 @@ static void operation_ask_bsf(mbs_operation_t *op)
     bool served = ogs_list_first(&session->association_list) || ogs_list_first(&session->app_list);
     bool ask = false;
 
-    if (session->binding == BINDING_PENDING || session->binding == BINDING_CLOSING) {
+    if (session->binding == BINDING_PENDING || session->binding == BINDING_OTHER_PCF || session->binding == BINDING_CLOSING) {
         op->waits_bsf = true;
         return;
     }

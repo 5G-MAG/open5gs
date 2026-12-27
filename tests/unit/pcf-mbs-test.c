@@ -637,8 +637,28 @@ static void test_bsf(void)
 
     /* another PCF serves the MBS session */
     answer_asked(403, NULL, "{\"status\":403,\"cause\":\"EXISTING_BINDING_INFO_FOUND\",\"pcfIpEndPoints\":[{\"ipv4Address\":\"127.0.1.13\",\"port\":7778}]}");
-    CHECK(answer.num == before + 1 && answer.status == 308 && !strcmp(answer.location, "http://127.0.1.13:7778"));
+    /* whose NF Instance ID is in its binding */
+    CHECK(answer.num == before && num_of_asked == 1 && !strcmp(asked[0].method, "GET"));
+    CHECK(strstr(asked[0].uri, "/nbsf-management/v1/pcf-mbs-bindings") && strstr(asked[0].query, "mbs-session-id=") &&
+            strstr(asked[0].query, "000010"));
+    request("POST", POLICIES, "{" TMGI("000010") ",\"suppFeat\":\"1\",\"areaSessPolId\":2," SERV(COMP("1", FLOW("1"))) "}");
+    CHECK(answer.num == before && num_of_asked == 1);
+    answer_asked(200, NULL, "[{" TMGI("000010") ",\"pcfId\":\"54804518-4191-46b3-955c-ac631f953ed8\"}]");
+    CHECK(answer.num == before + 2 && answer.status == 308 && !strcmp(answer.location, "http://127.0.1.13:7778"));
+    CHECK(!strcmp(answer.target, "nfinst=54804518-4191-46b3-955c-ac631f953ed8"));
     CHECK(num_of_asked == 0);
+    /* which can be missing: the binding goes in the meantime, the BSF does not answer, or it is not there */
+    for (i = 0; i < 3; i++) {
+        before = answer.num;
+        request("POST", POLICIES, "{" TMGI("000010") ",\"suppFeat\":\"1\",\"areaSessPolId\":1," SERV(COMP("1", FLOW("1"))) "}");
+        peer_unreachable = i == 2;
+        answer_asked(403, NULL, "{\"status\":403,\"cause\":\"EXISTING_BINDING_INFO_FOUND\",\"pcfIpEndPoints\":[{\"ipv4Address\":\"127.0.1.13\",\"port\":7778}]}");
+        peer_unreachable = false;
+        if (i < 2)
+            answer_asked(i ? 503 : 200, NULL, i ? NULL : "[]");
+        CHECK(answer.num == before + 1 && answer.status == 308 && !strcmp(answer.location, "http://127.0.1.13:7778") && !answer.target[0]);
+        CHECK(num_of_asked == 0);
+    }
 
     /* two requests wait for the same answer; no MBS service information and no policies: the binding is removed again */
     before = answer.num;

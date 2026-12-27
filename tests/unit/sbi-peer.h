@@ -47,6 +47,7 @@ static struct {
     char location[256];
     char content_type[64];
     char allow[64];
+    char target[128];       /* 3gpp-Sbi-Target-Nf-Id */
     cJSON *body;
 } answer;
 
@@ -96,12 +97,14 @@ static bool fake_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *res
     const char *location = ogs_sbi_header_get(response->http.headers, "Location");
     const char *type = ogs_sbi_header_get(response->http.headers, OGS_SBI_CONTENT_TYPE);
     const char *allow = ogs_sbi_header_get(response->http.headers, OGS_SBI_ALLOW);
+    const char *target = ogs_sbi_header_get(response->http.headers, OGS_SBI_CUSTOM_TARGET_NF_ID);
 
     answer.num++;
     answer.status = response->status;
     snprintf(answer.location, sizeof(answer.location), "%s", location ? location : "");
     snprintf(answer.content_type, sizeof(answer.content_type), "%s", type ? type : "");
     snprintf(answer.allow, sizeof(answer.allow), "%s", allow ? allow : "");
+    snprintf(answer.target, sizeof(answer.target), "%s", target ? target : "");
     cJSON_Delete(answer.body);
     answer.body = response->http.content ? cJSON_Parse(response->http.content) : NULL;
     ogs_sbi_response_free(response);
