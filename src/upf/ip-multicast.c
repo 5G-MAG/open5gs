@@ -4,6 +4,7 @@
  */
 
 #include "ip-multicast.h"
+#include "pim.h"
 
 #include "pfcp-path.h"
 
@@ -73,13 +74,56 @@ void upf_ipmc_final(void)
         member_remove(member);
 }
 
+static bool ip_equal(const ogs_ip_t *a, const ogs_ip_t *b);
+static void member_flows(const upf_ipmc_member_t *member, upf_ipmc_flows_t *flows);
+
+/*
+ * The flows that all the PFCP sessions receive of the group are the ones that the UPF has to be connected to on N6: they go to PIM,
+ * which joins the new ones and prunes the ones that no session receives any more.
+ * Basis: 3GPP TS 23.316 V19.3.0, clause 7.7.1.1.3.
+ */
+static void pim_sync(const ogs_ip_t *group)
+{
+    upf_ipmc_member_t *member = NULL;
+    upf_pim_flows_t *flows;
+    int i, j;
+
+    if (!upf_pim_enabled())
+        return;
+    flows = ogs_calloc(1, sizeof(*flows));
+    ogs_assert(flows);
+    ogs_list_for_each(&member_list, member) {
+        upf_ipmc_flows_t one;
+
+        if (!ip_equal(&member->group, group))
+            continue;
+        member_flows(member, &one);
+        if (one.any)
+            flows->any = true;
+        for (i = 0; i < one.num_of_source; i++) {
+            for (j = 0; j < flows->num_of_source; j++)
+                if (ip_equal(&flows->source[j], &one.source[i]))
+                    break;
+            if (j == flows->num_of_source && flows->num_of_source < UPF_PIM_MAX_SOURCES)
+                flows->source[flows->num_of_source++] = one.source[i];
+        }
+    }
+    upf_pim_group_changed(group, flows);
+    ogs_free(flows);
+}
+
 void upf_ipmc_sess_remove(upf_sess_t *sess)
 {
     upf_ipmc_member_t *member = NULL, *next = NULL;
 
-    ogs_list_for_each_safe(&member_list, next, member)
-        if (member->sess == sess)
+    ogs_list_for_each_safe(&member_list, next, member) {
+        if (member->sess == sess) {
+            ogs_ip_t group = member->group;
+
             member_remove(member);
+            pim_sync(&group);
+        }
+    }
 }
 
 /* ---- addresses ----------------------------------------------------------------------------------------------------------- */
@@ -813,8 +857,13 @@ void upf_ipmc_process_uplink(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, const ogs_pk
         ogs_debug("PDR[%d] of the IGMP and MLD messages matched a packet that is not one that is valid", pdr->id);
         return;
     }
-    if (num > 0)
+    if (num > 0) {
+        int i;
+
         report_changes(sess, pdr, changes, num);
+        for (i = 0; i < num; i++)
+            pim_sync(&changes[i].group);
+    }
 }
 
 /* ---- the downlink traffic ------------------------------------------------------------------------------------------------ */

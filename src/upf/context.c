@@ -20,6 +20,7 @@
 
 #include "context.h"
 #include "tsn-tl.h"
+#include "pim.h"
 #include "path-management.h"
 #include "mbs-charging.h"
 #include "mbs-n19mb.h"
@@ -140,6 +141,7 @@ void upf_context_final(void)
     upf_sess_remove_all();
     upf_ipmc_final();
     upf_tsn_final();
+    upf_pim_final();
     upf_n19mb_final();
     upf_mbs_sess_remove_all();
 
@@ -533,6 +535,10 @@ int upf_context_parse_config(void)
                         if (!ogs_pfcp_predefined_pdr_add(name, ip_protocol, icmp_type, num_of_icmp_type))
                             return OGS_ERROR;
                     } while (ogs_yaml_iter_type(&predefined_array) == YAML_SEQUENCE_NODE);
+                } else if (!strcmp(upf_key, "ip_multicast")) {
+                    /* the N6 signalling of the IP multicast routing: the policy of the UPF (src/upf/pim.c) */
+                    if (upf_pim_parse_config(&upf_iter) != OGS_OK)
+                        return OGS_ERROR;
                 } else if (!strcmp(upf_key, "tsn")) {
                     /* the CN-TL function of the UPF: the End Station interfaces that the SMF/CUC configures (src/upf/tsn-tl.c) */
                     if (upf_tsn_parse_config(&upf_iter) != OGS_OK)

@@ -67,6 +67,8 @@ libupf_sources = files('''
     mbs-n19mb.h
     ip-multicast.h
     smf-set.h
+    pim.h
+    pim.c
     tsn-tl.h
     sbi-path.h
 

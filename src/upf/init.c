@@ -22,6 +22,7 @@
 #include "pfcp-path.h"
 #include "metrics.h"
 #include "multicastrouter-path.h"
+#include "pim.h"
 #include "sbi-path.h"
 
 static ogs_thread_t *thread;
@@ -80,6 +81,9 @@ int upf_initialize(void)
     rv = upf_gtp_open();
     if (rv != OGS_OK) return rv;
 
+    rv = upf_pim_open();
+    if (rv != OGS_OK) return rv;
+
     rv = upf_sbi_open();
     if (rv != OGS_OK) return rv;
 
@@ -132,6 +136,7 @@ void upf_terminate(void)
         ogs_timer_delete(t_termination_holding);
 
     upf_pfcp_close();
+    upf_pim_close();
     upf_gtp_close();
     upf_sbi_close();
 

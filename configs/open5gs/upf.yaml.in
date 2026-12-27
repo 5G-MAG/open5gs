@@ -117,6 +117,19 @@ upf:
 #      - dev: ens3
 #        advertise: upf1.5gc.mnc001.mcc001.3gppnetwork.org
 #
+#  o N6 signalling of the IP multicast routing (TS 23.316 clause 7.7.1.1.3): the protocol on N6 is a local policy of the UPF. With n6
+#    the UPF is a PIM-SM router (RFC 7761) on the interface dev: it sends Hello, a Join for the (S,G) of a flow that the first PDU
+#    session requests with IGMP or MLD (or the (*,G) at the rendezvous point rp, for a request for any source; none without rp) and a
+#    Prune when the last PDU session has left, and repeats the Joins every join_prune_interval seconds (default 60). upstream is the
+#    PIM neighbor that the Joins go to (one address for each family); absent: the neighbor that says Hello on dev. hello_interval
+#    default 30. protocol: pim (default) or none. Off when absent.
+#  ip_multicast:
+#    n6:
+#      dev: eth1
+#      upstream: 192.0.2.1
+#      rp: 192.0.2.3
+#      join_prune_interval: 60
+#
 #  o CN-TL function of the TSN (TS 23.501 Annex M, TS 29.585): the End Station interfaces that the SMF configures through
 #    the TL-Container IE. vlan_tag_capable (default false): the interfaces add and remove the C-TAG of the network.
 #    buffer_ms: the buffer capability of a Talker, not given when absent. Off when absent.
