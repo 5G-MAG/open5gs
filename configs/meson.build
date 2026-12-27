@@ -38,6 +38,7 @@ example_conf = '''
     volte.yaml
     vonr.yaml
     slice.yaml
+    iptv.yaml
     srsenb.yaml
     non3gpp.yaml
     transfer.yaml
