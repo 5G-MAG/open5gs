@@ -243,6 +243,7 @@ bool ogs_sbi_is_notification(const ogs_sbi_message_t *message)
         { "namf-evts", OGS_SBI_RESOURCE_NAME_AMF_EVENT_NOTIFY },
         { OGS_SBI_SERVICE_NAME_NAMF_MBS_COMM, OGS_SBI_RESOURCE_NAME_MBS_COMM_NOTIFY },
         { "namf-mt", OGS_SBI_RESOURCE_NAME_UE_REACHABILITY_INFO_NOTIFY },
+        { "npcf-smpolicycontrol", OGS_SBI_RESOURCE_NAME_APPLICATION_DATA_NOTIFY },
     };
     int i;
 

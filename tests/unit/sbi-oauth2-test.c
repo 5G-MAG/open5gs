@@ -233,6 +233,7 @@ static void test_producer(void)
     CHECK(authorized("/nsmf-callback/v1/sdmsubscription-notify/imsi-1", NULL));
     CHECK(authorized("/nnrf-nfm/v1/nf-status-notify", NULL));
     CHECK(authorized("/nmbsmf-mbssession/v1/mbs-context-status-notify/1", NULL));
+    CHECK(authorized("/npcf-smpolicycontrol/v1/application-data-notify/1", NULL));
     CHECK(authorized("/nnrf-disc/v1/nf-instances", NULL));
     CHECK(authorized("/none/v1/a", NULL));
     CHECK(!authorized("/nmbsmf-mbssession/v1/mbs-sessions", NULL));
