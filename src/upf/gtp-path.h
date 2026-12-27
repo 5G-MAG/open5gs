@@ -40,6 +40,9 @@ typedef struct upf_mbs_sess_s upf_mbs_sess_t;
 
 void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t *mbs_sess);
 
+/* An IP packet that the UPF itself gives to a PDU session (the PIM of a 5G VN group): it goes down by the DL PDR of the session for the core. */
+bool upf_gtpv1_send_to_session(upf_sess_t *sess, const uint8_t *packet, size_t len);
+
 #ifdef __cplusplus
 }
 #endif

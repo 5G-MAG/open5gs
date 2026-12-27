@@ -129,6 +129,12 @@ upf:
 #      upstream: 192.0.2.1
 #      rp: 192.0.2.3
 #      join_prune_interval: 60
+#    The PIM signalling for the Source Specific Multicast of a 5G VN group (TS 23.501 clause 5.8.2.13.3.1) may go towards the PDU
+#    session that supports the source address instead of N6: with pdu_session_pim true the UPF sends the Join or the Prune of an
+#    (S,G) request, which the IGMP or MLD signalling of a PDU session carries, down the PDU session whose UE address is S (the
+#    UE is the PIM neighbor, the gateway of the UE subnet is the IP source of the PIM message). A request for any source sends
+#    no PIM message to a PDU session. Default false, because the clause says "may".
+#    pdu_session_pim: true
 #
 #  o NW-TT of the TSN (TS 23.501 clause 5.28.3 and Annex K, TS 24.539 clause 6.3): the UPF takes the user plane node management
 #    information of the TSN AF that the SMF relays in the UMIC. ptp.transport_types lists the transport types of the PTP instances

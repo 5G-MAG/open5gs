@@ -222,6 +222,32 @@ static void ipmc_forward(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, void *data)
         n19mb_forward(sess, pdr, copy, NULL);
 }
 
+bool upf_gtpv1_send_to_session(upf_sess_t *sess, const uint8_t *packet, size_t len)
+{
+    ogs_pfcp_pdr_t *pdr = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(packet);
+
+    ogs_list_for_each(&sess->pfcp.pdr_list, pdr)
+        if (pdr->src_if == OGS_PFCP_INTERFACE_CORE && pdr->far)
+            break;
+    if (!pdr) {
+        ogs_debug("The PFCP session has no DL PDR for the core to send an IP packet down");
+        return false;
+    }
+    if (len > OGS_MAX_PKT_LEN - OGS_TUN_MAX_HEADROOM - 40)
+        return false;
+    pkbuf = ogs_pkbuf_alloc(packet_pool, OGS_MAX_PKT_LEN);
+    if (!pkbuf)
+        return false;
+    ogs_pkbuf_reserve(pkbuf, OGS_TUN_MAX_HEADROOM + 40);
+    ogs_pkbuf_put_data(pkbuf, packet, len);
+    n19mb_forward(sess, pdr, pkbuf, NULL);
+    return true;
+}
+
 void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t *mbs_sess)
 {
     upf_sess_t *sess = NULL;

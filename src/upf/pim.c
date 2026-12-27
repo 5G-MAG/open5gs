@@ -3,6 +3,7 @@
  */
 
 #include "pim.h"
+#include "gtp-path.h"
 
 #include <net/if.h>
 #include <netinet/in.h>
@@ -35,10 +36,13 @@ typedef struct pim_entry_s {
     bool        any;
     ogs_ip_t    source;     /* the source of an (S,G) entry; the rendezvous point of a (*,G) entry */
     bool        marked;
+    bool        to_session; /* the source is the address of a PDU session: the Join goes down that PDU session and not to N6 */
 } pim_entry_t;
 
 static struct {
     bool        configured;
+    bool        pdu_session_pim;
+    bool        ready;
     char        dev[IF_NAMESIZE];
     int         hello_interval;
     int         join_prune_interval;
@@ -62,7 +66,7 @@ static ogs_list_t entry_list;
 
 bool upf_pim_enabled(void)
 {
-    return pim.configured;
+    return pim.configured || pim.pdu_session_pim;
 }
 
 /* ---- the configuration --------------------------------------------------------------------------------------------------- */
@@ -125,7 +129,8 @@ void upf_pim_final(void)
  * upf.ip_multicast.n6: dev (the N6 interface of the router), protocol (pim, the default, the one that is known), upstream (the address
  * of the PIM neighbor that the Joins go to, one for IPv4 and one for IPv6; absent: the neighbor that says Hello on N6), rp (the
  * rendezvous point of the flows for any source, one for each family; absent: such a flow is not signalled), hello_interval and
- * join_prune_interval (seconds; 30 and 60 as RFC 7761 clause 4.11 gives them).
+ * join_prune_interval (seconds; 30 and 60 as RFC 7761 clause 4.11 gives them). upf.ip_multicast.pdu_session_pim (default false): the PIM of
+ * a source specific flow goes down the PDU session whose address is the source, and not to N6.
  */
 int upf_pim_parse_config(ogs_yaml_iter_t *iter)
 {
@@ -183,15 +188,18 @@ int upf_pim_parse_config(ogs_yaml_iter_t *iter)
                 ogs_error("upf.ip_multicast.n6.dev '%s' is not an interface in '%s'", pim.dev, ogs_app()->file);
                 return OGS_ERROR;
             }
-            if (!pim.hello_interval)
-                pim.hello_interval = PIM_DEFAULT_HELLO;
-            if (!pim.join_prune_interval)
-                pim.join_prune_interval = PIM_DEFAULT_JOIN_PRUNE;
             pim.configured = !none;
+        } else if (!strcmp(key, "pdu_session_pim")) {
+            pim.pdu_session_pim = ogs_yaml_iter_bool(&mc_iter);
         } else {
             ogs_warn("unknown key `upf.ip_multicast.%s`", key);
         }
     }
+
+    if (!pim.hello_interval)
+        pim.hello_interval = PIM_DEFAULT_HELLO;
+    if (!pim.join_prune_interval)
+        pim.join_prune_interval = PIM_DEFAULT_JOIN_PRUNE;
 
     return OGS_OK;
 }
@@ -323,24 +331,16 @@ static void send_hello(int family)
     send_message(family, msg, p - msg);
 }
 
-/*
- * One Join/Prune message of one group: the entries to join and the entries to prune, to the upstream neighbor.
- * Basis: 3GPP TS 23.316 V19.3.0, clause 7.7.1.1.3.
- */
-static void send_join_prune(int family, const ogs_ip_t *group, pim_entry_t **join, int num_join, pim_entry_t **prune, int num_prune)
+/* One Join/Prune message of one group: the entries to join and the entries to prune, for the upstream neighbor. Returns the length. */
+static size_t build_join_prune(uint8_t *msg, int family, const ogs_ip_t *neighbor, const ogs_ip_t *group,
+        pim_entry_t **join, int num_join, pim_entry_t **prune, int num_prune)
 {
-    uint8_t msg[PIM_MAX_MESSAGE], *p = msg;
-    const ogs_ip_t *neighbor;
+    uint8_t *p = msg;
     int i;
 
-    neighbor = pim.has_upstream[family] ? &pim.upstream[family] : pim.has_neighbor[family] ? &pim.neighbor[family] : NULL;
-    if (!neighbor) {
-        ogs_debug("PIM: no neighbor on %s to send the Join/Prune to", pim.dev);
-        return;
-    }
     if (num_join + num_prune == 0 || 4 + 2 + address_len(family) + 4 + 4 + address_len(family) + 4 +
             (num_join + num_prune) * (4 + address_len(family)) > PIM_MAX_MESSAGE)
-        return;
+        return 0;
 
     *p++ = (PIM_VERSION << 4) | PIM_JOIN_PRUNE;
     *p++ = 0;
@@ -359,7 +359,105 @@ static void send_join_prune(int family, const ogs_ip_t *group, pim_entry_t **joi
         p = put_source(p, family, &join[i]->source, join[i]->any ? (PIM_SOURCE_S | PIM_SOURCE_W | PIM_SOURCE_R) : PIM_SOURCE_S);
     for (i = 0; i < num_prune; i++)
         p = put_source(p, family, &prune[i]->source, prune[i]->any ? (PIM_SOURCE_S | PIM_SOURCE_W | PIM_SOURCE_R) : PIM_SOURCE_S);
-    send_message(family, msg, p - msg);
+    return p - msg;
+}
+
+/*
+ * The Join/Prune goes to the neighbor of the N6 interface.
+ * Basis: 3GPP TS 23.316 V19.3.0, clause 7.7.1.1.3.
+ */
+static void send_join_prune(int family, const ogs_ip_t *group, pim_entry_t **join, int num_join, pim_entry_t **prune, int num_prune)
+{
+    uint8_t msg[PIM_MAX_MESSAGE];
+    const ogs_ip_t *neighbor;
+    size_t len;
+
+    if (!pim.open)
+        return;
+    neighbor = pim.has_upstream[family] ? &pim.upstream[family] : pim.has_neighbor[family] ? &pim.neighbor[family] : NULL;
+    if (!neighbor) {
+        ogs_debug("PIM: no neighbor on %s to send the Join/Prune to", pim.dev);
+        return;
+    }
+    len = build_join_prune(msg, family, neighbor, group, join, num_join, prune, num_prune);
+    if (len)
+        send_message(family, msg, len);
+}
+
+/* The PDU session whose address is the source of a flow: the PIM neighbor of the Join is the UE, whose address is the source */
+static upf_sess_t *session_of_source(const ogs_ip_t *source)
+{
+    if (!pim.pdu_session_pim)
+        return NULL;
+    return source->ipv6 ? upf_sess_find_by_ipv6((uint32_t *)source->addr6) : upf_sess_find_by_ipv4(source->addr);
+}
+
+/*
+ * The Join/Prune goes down the PDU session of the source, as an IP packet from the gateway of the PDU session to ALL-PIM-ROUTERS, with the
+ * TTL 1: the UE of the PDU session is the PIM neighbor.
+ * Basis: 3GPP TS 23.501 V19.9.0, clause 5.8.2.13.3.1.
+ */
+static void send_to_session(int family, const ogs_ip_t *group, pim_entry_t *entry, bool join)
+{
+    uint8_t packet[PIM_MAX_MESSAGE + 48], msg[PIM_MAX_MESSAGE];
+    upf_sess_t *sess = session_of_source(&entry->source);
+    const uint32_t *gw = NULL;
+    size_t len;
+
+    if (!sess) {
+        ogs_debug("PIM: the PDU session of the source is gone");
+        return;
+    }
+    if (family == V4 && sess->ipv4 && sess->ipv4->subnet)
+        gw = sess->ipv4->subnet->gw.sub;
+    else if (family == V6 && sess->ipv6 && sess->ipv6->subnet)
+        gw = sess->ipv6->subnet->gw.sub;
+    if (!gw) {
+        ogs_warn("PIM: the PDU session of the source has no gateway address to send from");
+        return;
+    }
+    len = build_join_prune(msg, family, &entry->source, group, join ? &entry : NULL, join ? 1 : 0, join ? NULL : &entry, join ? 0 : 1);
+    if (!len)
+        return;
+
+    if (family == V4) {
+        struct in_addr dst;
+
+        inet_pton(AF_INET, "224.0.0.13", &dst);
+        put16(msg + 2, checksum(msg, len));
+        packet[0] = 0x45;
+        packet[1] = 0xc0;
+        put16(packet + 2, 20 + len);
+        put16(packet + 4, 0);
+        put16(packet + 6, 0);
+        packet[8] = 1;
+        packet[9] = PIM_PROTOCOL;
+        put16(packet + 10, 0);
+        memcpy(packet + 12, gw, 4);
+        memcpy(packet + 16, &dst, 4);
+        put16(packet + 10, checksum(packet, 20));
+        memcpy(packet + 20, msg, len);
+        len += 20;
+    } else {
+        uint8_t pseudo[PIM_MAX_MESSAGE + 40];
+
+        packet[0] = 0x6e;
+        packet[1] = packet[2] = packet[3] = 0;
+        put16(packet + 4, len);
+        packet[6] = PIM_PROTOCOL;
+        packet[7] = 1;
+        memcpy(packet + 8, gw, 16);
+        inet_pton(AF_INET6, "ff02::d", packet + 24);
+        memcpy(pseudo, packet + 8, 32);
+        put32(pseudo + 32, len);
+        pseudo[36] = pseudo[37] = pseudo[38] = 0;
+        pseudo[39] = PIM_PROTOCOL;
+        memcpy(pseudo + 40, msg, len);
+        put16(msg + 2, checksum(pseudo, len + 40));
+        memcpy(packet + 40, msg, len);
+        len += 40;
+    }
+    upf_gtpv1_send_to_session(sess, packet, len);
 }
 
 /* ---- the state ----------------------------------------------------------------------------------------------------------- */
@@ -391,12 +489,13 @@ void upf_pim_group_changed(const ogs_ip_t *group, const upf_pim_flows_t *wanted)
 {
     pim_entry_t *entry = NULL, *next = NULL;
     pim_entry_t *join[UPF_PIM_MAX_SOURCES + 1], *prune[UPF_PIM_MAX_SOURCES + 1];
-    int num_join = 0, num_prune = 0, family, i;
+    pim_entry_t *n6_join[UPF_PIM_MAX_SOURCES + 1], *n6_prune[UPF_PIM_MAX_SOURCES + 1];
+    int num_join = 0, num_prune = 0, n6_num_join = 0, n6_num_prune = 0, family, i;
     ogs_ip_t source[UPF_PIM_MAX_SOURCES + 1];
     int num_wanted = 0;
     bool wanted_any = false;
 
-    if (!pim.open)
+    if (!pim.ready)
         return;
     family = family_of(group);
 
@@ -426,6 +525,7 @@ void upf_pim_group_changed(const ogs_ip_t *group, const upf_pim_flows_t *wanted)
         entry->any = wanted_any;
         entry->source = source[i];
         entry->marked = true;
+        entry->to_session = !wanted_any && session_of_source(&source[i]) != NULL;
         ogs_list_add(&entry_list, entry);
         join[num_join++] = entry;
     }
@@ -433,7 +533,20 @@ void upf_pim_group_changed(const ogs_ip_t *group, const upf_pim_flows_t *wanted)
         if (ip_equal(&entry->group, group) && !entry->marked && num_prune < UPF_PIM_MAX_SOURCES)
             prune[num_prune++] = entry;
 
-    send_join_prune(family, group, join, num_join, prune, num_prune);
+    /* the entries of a source that is a PDU session go down that PDU session, one message for each; the others go to N6 */
+    for (i = 0; i < num_join; i++) {
+        if (join[i]->to_session)
+            send_to_session(family, group, join[i], true);
+        else
+            n6_join[n6_num_join++] = join[i];
+    }
+    for (i = 0; i < num_prune; i++) {
+        if (prune[i]->to_session)
+            send_to_session(family, group, prune[i], false);
+        else
+            n6_prune[n6_num_prune++] = prune[i];
+    }
+    send_join_prune(family, group, n6_join, n6_num_join, n6_prune, n6_num_prune);
 
     for (i = 0; i < num_prune; i++) {
         ogs_list_remove(&entry_list, prune[i]);
@@ -446,7 +559,7 @@ static void refresh_all(void)
 {
     pim_entry_t *entry = NULL, *other = NULL;
     pim_entry_t *join[UPF_PIM_MAX_SOURCES + 1];
-    int num_join;
+    int num_join, i, k;
 
     ogs_list_for_each(&entry_list, entry)
         entry->marked = false;
@@ -460,7 +573,16 @@ static void refresh_all(void)
                 join[num_join++] = other;
             }
         }
-        send_join_prune(family_of(&entry->group), &entry->group, join, num_join, NULL, 0);
+        /* the entries of a source that is a PDU session go down that PDU session, a message for each */
+        for (i = 0, k = 0; i < num_join; i++) {
+            if (join[i]->to_session)
+                send_to_session(family_of(&entry->group), &entry->group, join[i], true);
+            else
+                join[k++] = join[i];
+        }
+        num_join = k;
+        if (num_join)
+            send_join_prune(family_of(&entry->group), &entry->group, join, num_join, NULL, 0);
     }
 }
 
@@ -566,10 +688,18 @@ int upf_pim_open(void)
 {
     int family;
 
-    if (!pim.configured)
+    if (!pim.configured && !pim.pdu_session_pim)
         return OGS_OK;
 
     ogs_list_init(&entry_list);
+    pim.ready = true;
+    pim.t_refresh = ogs_timer_add(ogs_app()->timer_mgr, refresh_timer_cb, NULL);
+    ogs_assert(pim.t_refresh);
+    if (!pim.configured) {
+        ogs_timer_start(pim.t_refresh, ogs_time_from_sec(pim.join_prune_interval));
+        return OGS_OK;
+    }
+
     pim.ifindex = if_nametoindex(pim.dev);
     ogs_random(&pim.generation_id, sizeof(pim.generation_id));
 
@@ -584,8 +714,7 @@ int upf_pim_open(void)
         return OGS_ERROR;
 
     pim.t_hello = ogs_timer_add(ogs_app()->timer_mgr, hello_timer_cb, NULL);
-    pim.t_refresh = ogs_timer_add(ogs_app()->timer_mgr, refresh_timer_cb, NULL);
-    ogs_assert(pim.t_hello && pim.t_refresh);
+    ogs_assert(pim.t_hello);
     pim.open = true;
 
     /* the Hello that says the router is there goes when the UPF starts, then every hello_interval */
@@ -599,18 +728,21 @@ void upf_pim_close(void)
     pim_entry_t *entry = NULL, *next = NULL;
     int family;
 
-    if (!pim.open)
+    if (!pim.ready)
         return;
-    pim.open = false;
+    pim.ready = false;
 
-    ogs_timer_delete(pim.t_hello);
     ogs_timer_delete(pim.t_refresh);
-    for (family = V4; family <= V6; family++) {
-        if (pim.fd[family] < 0)
-            continue;
-        if (pim.poll[family])
-            ogs_pollset_remove(pim.poll[family]);
-        ogs_closesocket(pim.fd[family]);
+    if (pim.open) {
+        pim.open = false;
+        ogs_timer_delete(pim.t_hello);
+        for (family = V4; family <= V6; family++) {
+            if (pim.fd[family] < 0)
+                continue;
+            if (pim.poll[family])
+                ogs_pollset_remove(pim.poll[family]);
+            ogs_closesocket(pim.fd[family]);
+        }
     }
     ogs_list_for_each_safe(&entry_list, next, entry) {
         ogs_list_remove(&entry_list, entry);
