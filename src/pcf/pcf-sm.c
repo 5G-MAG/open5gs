@@ -19,7 +19,11 @@
 
 #include "sbi-path.h"
 #include "nnrf-handler.h"
+#include "nudr-handler.h"
 #include "bdt.h"
+#include "nmbspolicycontrol-handler.h"
+#include "nmbspolicyauth-handler.h"
+#include "mbs-sbi.h"
 
 void pcf_state_initial(ogs_fsm_t *s, pcf_event_t *e)
 {
@@ -94,7 +98,8 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             ogs_assert(true ==
                 ogs_sbi_server_send_error(
                     stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                    NULL, "cannot parse HTTP message", NULL, NULL));
+                    NULL, "cannot parse HTTP message", NULL,
+                    pcf_mbs_unparsed_cause(request->h.method, request->h.uri)));
             break;
         }
 
@@ -297,6 +302,14 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             pcf_npcf_bdtpolicycontrol_handle(stream, &message, request->http.content);
             break;
 
+        case OpenAPI_service_name_npcf_mbspolicycontrol:
+            pcf_nmbspolicycontrol_handle(stream, &message);
+            break;
+
+        case OpenAPI_service_name_npcf_mbspolicyauth:
+            pcf_nmbspolicyauth_handle(stream, &message);
+            break;
+
         case OpenAPI_service_name_npcf_policyauthorization:
             SWITCH(message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_APP_SESSIONS)
@@ -351,6 +364,34 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                         pcf_ue_sm ? pcf_ue_sm->supi : "Unknown", sess->psi);
                 PCF_SESS_CLEAR(sess);
             }
+            break;
+
+        case OGS_SBI_SERVICE_NAME_ID_NPCF_CALLBACK:
+            SWITCH(message.h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_APPLICATION_DATA_NOTIFY)
+                SWITCH(message.h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    pcf_nudr_dr_handle_application_data_notify(stream, &message);
+                    break;
+
+                DEFAULT
+                    ogs_error("Invalid HTTP method [%s]", message.h.method);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &message,
+                            "Invalid HTTP method", message.h.method, NULL));
+                END
+                break;
+
+            DEFAULT
+                ogs_error("Invalid resource name [%s]",
+                        message.h.resource.component[0]);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &message,
+                        "Invalid resource name",
+                        message.h.resource.component[0], NULL));
+            END
             break;
 
         default:
@@ -498,11 +539,15 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
 
                 SWITCH(message.h.method)
                 CASE(OGS_SBI_HTTP_METHOD_GET)
-                    if (message.res_status == OGS_SBI_HTTP_STATUS_OK)
+                    if (message.res_status == OGS_SBI_HTTP_STATUS_OK) {
                         pcf_nnrf_handle_nf_discover(sbi_xact, &message);
-                    else
+                    } else {
                         ogs_error("HTTP response error [%d]",
                                 message.res_status);
+                        /* an MBS policy exchange does without the BSF or the UDR that the NRF does not give */
+                        if (sbi_xact->sbi_object->type == PCF_MBS_SBI_OBJ_TYPE)
+                            pcf_mbs_ex_handle_discovered(sbi_xact, false);
+                    }
                     break;
 
                 DEFAULT
@@ -521,6 +566,19 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
         case OpenAPI_service_name_nudr_dr:
             SWITCH(message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_POLICY_DATA)
+                if (message.h.resource.component[1] &&
+                        !strcmp(message.h.resource.component[1], OGS_SBI_RESOURCE_NAME_MBS_SESSION_POL_DATA)) {
+                    /* The MBS Session policy control data that an MBS policy exchange asked the UDR for */
+                    sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+                    ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
+                            sbi_xact_id <= OGS_MAX_POOL_ID);
+                    sbi_xact = ogs_sbi_xact_find_by_id(sbi_xact_id);
+                    if (!sbi_xact)
+                        ogs_error("SBI transaction has already been removed [%d]", sbi_xact_id);
+                    else
+                        pcf_mbs_ex_handle_response(sbi_xact, &message, response);
+                    break;
+                }
                 SWITCH(message.h.resource.component[3])
                 CASE(OGS_SBI_RESOURCE_NAME_AM_DATA)
                     sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
@@ -629,6 +687,18 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
         case OpenAPI_service_name_nbsf_management:
 
             SWITCH(message.h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS)
+                /* The binding of an MBS session that the PCF registered, or removes, at the BSF */
+                sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+                ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
+                        sbi_xact_id <= OGS_MAX_POOL_ID);
+                sbi_xact = ogs_sbi_xact_find_by_id(sbi_xact_id);
+                if (!sbi_xact)
+                    ogs_error("SBI transaction has already been removed [%d]", sbi_xact_id);
+                else
+                    pcf_mbs_ex_handle_response(sbi_xact, &message, response);
+                break;
+
             CASE(OGS_SBI_RESOURCE_NAME_PCF_BINDINGS)
                 sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
                 ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
@@ -786,6 +856,13 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             sbi_object = sbi_xact->sbi_object;
             ogs_assert(sbi_object);
 
+            if (sbi_object->type == PCF_MBS_SBI_OBJ_TYPE) {
+                /* The BSF or the UDR did not answer an MBS policy exchange in time: the PCF goes on without it */
+                ogs_error("Cannot receive SBI message");
+                pcf_mbs_ex_handle_timeout(sbi_xact);
+                break;
+            }
+
             ogs_assert(sbi_xact->assoc_stream_id >= OGS_MIN_POOL_ID &&
                     sbi_xact->assoc_stream_id <= OGS_MAX_POOL_ID);
             stream = ogs_sbi_stream_find_by_id(sbi_xact->assoc_stream_id);
@@ -848,6 +925,10 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             ogs_error("Unknown timer[%s:%d]",
                     ogs_timer_get_name(e->h.timer_id), e->h.timer_id);
         }
+        break;
+
+    case PCF_EVT_MBS_BSF_DELETE_RETRY:
+        pcf_mbs_ex_handle_retry(OGS_POINTER_TO_UINT(e->h.sbi.data));
         break;
 
     default:

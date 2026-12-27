@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <ctype.h>
 #include "ogs-sbi.h"
 #include "yuarel.h"
 
@@ -223,6 +224,17 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_pcf_binding_free(message->PcfBinding);
     if (message->PcfBindingPatch)
         OpenAPI_pcf_binding_patch_free(message->PcfBindingPatch);
+    if (message->PcfMbsBinding)
+        OpenAPI_pcf_mbs_binding_free(message->PcfMbsBinding);
+    if (message->PcfMbsBindingPatch)
+        OpenAPI_pcf_mbs_binding_patch_free(message->PcfMbsBindingPatch);
+    if (message->PcfMbsBindingList) {
+        OpenAPI_lnode_t *node;
+
+        OpenAPI_list_for_each(message->PcfMbsBindingList, node)
+            OpenAPI_pcf_mbs_binding_free(node->data);
+        OpenAPI_list_free(message->PcfMbsBindingList);
+    }
     if (message->AppSessionContext)
         OpenAPI_app_session_context_free(message->AppSessionContext);
     if (message->AppSessionContextUpdateDataPatch)
@@ -318,6 +330,36 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
                 message->MbsPolicyCtxtDataUpdate);
     if (message->MbsPolicyData)
         OpenAPI_mbs_policy_data_free(message->MbsPolicyData);
+    if (message->MbsSessPolCtrlData)
+        OpenAPI_mbs_sess_pol_ctrl_data_free(message->MbsSessPolCtrlData);
+    if (message->IptvConfigData)
+        OpenAPI_iptv_config_data_free(message->IptvConfigData);
+    if (message->IptvConfigDataPatch)
+        OpenAPI_iptv_config_data_patch_free(message->IptvConfigDataPatch);
+    if (message->IptvConfigDataList) {
+        OpenAPI_lnode_t *node = NULL;
+        OpenAPI_list_for_each(message->IptvConfigDataList, node)
+            OpenAPI_iptv_config_data_free(node->data);
+        OpenAPI_list_free(message->IptvConfigDataList);
+    }
+    if (message->ApplicationDataSubs)
+        OpenAPI_application_data_subs_free(message->ApplicationDataSubs);
+    if (message->ApplicationDataSubsList) {
+        OpenAPI_lnode_t *node = NULL;
+        OpenAPI_list_for_each(message->ApplicationDataSubsList, node)
+            OpenAPI_application_data_subs_free(node->data);
+        OpenAPI_list_free(message->ApplicationDataSubsList);
+    }
+    if (message->ApplicationDataChangeNotifList) {
+        OpenAPI_lnode_t *node = NULL;
+        OpenAPI_list_for_each(message->ApplicationDataChangeNotifList, node)
+            OpenAPI_application_data_change_notif_free(node->data);
+        OpenAPI_list_free(message->ApplicationDataChangeNotifList);
+    }
+    if (message->MbsAppSessionCtxt)
+        OpenAPI_mbs_app_session_ctxt_free(message->MbsAppSessionCtxt);
+    if (message->MbsAppSessionCtxtPatch)
+        OpenAPI_mbs_app_session_ctxt_patch_free(message->MbsAppSessionCtxtPatch);
     if (message->ChargingDataRequest)
         OpenAPI_charging_data_request_free(message->ChargingDataRequest);
     if (message->ChargingDataResponse)
@@ -429,6 +471,357 @@ void ogs_sbi_response_free(ogs_sbi_response_t *response)
     http_message_free(&response->http);
 
     ogs_pool_free(&response_pool, response);
+}
+
+/*
+ * The mandatory custom headers that are carried as the value of the header, and the messages in which the NF service
+ * consumer or producer sends and receives each. The 3gpp-Sbi-Message-Priority header (an integer) and the
+ * 3gpp-Sbi-NF-Peer-Info header (parts) are handled apart. The ones of the table that are not here:
+ * 3gpp-Sbi-Target-apiRoot and 3gpp-Sbi-Discovery-* (built by path.c) and 3gpp-Sbi-Scp-apiRoot (an SCP only).
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.1.
+ */
+#define CUSTOM_REQUEST  1
+#define CUSTOM_RESPONSE 2
+static const struct {
+    const char *name;
+    size_t offset;
+    int messages;
+} custom_headers[] = {
+    { OGS_SBI_CUSTOM_CALLBACK, offsetof(ogs_sbi_message_t, http.custom.callback), CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_ROUTING_BINDING, offsetof(ogs_sbi_message_t, http.custom.routing_binding), CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_BINDING, offsetof(ogs_sbi_message_t, http.custom.binding), CUSTOM_REQUEST | CUSTOM_RESPONSE },
+    { OGS_SBI_CUSTOM_PRODUCER_ID, offsetof(ogs_sbi_message_t, http.custom.producer_id), CUSTOM_RESPONSE },
+    { OGS_SBI_CUSTOM_OCI, offsetof(ogs_sbi_message_t, http.custom.oci), CUSTOM_REQUEST | CUSTOM_RESPONSE },
+    { OGS_SBI_CUSTOM_LCI, offsetof(ogs_sbi_message_t, http.custom.lci), CUSTOM_REQUEST | CUSTOM_RESPONSE },
+    { OGS_SBI_CUSTOM_CLIENT_CREDENTIALS, offsetof(ogs_sbi_message_t, http.custom.client_credentials), CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_SOURCE_NF_CLIENT_CREDENTIALS, offsetof(ogs_sbi_message_t, http.custom.source_nf_client_credentials),
+        CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_NRF_URI, offsetof(ogs_sbi_message_t, http.custom.nrf_uri), CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_TARGET_NF_ID, offsetof(ogs_sbi_message_t, http.custom.target_nf_id), CUSTOM_RESPONSE },
+    { OGS_SBI_CUSTOM_MAX_FORWARD_HOPS, offsetof(ogs_sbi_message_t, http.custom.max_forward_hops), CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_ORIGINATING_NETWORK_ID, offsetof(ogs_sbi_message_t, http.custom.originating_network_id),
+        CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_ACCESS_SCOPE, offsetof(ogs_sbi_message_t, http.custom.access_scope), CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_ACCESS_TOKEN, offsetof(ogs_sbi_message_t, http.custom.access_token), CUSTOM_RESPONSE },
+    { OGS_SBI_CUSTOM_TARGET_NF_GROUP_ID, offsetof(ogs_sbi_message_t, http.custom.target_nf_group_id), CUSTOM_RESPONSE },
+    { OGS_SBI_CUSTOM_NRF_URI_CALLBACK, offsetof(ogs_sbi_message_t, http.custom.nrf_uri_callback), CUSTOM_REQUEST },
+};
+
+static char **custom_header_field(ogs_sbi_message_t *message, int i)
+{
+    return (char **)((char *)message + custom_headers[i].offset);
+}
+
+/* The value of the header \p name of \p headers (the name without regard to case: the HTTP/2 names are in lower case) */
+static char *header_find(ogs_hash_t *headers, const char *name)
+{
+    ogs_hash_index_t *hi;
+
+    for (hi = ogs_hash_first(headers); hi; hi = ogs_hash_next(hi))
+        if (!ogs_strcasecmp(ogs_hash_this_key(hi), name))
+            return ogs_hash_this_val(hi);
+    return NULL;
+}
+
+/* Sets the header \p name of \p headers, instead of the one that is there (its key and value are freed) */
+static void header_replace(ogs_hash_t *headers, const char *name, const char *value)
+{
+    ogs_hash_index_t *hi;
+    char *old_key = NULL, *old_val = NULL;
+
+    for (hi = ogs_hash_first(headers); hi; hi = ogs_hash_next(hi)) {
+        if (!ogs_strcasecmp(ogs_hash_this_key(hi), name)) {
+            old_key = (char *)ogs_hash_this_key(hi);
+            old_val = ogs_hash_this_val(hi);
+            break;
+        }
+    }
+    if (old_key) {
+        ogs_hash_set(headers, old_key, strlen(old_key), NULL);
+        ogs_free(old_key);
+        ogs_free(old_val);
+    }
+    ogs_sbi_header_set(headers, name, value);
+}
+
+/* The custom headers that are set in the message, as the headers of the HTTP message */
+static void build_custom_headers(ogs_hash_t *headers, ogs_sbi_message_t *message, int messages)
+{
+    size_t i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(custom_headers); i++) {
+        char *value = *custom_header_field(message, (int)i);
+
+        if ((custom_headers[i].messages & messages) && value && *value)
+            ogs_sbi_header_set(headers, custom_headers[i].name, value);
+    }
+
+    /* A message with a priority of 0 to 31 */
+    if (message->http.custom.message_priority_presence) {
+        if (message->http.custom.message_priority >= 0 && message->http.custom.message_priority <= 31) {
+            char priority[8];
+
+            ogs_snprintf(priority, sizeof(priority), "%d", message->http.custom.message_priority);
+            ogs_sbi_header_set(headers, OGS_SBI_CUSTOM_MESSAGE_PRIORITY, priority);
+        } else {
+            ogs_error("Invalid %s [%d]: 0 to 31", OGS_SBI_CUSTOM_MESSAGE_PRIORITY,
+                    message->http.custom.message_priority);
+        }
+    }
+}
+
+/* The custom headers of the HTTP message, in the message */
+static void parse_custom_headers(ogs_sbi_message_t *message, ogs_hash_t *headers, int messages)
+{
+    ogs_hash_index_t *hi;
+    size_t i;
+
+    for (hi = ogs_hash_first(headers); hi; hi = ogs_hash_next(hi)) {
+        const char *key = ogs_hash_this_key(hi);
+        char *value = ogs_hash_this_val(hi);
+
+        if (!key || !value)
+            continue;
+        if (strncasecmp(key, OGS_SBI_CUSTOM_3GPP_COMMON, strlen(OGS_SBI_CUSTOM_3GPP_COMMON)))
+            continue;
+
+        for (i = 0; i < OGS_ARRAY_SIZE(custom_headers); i++) {
+            if ((custom_headers[i].messages & messages) && !ogs_strcasecmp(key, custom_headers[i].name)) {
+                *custom_header_field(message, (int)i) = value;
+                break;
+            }
+        }
+
+        if (!ogs_strcasecmp(key, OGS_SBI_CUSTOM_MESSAGE_PRIORITY)) {
+            char *end = NULL;
+            long priority = strtol(value, &end, 10);
+
+            /* 0 to 31: a value that is not one is not a priority */
+            if (end != value && !*end && priority >= 0 && priority <= 31) {
+                message->http.custom.message_priority_presence = true;
+                message->http.custom.message_priority = (int)priority;
+            }
+        } else if (!ogs_strcasecmp(key, OGS_SBI_CUSTOM_NF_PEER_INFO)) {
+            ogs_sbi_peer_info_parse(&message->http.custom.peer_info, value);
+        }
+    }
+}
+
+static const struct {
+    const char *name;
+    size_t offset;
+} peer_info_fields[] = {
+    { "srcinst", offsetof(ogs_sbi_peer_info_t, srcinst) },
+    { "srcservinst", offsetof(ogs_sbi_peer_info_t, srcservinst) },
+    { "srcscp", offsetof(ogs_sbi_peer_info_t, srcscp) },
+    { "srcsepp", offsetof(ogs_sbi_peer_info_t, srcsepp) },
+    { "dstinst", offsetof(ogs_sbi_peer_info_t, dstinst) },
+    { "dstservinst", offsetof(ogs_sbi_peer_info_t, dstservinst) },
+    { "dstscp", offsetof(ogs_sbi_peer_info_t, dstscp) },
+    { "dstsepp", offsetof(ogs_sbi_peer_info_t, dstsepp) },
+    { "dstfqdn", offsetof(ogs_sbi_peer_info_t, dstfqdn) },
+    { "srcfqdn", offsetof(ogs_sbi_peer_info_t, srcfqdn) },
+};
+
+/*
+ * The peers are the peer types of the header, each with its token; a peer type that is not known is ignored.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.21.
+ */
+bool ogs_sbi_peer_info_parse(ogs_sbi_peer_info_t *info, const char *value)
+{
+    char *copy, *saveptr = NULL, *peerinfo;
+    bool ok = true;
+
+    ogs_assert(info);
+    memset(info, 0, sizeof(*info));
+    if (!value)
+        return false;
+
+    copy = ogs_strdup(value);
+    ogs_assert(copy);
+    for (peerinfo = strtok_r(copy, ";", &saveptr); peerinfo; peerinfo = strtok_r(NULL, ";", &saveptr)) {
+        char *eq, *name = peerinfo, *token;
+        size_t i, len;
+
+        while (*name == ' ' || *name == '\t')
+            name++;
+        eq = strchr(name, '=');
+        if (!eq || eq == name) {
+            ok = false;
+            break;
+        }
+        *eq = '\0';
+        token = eq + 1;
+        while (*token == ' ' || *token == '\t')
+            token++;
+        len = strlen(token);
+        while (len && (token[len - 1] == ' ' || token[len - 1] == '\t'))
+            token[--len] = '\0';
+        if (!len || len >= OGS_SBI_PEER_INFO_LEN) {
+            ok = false;
+            break;
+        }
+
+        /* a peer type that is not known is ignored */
+        for (i = 0; i < OGS_ARRAY_SIZE(peer_info_fields); i++) {
+            if (!strcmp(name, peer_info_fields[i].name)) {
+                ogs_cpystrn((char *)info + peer_info_fields[i].offset, token, OGS_SBI_PEER_INFO_LEN);
+                break;
+            }
+        }
+    }
+    ogs_free(copy);
+
+    if (!ok)
+        memset(info, 0, sizeof(*info));
+    return ok;
+}
+
+char *ogs_sbi_peer_info_build(const ogs_sbi_peer_info_t *info)
+{
+    char *value = NULL, *tmp;
+    size_t i;
+
+    ogs_assert(info);
+    for (i = 0; i < OGS_ARRAY_SIZE(peer_info_fields); i++) {
+        const char *token = (const char *)info + peer_info_fields[i].offset;
+
+        if (!*token)
+            continue;
+        /* an instance of a service is given with the instance */
+        if (!strcmp(peer_info_fields[i].name, "srcservinst") && !info->srcinst[0])
+            continue;
+        if (!strcmp(peer_info_fields[i].name, "dstservinst") && !info->dstinst[0])
+            continue;
+
+        tmp = value ? ogs_msprintf("%s; %s=%s", value, peer_info_fields[i].name, token) :
+                ogs_msprintf("%s=%s", peer_info_fields[i].name, token);
+        ogs_free(value);
+        value = tmp;
+    }
+    return value;
+}
+
+/* The peers of the HTTP message as its header has them: false when it has none or it is not of the form */
+static bool peer_info_of(ogs_hash_t *headers, ogs_sbi_peer_info_t *info)
+{
+    char *value = header_find(headers, OGS_SBI_CUSTOM_NF_PEER_INFO);
+
+    memset(info, 0, sizeof(*info));
+    return value && ogs_sbi_peer_info_parse(info, value);
+}
+
+static void peer_info_put(ogs_hash_t *headers, const ogs_sbi_peer_info_t *info)
+{
+    char *value = ogs_sbi_peer_info_build(info);
+
+    if (value) {
+        header_replace(headers, OGS_SBI_CUSTOM_NF_PEER_INFO, value);
+        ogs_free(value);
+    }
+}
+
+/* The source of a message is this NF instance, when the NF does not give another */
+static void peer_info_default_source(ogs_sbi_peer_info_t *info)
+{
+    if (!info->srcinst[0] && ogs_sbi_self()->nf_instance && ogs_sbi_self()->nf_instance->id)
+        ogs_cpystrn(info->srcinst, ogs_sbi_self()->nf_instance->id, OGS_SBI_PEER_INFO_LEN);
+}
+
+/*
+ * The destination of the request is the instance that the NF sends it to; the FQDN is given when there is no instance
+ * ID. Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.21.
+ */
+void ogs_sbi_request_set_peer_destination(
+        ogs_sbi_request_t *request, const char *nf_instance_id, const char *fqdn)
+{
+    ogs_sbi_peer_info_t info;
+
+    ogs_assert(request);
+
+    if (!nf_instance_id && !fqdn)
+        return;
+    peer_info_of(request->http.headers, &info);
+    peer_info_default_source(&info);
+    if (info.dstinst[0])
+        return;
+
+    if (nf_instance_id) {
+        ogs_cpystrn(info.dstinst, nf_instance_id, OGS_SBI_PEER_INFO_LEN);
+        /* an instance that is known is given, not its FQDN */
+        info.dstfqdn[0] = '\0';
+    } else if (!info.dstfqdn[0] && strlen(fqdn) < OGS_SBI_PEER_INFO_LEN) {
+        ogs_cpystrn(info.dstfqdn, fqdn, OGS_SBI_PEER_INFO_LEN);
+    }
+    peer_info_put(request->http.headers, &info);
+}
+
+/*
+ * The destination of the response is the source of the request, and the FQDN of the request is the source of the
+ * response when the request had the destination FQDN. Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.21.
+ */
+void ogs_sbi_response_set_peer_info(
+        ogs_sbi_response_t *response, ogs_sbi_request_t *request)
+{
+    ogs_sbi_peer_info_t info, from;
+
+    ogs_assert(response);
+
+    peer_info_of(response->http.headers, &info);
+    peer_info_default_source(&info);
+
+    if (request && peer_info_of(request->http.headers, &from)) {
+        if (!info.dstinst[0] && from.srcinst[0]) {
+            ogs_cpystrn(info.dstinst, from.srcinst, OGS_SBI_PEER_INFO_LEN);
+            if (!info.dstservinst[0])
+                ogs_cpystrn(info.dstservinst, from.srcservinst, OGS_SBI_PEER_INFO_LEN);
+        }
+        if (!info.dstscp[0])
+            ogs_cpystrn(info.dstscp, from.srcscp, OGS_SBI_PEER_INFO_LEN);
+        if (!info.dstsepp[0])
+            ogs_cpystrn(info.dstsepp, from.srcsepp, OGS_SBI_PEER_INFO_LEN);
+        if (!info.srcfqdn[0])
+            ogs_cpystrn(info.srcfqdn, from.dstfqdn, OGS_SBI_PEER_INFO_LEN);
+    }
+    peer_info_put(response->http.headers, &info);
+}
+
+/*
+ * The next hop of a request is an SCP or a SEPP: its FQDN is the destination of the request, an SCP is given the
+ * access scope of the request, and a SEPP the PLMN that the request comes from.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.1.
+ */
+void ogs_sbi_request_set_next_hop(
+        ogs_sbi_request_t *request, bool sepp, const char *fqdn)
+{
+    ogs_sbi_peer_info_t info;
+
+    ogs_assert(request);
+
+    if (fqdn && *fqdn) {
+        peer_info_of(request->http.headers, &info);
+        peer_info_default_source(&info);
+        if (sepp && !info.dstsepp[0] && strlen(fqdn) + 5 < OGS_SBI_PEER_INFO_LEN)
+            ogs_snprintf(info.dstsepp, sizeof(info.dstsepp), "SEPP-%s", fqdn);
+        else if (!sepp && !info.dstscp[0] && strlen(fqdn) + 4 < OGS_SBI_PEER_INFO_LEN)
+            ogs_snprintf(info.dstscp, sizeof(info.dstscp), "SCP-%s", fqdn);
+        peer_info_put(request->http.headers, &info);
+    }
+
+    if (sepp) {
+        if (!header_find(request->http.headers, OGS_SBI_CUSTOM_ORIGINATING_NETWORK_ID) &&
+                ogs_local_conf()->num_of_serving_plmn_id) {
+            const ogs_plmn_id_t *plmn_id = &ogs_local_conf()->serving_plmn_id[0];
+            char network_id[16];
+
+            ogs_snprintf(network_id, sizeof(network_id), "%03d-%0*d",
+                    ogs_plmn_id_mcc(plmn_id), ogs_plmn_id_mnc_len(plmn_id), ogs_plmn_id_mnc(plmn_id));
+            ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_ORIGINATING_NETWORK_ID, network_id);
+        }
+    } else {
+        if (!header_find(request->http.headers, OGS_SBI_CUSTOM_ACCESS_SCOPE) && request->h.service.name)
+            ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_ACCESS_SCOPE, request->h.service.name);
+    }
 }
 
 ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
@@ -558,6 +951,40 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
                                 &discovery_option->guami.amf_id));
             }
         }
+        if (discovery_option->amf_region_id_presence) {
+            char *v = ogs_sbi_discovery_option_build_amf_region_id(discovery_option);
+
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_AMF_REGION_ID, v);
+            ogs_free(v);
+        }
+        if (discovery_option->amf_set_id_presence) {
+            char *v = ogs_sbi_discovery_option_build_amf_set_id(discovery_option);
+
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_AMF_SET_ID, v);
+            ogs_free(v);
+        }
+        if (discovery_option->preferred_tai_presence) {
+            char *v = ogs_sbi_discovery_option_build_preferred_tai(discovery_option);
+
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PREFERRED_TAI, v);
+            ogs_free(v);
+        }
+        if (discovery_option->preferred_nf_instances)
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PREFERRED_NF_INSTANCES,
+                    discovery_option->preferred_nf_instances);
+        if (discovery_option->preferred_locality)
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PREFERRED_LOCALITY, discovery_option->preferred_locality);
+        if (discovery_option->num_of_preferred_collocated_nf_types) {
+            char *v = ogs_sbi_discovery_option_build_preferred_collocated_nf_types(discovery_option);
+
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PREFERRED_COLLOCATED_NF_TYPES, v);
+            ogs_free(v);
+        }
+        if (discovery_option->pgw_ind_presence)
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PGW_IND, discovery_option->pgw_ind ? "true" : "false");
+        if (discovery_option->preferred_pgw_ind_presence)
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PREFERRED_PGW_IND,
+                    discovery_option->preferred_pgw_ind ? "true" : "false");
         if (discovery_option->num_of_service_names) {
 
     /*
@@ -648,6 +1075,29 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
                             ogs_plmn_id_hexdump(
                                 &discovery_option->tai.plmn_id),
                             discovery_option->tai.tac.v);
+            }
+        }
+
+        if (discovery_option->num_of_tai_list) {
+            char *v = ogs_sbi_discovery_option_build_tai_list(discovery_option);
+            if (v) {
+                ogs_sbi_header_set(request->http.params,
+                        OGS_SBI_PARAM_TAI_LIST, v);
+                ogs_free(v);
+            } else {
+                ogs_error("build failed: tai-list[%d]",
+                        discovery_option->num_of_tai_list);
+            }
+        }
+        if (discovery_option->supported_features) {
+            char *v = ogs_uint64_to_string(discovery_option->supported_features);
+            if (v) {
+                ogs_sbi_header_set(request->http.params,
+                        OGS_SBI_PARAM_SUPPORTED_FEATURES, v);
+                ogs_free(v);
+            } else {
+                ogs_error("ogs_uint64_to_string[0x%llx] failed",
+                        (long long)discovery_option->supported_features);
             }
         }
 
@@ -913,6 +1363,34 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
         ogs_sbi_header_set(request->http.params,
                 OGS_SBI_PARAM_SUPP_FEAT, message->param.supp_feat);
     }
+    if (message->param.mbs_session_id) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_MBS_SESSION_ID, message->param.mbs_session_id);
+    }
+    if (message->param.config_ids) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_CONFIG_IDS, message->param.config_ids);
+    }
+    if (message->param.dnns) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_DNNS, message->param.dnns);
+    }
+    if (message->param.snssais) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_SNSSAIS, message->param.snssais);
+    }
+    if (message->param.supis) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_SUPIS, message->param.supis);
+    }
+    if (message->param.inter_group_ids) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_INTER_GROUP_IDS, message->param.inter_group_ids);
+    }
+    if (message->param.data_filter) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_DATA_FILTER, message->param.data_filter);
+    }
     if (message->param.bsf_supi) {
         ogs_sbi_header_set(request->http.params,
                 OGS_SBI_PARAM_BSF_SUPI, message->param.bsf_supi);
@@ -1052,13 +1530,15 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
         ogs_sbi_header_set(request->http.headers,
                 OGS_SBI_ACCEPT_ENCODING, message->http.content_encoding);
 
-    if (message->http.custom.callback)
-        ogs_sbi_header_set(request->http.headers,
-                OGS_SBI_CUSTOM_CALLBACK, message->http.custom.callback);
+    build_custom_headers(request->http.headers, message, CUSTOM_REQUEST);
 
-    if (message->http.custom.nrf_uri)
-        ogs_sbi_header_set(request->http.headers,
-                OGS_SBI_CUSTOM_NRF_URI, message->http.custom.nrf_uri);
+    /* the request gives its source: this NF instance */
+    {
+        ogs_sbi_peer_info_t peer_info = message->http.custom.peer_info;
+
+        peer_info_default_source(&peer_info);
+        peer_info_put(request->http.headers, &peer_info);
+    }
 
     return request;
 }
@@ -1093,9 +1573,15 @@ ogs_sbi_response_t *ogs_sbi_build_response(
     if (message->http.cache_control)
         ogs_sbi_header_set(response->http.headers, "Cache-Control",
                 message->http.cache_control);
-    if (message->http.custom.target_nf_id)
-        ogs_sbi_header_set(response->http.headers, OGS_SBI_CUSTOM_TARGET_NF_ID,
-                message->http.custom.target_nf_id);
+    build_custom_headers(response->http.headers, message, CUSTOM_RESPONSE);
+
+    /* the response gives its source: this NF instance (the destination is that of the request, when it is sent) */
+    {
+        ogs_sbi_peer_info_t peer_info = message->http.custom.peer_info;
+
+        peer_info_default_source(&peer_info);
+        peer_info_put(response->http.headers, &peer_info);
+    }
 
     return response;
 }
@@ -1199,6 +1685,102 @@ int ogs_sbi_parse_request(
                 }
                 discovery_option_presence = true;
             }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PREFERRED_TAI)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_preferred_tai(discovery_option, v) != OGS_OK) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_REQUIRED_PFCP_FEATURES)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v && !discovery_option->required_pfcp_features) {
+                ogs_sbi_discovery_option_set_required_pfcp_features(
+                        discovery_option, v);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_MBSMF_SERVING_AREA)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v && !discovery_option->mbsmf_serving_area) {
+                ogs_sbi_discovery_option_set_mbsmf_serving_area(
+                        discovery_option, v);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_MBS_SESSION_ID_LIST)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v && !discovery_option->mbs_session_id_list &&
+                    ogs_sbi_discovery_option_set_mbs_session_id_list(
+                        discovery_option, v))
+                discovery_option_presence = true;
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_AREA_SESSION_ID)) {
+            char *v = ogs_hash_this_val(hi);
+
+            if (v && v[0] != '\0' &&
+                    ogs_sbi_discovery_option_parse_area_session_id(
+                        discovery_option, v) == OGS_OK)
+                discovery_option_presence = true;
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PREFERRED_NF_INSTANCES)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v && *v && !discovery_option->preferred_nf_instances) {
+                ogs_sbi_discovery_option_set_preferred_nf_instances(discovery_option, v);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PREFERRED_LOCALITY)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v && !discovery_option->preferred_locality) {
+                ogs_sbi_discovery_option_set_preferred_locality(discovery_option, v);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PREFERRED_COLLOCATED_NF_TYPES)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_preferred_collocated_nf_types(discovery_option, v) != OGS_OK) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PGW_IND) ||
+                   !strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PREFERRED_PGW_IND)) {
+            char *v = ogs_hash_this_val(hi);
+            bool value = false;
+
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_boolean(v, &value) != OGS_OK) {
+                    ogs_error("Invalid %s [%s]", (char *)ogs_hash_this_key(hi), v);
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PGW_IND))
+                    ogs_sbi_discovery_option_set_pgw_ind(discovery_option, value);
+                else
+                    ogs_sbi_discovery_option_set_preferred_pgw_ind(discovery_option, value);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_AMF_REGION_ID)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_amf_region_id(discovery_option, v) != OGS_OK) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_AMF_SET_ID)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_amf_set_id(discovery_option, v) != OGS_OK) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option_presence = true;
+            }
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_DNN)) {
             char *v = ogs_hash_this_val(hi);
             if (v) {
@@ -1240,6 +1822,30 @@ int ogs_sbi_parse_request(
             char *v = ogs_hash_this_val(hi);
             if (v) {
                 if (ogs_sbi_discovery_option_parse_tai(
+                            discovery_option, v) != OGS_OK) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_TAI_LIST)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_tai_list(
+                            discovery_option, v) != OGS_OK) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_SUPPORTED_FEATURES) &&
+                message->h.service.name &&
+                !strcmp(message->h.service.name, OpenAPI_service_name_ToString(
+                        OpenAPI_service_name_nnrf_disc))) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_supported_features(
                             discovery_option, v) != OGS_OK) {
                     ogs_sbi_discovery_option_free(discovery_option);
                     return OGS_ERROR;
@@ -1443,6 +2049,20 @@ int ogs_sbi_parse_request(
             message->param.mac_addr48 = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_SUPP_FEAT)) {
             message->param.supp_feat = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_MBS_SESSION_ID)) {
+            message->param.mbs_session_id = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_CONFIG_IDS)) {
+            message->param.config_ids = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_DNNS)) {
+            message->param.dnns = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_SNSSAIS)) {
+            message->param.snssais = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_SUPIS)) {
+            message->param.supis = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_INTER_GROUP_IDS)) {
+            message->param.inter_group_ids = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_DATA_FILTER)) {
+            message->param.data_filter = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_BSF_SUPI)) {
             message->param.bsf_supi = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_BSF_GPSI)) {
@@ -1545,11 +2165,10 @@ int ogs_sbi_parse_request(
             message->http.content_type = ogs_hash_this_val(hi);
         } else if (!ogs_strcasecmp(ogs_hash_this_key(hi), OGS_SBI_ACCEPT)) {
             message->http.accept = ogs_hash_this_val(hi);
-        } else if (!ogs_strcasecmp(ogs_hash_this_key(hi),
-                    OGS_SBI_CUSTOM_CALLBACK)) {
-            message->http.custom.callback = ogs_hash_this_val(hi);
         }
     }
+
+    parse_custom_headers(message, request->http.headers, CUSTOM_REQUEST);
 
     if (parse_content(message, &request->http) != OGS_OK) {
         ogs_error("parse_content() failed");
@@ -1582,6 +2201,8 @@ int ogs_sbi_parse_response(
             message->http.location = ogs_hash_this_val(hi);
         }
     }
+
+    parse_custom_headers(message, response->http.headers, CUSTOM_RESPONSE);
 
     message->res_status = response->status;
 
@@ -1737,6 +2358,14 @@ static char *build_json(ogs_sbi_message_t *message)
     if (message->ProblemDetails) {
         item = OpenAPI_problem_details_convertToJSON(message->ProblemDetails);
         ogs_assert(item);
+        /* The members of AcceptableMbsServInfo are carried in the ProblemDetails body, as one data type.
+         * Basis: 3GPP TS 29.537 V19.4.0, clause 6.2.6.4.1. */
+        if (message->AcceptableMbsServInfo) {
+            cJSON *member;
+
+            for (member = message->AcceptableMbsServInfo->child; member; member = member->next)
+                cJSON_AddItemToObject(item, member->string, cJSON_Duplicate(member, 1));
+        }
     } else if (message->NFProfile) {
         item = OpenAPI_nf_profile_convertToJSON(message->NFProfile);
         ogs_assert(item);
@@ -1981,6 +2610,26 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_pcf_binding_patch_convertToJSON(
                 message->PcfBindingPatch);
         ogs_assert(item);
+    } else if (message->PcfMbsBinding) {
+        item = OpenAPI_pcf_mbs_binding_convertToJSON(message->PcfMbsBinding);
+        ogs_assert(item);
+    } else if (message->PcfMbsBindingPatch) {
+        item = OpenAPI_pcf_mbs_binding_patch_convertToJSON(
+                message->PcfMbsBindingPatch);
+        ogs_assert(item);
+    } else if (message->PcfMbsBindingList) {
+        OpenAPI_lnode_t *node;
+
+        /* The answer to a discovery is an array, an empty one when no binding matches.
+         * Basis: 3GPP TS 29.521 V19.7.0, clause 4.2.4.4. */
+        item = cJSON_CreateArray();
+        ogs_assert(item);
+        OpenAPI_list_for_each(message->PcfMbsBindingList, node) {
+            cJSON *binding = OpenAPI_pcf_mbs_binding_convertToJSON(node->data);
+
+            ogs_assert(binding);
+            cJSON_AddItemToArray(item, binding);
+        }
     } else if (message->AppSessionContext) {
         item = OpenAPI_app_session_context_convertToJSON(
                 message->AppSessionContext);
@@ -2140,6 +2789,63 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_mbs_policy_data_convertToJSON(
                 message->MbsPolicyData);
         ogs_assert(item);
+    } else if (message->MbsSessPolCtrlData) {
+        item = OpenAPI_mbs_sess_pol_ctrl_data_convertToJSON(
+                message->MbsSessPolCtrlData);
+        ogs_assert(item);
+    } else if (message->IptvConfigData) {
+        item = OpenAPI_iptv_config_data_convertToJSON(
+                message->IptvConfigData);
+        ogs_assert(item);
+    } else if (message->IptvConfigDataPatch) {
+        item = OpenAPI_iptv_config_data_patch_convertToJSON(
+                message->IptvConfigDataPatch);
+        ogs_assert(item);
+    } else if (message->IptvConfigDataList) {
+        OpenAPI_lnode_t *node = NULL;
+
+        item = cJSON_CreateArray();
+        ogs_assert(item);
+        OpenAPI_list_for_each(message->IptvConfigDataList, node) {
+            cJSON *iptvItem = OpenAPI_iptv_config_data_convertToJSON(node->data);
+
+            ogs_assert(iptvItem);
+            cJSON_AddItemToArray(item, iptvItem);
+        }
+    } else if (message->ApplicationDataSubs) {
+        item = OpenAPI_application_data_subs_convertToJSON(
+                message->ApplicationDataSubs);
+        ogs_assert(item);
+    } else if (message->ApplicationDataSubsList) {
+        OpenAPI_lnode_t *node = NULL;
+
+        item = cJSON_CreateArray();
+        ogs_assert(item);
+        OpenAPI_list_for_each(message->ApplicationDataSubsList, node) {
+            cJSON *subsItem = OpenAPI_application_data_subs_convertToJSON(node->data);
+
+            ogs_assert(subsItem);
+            cJSON_AddItemToArray(item, subsItem);
+        }
+    } else if (message->ApplicationDataChangeNotifList) {
+        OpenAPI_lnode_t *node = NULL;
+
+        item = cJSON_CreateArray();
+        ogs_assert(item);
+        OpenAPI_list_for_each(message->ApplicationDataChangeNotifList, node) {
+            cJSON *notifItem = OpenAPI_application_data_change_notif_convertToJSON(node->data);
+
+            ogs_assert(notifItem);
+            cJSON_AddItemToArray(item, notifItem);
+        }
+    } else if (message->MbsAppSessionCtxt) {
+        item = OpenAPI_mbs_app_session_ctxt_convertToJSON(
+                message->MbsAppSessionCtxt);
+        ogs_assert(item);
+    } else if (message->MbsAppSessionCtxtPatch) {
+        item = OpenAPI_mbs_app_session_ctxt_patch_convertToJSON(
+                message->MbsAppSessionCtxtPatch);
+        ogs_assert(item);
     } else if (message->EnableGroupReachabilityReqData) {
         item = OpenAPI_enable_group_reachability_req_data_convertToJSON(
                 message->EnableGroupReachabilityReqData);
@@ -2147,6 +2853,7 @@ static char *build_json(ogs_sbi_message_t *message)
     } else if (message->EnableGroupReachabilityRspData) {
         item = OpenAPI_enable_group_reachability_rsp_data_convertToJSON(
                 message->EnableGroupReachabilityRspData);
+        ogs_assert(item);
     } else if (message->ReachabilityNotificationData) {
         item = OpenAPI_reachability_notification_data_convertToJSON(
                 message->ReachabilityNotificationData);
@@ -2219,21 +2926,24 @@ static int parse_json(ogs_sbi_message_t *message,
         !strncmp(content_type, OGS_SBI_CONTENT_PROBLEM_TYPE,
             strlen(OGS_SBI_CONTENT_PROBLEM_TYPE))) {
         message->ProblemDetails = OpenAPI_problem_details_parseFromJSON(item);
-        /* TS 29.537 MbsExtProblemDetails: ProblemDetails with AcceptableMbsServInfo (accMbsServInfo or accMaxMbsBw) */
-        if (cJSON_GetObjectItemCaseSensitive(item, "accMbsServInfo") ||
-                cJSON_GetObjectItemCaseSensitive(item, "accMaxMbsBw")) {
-            cJSON *member;
+        /* The members accMbsServInfo and accMaxMbsBw of the ProblemDetails body are the acceptable service information,
+         * and pcfFqdn and pcfIpEndPoints the existing PCF of a binding.
+         * Basis: 3GPP TS 29.537 V19.4.0, clause 6.2.6.4.1. */
+        {
+            static const char *const names[] = { "accMbsServInfo", "accMaxMbsBw", "pcfFqdn", "pcfIpEndPoints" };
+            size_t i;
 
-            message->AcceptableMbsServInfo = cJSON_CreateObject();
-            ogs_assert(message->AcceptableMbsServInfo);
-            member = cJSON_GetObjectItemCaseSensitive(item, "accMbsServInfo");
-            if (member)
-                cJSON_AddItemToObject(message->AcceptableMbsServInfo, "accMbsServInfo",
-                        cJSON_Duplicate(member, 1));
-            member = cJSON_GetObjectItemCaseSensitive(item, "accMaxMbsBw");
-            if (member)
-                cJSON_AddItemToObject(message->AcceptableMbsServInfo, "accMaxMbsBw",
-                        cJSON_Duplicate(member, 1));
+            for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+                cJSON *member = cJSON_GetObjectItemCaseSensitive(item, names[i]);
+
+                if (!member)
+                    continue;
+                if (!message->AcceptableMbsServInfo) {
+                    message->AcceptableMbsServInfo = cJSON_CreateObject();
+                    ogs_assert(message->AcceptableMbsServInfo);
+                }
+                cJSON_AddItemToObject(message->AcceptableMbsServInfo, names[i], cJSON_Duplicate(member, 1));
+            }
         }
     } else if (content_type &&
                 !strncmp(content_type, OGS_SBI_CONTENT_PATCH_TYPE,
@@ -2827,6 +3537,89 @@ static int parse_json(ogs_sbi_message_t *message,
                 END
                 break;
 
+            CASE(OGS_SBI_RESOURCE_NAME_APPLICATION_DATA)
+                /* The IPTV Configurations (TS 29.519 V19.9.0 clauses 6.2.11 and 6.2.12): the array that answers the query,
+                 * the IptvConfigData of a PUT and of the answers, and the merge patch of a PATCH. */
+                SWITCH(message->h.resource.component[1])
+                CASE(OGS_SBI_RESOURCE_NAME_IPTV_CONFIG_DATA)
+                    if (!message->h.resource.component[2]) {
+                        if (message->res_status == OGS_SBI_HTTP_STATUS_OK && item) {
+                            OpenAPI_iptv_config_data_t *iptv_item = NULL;
+                            cJSON *iptvJSON = NULL;
+
+                            if (!cJSON_IsArray(item)) {
+                                rv = OGS_ERROR;
+                                ogs_error("Unknown JSON");
+                                goto cleanup;
+                            }
+                            message->IptvConfigDataList = OpenAPI_list_create();
+                            cJSON_ArrayForEach(iptvJSON, item) {
+                                iptv_item = OpenAPI_iptv_config_data_parseFromJSON(iptvJSON);
+                                if (!iptv_item) {
+                                    rv = OGS_ERROR;
+                                    ogs_error("JSON parse error");
+                                    goto cleanup;
+                                }
+                                OpenAPI_list_add(message->IptvConfigDataList, iptv_item);
+                            }
+                        }
+                    } else if (message->res_status == 0 && message->h.method &&
+                            !strcmp(message->h.method, OGS_SBI_HTTP_METHOD_PATCH)) {
+                        message->IptvConfigDataPatch =
+                            OpenAPI_iptv_config_data_patch_parseFromJSON(item);
+                        if (!message->IptvConfigDataPatch) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    } else if (message->res_status < 300 && item) {
+                        message->IptvConfigData =
+                            OpenAPI_iptv_config_data_parseFromJSON(item);
+                        if (!message->IptvConfigData) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                    break;
+
+                CASE(OGS_SBI_RESOURCE_NAME_SUBS_TO_NOTIFY)
+                    /* The subscriptions to notification of application data modification (TS 29.519 V19.9.0 clauses 6.2.13
+                     * and 6.2.14): the ApplicationDataSubs of a POST or a PUT and of the answers, and the array that a
+                     * query answers. */
+                    if (!message->h.resource.component[2] && message->res_status == OGS_SBI_HTTP_STATUS_OK && item) {
+                        OpenAPI_application_data_subs_t *subs_item = NULL;
+                        cJSON *subsJSON = NULL;
+
+                        if (!cJSON_IsArray(item)) {
+                            rv = OGS_ERROR;
+                            ogs_error("Unknown JSON");
+                            goto cleanup;
+                        }
+                        message->ApplicationDataSubsList = OpenAPI_list_create();
+                        cJSON_ArrayForEach(subsJSON, item) {
+                            subs_item = OpenAPI_application_data_subs_parseFromJSON(subsJSON);
+                            if (!subs_item) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                                goto cleanup;
+                            }
+                            OpenAPI_list_add(message->ApplicationDataSubsList, subs_item);
+                        }
+                    } else if (message->res_status < 300 && item) {
+                        message->ApplicationDataSubs = OpenAPI_application_data_subs_parseFromJSON(item);
+                        if (!message->ApplicationDataSubs) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                    break;
+
+                DEFAULT
+                    rv = OGS_ERROR;
+                    ogs_error("Unknown resource name [%s]",
+                            message->h.resource.component[1]);
+                END
+                break;
+
             CASE(OGS_SBI_RESOURCE_NAME_POLICY_DATA)
                 SWITCH(message->h.resource.component[1])
                 CASE(OGS_SBI_RESOURCE_NAME_UES)
@@ -2864,6 +3657,19 @@ static int parse_json(ogs_sbi_message_t *message,
                         ogs_error("Unknown resource name [%s]",
                                 message->h.resource.component[3]);
                     END
+                    break;
+
+                CASE(OGS_SBI_RESOURCE_NAME_MBS_SESSION_POL_DATA)
+                    /* The answer to the retrieval of the MBS Session Policy Control Data.
+                     * Basis: 3GPP TS 29.519 V19.9.0, clause 5.2.16.3.1. */
+                    if (message->res_status < 300) {
+                        message->MbsSessPolCtrlData =
+                            OpenAPI_mbs_sess_pol_ctrl_data_parseFromJSON(item);
+                        if (!message->MbsSessPolCtrlData) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
                     break;
 
                 DEFAULT
@@ -3383,6 +4189,56 @@ static int parse_json(ogs_sbi_message_t *message,
                     break;
                 }
 
+            CASE(OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS)
+                /* The bodies of the resources are PcfMbsBinding, PcfMbsBindingPatch and the array of a discovery.
+                 * Basis: 3GPP TS 29.521 V19.7.0, clause 5.3.9.3.1. */
+                if (message->h.resource.component[1]) {
+                    if (message->res_status == 0 && message->h.method &&
+                            !strcmp(message->h.method, OGS_SBI_HTTP_METHOD_PATCH)) {
+                        message->PcfMbsBindingPatch =
+                            OpenAPI_pcf_mbs_binding_patch_parseFromJSON(item);
+                        if (!message->PcfMbsBindingPatch) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    } else if (message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+                        message->PcfMbsBinding =
+                            OpenAPI_pcf_mbs_binding_parseFromJSON(item);
+                        if (!message->PcfMbsBinding) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                } else if (message->h.method &&
+                        !strcmp(message->h.method, OGS_SBI_HTTP_METHOD_GET)) {
+                    if (message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+                        cJSON *element = NULL;
+
+                        message->PcfMbsBindingList = OpenAPI_list_create();
+                        ogs_assert(message->PcfMbsBindingList);
+                        cJSON_ArrayForEach(element, item) {
+                            OpenAPI_pcf_mbs_binding_t *binding =
+                                OpenAPI_pcf_mbs_binding_parseFromJSON(element);
+
+                            if (!binding) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                                break;
+                            }
+                            OpenAPI_list_add(message->PcfMbsBindingList, binding);
+                        }
+                    }
+                } else if (message->res_status == 0 ||
+                        message->res_status == OGS_SBI_HTTP_STATUS_CREATED) {
+                    message->PcfMbsBinding =
+                        OpenAPI_pcf_mbs_binding_parseFromJSON(item);
+                    if (!message->PcfMbsBinding) {
+                        rv = OGS_ERROR;
+                        ogs_error("JSON parse error");
+                    }
+                }
+                break;
+
             DEFAULT
                 rv = OGS_ERROR;
                 ogs_error("Unknown resource name [%s]",
@@ -3900,6 +4756,11 @@ static int parse_json(ogs_sbi_message_t *message,
                     }
                     break;
 
+                CASE(OGS_SBI_HTTP_METHOD_PUT)
+                    /* The copy of a context that an AMF keeps for another AMF of its AMF set (src/amf/namf-mbs-set.c,
+                     * implementation specific): the AMF reads its body itself. */
+                    break;
+
                 DEFAULT
                     rv = OGS_ERROR;
                     ogs_error("Unknown method [%s]", message->h.method);
@@ -3946,7 +4807,7 @@ static int parse_json(ogs_sbi_message_t *message,
 
         case OpenAPI_service_name_npcf_mbspolicycontrol:
             /* TS 29.537 clause 6.1.3: POST /mbs-policies (Create), POST /mbs-policies/{mbsPolicyId}/update (Update),
-             * DELETE /mbs-policies/{mbsPolicyId}. A body of an error response is a problem details, parsed above. */
+             * GET and DELETE /mbs-policies/{mbsPolicyId}. A body of an error response is a problem details, parsed above. */
             SWITCH(message->h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_MBS_POLICIES)
                 if (!message->h.resource.component[1]) {
@@ -3959,6 +4820,17 @@ static int parse_json(ogs_sbi_message_t *message,
                         }
                     } else if (message->res_status ==
                             OGS_SBI_HTTP_STATUS_CREATED) {
+                        message->MbsPolicyData =
+                            OpenAPI_mbs_policy_data_parseFromJSON(item);
+                        if (!message->MbsPolicyData) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                } else if (!message->h.resource.component[2]) {
+                    /* The 200 of the GET carries MbsPolicyData; the 204 of the DELETE has no body.
+                     * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.3.3.1. */
+                    if (message->res_status == OGS_SBI_HTTP_STATUS_OK) {
                         message->MbsPolicyData =
                             OpenAPI_mbs_policy_data_parseFromJSON(item);
                         if (!message->MbsPolicyData) {
@@ -3985,6 +4857,39 @@ static int parse_json(ogs_sbi_message_t *message,
                             rv = OGS_ERROR;
                             ogs_error("JSON parse error");
                         }
+                    }
+                }
+                break;
+
+            DEFAULT
+                rv = OGS_ERROR;
+                ogs_error("Unknown resource name [%s]",
+                        message->h.resource.component[0]);
+            END
+            break;
+
+        case OpenAPI_service_name_npcf_mbspolicyauth:
+            /* The MbsAppSessionCtxt of a Create request and of a 201, 200 answer, and the MbsAppSessionCtxtPatch of a
+             * Modify request; a body of an error response is a problem details, parsed above.
+             * Basis: 3GPP TS 29.537 V19.4.0, clause 6.2.3.2.3.1. */
+            SWITCH(message->h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_CONTEXTS)
+                if (message->res_status == 0 && message->h.method &&
+                        !strcmp(message->h.method, OGS_SBI_HTTP_METHOD_PATCH)) {
+                    message->MbsAppSessionCtxtPatch =
+                        OpenAPI_mbs_app_session_ctxt_patch_parseFromJSON(item);
+                    if (!message->MbsAppSessionCtxtPatch) {
+                        rv = OGS_ERROR;
+                        ogs_error("JSON parse error");
+                    }
+                } else if (message->res_status == 0 ||
+                        message->res_status == OGS_SBI_HTTP_STATUS_CREATED ||
+                        message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+                    message->MbsAppSessionCtxt =
+                        OpenAPI_mbs_app_session_ctxt_parseFromJSON(item);
+                    if (!message->MbsAppSessionCtxt) {
+                        rv = OGS_ERROR;
+                        ogs_error("JSON parse error");
                     }
                 }
                 break;
@@ -4244,6 +5149,40 @@ static int parse_json(ogs_sbi_message_t *message,
                     rv = OGS_ERROR;
                     ogs_error("Unknown method [%s]", message->h.method);
                 END
+                break;
+
+            DEFAULT
+                rv = OGS_ERROR;
+                ogs_error("Unknown resource name [%s]",
+                        message->h.resource.component[0]);
+            END
+            break;
+
+        case OGS_SBI_SERVICE_NAME_ID_NPCF_CALLBACK:
+            SWITCH(message->h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_APPLICATION_DATA_NOTIFY)
+                /* The Application Data Change Notification that the UDR POSTs to the notificationUri (TS 29.519 V19.9.0
+                 * clause 6.3.4): an array of ApplicationDataChangeNotif. */
+                if (message->res_status == 0 && item) {
+                    OpenAPI_application_data_change_notif_t *notif_item = NULL;
+                    cJSON *notifJSON = NULL;
+
+                    if (!cJSON_IsArray(item)) {
+                        rv = OGS_ERROR;
+                        ogs_error("Unknown JSON");
+                        goto cleanup;
+                    }
+                    message->ApplicationDataChangeNotifList = OpenAPI_list_create();
+                    cJSON_ArrayForEach(notifJSON, item) {
+                        notif_item = OpenAPI_application_data_change_notif_parseFromJSON(notifJSON);
+                        if (!notif_item) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                            goto cleanup;
+                        }
+                        OpenAPI_list_add(message->ApplicationDataChangeNotifList, notif_item);
+                    }
+                }
                 break;
 
             DEFAULT
@@ -4809,6 +5748,10 @@ void ogs_sbi_discovery_option_free(
         ogs_free(discovery_option->mbsmf_serving_area);
     if (discovery_option->mbs_session_id_list)
         ogs_free(discovery_option->mbs_session_id_list);
+    if (discovery_option->preferred_nf_instances)
+        ogs_free(discovery_option->preferred_nf_instances);
+    if (discovery_option->preferred_locality)
+        ogs_free(discovery_option->preferred_locality);
 
     ogs_free(discovery_option);
 }
@@ -5109,6 +6052,312 @@ void ogs_sbi_discovery_option_set_guami(
 
     memcpy(&discovery_option->guami, guami, sizeof(ogs_guami_t));
     discovery_option->guami_presence = true;
+}
+
+/* The Tai as the text of a query parameter has it, and the Tai of such a text */
+static char *tai_to_text(ogs_5gs_tai_t *tai)
+{
+    OpenAPI_tai_t Tai;
+    cJSON *taiItem = NULL;
+    char *v = NULL;
+
+    memset(&Tai, 0, sizeof(Tai));
+
+    Tai.plmn_id = ogs_sbi_build_plmn_id(&tai->plmn_id);
+    ogs_assert(Tai.plmn_id);
+    Tai.tac = ogs_uint24_to_0string(tai->tac);
+    ogs_assert(Tai.tac);
+
+    taiItem = OpenAPI_tai_convertToJSON(&Tai);
+    ogs_assert(taiItem);
+
+    ogs_sbi_free_plmn_id(Tai.plmn_id);
+    ogs_free(Tai.tac);
+
+    v = cJSON_PrintUnformatted(taiItem);
+    ogs_expect(v);
+    cJSON_Delete(taiItem);
+
+    return v;
+}
+
+static int tai_from_text(ogs_5gs_tai_t *tai, const char *text)
+{
+    OpenAPI_tai_t *Tai = NULL;
+    cJSON *taiItem = NULL;
+    char *v = ogs_sbi_url_decode((char *)text);
+
+    if (!v) {
+        ogs_error("ogs_sbi_url_decode() failed : tai[%s]", text);
+        return OGS_ERROR;
+    }
+    taiItem = cJSON_Parse(v);
+    ogs_free(v);
+    if (!taiItem || !cJSON_IsObject(taiItem)) {
+        ogs_error("Cannot parse tai[%s]", text);
+        if (taiItem)
+            cJSON_Delete(taiItem);
+        return OGS_ERROR;
+    }
+    Tai = OpenAPI_tai_parseFromJSON(taiItem);
+    cJSON_Delete(taiItem);
+    if (!Tai) {
+        ogs_error("OpenAPI_tai_parseFromJSON() failed : tai[%s]", text);
+        return OGS_ERROR;
+    }
+
+    memset(tai, 0, sizeof(*tai));
+    if (Tai->plmn_id)
+        ogs_sbi_parse_plmn_id(&tai->plmn_id, Tai->plmn_id);
+    if (Tai->tac)
+        tai->tac = ogs_uint24_from_string_hexadecimal(Tai->tac);
+    OpenAPI_tai_free(Tai);
+    return OGS_OK;
+}
+
+void ogs_sbi_discovery_option_set_preferred_tai(ogs_sbi_discovery_option_t *discovery_option, ogs_5gs_tai_t *tai)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(tai);
+
+    memcpy(&discovery_option->preferred_tai, tai, sizeof(ogs_5gs_tai_t));
+    discovery_option->preferred_tai_presence = true;
+}
+
+char *ogs_sbi_discovery_option_build_preferred_tai(ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(discovery_option->preferred_tai_presence);
+
+    return tai_to_text(&discovery_option->preferred_tai);
+}
+
+int ogs_sbi_discovery_option_parse_preferred_tai(ogs_sbi_discovery_option_t *discovery_option, char *tai)
+{
+    ogs_5gs_tai_t parsed;
+
+    ogs_assert(discovery_option);
+    ogs_assert(tai);
+
+    if (tai_from_text(&parsed, tai) != OGS_OK)
+        return OGS_ERROR;
+    ogs_sbi_discovery_option_set_preferred_tai(discovery_option, &parsed);
+    return OGS_OK;
+}
+
+void ogs_sbi_discovery_option_set_preferred_nf_instances(ogs_sbi_discovery_option_t *discovery_option, const char *ids)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(ids);
+
+    if (discovery_option->preferred_nf_instances)
+        ogs_free(discovery_option->preferred_nf_instances);
+    discovery_option->preferred_nf_instances = ogs_strdup(ids);
+    ogs_assert(discovery_option->preferred_nf_instances);
+}
+
+bool ogs_sbi_discovery_option_is_preferred_nf_instance(ogs_sbi_discovery_option_t *discovery_option, const char *nf_instance_id)
+{
+    const char *p;
+    size_t len;
+
+    ogs_assert(discovery_option);
+
+    if (!discovery_option->preferred_nf_instances || !nf_instance_id || !*nf_instance_id)
+        return false;
+
+    len = strlen(nf_instance_id);
+    for (p = discovery_option->preferred_nf_instances; *p; ) {
+        const char *end = strchr(p, ',');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+
+        if (n == len && strncasecmp(p, nf_instance_id, len) == 0)
+            return true;
+        if (!end)
+            break;
+        p = end + 1;
+    }
+    return false;
+}
+
+void ogs_sbi_discovery_option_set_preferred_locality(ogs_sbi_discovery_option_t *discovery_option, const char *locality)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(locality);
+
+    if (discovery_option->preferred_locality)
+        ogs_free(discovery_option->preferred_locality);
+    discovery_option->preferred_locality = ogs_strdup(locality);
+    ogs_assert(discovery_option->preferred_locality);
+}
+
+void ogs_sbi_discovery_option_add_preferred_collocated_nf_type(
+        ogs_sbi_discovery_option_t *discovery_option, OpenAPI_collocated_nf_type_e type)
+{
+    int i;
+
+    ogs_assert(discovery_option);
+    ogs_assert(type);
+
+    for (i = 0; i < discovery_option->num_of_preferred_collocated_nf_types; i++)
+        if (discovery_option->preferred_collocated_nf_types[i] == type)
+            return;
+    if (discovery_option->num_of_preferred_collocated_nf_types >= (int)OGS_ARRAY_SIZE(discovery_option->preferred_collocated_nf_types)) {
+        ogs_error("OVERFLOW preferred-collocated-nf-types");
+        return;
+    }
+    discovery_option->preferred_collocated_nf_types[discovery_option->num_of_preferred_collocated_nf_types++] = type;
+}
+
+int ogs_sbi_discovery_option_parse_preferred_collocated_nf_types(ogs_sbi_discovery_option_t *discovery_option, const char *text)
+{
+    char *copy, *saveptr = NULL, *name;
+    int rv = OGS_OK;
+
+    ogs_assert(discovery_option);
+    if (!text || !*text)
+        return OGS_ERROR;
+    copy = ogs_strdup(text);
+    ogs_assert(copy);
+    for (name = strtok_r(copy, ",", &saveptr); name; name = strtok_r(NULL, ",", &saveptr)) {
+        OpenAPI_collocated_nf_type_e type = OpenAPI_collocated_nf_type_FromString(name);
+
+        if (!type) {
+            ogs_error("Invalid preferred-collocated-nf-types [%s]", text);
+            rv = OGS_ERROR;
+            break;
+        }
+        ogs_sbi_discovery_option_add_preferred_collocated_nf_type(discovery_option, type);
+    }
+    ogs_free(copy);
+    return rv;
+}
+
+char *ogs_sbi_discovery_option_build_preferred_collocated_nf_types(ogs_sbi_discovery_option_t *discovery_option)
+{
+    char *text = NULL, *next;
+    int i;
+
+    ogs_assert(discovery_option);
+    for (i = 0; i < discovery_option->num_of_preferred_collocated_nf_types; i++) {
+        const char *name = OpenAPI_collocated_nf_type_ToString(discovery_option->preferred_collocated_nf_types[i]);
+
+        next = text ? ogs_msprintf("%s,%s", text, name) : ogs_strdup(name);
+        if (text) ogs_free(text);
+        text = next;
+    }
+    return text;
+}
+
+void ogs_sbi_discovery_option_set_pgw_ind(ogs_sbi_discovery_option_t *discovery_option, bool pgw_ind)
+{
+    ogs_assert(discovery_option);
+
+    discovery_option->pgw_ind = pgw_ind;
+    discovery_option->pgw_ind_presence = true;
+}
+
+void ogs_sbi_discovery_option_set_preferred_pgw_ind(ogs_sbi_discovery_option_t *discovery_option, bool preferred_pgw_ind)
+{
+    ogs_assert(discovery_option);
+
+    discovery_option->preferred_pgw_ind = preferred_pgw_ind;
+    discovery_option->preferred_pgw_ind_presence = true;
+}
+
+int ogs_sbi_discovery_option_parse_boolean(const char *text, bool *value)
+{
+    ogs_assert(value);
+
+    if (text && !strcmp(text, "true"))
+        *value = true;
+    else if (text && !strcmp(text, "false"))
+        *value = false;
+    else
+        return OGS_ERROR;
+    return OGS_OK;
+}
+
+void ogs_sbi_discovery_option_set_amf_region_id(
+        ogs_sbi_discovery_option_t *discovery_option, uint8_t amf_region_id)
+{
+    ogs_assert(discovery_option);
+
+    discovery_option->amf_region_id = amf_region_id;
+    discovery_option->amf_region_id_presence = true;
+}
+
+void ogs_sbi_discovery_option_set_amf_set_id(
+        ogs_sbi_discovery_option_t *discovery_option, uint16_t amf_set_id)
+{
+    ogs_assert(discovery_option);
+
+    discovery_option->amf_set_id = amf_set_id;
+    discovery_option->amf_set_id_presence = true;
+}
+
+char *ogs_sbi_discovery_option_build_amf_region_id(ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(discovery_option->amf_region_id_presence);
+
+    return ogs_msprintf("%02x", discovery_option->amf_region_id);
+}
+
+char *ogs_sbi_discovery_option_build_amf_set_id(ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(discovery_option->amf_set_id_presence);
+
+    return ogs_msprintf("%03x", discovery_option->amf_set_id);
+}
+
+/* The value of a text that has exactly the given number of hexadecimal digits, or -1 */
+static int hex_digits_value(const char *text, size_t digits)
+{
+    int value = 0;
+    size_t i;
+
+    if (!text || strlen(text) != digits)
+        return -1;
+    for (i = 0; i < digits; i++) {
+        if (!isxdigit((unsigned char)text[i]))
+            return -1;
+        value = value * 16 + (isdigit((unsigned char)text[i]) ? text[i] - '0' : (tolower((unsigned char)text[i]) - 'a' + 10));
+    }
+    return value;
+}
+
+/*
+ * Why: the AMF Region Identity is eight bits and the AMF Set Identity ten, and the query has them as the strings of the data types
+ * AmfRegionId (two hexadecimal digits) and AmfSetId (three, the first of them 0 to 3); a text of another form is an incorrect query
+ * parameter.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.3.2.
+ */
+int ogs_sbi_discovery_option_parse_amf_region_id(ogs_sbi_discovery_option_t *discovery_option, const char *text)
+{
+    int value = hex_digits_value(text, 2);
+
+    ogs_assert(discovery_option);
+    if (value < 0) {
+        ogs_error("Invalid amf-region-id [%s]", text ? text : "");
+        return OGS_ERROR;
+    }
+    ogs_sbi_discovery_option_set_amf_region_id(discovery_option, (uint8_t)value);
+    return OGS_OK;
+}
+
+int ogs_sbi_discovery_option_parse_amf_set_id(ogs_sbi_discovery_option_t *discovery_option, const char *text)
+{
+    int value = hex_digits_value(text, 3);
+
+    ogs_assert(discovery_option);
+    if (value < 0 || value > 0x3ff) {
+        ogs_error("Invalid amf-set-id [%s]", text ? text : "");
+        return OGS_ERROR;
+    }
+    ogs_sbi_discovery_option_set_amf_set_id(discovery_option, (uint16_t)value);
+    return OGS_OK;
 }
 
 char *ogs_sbi_discovery_option_build_guami(
@@ -5443,6 +6692,133 @@ int ogs_sbi_discovery_option_parse_tai(
     cJSON_Delete(taiItem);
 
     ogs_free(v);
+    return OGS_OK;
+}
+
+void ogs_sbi_discovery_option_add_tai_list(
+        ogs_sbi_discovery_option_t *discovery_option, ogs_5gs_tai_t *tai)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(tai);
+
+    if (discovery_option->num_of_tai_list >= OGS_MAX_NUM_OF_TAI) {
+        ogs_error("OVERFLOW tai-list [%d:%d]",
+                discovery_option->num_of_tai_list, OGS_MAX_NUM_OF_TAI);
+        return;
+    }
+
+    memcpy(&discovery_option->tai_list[discovery_option->num_of_tai_list],
+            tai, sizeof(ogs_5gs_tai_t));
+    discovery_option->num_of_tai_list++;
+}
+
+char *ogs_sbi_discovery_option_build_tai_list(
+        ogs_sbi_discovery_option_t *discovery_option)
+{
+    cJSON *array = NULL, *item = NULL;
+    char *v = NULL;
+    int i;
+
+    ogs_assert(discovery_option);
+    ogs_assert(discovery_option->num_of_tai_list);
+
+    array = cJSON_CreateArray();
+    ogs_assert(array);
+
+    for (i = 0; i < discovery_option->num_of_tai_list; i++) {
+        OpenAPI_tai_t Tai;
+
+        memset(&Tai, 0, sizeof(Tai));
+        Tai.plmn_id = ogs_sbi_build_plmn_id(
+                &discovery_option->tai_list[i].plmn_id);
+        ogs_assert(Tai.plmn_id);
+        Tai.tac = ogs_uint24_to_0string(discovery_option->tai_list[i].tac);
+        ogs_assert(Tai.tac);
+
+        item = OpenAPI_tai_convertToJSON(&Tai);
+        ogs_assert(item);
+        cJSON_AddItemToArray(array, item);
+
+        ogs_sbi_free_plmn_id(Tai.plmn_id);
+        ogs_free(Tai.tac);
+    }
+
+    v = cJSON_PrintUnformatted(array);
+    ogs_expect(v);
+    cJSON_Delete(array);
+
+    return v;
+}
+
+int ogs_sbi_discovery_option_parse_tai_list(
+        ogs_sbi_discovery_option_t *discovery_option, char *tai_list)
+{
+    cJSON *array = NULL, *item = NULL;
+    ogs_5gs_tai_t parsed[OGS_MAX_NUM_OF_TAI];
+    int num = 0, i;
+    char *v = NULL;
+
+    ogs_assert(discovery_option);
+    ogs_assert(tai_list);
+
+    v = ogs_sbi_url_decode(tai_list);
+    if (!v) {
+        ogs_error("ogs_sbi_url_decode() failed : tai-list[%s]", tai_list);
+        return OGS_ERROR;
+    }
+
+    array = cJSON_Parse(v);
+    ogs_free(v);
+    if (!array || !cJSON_IsArray(array) ||
+            cJSON_GetArraySize(array) < 1 ||
+            cJSON_GetArraySize(array) > OGS_MAX_NUM_OF_TAI) {
+        ogs_error("Invalid tai-list [%s]", tai_list);
+        if (array)
+            cJSON_Delete(array);
+        return OGS_ERROR;
+    }
+
+    memset(parsed, 0, sizeof(parsed));
+    cJSON_ArrayForEach(item, array) {
+        OpenAPI_tai_t *Tai = cJSON_IsObject(item) ?
+            OpenAPI_tai_parseFromJSON(item) : NULL;
+
+        if (!Tai || !Tai->plmn_id || !Tai->plmn_id->mcc ||
+                !Tai->plmn_id->mnc || !Tai->tac) {
+            ogs_error("Invalid tai-list [%s]", tai_list);
+            if (Tai)
+                OpenAPI_tai_free(Tai);
+            cJSON_Delete(array);
+            return OGS_ERROR;
+        }
+
+        ogs_sbi_parse_plmn_id(&parsed[num].plmn_id, Tai->plmn_id);
+        parsed[num].tac = ogs_uint24_from_string_hexadecimal(Tai->tac);
+        num++;
+        OpenAPI_tai_free(Tai);
+    }
+    cJSON_Delete(array);
+
+    for (i = 0; i < num; i++)
+        ogs_sbi_discovery_option_add_tai_list(discovery_option, &parsed[i]);
+
+    return OGS_OK;
+}
+
+int ogs_sbi_discovery_option_parse_supported_features(
+        ogs_sbi_discovery_option_t *discovery_option, char *features)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(features);
+
+    discovery_option->supported_features =
+        ogs_uint64_from_string_hexadecimal(features);
+    if (ogs_errno == EINVAL || ogs_errno == ERANGE) {
+        ogs_error("Invalid supported-features [%s]", features);
+        discovery_option->supported_features = 0;
+        return OGS_ERROR;
+    }
+
     return OGS_OK;
 }
 

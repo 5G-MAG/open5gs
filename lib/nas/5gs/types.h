@@ -888,12 +888,14 @@ ED2(uint8_t spare:7;,
 } __attribute__ ((packed)) ogs_nas_aun3_indication_t;
 
 /* 9.11.3.105 Feature authorization indication
- * O TLV 3-257 */
+ * O TLV 3-257
+ * MBSRAI is bit 1 to bit 2 of octet 3 and HPASE is bit 3, so the MBSRAI value 2 "authorized to operate as MBSR" needs two bits.
+ * Basis: 3GPP TS 24.501 V19.9.0, clause 9.11.3.105. */
 typedef struct ogs_nas_feature_authorization_indication_s {
     uint8_t length;
 ED3(uint8_t spare:5;,
     uint8_t hpase:1;,
-    uint8_t mbsrai:1;)
+    uint8_t mbsrai:2;)
 } __attribute__ ((packed)) ogs_nas_feature_authorization_indication_t;
 
 /* 9.11.3.106 Payload container information

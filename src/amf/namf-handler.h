@@ -30,8 +30,16 @@ int amf_namf_comm_handle_n1_n2_message_transfer(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 int amf_namf_callback_handle_sm_context_status(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+/* Starts the Network-initiated Deregistration of a UE in CM-CONNECTED state (OGS_NOTFOUND for another) */
+int amf_namf_network_initiated_deregistration(
+        amf_ue_t *amf_ue, OpenAPI_deregistration_reason_e dereg_reason, ogs_nas_5gmm_cause_t gmm_cause);
+
 int amf_namf_callback_handle_dereg_notify(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+/* A change item of the Access and Mobility Subscription data that notifies the mbsrOperationAllowed; \p changed is set when
+ * it applies to the UE */
+int amf_namf_update_mbsr_operation_allowed(
+        OpenAPI_change_item_t *change_item, amf_ue_t *amf_ue, bool *changed);
 int amf_namf_callback_handle_sdm_data_change_notify(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 int amf_namf_comm_handle_ue_context_transfer_request(
@@ -66,6 +74,14 @@ int amf_namf_handle_mbs_broadcast_context_update(
 
 /* Whether \p notify_uri has a scheme and an address, so that notifications can be sent to it */
 bool amf_namf_notify_uri_is_valid(const char *notify_uri);
+
+/* The MBS service area (or the Area Session IDs with their areas) of a request, as the context keeps it; the areas are added
+ * to \p out (to \p items and \p union_area), which are allocated as needed */
+void amf_namf_parse_mbs_service_area(ogs_mbs_service_area_t **out, OpenAPI_mbs_service_area_t *api_area);
+void amf_namf_parse_area_info_list(const OpenAPI_list_t *list, ogs_list_t *items, ogs_mbs_service_area_t **union_area);
+
+/* Whether the setup or the modification of the session of \p mbs_context goes to \p gnb */
+bool amf_gnb_takes_mbs_session(amf_gnb_t *gnb, amf_mbs_context_t *mbs_context);
 
 /*
  * Replaces the notification URI and client of \p mbs_context (the target of its ContextStatusNotify requests) by

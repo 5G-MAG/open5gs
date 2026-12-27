@@ -38,6 +38,14 @@ extern "C" {
  * "false"; with true both values are positive numbers: no clause gives a default (rule 12). */
 bool smf_mbs_charging_configure(const char *enabled, const char *volume_threshold, const char *period);
 
+/* The metering method that applies when the MBS charging data of the decision gives none: the key meteringMethod of
+ * smf.mbsCharging (DURATION, VOLUME, DURATION_VOLUME or EVENT); NULL keeps DURATION_VOLUME, the time and the volume of
+ * the counts. Returns false, changing nothing, for another text. */
+bool smf_mbs_charging_set_metering_method(const char *method);
+
+/* The metering method of the MBS session: that of the MBS charging data of its decision, else the pre-configured one */
+OpenAPI_metering_method_e smf_mbs_charging_metering_method(const smf_mbs_sess_t *mbs_sess);
+
 /* Whether the MB-SMF requests MBS charging; the volume threshold and the period of the URR are then the operator's */
 bool smf_mbs_charging_enabled(uint64_t *volume_threshold, uint32_t *period);
 

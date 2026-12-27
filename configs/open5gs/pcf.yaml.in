@@ -95,6 +95,123 @@ pcf:
 #      - rating_group: 20
 
 ################################################################################
+# PCF MBS policy control (Npcf_MBSPolicyControl, TS 29.537; QoS derivation, TS 29.513 clause 7.5.2)
+################################################################################
+#
+# The MBS Policy Decision that the PCF gives the MB-SMF (POST /npcf-mbspolicycontrol/v1/mbs-policies) is derived from the MBS service
+# information. The values that the specification leaves to the operator are set here; each key is optional. Defaults: defaultMaxBitRate
+# 10 Mbps; qi audio 1, video 2, application 2, other 9, qosRef 9; arp priorityLevel 9, NOT_PREEMPT, PREEMPTABLE; the other keys are not set.
+# The specification leaves the ARP, and the 5QI of the application media type (one of two), to the operator and gives no value: the defaults are
+# this file's, not the specification's. Bit rates are a number, a space and a unit (bps, Kbps, Mbps, Gbps). A component that carries
+# mbsQoSReq keeps the rates it gives.
+#
+#   defaultMaxBitRate  Max_DR_DL of a component without a rate of its own
+#   maxBitRate         ceiling of the sum of the Max_DR_DL of the components (not set: no ceiling); a request above it is
+#                      rejected with 403 MBS_SERVICE_INFO_NOT_AUTHORIZED and the ceiling in accMaxMbsBw
+#   guaranteedBitRate  Gua_DR_DL of a component with a GBR 5QI and no minReqMbsBwDl (not set: the Max_DR_DL)
+#   sessionAmbr        Authorized MBS Session AMBR (not set: taken from the request)
+#   deny               true: every request is rejected with 403 MBS_POLICY_CONTEXT_DENIED
+#   qi                 5QI of the media types audio, video, application and other, and of a component that cites only a qosRef
+#   arp                Allocation and Retention Priority of every QoS decision
+#   bsfBinding         true: the PCF registers the MBS sessions it serves at the BSF (Nbsf_Management_Register, TS 29.521 clause 4.2.2.4) and
+#                      deregisters them when the last association or context of a session goes; a Create for a session that another PCF
+#                      serves is answered 308 with that PCF as Location. Not needed with a single PCF (default false). Needs an NRF or an
+#                      SCP to find the BSF.
+#   charging           ratingGroup (a number) and meteringMethod (DURATION, VOLUME, DURATION_VOLUME or EVENT; not set: left to the MB-SMF) of
+#                      the MBS Charging Data that the PCF provisions to an MB-SMF that offers the 5MBS2 feature (TS 29.537 clause 5.2.3.2.6);
+#                      every MBS PCC rule refers to it. Not set: no charging data, and 5MBS2 is not offered.
+#   qosChar            the set of MBS QoS characteristics of each 5QI that is dynamically assigned (not standardized, not preconfigured in the
+#                      network): 5qi, resourceType (NON_GBR, NON_CRITICAL_GBR or CRITICAL_GBR), priorityLevel (1 to 127), packetDelayBudget (ms),
+#                      packetErrorRate (for example 1E-3), averWindow (1 to 4095 ms, GBR types only; optional) and maxDataBurstVol (1 to 2000000
+#                      bytes). A decision that uses such a 5QI carries its set in mbsQosChars, once for each association, and the 5QI is a GBR one
+#                      when the resource type says so. Reached by a 5QI of qi, or of the mbsQoSReq of a component. A 5QI with no set is taken as
+#                      preconfigured (TS 29.537 clause 5.2.3.2.3). Up to 16 sets.
+#   qosOverride        the priority level, the averaging window and the maximum data burst volume that the operator wants for a standardized 5QI
+#                      instead of those of the table 5.7.4-1 of TS 23.501: 5qi, and at least one of priorityLevel (1 to 127), averWindow (1 to
+#                      4095 ms, GBR 5QIs only) and maxDataBurstVol (1 to 2000000 bytes). The QoS decisions with that 5QI carry them
+#                      (TS 29.537 clause 5.2.3.2.3); an averWindow of the mbsQoSReq of a component stays. Up to 16 entries.
+#   sdfResPrio         the ARP that the operator gives the MBS service data flows of a reservation priority (mbsSdfResPrio of a media component, or
+#                      of the MBS service information when the component has none; TS 29.513 clause 7.5.2 leaves the algorithm to the operator):
+#                      resPrio (1 to 16, PRIO_n of TS 29.514 clause 5.6.3.4), priorityLevel (1 to 15), preemptCap (NOT_PREEMPT or MAY_PREEMPT)
+#                      and preemptVuln (NOT_PREEMPTABLE or PREEMPTABLE). A reqMbsArp of the request is first, and a priority with no entry
+#                      keeps the ARP of `arp` below. Up to 16 entries.
+#   udrPolicyData      true: the PCF retrieves the MBS Session policy control data from the UDR (TS 29.519 clause 5.2.16) and authorizes within
+#                      it (the allowed 5QIs, the maximum aggregated GBR, the maximum MBS Session-AMBR). Not needed where the data is local
+#                      to the PCF (default false). Needs an NRF or an SCP to find the UDR.
+#   triggers           The MBS Policy Control Request Triggers that the PCF subscribes from the MB-SMF explicitly, a comma separated list of
+#                      values of the MbsPcrt enumeration of TS 29.537 (MBS_SESSION_UPDATE is the only one). The MB-SMF has its pre-configured
+#                      triggers anyway, so the default is none: the PCF is implicitly subscribed and sends no "mbsPcrts". A set that differs
+#                      from the one an MBS Policy Association has is sent complete with the next answer to the MB-SMF; an empty set after a
+#                      non-empty one is sent as null.
+#   maxMbsArpLevel     how the PCF reads the maxMbsArpLevel of the MBS Session policy control data of the UDR (TS 29.519 clause 5.4.2.31 gives
+#                      "the highest ARP level value allowed for any MBS PCC rule" and does not say whether that is the highest number or the
+#                      highest priority of ArpPriorityLevel): priority (the default) is the highest priority that a rule may have, so a
+#                      rule has that priority level or a higher number; value is the highest number, so a rule has that level or a lower
+#                      number. A reqMbsArp of the request outside the limit is not authorized (403); the ARP that the operator gives is
+#                      brought to the limit.
+#   failureAction      what the PCF does with the MBS PCC rules that an MBS failure report of the MB-SMF names (TS 29.537 clause 5.2.4.1 leaves
+#                      it to the PCF), by failure code (a value of the MbsFailureCode, for example RESOURCE_ALLOCATION_FAILURE): retain (the
+#                      default of every code: the decision stays), reinstall (the rules are provisioned again with the MBS QoS decisions that
+#                      they refer to) or remove (the rules and the MBS QoS decisions that no other rule refers to are removed, until the
+#                      next update of the MBS service information gives them again). A report that names no rule is about the decision as a
+#                      whole and reaches all of its rules. Modifying a rule is done with an update of the MBS service information.
+#   failureRetries     the reinstalls in a row that failure reports can make for one MBS Policy Association (0 to 100, default 3); an update
+#                      that reports no failure ends the series.
+#   alternative        another PCF instance that holds the Individual MBS Policy resources that this one does not: a GET of an identifier that
+#                      this PCF does not know is answered with a redirect to the resource there (TS 29.537 clause 6.1.3.3.3.1). apiRoot is its
+#                      HTTP or HTTPS URI, nfInstanceId (optional, a UUID) is sent as 3gpp-Sbi-Target-Nf-Id, redirect is temporary (307, the
+#                      default) or permanent (308). Without it an unknown identifier is answered 404.
+#
+#  mbsPolicy:
+#    defaultMaxBitRate: 10 Mbps
+#    maxBitRate: 100 Mbps
+#    guaranteedBitRate: 2 Mbps
+#    sessionAmbr: 100 Mbps
+#    deny: false
+#    bsfBinding: false
+#    udrPolicyData: false
+#    triggers: MBS_SESSION_UPDATE
+#    maxMbsArpLevel: priority
+#    failureAction:
+#      RESOURCE_ALLOCATION_FAILURE: reinstall
+#      MBS_QOS_DECISION_ERROR: remove
+#    failureRetries: 3
+#    alternative:
+#      apiRoot: https://pcf2.example.org:7777
+#      nfInstanceId: 54804518-4191-46b3-955c-ac631f953ed8
+#      redirect: temporary
+#    charging:
+#      ratingGroup: 5000
+#      meteringMethod: VOLUME
+#    qi:
+#      audio: 1
+#      video: 2
+#      application: 2
+#      other: 9
+#      qosRef: 9
+#    qosChar:
+#      - 5qi: 130
+#        resourceType: NON_CRITICAL_GBR
+#        priorityLevel: 20
+#        packetDelayBudget: 100
+#        packetErrorRate: 1E-3
+#        averWindow: 2000
+#        maxDataBurstVol: 1000
+#    qosOverride:
+#      - 5qi: 2
+#        priorityLevel: 35
+#        averWindow: 3000
+#    sdfResPrio:
+#      - resPrio: 12
+#        priorityLevel: 3
+#        preemptCap: MAY_PREEMPT
+#        preemptVuln: NOT_PREEMPTABLE
+#    arp:
+#      priorityLevel: 9
+#      preemptCap: NOT_PREEMPT
+#      preemptVuln: PREEMPTABLE
+
+################################################################################
 # PCF Policy Configuration: UE Home PLMN and SUPI Range Based Policies
 ################################################################################
 #

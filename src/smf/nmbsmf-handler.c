@@ -30,6 +30,8 @@
 #include "mbs-pcf.h"
 #include "mbs-chf.h"
 #include "mbs-update.h"
+#include "mbs-aoi.h"
+#include "mbs-session-id.h"
 #include "mbs-subsc.h"
 #include "mbs-ctxsubsc.h"
 #include "mbs-n3mb.h"
@@ -42,6 +44,8 @@
 #include "namf-handler.h"
 #include "mbs-activity.h"
 #include "mbs-redirect.h"
+#include "mbs-http.h"
+#include "mbs-features.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -93,8 +97,9 @@ bool smf_nmbsmf_handle_tmgi_allocate(
         ogs_error("TMGI Allocate: No TmgiAllocate");
         // Extracted from the OpenAPI spec, not the 3GPP TS
         // TmgiAllocate must be present, send error (400)
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-            message, "Bad Request", "Requested TMGI Allocate failed, no TmgiAllocate",  NMBSMF_TMGI_MANDATORY_IE_MISSING);
+        smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+            message, "Bad Request", "Requested TMGI Allocate failed, no TmgiAllocate",  NMBSMF_TMGI_MANDATORY_IE_MISSING,
+            "/TmgiAllocate");
         rv = OGS_ERROR;
         goto cleanup;
     }
@@ -102,9 +107,9 @@ bool smf_nmbsmf_handle_tmgi_allocate(
     if (!TmgiAllocate->is_tmgi_number && !TmgiAllocate->tmgi_list) {
         ogs_error("TMGI Allocate: no tmgi_number or tmgi_list present");
         // tmgi_number or tmgi_list should be present, send error (400 + MANDATORY_IE_MISSING)
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-            message, "Mandatory IE incorrect", "Requested TMGI Allocate failed, no [tmgiNumber] nor [tmgiList] present",
-            NMBSMF_TMGI_MANDATORY_IE_MISSING);
+        smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+            message, "Mandatory IE missing", "Requested TMGI Allocate failed, no [tmgiNumber] nor [tmgiList] present",
+            NMBSMF_TMGI_MANDATORY_IE_MISSING, "/tmgiNumber");
         rv = OGS_ERROR;
         goto cleanup;
     }
@@ -170,9 +175,9 @@ bool smf_nmbsmf_handle_tmgi_allocate(
             /* 403 Forbidden, not 400: TS 29.532 V18.6.0 table 6.1.3.2.3.1-3, the POST /tmgi response
              * table, maps MANDATORY_IE_INCORRECT, "if the required TMGI number for TMGI allocation is
              * not valid," to 403 Forbidden. */
-            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN,
+            smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN,
                 message, "Mandatory IE incorrect", "Requested TMGI Allocate failed, incorrect number in [tmgiNumber]",
-                NMBSMF_TMGI_MANDATORY_IE_INCORRECT);
+                NMBSMF_TMGI_MANDATORY_IE_INCORRECT, "/tmgiNumber");
             rv = OGS_ERROR;
             goto cleanup;
         }
@@ -309,9 +314,9 @@ bool smf_nmbsmf_handle_tmgi_deallocate(
                 // NOTE: TS29532_Nmbsmf_TMGI.yaml, which this build's DELETE handler is generated against, has no
                 // "required: true" on the parameter, contradicting its own governing table. The YAML is the defect.
         ogs_error("TMGI Deallocate: mandatory tmgi-list query parameter missing");
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+        smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
             message, "Bad Request", "Requested TMGI Deallocate failed, no tmgi-list",
-            NMBSMF_TMGI_MANDATORY_QUERY_PARAM_MISSING);
+            NMBSMF_TMGI_MANDATORY_QUERY_PARAM_MISSING, "query: tmgi-list");
         return false;
     }
 
@@ -790,6 +795,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
     bool tmgi_allocated = false;
     bool tmgi_for_alloc_req = false;
     smf_mbs_sess_create_result_e create_result = SMF_MBS_SESS_CREATE_OK;
+    uint64_t requested_features = 0;
 
     int rv = OGS_OK;
 
@@ -799,8 +805,9 @@ bool smf_nmbsmf_handle_mbs_session_create(
         ogs_error("MBS Session Create: No CreateReqData");
         // Extracted from the OpenAPI spec, not the 3GPP TS
         // CreateReqData must be present, send error (400 + MANDATORY_IE_MISSING)
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-            message, "Bad Request", "Requested MBS Session Create failed, no CreateReqData", NMBSMF_MBSSESSION_MANDATORY_IE_MISSING);
+        smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+            message, "Bad Request", "Requested MBS Session Create failed, no CreateReqData", NMBSMF_MBSSESSION_MANDATORY_IE_MISSING,
+            "/CreateReqData");
         rv = OGS_ERROR;
         goto cleanup;
     }
@@ -862,6 +869,18 @@ bool smf_nmbsmf_handle_mbs_session_create(
         ogs_error("MBS Session Create: mbsSessionId.nid is not 11 hexadecimal digits");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
             message, "Error input parameters", "MBS Session Create failed, [mbsSessionId.nid] is not 11 hexadecimal digits",
+            NMBSMF_MBSSESSION_ERROR_INPUT_PARAMETERS);
+        rv = OGS_ERROR;
+        goto cleanup;
+    }
+
+    /* The features of the consumer are a SupportedFeatures string (TS 29.571 V19.8.0 table 5.2.2-1); anything else is an
+     * erroneous input. */
+    if (CreateReqData->supported_features &&
+            !smf_mbs_features_parse(CreateReqData->supported_features, &requested_features)) {
+        ogs_error("MBS Session Create: supportedFeatures is not a string of hexadecimal characters");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+            message, "Error input parameters", "MBS Session Create failed, [supportedFeatures] is not a string of hexadecimal characters",
             NMBSMF_MBSSESSION_ERROR_INPUT_PARAMETERS);
         rv = OGS_ERROR;
         goto cleanup;
@@ -1218,9 +1237,12 @@ bool smf_nmbsmf_handle_mbs_session_create(
             if (!smf_mbs_service_area_take_intended(&mbs_service_area,
                         CreateReqData->mbs_session->mbs_service_area->intended_serv_area_list)) {
                 ogs_error("MBS Session Create: invalid intendedServAreaList");
-                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
+                /* Why: an optional IE of the request has a value that cannot be processed.
+                 * Basis: 3GPP TS 29.500 V19.7.1, table 5.2.7.2-1. */
+                smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
                         "Invalid intendedServAreaList",
-                        "intendedServAreaList: an empty IntendedServiceArea or more entries than the NGAP list holds", NULL);
+                        "intendedServAreaList: an empty IntendedServiceArea or more entries than the NGAP list holds",
+                        "OPTIONAL_IE_INCORRECT", "/mbsSession/mbsServiceArea/intendedServAreaList");
                 rv = OGS_ERROR;
                 goto cleanup;
             }
@@ -1342,6 +1364,14 @@ bool smf_nmbsmf_handle_mbs_session_create(
                             message, "Forbidden", "MBS Session Create failed, [mbsServiceArea] overlaps the service area of an MBS session with the same [mbsSessionId]",
                             NMBSMF_MBSSESSION_OVERLAPPING_MBS_SERVICE_AREA);
             break;
+        case SMF_MBS_SESS_CREATE_SSM_OF_OTHER_AREA:
+            ogs_error("MBS Session Create: the SSM is that of another MBS service area of the same MBS session");
+            /* No application error of table 6.2.7.3-1 names this refusal, ERROR_INPUT_PARAMETERS is the choice of this MB-SMF.
+             * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.2.1. */
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                            message, "Error input parameters", "MBS Session Create failed, [ssm] is that of another MBS service area of the same MBS session",
+                            NMBSMF_MBSSESSION_ERROR_INPUT_PARAMETERS);
+            break;
         default:
             ogs_error("MBS Session Create: MBS Session Id collides with existing MBS Session");
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN,
@@ -1356,17 +1386,8 @@ bool smf_nmbsmf_handle_mbs_session_create(
     /* TMGI and NID together identify the MBS session of an SNPN (TS 23.003 V18.8.0 cl. 30.2: "In a SNPN
      * (Stand-alone Non-Public Network), TMGI is used together with NID (Network Identifier) to identify an
      * MBS Session."): the NID of the request, else the one of this MB-SMF; none for a PLMN. */
-    if (mbs_sess->mbs_session_id.is_tmgi) {
-        const char *session_nid =
-                (CreateReqData->mbs_session->mbs_session_id &&
-                 CreateReqData->mbs_session->mbs_session_id->nid) ?
-            CreateReqData->mbs_session->mbs_session_id->nid : smf_own_nid();
-
-        if (session_nid) {
-            mbs_sess->mbs_session_id.nid = ogs_strdup(session_nid);
-            ogs_assert(mbs_sess->mbs_session_id.nid);
-        }
-    }
+    smf_mbs_sess_assign_nid(mbs_sess, (CreateReqData->mbs_session->mbs_session_id &&
+            CreateReqData->mbs_session->mbs_session_id->nid) ? CreateReqData->mbs_session->mbs_session_id->nid : NULL);
 
     /* TS 29.532 V18.6.0 cl. 5.3.2.2.1, step 1, "The content of the POST request may further contain the following
      * parameters: ... DNN; S-NSSAI;". Both go to the MB-UPF in the N4mb Session Establishment Request (TS 29.244
@@ -1391,6 +1412,11 @@ bool smf_nmbsmf_handle_mbs_session_create(
 
     smf_nmbsmf_take_area_session_policy_id(mbs_sess, CreateReqData->mbs_session);
     smf_nmbsmf_take_associated_session_id(mbs_sess, CreateReqData->mbs_session);
+
+    /* The features both the consumer and this MB-SMF support are the ones of the session; the attributes of MOCNS and REDCAP
+     * are still taken when the consumer did not negotiate them, so that a consumer that sends them without supportedFeatures
+     * is served as before. Basis: 3GPP TS 29.500 V19.7.1, clause 6.6.2. */
+    mbs_sess->supported_features = smf_mbs_features_negotiate(requested_features);
 
     mbs_sess->ingress_tun_addr_req = (CreateReqData->mbs_session->is_ingress_tun_addr_req &&
                                       CreateReqData->mbs_session->ingress_tun_addr_req != 0);
@@ -1456,10 +1482,9 @@ bool smf_nmbsmf_handle_mbs_session_create(
      *********************************************************************/
 
     if (!smf_mbs_sess_create_mbs_data_forwarding(mbs_sess)) {
-        /* The request is valid but this MB-SMF provisions at most OGS_MAX_NUM_OF_QER QoS flows per MBS session
-         * over N4mb (one QER each, in a PFCP message that holds that many). TS 29.500 V18.10.0 table 5.2.7.2-1,
-         * row INSUFFICIENT_RESOURCES, "500 Internal Server Error": "The request is rejected due to insufficient
-         * resources." */
+        /* Why: the QERs of the flows, and the one of the Session-AMBR, do not fit the OGS_MAX_NUM_OF_QER of a PFCP session, which is
+         * insufficient resources, a 500 in the table of the status codes of the application errors.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
         ogs_error("MBS Session Create: more MBS QoS flows than can be provisioned over N4mb");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
             message, "Insufficient resources", "MBS Session Create failed, too many MBS QoS flows for this MB-SMF",
@@ -1733,6 +1758,8 @@ static bool patch_update_refused(ogs_sbi_stream_t *stream, ogs_sbi_message_t *me
                 "Invalid MBS service information", update_detail, NMBSMF_MBSSESSION_INVALID_MBS_SERVICE_INFO);
         return true;
     default:
+        /* Why: the result left is the flows that do not fit the PFCP session, which is insufficient resources, a 500.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, message,
                 "Insufficient resources", update_detail, NMBSMF_MBSSESSION_INSUFFICIENT_RESOURCES);
         return true;
@@ -1885,10 +1912,12 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
             smf_mbs_removal_tell_qos_updated(mbs_sess);
         if (area) {
             smf_mbs_send_service_area_update(mbs_sess);
-            /* a UE that is outside the updated area is one that left the areas of the session.
-             * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
-            smf_mbs_aoi_area_updated(mbs_sess);
         }
+        /* the Area Of Interest of the UEs that joined follows the new area, or ends with it; a UE that is outside the updated area
+         * is one that left the areas of the session.
+         * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
+        if (update.area_changed)
+            smf_mbs_aoi_service_area_updated(mbs_sess);
     }
 
     ogs_assert(response);
@@ -2534,18 +2563,19 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     ContextUpdateReqData = message->NmbsmfContextUpdateReqData;
     if (!ContextUpdateReqData) {
         ogs_error("ContextUpdate: No ContextUpdateReqData");
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+        smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
                 message, "Bad Request", "Requested ContextUpdate failed, no ContextUpdateReqData",
-                NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT);
+                NMBSMF_MBSSESSION_MANDATORY_IE_MISSING, "/ContextUpdateReqData");
         return false;
     }
 
     if (!ContextUpdateReqData->nfc_instance_id || !ContextUpdateReqData->mbs_session_id) {
         ogs_error("ContextUpdate: No [nfcInstanceId] or [mbsSessionId]");
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+        smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
                 message, "Mandatory IE missing",
                 "Requested ContextUpdate failed, no [nfcInstanceId] or [mbsSessionId] present",
-                NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT);
+                NMBSMF_MBSSESSION_MANDATORY_IE_MISSING,
+                !ContextUpdateReqData->nfc_instance_id ? "/nfcInstanceId" : "/mbsSessionId");
         return false;
     }
 
@@ -2556,8 +2586,12 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         ogs_warn("ContextUpdate: %s", error_detail);
         if (error_status == OGS_SBI_HTTP_STATUS_NOT_FOUND && smf_mbs_redirect_answer(stream, message, false))
             return false;
-        ogs_sbi_server_send_error(stream, error_status, message, error_status == OGS_SBI_HTTP_STATUS_NOT_FOUND ?
-                "Not Found" : "Mandatory IE incorrect", error_detail, error_cause);
+        if (error_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST)
+            /* the only 400 of the search is the Area Session ID that a location dependent session needs */
+            smf_mbs_http_send_ie_error(stream, error_status, message, "Mandatory IE incorrect", error_detail, error_cause,
+                    "/areaSessionId");
+        else
+            ogs_sbi_server_send_error(stream, error_status, message, "Not Found", error_detail, error_cause);
         return false;
     }
 

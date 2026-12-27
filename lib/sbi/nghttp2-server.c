@@ -99,6 +99,18 @@ typedef struct ogs_sbi_stream_s {
     ogs_sbi_request_t       *request;
     bool                    memory_overflow;
 
+    /*
+     * The Content-Length header field of the request, which the HTTP/2 library does not check (see the option of the session): whether
+     * the request has one, its value, and whether the request is wrong for it, that is the value is not a number, two header fields differ,
+     * or the content is longer than the value (the check that it is not shorter is made when the request is complete).
+     */
+    bool                    content_length_declared;
+    size_t                  content_length_value;
+    bool                    content_length_incorrect;
+
+    /* a pseudo header field that is repeated, or one that is missing when the request is complete: the library no longer refuses it */
+    bool                    malformed;
+
     /* how much of the response body has been sent in DATA frames */
     size_t                  content_sent;
 
@@ -668,6 +680,7 @@ static bool server_send_rspmem_persistent(
     char datebuf[DATE_STRLEN];
     char srv_version[128];
     char clen[128];
+    bool nf_server = false;
 
     ogs_assert(response);
 
@@ -686,11 +699,27 @@ static bool server_send_rspmem_persistent(
     fd = sock->fd;
     ogs_assert(fd != INVALID_SOCKET); /* Check if session is removed */
 
+    /*
+     * The response gives the peers of the request in its 3gpp-Sbi-NF-Peer-Info header.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.21.
+     */
+    ogs_sbi_response_set_peer_info(response, stream->request);
+
     nvlen = 3; /* :status && server && date */
 
+    /*
+     * The NF identifies itself with its own Server header field (the MBSF and the MBSTF do): the one of the library is left out, Server is
+     * not a list field. The library identifies the NF that sets none.
+     * Basis: 3GPP TS 26.517 V19.3.0, clause 8.2.3.3.1.
+     */
     for (hi = ogs_hash_first(response->http.headers);
-            hi; hi = ogs_hash_next(hi))
+            hi; hi = ogs_hash_next(hi)) {
         nvlen++;
+        if (ogs_strcasecmp(ogs_hash_this_key(hi), "server") == 0)
+            nf_server = true;
+    }
+    if (nf_server)
+        nvlen--;
 
     if (response->http.content && response->http.content_length)
         nvlen++;
@@ -712,9 +741,12 @@ static bool server_send_rspmem_persistent(
 
     add_header(&nva[i++], ":status", status_string[response->status]);
 
-    ogs_snprintf(srv_version, sizeof(srv_version),
-            "Open5GS %s", ogs_app()->version ? ogs_app()->version : "TEST");
-    add_header(&nva[i++], "server", srv_version);
+    if (!nf_server) {
+        ogs_snprintf(srv_version, sizeof(srv_version),
+                "Open5GS %s",
+                ogs_app()->version ? ogs_app()->version : "TEST");
+        add_header(&nva[i++], "server", srv_version);
+    }
     add_header(&nva[i++], "date", get_date_string(datebuf));
 
     if (response->http.content && response->http.content_length) {
@@ -1462,6 +1494,7 @@ static int session_set_callbacks(ogs_sbi_session_t *sbi_sess)
 {
     int rv;
     nghttp2_session_callbacks *callbacks = NULL;
+    nghttp2_option *option = NULL;
 
     ogs_assert(sbi_sess);
 
@@ -1503,10 +1536,26 @@ static int session_set_callbacks(ogs_sbi_session_t *sbi_sess)
     nghttp2_session_callbacks_set_send_callback(callbacks, send_callback);
 #endif
 
-    rv = nghttp2_session_server_new(&sbi_sess->session, callbacks, sbi_sess);
+    /*
+     * The library must not close the connection on a Content-Length that is not the length of the content, so that the NF answers 411.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+     */
+    rv = nghttp2_option_new(&option);
     if (rv != 0) {
-        ogs_error("nghttp2_session_callbacks_new() failed (%d:%s)",
+        ogs_error("nghttp2_option_new() failed (%d:%s)",
                     rv, nghttp2_strerror(rv));
+        nghttp2_session_callbacks_del(callbacks);
+        return OGS_ERROR;
+    }
+    nghttp2_option_set_no_http_messaging(option, 1);
+
+    rv = nghttp2_session_server_new2(
+            &sbi_sess->session, callbacks, sbi_sess, option);
+    nghttp2_option_del(option);
+    if (rv != 0) {
+        ogs_error("nghttp2_session_server_new2() failed (%d:%s)",
+                    rv, nghttp2_strerror(rv));
+        nghttp2_session_callbacks_del(callbacks);
         return OGS_ERROR;
     }
 
@@ -1596,11 +1645,45 @@ static int on_frame_recv(nghttp2_session *session,
                  * "If the received HTTP request contains content larger than the NF is able to
                  * process, the NF shall reject the HTTP request with the HTTP status code"
                  * 413 Content Too Large. Table 5.2.7.1-1 marks 413 mandatory for PATCH/POST. */
+                /*
+                 * Why: the 413 answer to a payload over the maximum names the application error of the table.
+                 * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+                 */
                 ogs_error("[DROP] Overflow");
                 ogs_assert(true ==
                     ogs_sbi_server_send_error(stream,
                         OGS_SBI_HTTP_STATUS_PAYLOAD_TOO_LARGE, NULL,
-                        "Payload Too Large", "Request body exceeds the maximum size this server accepts", NULL));
+                        "Payload Too Large", "Request body exceeds the maximum size this server accepts",
+                        "MAX_JSON_SIZE_EXCEEDED"));
+                break;
+            }
+
+            /* the library used to refuse a request without method or path, or with a repeated pseudo header field */
+            if (stream->malformed == true ||
+                    request->h.method == NULL || request->h.uri == NULL) {
+                ogs_error("[DROP] Malformed request");
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
+                        "Bad Request", "The HTTP request is malformed", NULL));
+                break;
+            }
+
+            /*
+             * The request is rejected when the Content-Length header field is not the length of its content: 411 Length Required and INCORRECT_LENGTH.
+             * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+             */
+            if (stream->content_length_incorrect == true ||
+                    (stream->content_length_declared == true &&
+                     request->http.content_length !=
+                        stream->content_length_value)) {
+                ogs_error("[DROP] Content-Length");
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_LENGTH_REQUIRED, NULL,
+                        "Length Required",
+                        "The Content-Length header field is not the length of the content of the request",
+                        "INCORRECT_LENGTH"));
                 break;
             }
 
@@ -1706,6 +1789,48 @@ static int on_stream_close(nghttp2_session *session, int32_t stream_id,
     return 0;
 }
 
+static bool is_content_length_name(const uint8_t *name, size_t len)
+{
+    static const char CONTENT_LENGTH[] = "content-length";
+
+    return len == sizeof(CONTENT_LENGTH) - 1 &&
+            ogs_strncasecmp((const char *)name, CONTENT_LENGTH, len) == 0;
+}
+
+/*
+ * A Content-Length header field that is not a number, or that differs from an earlier one of the request, is incorrect.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+ */
+static void content_length_declare(ogs_sbi_stream_t *stream, const char *value)
+{
+    size_t length = 0;
+    const char *p;
+
+    ogs_assert(stream);
+    ogs_assert(value);
+
+    if (*value == '\0') {
+        stream->content_length_incorrect = true;
+        return;
+    }
+    for (p = value; *p; p++) {
+        if (*p < '0' || *p > '9' || length > (SIZE_MAX - 9) / 10) {
+            stream->content_length_incorrect = true;
+            return;
+        }
+        length = length * 10 + (size_t)(*p - '0');
+    }
+
+    if (stream->content_length_declared &&
+            stream->content_length_value != length) {
+        stream->content_length_incorrect = true;
+        return;
+    }
+
+    stream->content_length_declared = true;
+    stream->content_length_value = length;
+}
+
 static int on_header(nghttp2_session *session, const nghttp2_frame *frame,
                      nghttp2_rcbuf *name, nghttp2_rcbuf *value,
                      uint8_t flags, void *user_data)
@@ -1741,14 +1866,21 @@ static int on_header(nghttp2_session *session, const nghttp2_frame *frame,
 
     ogs_assert(name);
     namebuf = nghttp2_rcbuf_get_buf(name);
-    ogs_assert(namebuf.base);
-    ogs_assert(namebuf.len);
 
     ogs_assert(value);
     valuebuf = nghttp2_rcbuf_get_buf(value);
-    ogs_assert(valuebuf.base);
 
-    if (valuebuf.len == 0) return 0;
+    /* the library no longer refuses a header field without a name: the request is answered 400 when it is complete */
+    if (namebuf.base == NULL || namebuf.len == 0) {
+        stream->malformed = true;
+        return 0;
+    }
+
+    if (valuebuf.base == NULL || valuebuf.len == 0) {
+        if (is_content_length_name(namebuf.base, namebuf.len))
+            stream->content_length_incorrect = true;
+        return 0;
+    }
 
     namestr = ogs_strndup((const char *)namebuf.base, namebuf.len);
     ogs_assert(namestr);
@@ -1763,9 +1895,20 @@ static int on_header(nghttp2_session *session, const nghttp2_frame *frame,
         struct yuarel_param params[MAX_NUM_OF_PARAM_IN_QUERY+2];
         int j;
 
-        ogs_assert(request->h.uri == NULL);
+        if (request->h.uri != NULL) {
+            /* :path twice */
+            stream->malformed = true;
+            ogs_free(namestr);
+            ogs_free(valuestr);
+            return 0;
+        }
         request->h.uri = ogs_sbi_parse_uri(valuestr, "?", &saveptr);
-        ogs_assert(request->h.uri);
+        if (request->h.uri == NULL) {
+            stream->malformed = true;
+            ogs_free(namestr);
+            ogs_free(valuestr);
+            return 0;
+        }
 
         memset(params, 0, sizeof(params));
 
@@ -1805,11 +1948,18 @@ static int on_header(nghttp2_session *session, const nghttp2_frame *frame,
     } else if (namebuf.len == sizeof(METHOD) - 1 &&
             memcmp(METHOD, namebuf.base, namebuf.len) == 0) {
 
-        ogs_assert(request->h.method == NULL);
-        request->h.method = ogs_strdup(valuestr);
-        ogs_assert(request->h.method);
+        if (request->h.method != NULL) {
+            /* :method twice */
+            stream->malformed = true;
+        } else {
+            request->h.method = ogs_strdup(valuestr);
+            ogs_assert(request->h.method);
+        }
 
     } else {
+
+        if (is_content_length_name(namebuf.base, namebuf.len))
+            content_length_declare(stream, valuestr);
 
         ogs_sbi_header_set(request->http.headers, namestr, valuestr);
 
@@ -1845,8 +1995,25 @@ static int on_data_chunk_recv(nghttp2_session *session, uint8_t flags,
     ogs_assert(data);
     ogs_assert(len);
 
+    /*
+     * The content is longer than the Content-Length says: it is dropped, the request is answered when it is complete.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+     */
+    if (stream->content_length_incorrect ||
+            (stream->content_length_declared &&
+             request->http.content_length + len >
+                stream->content_length_value)) {
+        stream->content_length_incorrect = true;
+        return 0;
+    }
+
 #define MAX_HTTP_CONTENT_LEN (256 * 1024 * 1024) /* 256MB */
-    if (request->http.content_length + len > MAX_HTTP_CONTENT_LEN) {
+    /*
+     * Why: the content is kept with a terminating NUL, so a content of the whole maximum does not fit and is answered 413 as
+     * one past it is, not 503 for the allocation that fails.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+     */
+    if (request->http.content_length + len >= MAX_HTTP_CONTENT_LEN) {
         stream->memory_overflow = true;
 
         ogs_error("Payload too large : Content-Length[%d], len[%d]",
@@ -1854,7 +2021,7 @@ static int on_data_chunk_recv(nghttp2_session *session, uint8_t flags,
 
         ogs_sbi_server_send_error(stream,
                 OGS_SBI_HTTP_STATUS_PAYLOAD_TOO_LARGE,
-                NULL, "Payload too large", NULL, NULL);
+                NULL, "Payload too large", NULL, "MAX_JSON_SIZE_EXCEEDED");
 
         return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
     }
@@ -1878,9 +2045,14 @@ static int on_data_chunk_recv(nghttp2_session *session, uint8_t flags,
                     (int)request->http.content_length, (int)len);
         ogs_log_hexdump(OGS_LOG_ERROR, data, len);
 
+        /*
+         * Why: the content cannot be kept for lack of memory, which the table has as insufficient resources of the NF, with the
+         * status code 500 that goes with that cause.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+         */
         ogs_sbi_server_send_error(stream,
-                OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE,
-                NULL, "Memory Overflow", NULL, NULL);
+                OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+                NULL, "Memory Overflow", NULL, "INSUFFICIENT_RESOURCES");
 
         return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
     }

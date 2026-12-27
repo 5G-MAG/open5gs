@@ -20,6 +20,9 @@
 #include "mbs-subscription.h"
 #include "sbi-path.h"
 #include "nudr-handler.h"
+#include "mbs-session-policy.h"
+#include "iptv-config.h"
+#include "app-subs.h"
 
 static bool nudr_validate_imsi_supi(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, char *supi)
@@ -477,6 +480,33 @@ bool udr_nudr_dr_handle_subscription_context(
     return false;
 }
 
+/*
+ * The MBSR operation allowed information of the UE goes to the Access and Mobility Subscription data as it is provisioned.
+ * Basis: 3GPP TS 29.503 V19.7.0, clause 6.1.6.2.4.
+ */
+OpenAPI_mbsr_operation_allowed_t *udr_mbsr_operation_allowed(const char *supi, const char *json)
+{
+    cJSON *document = NULL;
+    OpenAPI_mbsr_operation_allowed_t *allowed = NULL;
+
+    if (!json)
+        return NULL;
+
+    document = cJSON_Parse(json);
+    if (document && cJSON_IsObject(document))
+        allowed = OpenAPI_mbsr_operation_allowed_parseFromJSON(document);
+    if (document)
+        cJSON_Delete(document);
+
+    if (!allowed)
+        ogs_error("[%s] %s is not an MbsrOperationAllowed "
+                "(TS 29.503 table 6.1.6.2.103-1): no MBSR operation "
+                "allowed information is given",
+                supi ? supi : "", OGS_MBSR_OPERATION_ALLOWED_STRING);
+
+    return allowed;
+}
+
 bool udr_nudr_dr_handle_subscription_provisioned(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -715,6 +745,19 @@ bool udr_nudr_dr_handle_subscription_provisioned(
             processNssai = true;
             processQmcConfigInfo = true;
             processMbsrOperationAllowed = true;
+        }
+
+        /*
+         * The MBSR Operation allowed indication of the subscriber, which the UDM gives to the AMF in the Access and Mobility
+         * Subscription data. A subscriber that has none is not allowed for MBSR operation.
+         * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.2.2.2.
+         */
+        if (processMbsrOperationAllowed && subscription_data.mbsr_operation_allowed) {
+            MbsrOperationAllowed = udr_mbsr_operation_allowed(
+                    supi, subscription_data.mbsr_operation_allowed);
+            if (MbsrOperationAllowed)
+                AccessAndMobilitySubscriptionData.mbsr_operation_allowed =
+                    MbsrOperationAllowed;
         }
 
         /*
@@ -1432,6 +1475,300 @@ cleanup:
     return false;
 }
 
+/* The MBSSessionPolicyControlData resource, /policy-data/mbs-session-pol-data/{polSessionId}, has the retrieval only.
+ * Basis: 3GPP TS 29.519 V19.9.0, clause 5.2.16.3.1. */
+static bool handle_mbs_session_pol_data(
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    udr_mbs_answer_t answer;
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response;
+    bool ok;
+
+    if (!recvmsg->h.resource.component[2] || recvmsg->h.resource.component[3]) {
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, recvmsg,
+                "No polSessionId", recvmsg->h.uri, NULL));
+        return false;
+    }
+    if (strcmp(recvmsg->h.method, OGS_SBI_HTTP_METHOD_GET) != 0) {
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, recvmsg,
+                "Invalid HTTP method", recvmsg->h.method, NULL));
+        return false;
+    }
+
+    udr_mbs_sess_pol_get(recvmsg->h.resource.component[2], recvmsg->param.supp_feat, &answer);
+    ok = answer.status == OGS_SBI_HTTP_STATUS_OK;
+    if (ok) {
+        memset(&sendmsg, 0, sizeof(sendmsg));
+        sendmsg.MbsSessPolCtrlData = answer.data;
+        response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+    } else {
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, answer.status, recvmsg, answer.title, recvmsg->h.uri, answer.cause));
+    }
+    udr_mbs_answer_clear(&answer);
+    return ok;
+}
+
+/* The notification of a change of an IPTV configuration to the subscriptions that match it (TS 29.519 V19.9.0 clauses 6.2.13.1 and
+ * 6.3.4): one notification for each subscription. \p before is NULL for a creation, \p after for a deletion. */
+static void notify_iptv_change(const char *res_uri_base, const char *id,
+        const OpenAPI_iptv_config_data_t *before, const OpenAPI_iptv_config_data_t *after)
+{
+    OpenAPI_list_t *targets = udr_app_subs_iptv_targets(before, after);
+    OpenAPI_lnode_t *node;
+    char *res_uri = ogs_msprintf("%s/%s", res_uri_base, id);
+
+    ogs_assert(res_uri);
+    OpenAPI_list_for_each(targets, node) {
+        udr_app_subs_target_t *target = node->data;
+        OpenAPI_application_data_change_notif_t *notif = udr_app_subs_iptv_notif(after, res_uri, target->notif_id);
+
+        if (!udr_sbi_send_application_data_notify(target->notification_uri, notif))
+            ogs_error("The notification of the change of [%s] to [%s] was not sent", res_uri, target->notification_uri);
+        OpenAPI_application_data_change_notif_free(notif);
+    }
+    udr_app_subs_targets_free(targets);
+    ogs_free(res_uri);
+}
+
+/* The Application Data Subscriptions, /application-data/subs-to-notify (POST and GET), and the Individual Application Data
+ * Subscription, /application-data/subs-to-notify/{subsId} (PUT, DELETE and GET).
+ * Basis: 3GPP TS 29.519 V19.9.0, clauses 6.2.13 and 6.2.14. */
+static bool handle_application_data_subs(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    udr_app_subs_answer_t answer;
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response;
+    ogs_sbi_server_t *server;
+    ogs_sbi_header_t header;
+    const char *method = recvmsg->h.method;
+    const char *id = recvmsg->h.resource.component[2];
+    OpenAPI_data_filter_t *filter = NULL;
+    char *location = NULL;
+    bool ok;
+
+    server = ogs_sbi_server_from_stream(stream);
+    ogs_assert(server);
+
+    if (recvmsg->h.resource.component[3]) {
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, recvmsg,
+                "Unknown resource name", recvmsg->h.uri, NULL));
+        return false;
+    }
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    memset(&answer, 0, sizeof(answer));
+    if (!id) {
+        if (!strcmp(method, OGS_SBI_HTTP_METHOD_POST)) {
+            if (!recvmsg->ApplicationDataSubs) {
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                        "No ApplicationDataSubs", recvmsg->h.uri, "MANDATORY_IE_MISSING"));
+                return false;
+            }
+            udr_app_subs_create(recvmsg->ApplicationDataSubs, &answer);
+            sendmsg.ApplicationDataSubs = answer.data;
+            if (answer.id) {
+                memset(&header, 0, sizeof(header));
+                header.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_nudr_dr);
+                header.api.version = (char *)OGS_SBI_API_V1;
+                header.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_APPLICATION_DATA;
+                header.resource.component[1] = (char *)OGS_SBI_RESOURCE_NAME_SUBS_TO_NOTIFY;
+                header.resource.component[2] = answer.id;
+                location = ogs_sbi_server_uri(server, &header);
+                ogs_assert(location);
+                sendmsg.http.location = location;
+            }
+        } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_GET)) {
+            if (recvmsg->param.data_filter) {
+                cJSON *json = cJSON_Parse(recvmsg->param.data_filter);
+
+                filter = json ? OpenAPI_data_filter_parseFromJSON(json) : NULL;
+                if (json) cJSON_Delete(json);
+                if (!filter) {
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                            "The data-filter is not a DataFilter", recvmsg->h.uri, "INVALID_QUERY_PARAM"));
+                    return false;
+                }
+            }
+            udr_app_subs_query(filter, &answer);
+            sendmsg.ApplicationDataSubsList = answer.list;
+            if (filter) OpenAPI_data_filter_free(filter);
+        } else {
+            ogs_assert(true ==
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, recvmsg,
+                    "Invalid HTTP method", method, NULL));
+            return false;
+        }
+    } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_PUT)) {
+        if (!recvmsg->ApplicationDataSubs) {
+            ogs_assert(true ==
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                    "No ApplicationDataSubs", recvmsg->h.uri, "MANDATORY_IE_MISSING"));
+            return false;
+        }
+        udr_app_subs_put(id, recvmsg->ApplicationDataSubs, &answer);
+        sendmsg.ApplicationDataSubs = answer.data;
+    } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_GET)) {
+        udr_app_subs_get(id, &answer);
+        sendmsg.ApplicationDataSubs = answer.data;
+    } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_DELETE)) {
+        udr_app_subs_delete(id, &answer);
+    } else {
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, recvmsg,
+                "Invalid HTTP method", method, NULL));
+        return false;
+    }
+
+    ok = answer.status < 300;
+    if (ok) {
+        response = ogs_sbi_build_response(&sendmsg, answer.status);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+    } else {
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, answer.status, recvmsg, answer.title, recvmsg->h.uri, answer.cause));
+    }
+    /* the answer owns the data that the response was built from */
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    udr_app_subs_answer_clear(&answer);
+    if (location) ogs_free(location);
+    return ok;
+}
+
+/* The IPTV Configurations, /application-data/iptvConfigData (a query), and the Individual IPTV Configuration,
+ * /application-data/iptvConfigData/{configurationId} (PUT, PATCH and DELETE).
+ * Basis: 3GPP TS 29.519 V19.9.0, clauses 6.2.11 and 6.2.12. */
+bool udr_nudr_dr_handle_application_data(
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    udr_iptv_answer_t answer;
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response;
+    ogs_sbi_server_t *server;
+    ogs_sbi_header_t header;
+    const char *method = recvmsg->h.method;
+    char *res_uri_base = NULL, *location = NULL;
+    const char *id = recvmsg->h.resource.component[2];
+    bool ok;
+
+    ogs_assert(stream);
+    server = ogs_sbi_server_from_stream(stream);
+    ogs_assert(server);
+
+    if (recvmsg->h.resource.component[1] &&
+            !strcmp(recvmsg->h.resource.component[1], OGS_SBI_RESOURCE_NAME_SUBS_TO_NOTIFY))
+        return handle_application_data_subs(stream, recvmsg);
+
+    if (!recvmsg->h.resource.component[1] ||
+            strcmp(recvmsg->h.resource.component[1], OGS_SBI_RESOURCE_NAME_IPTV_CONFIG_DATA) != 0 ||
+            recvmsg->h.resource.component[3]) {
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, recvmsg,
+                "Unknown resource name", recvmsg->h.uri, NULL));
+        return false;
+    }
+
+    memset(&header, 0, sizeof(header));
+    header.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_nudr_dr);
+    header.api.version = (char *)OGS_SBI_API_V1;
+    header.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_APPLICATION_DATA;
+    header.resource.component[1] = (char *)OGS_SBI_RESOURCE_NAME_IPTV_CONFIG_DATA;
+    res_uri_base = ogs_sbi_server_uri(server, &header);
+    ogs_assert(res_uri_base);
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    if (!id) {
+        udr_iptv_query_t query;
+
+        if (strcmp(method, OGS_SBI_HTTP_METHOD_GET) != 0) {
+            ogs_free(res_uri_base);
+            ogs_assert(true ==
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, recvmsg,
+                    "Invalid HTTP method", method, NULL));
+            return false;
+        }
+        memset(&query, 0, sizeof(query));
+        query.config_ids = recvmsg->param.config_ids;
+        query.dnns = recvmsg->param.dnns;
+        query.snssais = recvmsg->param.snssais;
+        query.supis = recvmsg->param.supis;
+        query.inter_group_ids = recvmsg->param.inter_group_ids;
+        query.res_uri_base = res_uri_base;
+        udr_iptv_config_query(&query, &answer);
+        sendmsg.IptvConfigDataList = answer.list;
+    } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_PUT)) {
+        if (!recvmsg->IptvConfigData) {
+            ogs_free(res_uri_base);
+            ogs_assert(true ==
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                    "No IptvConfigData", recvmsg->h.uri, "MANDATORY_IE_MISSING"));
+            return false;
+        }
+        udr_iptv_config_put(id, recvmsg->IptvConfigData, &answer);
+        sendmsg.IptvConfigData = answer.data;
+        if (answer.created) {
+            header.resource.component[2] = (char *)id;
+            location = ogs_sbi_server_uri(server, &header);
+            ogs_assert(location);
+            sendmsg.http.location = location;
+        }
+    } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_PATCH)) {
+        if (!recvmsg->IptvConfigDataPatch) {
+            ogs_free(res_uri_base);
+            ogs_assert(true ==
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                    "No IptvConfigDataPatch", recvmsg->h.uri, "MANDATORY_IE_MISSING"));
+            return false;
+        }
+        udr_iptv_config_patch(id, recvmsg->IptvConfigDataPatch, &answer);
+        sendmsg.IptvConfigData = answer.data;
+    } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_DELETE)) {
+        udr_iptv_config_delete(id, &answer);
+    } else {
+        ogs_free(res_uri_base);
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, recvmsg,
+                "Invalid HTTP method", method, NULL));
+        return false;
+    }
+
+    ok = answer.status < 300;
+    if (ok) {
+        response = ogs_sbi_build_response(&sendmsg, answer.status);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+    } else {
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, answer.status, recvmsg, answer.title, recvmsg->h.uri, answer.cause));
+    }
+    /* Why: the subscriptions to the changes of application data are told of a creation, a replacement, a modification and a deletion of
+     * an IPTV configuration, after the consumer that made the change has its answer.
+     * Basis: 3GPP TS 29.519 V19.9.0, clause 6.2.13.1. */
+    if (ok && id && strcmp(method, OGS_SBI_HTTP_METHOD_GET) != 0) {
+        if (!strcmp(method, OGS_SBI_HTTP_METHOD_DELETE))
+            notify_iptv_change(res_uri_base, id, answer.before, NULL);
+        else if (!strcmp(method, OGS_SBI_HTTP_METHOD_PATCH))
+            notify_iptv_change(res_uri_base, id, answer.data, answer.data);
+        else
+            notify_iptv_change(res_uri_base, id, answer.before, answer.data);
+    }
+    /* the answer owns the data that the response was built from */
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    udr_iptv_answer_clear(&answer);
+    if (location) ogs_free(location);
+    ogs_free(res_uri_base);
+    return ok;
+}
+
 bool udr_nudr_dr_handle_policy_data(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -1660,6 +1997,12 @@ bool udr_nudr_dr_handle_policy_data(
         END
 
         break;
+
+    CASE(OGS_SBI_RESOURCE_NAME_MBS_SESSION_POL_DATA)
+        bool handled = handle_mbs_session_pol_data(stream, recvmsg);
+
+        ogs_subscription_data_free(&subscription_data);
+        return handled;
 
     DEFAULT
         strerror = ogs_msprintf("Invalid resource name [%s]",

@@ -33,6 +33,7 @@ libsbi_sources = files('''
     server.c
 
     client.c
+    redirect.c
     context.c
 
     nnrf-build.c
@@ -41,6 +42,7 @@ libsbi_sources = files('''
     nnrf-mbupf.c
     nnrf-path.c
     
+    oauth2.c
     path.c
     nf-sm.c
 '''.split())

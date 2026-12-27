@@ -194,6 +194,12 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
     if (nf_instance->fqdn)
         NFProfile->fqdn = ogs_strdup(nf_instance->fqdn);
 
+    if (nf_instance->locality)
+        NFProfile->locality = ogs_strdup(nf_instance->locality);
+
+    if (nf_instance->recovery_time)
+        NFProfile->recovery_time = ogs_strdup(nf_instance->recovery_time);
+
     NFProfile->is_priority = true;
     NFProfile->priority = nf_instance->priority;
     NFProfile->is_capacity = true;
@@ -410,6 +416,10 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
 
             /* MbSmfInfo and MbUpfInfo are maps of their own (mbSmfInfoList, mbUpfInfoList), built below. */
 
+        } else if (ogs_sbi_nf_type_has_tai_scope_info(nf_info->nf_type)) {
+
+            /* The TAIs that an NEF, NWDAF, DCCF or MFAF serves are only kept to answer a discovery with a tai-list. */
+
         } else if (nf_info->nf_type == OpenAPI_nf_type_SCP) {
 
             /* SCP info will be skipped here first and dealt with below. */
@@ -501,6 +511,12 @@ void ogs_nnrf_nfm_free_nf_profile(OpenAPI_nf_profile_t *NFProfile)
 
     if (NFProfile->fqdn)
         ogs_free(NFProfile->fqdn);
+
+    if (NFProfile->locality)
+        ogs_free(NFProfile->locality);
+
+    if (NFProfile->recovery_time)
+        ogs_free(NFProfile->recovery_time);
 
     if (NFProfile->collocated_nf_instances) {
         OpenAPI_list_for_each(NFProfile->collocated_nf_instances, node)
@@ -855,6 +871,9 @@ static OpenAPI_smf_info_t *build_smf_info(ogs_sbi_nf_info_t *nf_info)
         return NULL;
     }
 
+    if (nf_info->smf.pgw_fqdn)
+        SmfInfo->pgw_fqdn = ogs_strdup(nf_info->smf.pgw_fqdn);
+
     sNssaiSmfInfoList = OpenAPI_list_create();
     if (!sNssaiSmfInfoList) {
         ogs_error("No sNssaiSmfInfoList");
@@ -1014,6 +1033,37 @@ static OpenAPI_smf_info_t *build_smf_info(ogs_sbi_nf_info_t *nf_info)
     return SmfInfo;
 }
 
+/* The list of Guami of the AmfInfo (backupInfoAmfFailure, backupInfoAmfRemoval), NULL when there is none */
+static OpenAPI_list_t *build_amf_info_guami_list(
+        ogs_guami_t *guami, int num_of_guami)
+{
+    OpenAPI_list_t *GuamiList = NULL;
+    int i;
+
+    if (!num_of_guami)
+        return NULL;
+
+    GuamiList = OpenAPI_list_create();
+    ogs_assert(GuamiList);
+
+    for (i = 0; i < num_of_guami; i++) {
+        OpenAPI_guami_t *Guami = ogs_sbi_build_guami(&guami[i]);
+
+        if (!Guami) {
+            ogs_error("ogs_sbi_build_guami() failed");
+            continue;
+        }
+        OpenAPI_list_add(GuamiList, Guami);
+    }
+
+    if (!GuamiList->count) {
+        OpenAPI_list_free(GuamiList);
+        return NULL;
+    }
+
+    return GuamiList;
+}
+
 static OpenAPI_amf_info_t *build_amf_info(ogs_sbi_nf_info_t *nf_info)
 {
     int i, j;
@@ -1095,6 +1145,13 @@ static OpenAPI_amf_info_t *build_amf_info(ogs_sbi_nf_info_t *nf_info)
     else
         OpenAPI_list_free(guamiAmfInfoList);
 
+    /* The GUAMIs the AMF acts as a backup for. Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.11. */
+    AmfInfo->backup_info_amf_failure = build_amf_info_guami_list(
+            nf_info->amf.backup_info_amf_failure,
+            nf_info->amf.num_of_backup_info_amf_failure);
+    AmfInfo->backup_info_amf_removal = build_amf_info_guami_list(
+            nf_info->amf.backup_info_amf_removal,
+            nf_info->amf.num_of_backup_info_amf_removal);
 
     /* TAI list */
     TaiList = OpenAPI_list_create();
@@ -1468,6 +1525,9 @@ static void free_smf_info(OpenAPI_smf_info_t *SmfInfo)
     }
     OpenAPI_list_free(TaiRangeList);
 
+    if (SmfInfo->pgw_fqdn)
+        ogs_free(SmfInfo->pgw_fqdn);
+
     ogs_free(SmfInfo);
 }
 
@@ -1510,6 +1570,17 @@ static void free_amf_info(OpenAPI_amf_info_t *AmfInfo)
     }
 
     OpenAPI_list_free(guamiAmfInfoList);
+
+    OpenAPI_list_for_each(AmfInfo->backup_info_amf_failure, node) {
+        if (node->data)
+            ogs_sbi_free_guami(node->data);
+    }
+    OpenAPI_list_free(AmfInfo->backup_info_amf_failure);
+    OpenAPI_list_for_each(AmfInfo->backup_info_amf_removal, node) {
+        if (node->data)
+            ogs_sbi_free_guami(node->data);
+    }
+    OpenAPI_list_free(AmfInfo->backup_info_amf_removal);
 
     TaiList = AmfInfo->tai_list;
     OpenAPI_list_for_each(TaiList, node) {

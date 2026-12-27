@@ -94,6 +94,10 @@ int amf_nudm_sdm_handle_provisioned(
                 }
             }
 
+            amf_ue_set_mbsr_operation_allowed(amf_ue,
+                recvmsg->AccessAndMobilitySubscriptionData->
+                    mbsr_operation_allowed);
+
             /* Clear Subscribed-UE-AMBR */
             amf_ue->ue_ambr.uplink = 0;
             amf_ue->ue_ambr.downlink = 0;
@@ -196,6 +200,17 @@ int amf_nudm_sdm_handle_provisioned(
                 if (!amf_ue->qmc_config_info)
                     ogs_error("[%s] Cannot keep the QMC job", amf_ue->supi);
             }
+        }
+
+        if (amf_ue_mbsr_registration_refused(amf_ue)) {
+            ogs_error("[%s] Registration rejected: the PLMN does not allow the MBSR-UE that is not authorized",
+                    amf_ue->supi);
+            r = nas_5gs_send_gmm_reject(
+                    ran_ue_find_by_id(amf_ue->ran_ue_id), amf_ue,
+                    amf_self()->mbsr.reject_cause);
+            ogs_expect(r == OGS_OK);
+            ogs_assert(r != OGS_ERROR);
+            return OGS_ERROR;
         }
 
         if (amf_update_allowed_nssai(amf_ue) == false) {

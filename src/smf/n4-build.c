@@ -52,6 +52,9 @@ ogs_pkbuf_t *smf_n4_build_session_establishment_request(
     ogs_assert(smf_ue);
     ogs_assert(xact);
 
+    /* a UP function with NSPOC gets the URRs that are for charging marked with ASPOC */
+    smf_charging_pause_mark_urrs(sess);
+
     pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
     if (!pfcp_message) {
         ogs_error("ogs_calloc() failed");
@@ -169,12 +172,24 @@ ogs_pkbuf_t *smf_n4_build_session_establishment_request(
         req->s_nssai.data = &s_nssai;
     }
 
-    /* Restoration Indication */
-    if (xact->create_flags & OGS_PFCP_CREATE_RESTORATION_INDICATION) {
+    /* the Get Request of the SMF/CUC for the End Station parameters of the CN-TL. Basis: 3GPP TS 29.244 V19.6.0, clause 5.26A.1. */
+    if (sess->tsn.get_requested && sess->tsn.request_len > 0) {
+        req->tl_container.presence = 1;
+        req->tl_container.data = sess->tsn.request;
+        req->tl_container.len = sess->tsn.request_len;
+    }
+
+    /* Restoration Indication, and the HR-SBO mode of the PDU session */
+    if ((xact->create_flags & OGS_PFCP_CREATE_RESTORATION_INDICATION) || sess->hr_sbo_mode) {
         ogs_pfcp_sereq_flags_t sereq_flags;
         sereq_flags.value = 0;
 
-        sereq_flags.restoration_indication = 1;
+        if (xact->create_flags & OGS_PFCP_CREATE_RESTORATION_INDICATION)
+            sereq_flags.restoration_indication = 1;
+        /* the V-SMF tells the V-UPF acting as Local PSA that the PDU session works in HR-SBO mode.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.1. */
+        if (sess->hr_sbo_mode)
+            sereq_flags.hr_sbo_mode = 1;
         req->pfcpsereq_flags.presence = 1;
         req->pfcpsereq_flags.u8 = sereq_flags.value;
     }
@@ -187,6 +202,23 @@ ogs_pkbuf_t *smf_n4_build_session_establishment_request(
     ogs_free(pfcp_message);
 
     return pkbuf;
+}
+
+/*
+ * The V-SMF tells the V-UPF acting as Local PSA in the VPLMN that the PDU session works in HR-SBO mode, in the PFCPSMReq-Flags.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.1.
+ */
+static void set_hr_sbo_mode(smf_sess_t *sess, ogs_pfcp_tlv_pfcpsmreq_flags_t *ie)
+{
+    ogs_pfcp_smreq_flags_t flags;
+
+    if (!sess->hr_sbo_mode)
+        return;
+
+    flags.value = ie->presence ? ie->u8 : 0;
+    flags.hr_sbo_mode = 1;
+    ie->presence = 1;
+    ie->u8 = flags.value;
 }
 
 ogs_pkbuf_t *smf_n4_build_pdr_to_modify_list(
@@ -347,6 +379,7 @@ ogs_pkbuf_t *smf_n4_build_pdr_to_modify_list(
             num_of_create_far + num_of_update_pdr + num_of_update_far +
             num_of_update_qer + num_of_update_urr);
 
+    set_hr_sbo_mode(sess, &req->pfcpsmreq_flags);
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
@@ -665,6 +698,7 @@ ogs_pkbuf_t *smf_n4_build_qos_flow_to_modify_list(
             num_of_create_qer + num_of_create_urr + num_of_update_pdr +
             num_of_update_far + num_of_update_qer + num_of_update_urr);
 
+    set_hr_sbo_mode(sess, &req->pfcpsmreq_flags);
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
@@ -678,6 +712,115 @@ ogs_pkbuf_t *smf_n4_build_qos_flow_to_modify_list(
         ogs_pfcp_pdrbuf_clear();
     }
 
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+/*
+ * The S-NSSAI of the PDU session changed after the UP function was given the first one: a request that has the S-NSSAI IE alone.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.1.
+ */
+ogs_pkbuf_t *smf_n4_build_s_nssai_update_request(
+        uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_s_nssai_t s_nssai;
+
+    ogs_assert(sess);
+    ogs_assert(xact);
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_modification_request;
+
+    /* the SD with its most significant octet first (TS 29.244 clauses 7.1 and 8.2.176), as in the establishment */
+    s_nssai.sst = sess->s_nssai.sst;
+    s_nssai.sd = ogs_htobe24(sess->s_nssai.sd);
+    req->s_nssai.presence = 1;
+    req->s_nssai.len = 4;
+    req->s_nssai.data = &s_nssai;
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+/*
+ * The pause of charging starts (SUMPC) or stops (RUMUC): a request that has the PFCPSMReq-Flags IE alone.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.1.
+ */
+ogs_pkbuf_t *smf_n4_build_charging_pause_request(
+        uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    ogs_pfcp_smreq_flags_t smreq_flags;
+    ogs_pkbuf_t *pkbuf = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(xact);
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_modification_request;
+
+    smreq_flags.value = 0;
+    if (sess->charging_paused)
+        smreq_flags.stop_of_usage_measurement_to_pause_charging = 1;
+    else
+        smreq_flags.resume_of_usage_measurement_to_un_pause_of_charging = 1;
+    req->pfcpsmreq_flags.presence = 1;
+    req->pfcpsmreq_flags.u8 = smreq_flags.value;
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+/*
+ * A TL-Container IE with the Set Request that the SMF/CUC has pending for the CN-TL.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.26A.1.
+ */
+ogs_pkbuf_t *smf_n4_build_tl_container_request(
+        uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(xact);
+    ogs_assert(sess->tsn.request_len > 0);
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_modification_request;
+
+    req->tl_container.presence = 1;
+    req->tl_container.data = sess->tsn.request;
+    req->tl_container.len = sess->tsn.request_len;
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
     ogs_free(pfcp_message);
 
     return pkbuf;
@@ -1084,6 +1227,65 @@ ogs_pkbuf_t *smf_n4_build_mbs_suspension_request(
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+/*
+ * The PDRs, FARs and the URR of the IPTV service that the UPF has are removed and the new ones are created, as the Multicast Access
+ * Control rules of the PCF changed. The IDs of the new rules are not those of the old ones.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.25.
+ */
+ogs_pkbuf_t *smf_n4_build_iptv_request(
+        uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    smf_iptv_sess_t *iptv = NULL;
+    int i;
+
+    ogs_assert(sess);
+    ogs_assert(xact);
+    iptv = &sess->iptv;
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_modification_request;
+
+    ogs_pfcp_pdrbuf_init();
+
+    for (i = 0; i < iptv->num_of_old_pdr; i++) {
+        req->remove_pdr[i].presence = 1;
+        req->remove_pdr[i].pdr_id.presence = 1;
+        req->remove_pdr[i].pdr_id.u16 = iptv->old_pdr[i]->id;
+    }
+    for (i = 0; i < iptv->num_of_old_far; i++) {
+        req->remove_far[i].presence = 1;
+        req->remove_far[i].far_id.presence = 1;
+        req->remove_far[i].far_id.u32 = iptv->old_far[i]->id;
+    }
+    if (iptv->old_urr) {
+        req->remove_urr[0].presence = 1;
+        req->remove_urr[0].urr_id.presence = 1;
+        req->remove_urr[0].urr_id.u32 = iptv->old_urr->id;
+    }
+
+    for (i = 0; i < iptv->num_of_pdr; i++)
+        ogs_pfcp_build_create_pdr(&req->create_pdr[i], i, iptv->pdr[i]);
+    for (i = 0; i < iptv->num_of_far; i++)
+        ogs_pfcp_build_create_far(&req->create_far[i], i, iptv->far[i]);
+    if (iptv->urr)
+        ogs_pfcp_build_create_urr(&req->create_urr[0], 0, iptv->urr);
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+    ogs_pfcp_pdrbuf_clear();
     ogs_free(pfcp_message);
 
     return pkbuf;

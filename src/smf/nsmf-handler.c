@@ -274,6 +274,7 @@ bool smf_nsmf_handle_create_sm_context(
     }
 
     sess->request_type = SmContextCreateData->request_type;
+    sess->hrsbo_allowed = SmContextCreateData->is_hrsbo_allowed_ind && SmContextCreateData->hrsbo_allowed_ind;
 
     ogs_sbi_parse_plmn_id_nid(&sess->serving_plmn_id, servingNetwork);
     memcpy(&sess->home_plmn_id, &sess->serving_plmn_id, OGS_PLMN_ID_LEN);
@@ -585,6 +586,32 @@ bool smf_nsmf_handle_create_sm_context(
     return true;
 }
 
+/*
+ * The AMF gives the S-NSSAI for the serving PLMN after an EPS to 5GS mobility registration: the session keeps it and the UP function is told.
+ * Basis: 3GPP TS 29.502 V19.8.0, clause 6.1.6.2.4; 3GPP TS 29.244 V19.6.0, clause 7.5.4.1.
+ */
+static void update_s_nssai(smf_sess_t *sess, OpenAPI_snssai_t *sNssai)
+{
+    ogs_s_nssai_t s_nssai;
+
+    ogs_assert(sess);
+    ogs_assert(sNssai);
+
+    s_nssai.sst = sNssai->sst;
+    s_nssai.sd = ogs_s_nssai_sd_from_string(sNssai->sd);
+
+    if (s_nssai.sst == sess->s_nssai.sst && s_nssai.sd.v == sess->s_nssai.sd.v)
+        return;
+
+    smf_metrics_inst_by_slice_add(&sess->serving_plmn_id, &sess->s_nssai, SMF_METR_GAUGE_SM_SESSIONNBR, -1);
+    sess->s_nssai = s_nssai;
+    smf_metrics_inst_by_slice_add(&sess->serving_plmn_id, &sess->s_nssai, SMF_METR_GAUGE_SM_SESSIONNBR, 1);
+
+    /* a PFCP session that is not established yet gets the new S-NSSAI in its Establishment Request */
+    if (sess->pfcp_node && sess->upf_n4_seid && !sess->epc)
+        ogs_assert(OGS_OK == smf_5gc_pfcp_send_s_nssai_update_request(sess));
+}
+
 bool smf_nsmf_handle_update_sm_context(
     smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
 {
@@ -620,6 +647,10 @@ bool smf_nsmf_handle_update_sm_context(
     }
 
     memset(&sess->nsmf_param, 0, sizeof(sess->nsmf_param));
+
+    /* a charging that was paused is unpaused when the SMF receives an UpdateSMContext request.
+     * Basis: 3GPP TS 23.502 V19.9.0, clause 4.4.4. */
+    smf_charging_pause_stop(sess);
 
     /* Remove N1 SM Message From UE */
     if (sess->n1SmBufFromUe) {
@@ -675,6 +706,22 @@ bool smf_nsmf_handle_update_sm_context(
     if (SmContextUpdateData->ma_release_ind == OpenAPI_ma_release_indication_REL_MAPDU_OVER_3GPP) {
         smf_sess_leave_mbs_sessions(sess);
         smf_mbs_assoc_flows_remove_all(sess);
+    }
+
+    if (SmContextUpdateData->s_nssai) {
+        update_s_nssai(sess, SmContextUpdateData->s_nssai);
+
+        /* an update that only gives the S-NSSAI has nothing else to do */
+        if (!SmContextUpdateData->n1_sm_msg && !SmContextUpdateData->n2_sm_info &&
+                !SmContextUpdateData->up_cnx_state && !SmContextUpdateData->ho_state &&
+                !(SmContextUpdateData->is_release == true && SmContextUpdateData->release == true) &&
+                !SmContextUpdateData->serving_nf_id) {
+            memset(&sendmsg, 0, sizeof(sendmsg));
+            response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+            ogs_assert(response);
+            ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+            return true;
+        }
     }
 
     if (SmContextUpdateData->n1_sm_msg) {
@@ -1286,6 +1333,9 @@ bool smf_nsmf_handle_create_data_in_hsmf(
         return false;
     }
 
+    /* the V-SMF may ask for the authorization of the breakout for the HR session in the VPLMN */
+    smf_hrsbo_handle_request(sess, PduSessionCreateData->hrsbo_info);
+
     n1SmInfoFromUe = PduSessionCreateData->n1_sm_info_from_ue;
     if (!n1SmInfoFromUe || !n1SmInfoFromUe->content_id) {
         ogs_error("[%s:%d] No n1SmInfoFromUe", smf_ue->supi, sess->psi);
@@ -1736,6 +1786,9 @@ bool smf_nsmf_handle_created_data_in_vsmf(
         ogs_assert(ogs_list_next(qos_flow) == NULL);
 
         PduSessionCreatedData = recvmsg->PduSessionCreatedData;
+
+        /* the H-SMF authorizes the breakout or does not: the PDU session works in HR-SBO mode or not */
+        smf_hrsbo_handle_answer(sess, PduSessionCreatedData->hrsbo_info);
 
         n1SmInfoToUe = PduSessionCreatedData->n1_sm_info_to_ue;
         if (!n1SmInfoToUe || !n1SmInfoToUe->content_id) {

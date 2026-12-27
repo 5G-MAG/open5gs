@@ -18,6 +18,10 @@
  */
 
 #include "sbi-path.h"
+#include "mbs-session-policy.h"
+#include "iptv-config.h"
+#include "app-subs.h"
+#include "iptv-yaml.h"
 
 static udr_context_t self;
 
@@ -35,12 +39,20 @@ void udr_context_init(void)
     ogs_log_install_domain(&__ogs_dbi_domain, "dbi", ogs_core()->log.level);
     ogs_log_install_domain(&__udr_log_domain, "udr", ogs_core()->log.level);
 
+    udr_mbs_sess_pol_init();
+    udr_iptv_config_init();
+    udr_app_subs_init();
+
     context_initialized = 1;
 }
 
 void udr_context_final(void)
 {
     ogs_assert(context_initialized == 1);
+
+    udr_mbs_sess_pol_final();
+    udr_app_subs_final();
+    udr_iptv_config_final();
 
     context_initialized = 0;
 }
@@ -96,6 +108,14 @@ int udr_context_parse_config(void)
                     /* handle config in sbi library */
                 } else if (!strcmp(udr_key, "discovery")) {
                     /* handle config in sbi library */
+                } else if (!strcmp(udr_key, "oauth2")) {
+                    /* handle config in sbi library */
+                } else if (!strcmp(udr_key, "mbsSessionPolicy")) {
+                    rv = udr_mbs_sess_pol_parse_config(&udr_iter);
+                    if (rv != OGS_OK) return rv;
+                } else if (!strcmp(udr_key, "iptvConfigData")) {
+                    rv = udr_iptv_config_parse_config(&udr_iter);
+                    if (rv != OGS_OK) return rv;
                 } else
                     ogs_warn("unknown key `%s`", udr_key);
             }

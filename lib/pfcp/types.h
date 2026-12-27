@@ -97,6 +97,12 @@ typedef uint32_t ogs_pfcp_precedence_t;
 #define OGS_PFCP_INTERFACE_SGI_N6_LAN                       2
 #define OGS_PFCP_INTERFACE_CP_FUNCTION                      3
 #define OGS_PFCP_INTERFACE_LI_FUNCTION                      4
+/*
+ * The UPF internal interface of the 5G VN group communication ("5G VN Internal"), whose value is not the same as a Source Interface
+ * (clause 8.2.2) and as a Destination Interface (clause 8.2.24).
+ */
+#define OGS_PFCP_SRC_INTERFACE_5G_VN_INTERNAL               4
+#define OGS_PFCP_DST_INTERFACE_5G_VN_INTERNAL               5
 #define OGS_PFCP_INTERFACE_UNKNOWN                          0xff
 typedef uint8_t  ogs_pfcp_interface_t;
 
@@ -1175,13 +1181,17 @@ ED3(uint8_t     spare:6;,
  *   and all UPF N19mb DL F-TEIDs which were provisioned
  *   in Add MBS Unicast Parameters IEs for the MBS session
  *   (see clause 5.34.2.4).
- * - Bit 7 to 8 – Spare, for future use, shall be set to "0" by the sender
+ * - Bit 7 – HRSBOM (HR-SBO Mode): if this bit is set to "1"
+ *   at the V-UPF acting as Local PSA in the VPLMN,
+ *   it indicates that the PDU session is working in HR-SBO mode.
+ * - Bit 8 – Spare, for future use, shall be set to "0" by the sender
  *   and discarded by the receiver.
  */
 typedef struct ogs_pfcp_smreq_flags_s {
     union {
         struct {
-ED7(uint8_t     spare:2;,
+ED8(uint8_t     spare:1;,
+    uint8_t     hr_sbo_mode:1;,
     uint8_t     delete_all_dl_n3mb_and_or_n19mb_f_teids:1;,
     uint8_t     resume_of_usage_measurement_to_un_pause_of_charging:1;,
     uint8_t     stop_of_usage_measurement_to_pause_charging:1;,
@@ -1543,7 +1553,9 @@ ED7(uint8_t spare:2;,
 typedef struct ogs_pfcp_measurement_information_s {
     union {
         struct {
-ED6(uint8_t spare:3;,
+ED8(uint8_t ciam:1;,
+    uint8_t aspoc:1;,
+    uint8_t sspoc:1;,
     uint8_t mnop:1;,
     uint8_t istm:1;,
     uint8_t radi:1;,
@@ -1630,6 +1642,13 @@ typedef struct ogs_pfcp_user_plane_report_s {
         bool dur_measurement_not_applicable;
         ogs_pfcp_time_of_first_packet_t time_of_first_packet;
         ogs_pfcp_time_of_last_packet_t time_of_last_packet;
+        /* The IP multicast flows the UP function added to the PDU session (join) or removed from it (leave), which the report
+         * carries with the Usage Report Trigger IPMJL (TS 29.244 V19.6.0 table 7.5.8.3-1): arrays of ogs_pfcp_ip_multicast_addressing_info_t
+         * of the caller, which stay valid until the message is built (at most OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW of each) */
+        const struct ogs_pfcp_ip_multicast_addressing_info_s *join;
+        int num_of_join;
+        const struct ogs_pfcp_ip_multicast_addressing_info_s *leave;
+        int num_of_leave;
     } usage_report [OGS_MAX_NUM_OF_URR];
     unsigned int num_of_usage_report;
     struct {
@@ -1817,11 +1836,17 @@ typedef uint8_t ogs_pfcp_3gpp_interface_type_t;
  * - Bit 2 – SUMPC (Stop of Usage Measurement to Pause Charging):
  *   if this bit is set to "1", it indicates that the UP function shall
  *   stop the usage measurement for all URRs with the "ASPOC" flag set to "1".
+ * - Bit 3 – HRSBOM (HR-SBO Mode): if this bit is set to "1" at the
+ *   V-UPF acting as Local PSA in the VPLMN, it indicates that the PDU
+ *   session is working in HR-SBO mode.
+ * - Bit 4 – EPRI (Exclude PFCP session from Restoration Indication).
  */
 typedef struct ogs_pfcp_sereq_flags_s {
     union {
         struct {
-ED3(uint8_t     spare:6;,
+ED5(uint8_t     spare:4;,
+    uint8_t     exclude_from_restoration_indication:1;,
+    uint8_t     hr_sbo_mode:1;,
     uint8_t     stop_of_usage_measurement_to_pause_charging:1;,
     uint8_t     restoration_indication:1;)
         };

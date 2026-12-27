@@ -34,12 +34,27 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_response(uint8_t type,
 ogs_pkbuf_t *ogs_pfcp_up_build_association_setup_request(uint8_t type);
 ogs_pkbuf_t *ogs_pfcp_up_build_association_setup_response(uint8_t type,
         uint8_t cause);
+ogs_pkbuf_t *ogs_pfcp_up_build_association_update_response(uint8_t type,
+        uint8_t cause);
+ogs_pkbuf_t *ogs_pfcp_up_build_association_release_response(uint8_t type,
+        uint8_t cause);
+
+/*
+ * The Session Report Request that moves a PFCP session to another (MB-)SMF of the SMF set: the Report Type UISR, the CP F-SEID that the
+ * previous SMF assigned, and the SMF Change Reason (0: none; the bits MPSNR 1, MPSSF 2, MPSAI 4 of the IE).
+ */
+ogs_pkbuf_t *ogs_pfcp_up_build_session_report_request_move(uint8_t type,
+        const ogs_pfcp_f_seid_t *old_cp_f_seid, uint8_t smf_change_reason);
 
 void ogs_pfcp_pdrbuf_init(void);
 void ogs_pfcp_pdrbuf_clear(void);
 
 void ogs_pfcp_build_create_pdr(
     ogs_pfcp_tlv_create_pdr_t *message, int i, ogs_pfcp_pdr_t *pdr);
+/* The QER ID IEs of a Create PDR or an Update PDR: one for each QER of the list of the PDR, in the order of the list. Returns the number of
+ * the IEs; size is the number of the QER ID IEs that the message holds. */
+int ogs_pfcp_build_pdr_qer_ids(
+    ogs_pfcp_tlv_qer_id_t *ids, size_t size, const ogs_pfcp_pdr_t *pdr);
 bool ogs_pfcp_build_created_pdr(
     ogs_pfcp_tlv_created_pdr_t *message, int i, ogs_pfcp_pdr_t *pdr);
 void ogs_pfcp_build_update_pdr(
@@ -77,6 +92,11 @@ ogs_pkbuf_t *ogs_pfcp_build_session_report_request(
         uint8_t type, ogs_pfcp_user_plane_report_t *report);
 ogs_pkbuf_t *ogs_pfcp_build_session_report_response(
         uint8_t type, uint8_t cause);
+
+/* The response of the (MB-)SMF that has taken over the PFCP session: the CP F-SEID it assigned, with its own address and
+ * the SEID \p cp_seid, and its Node ID */
+ogs_pkbuf_t *ogs_pfcp_build_session_report_response_takeover(
+        uint8_t type, uint8_t cause, uint64_t cp_seid);
 
 void ogs_pfcp_build_usage_report_modification_response(
         ogs_pfcp_session_modification_response_t *rsp,

@@ -51,6 +51,19 @@ int amf_sbi_open(void)
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AMF);
     }
 
+    /* Build NF service information. It will be transmitted to NRF.
+     * TS 29.518 cl.5.3: Namf_EventExposure, with which an NF service consumer (e.g. the SMF for the UE presence in an
+     * Area Of Interest) subscribes to the events of the UEs that the AMF serves. */
+    if (ogs_sbi_nf_service_is_available(OpenAPI_service_name_namf_evts)) {
+        service = ogs_sbi_nf_service_build_default(
+                    nf_instance, OpenAPI_service_name_namf_evts);
+        ogs_assert(service);
+        ogs_sbi_nf_service_add_version(
+                    service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MB_SMF);
+    }
+
     /* Build NF service information. It will be transmitted to NRF. */
     if (ogs_sbi_nf_service_is_available(OpenAPI_service_name_namf_mbs_bc)) {
         service = ogs_sbi_nf_service_build_default(
@@ -60,6 +73,8 @@ int amf_sbi_open(void)
                     service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MB_SMF);
+        /* the AMFs of the AMF set keep copies of the contexts for one another (namf-mbs-set.c) */
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AMF);
     }
 
     /* Build NF service information. It will be transmitted to NRF.
@@ -98,6 +113,9 @@ int amf_sbi_open(void)
     /* Setup Subscription-Data */
     ogs_sbi_subscription_spec_add(
             OpenAPI_nf_type_SEPP, OpenAPI_service_name_NULL);
+    /* the AMFs of the AMF set: the contexts of a broadcast MBS session are copied to them, and taken over when one fails */
+    ogs_sbi_subscription_spec_add(
+            OpenAPI_nf_type_AMF, OpenAPI_service_name_NULL);
     ogs_sbi_subscription_spec_add(
             OpenAPI_nf_type_NULL, OpenAPI_service_name_nausf_auth);
     ogs_sbi_subscription_spec_add(
@@ -987,7 +1005,7 @@ static bool send_mbs_broadcast_context_status_notify(
      * Basis: 3GPP TS 29.518 V19.8.0, clause 5.6.2.5. */
     for (i = 0; i < amf_namf_mbs_notify_area_count(mbs_context); i++) {
         ogs_sbi_request_t *request = amf_namf_build_mbs_broadcast_context_status_notify_area(
-                mbs_context, n2_info_list, operation_status, released_ind, ngran_gnb, indication, i);
+                mbs_context, n2_info_list, operation_status, released_ind, ngran_gnb, indication, NULL, i);
 
         if (!request) {
             ogs_error("amf_namf_build_mbs_broadcast_context_status_notify_area() failed");

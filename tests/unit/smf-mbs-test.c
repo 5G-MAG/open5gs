@@ -33,6 +33,7 @@
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "n4mb-handler.h"
+#include "n4mb-handler.h"
 #include "n4-handler.h"
 #include "ngap-build.h"
 #include "mbs-ctxsubsc.h"
@@ -832,6 +833,99 @@ static void test_create_outcomes(void)
     CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before);
 }
 
+/* An SSM of the Create request, IPv4: the multicast destination and the source address */
+static ogs_ssm_t *ssm_v4(const char *dest, const char *src)
+{
+    ogs_ssm_t *ssm = ogs_calloc(1, sizeof(*ssm));
+    struct in_addr addr;
+
+    inet_pton(AF_INET, dest, &addr);
+    ssm->dest_ip_addr.ipv4 = 1;
+    ssm->dest_ip_addr.len = OGS_IPV4_LEN;
+    ssm->dest_ip_addr.addr = addr.s_addr;
+    inet_pton(AF_INET, src, &addr);
+    ssm->src_ip_addr.ipv4 = 1;
+    ssm->src_ip_addr.len = OGS_IPV4_LEN;
+    ssm->src_ip_addr.addr = addr.s_addr;
+    return ssm;
+}
+
+static smf_mbs_sess_t *create_part_with_ssm(ogs_tmgi_t *tmgi, bool allocated, const char *service_type, ogs_ssm_t *ssm,
+        const char *tac, smf_mbs_sess_create_result_e *result)
+{
+    return smf_mbs_sess_create(tmgi, allocated, ssm, service_type, tac ? area_of_tacs(tac, NULL) : NULL, NULL, true, result);
+}
+
+/* TS 29.532 V19.3.0 clause 5.3.2.2.1:
+ * “For a location dependent MBS service, TMGI shall be used to identify the MBS Session within 5GS. Different MBS Service Areas shall use different SSM (source specific IP multicast) addresses if multicast transport is used over N6mb.”
+ * The parts of one location dependent MBS session (one TMGI) in different service areas are refused when they carry the same SSM
+ * (case 764c3bc3e7e2); another TMGI, a part without an SSM and a part whose area is already served are judged as before. */
+static void test_location_dependent_parts_use_different_ssm(void)
+{
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    ogs_tmgi_t *other = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *a, *b, *c, *d, *e, *f;
+    int before, tmgis_before;
+
+    CHECK(tmgi != NULL && other != NULL);
+    if (!tmgi || !other) return;
+    before = ogs_list_count(&smf_self()->smf_mbs_sess_list);
+    tmgis_before = smf_tmgi_count() - 2;
+
+    /* broadcast, the SSM of N6mb apart from the TMGI that identifies the session */
+    a = create_part_with_ssm(tmgi, true, "BROADCAST", ssm_v4("232.1.1.1", "10.0.0.1"), "1", &result);
+    CHECK(a != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    b = create_part_with_ssm(tmgi, false, "BROADCAST", ssm_v4("232.1.1.2", "10.0.0.1"), "3", &result);
+    CHECK(b != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    c = create_part_with_ssm(tmgi, false, "BROADCAST", ssm_v4("232.1.1.1", "10.0.0.1"), "5", &result);
+    CHECK(c == NULL && result == SMF_MBS_SESS_CREATE_SSM_OF_OTHER_AREA);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before + 2);
+    /* the destination or the source alone makes another SSM */
+    c = create_part_with_ssm(tmgi, false, "BROADCAST", ssm_v4("232.1.1.1", "10.0.0.2"), "5", &result);
+    CHECK(c != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    /* no SSM: unicast transport over N6mb, nothing to compare */
+    d = create_part_with_ssm(tmgi, false, "BROADCAST", NULL, "7", &result);
+    CHECK(d != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    e = create_part_with_ssm(tmgi, false, "BROADCAST", NULL, "9", &result);
+    CHECK(e != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    /* the same area is already created, an overlapping one overlaps, whatever the SSM */
+    f = create_part_with_ssm(tmgi, false, "BROADCAST", ssm_v4("232.1.1.1", "10.0.0.1"), "1", &result);
+    CHECK(f == NULL && result == SMF_MBS_SESS_CREATE_ALREADY_CREATED);
+    f = create_part_with_ssm(tmgi, false, "BROADCAST", ssm_v4("232.1.1.1", "10.0.0.1"), "3", &result);
+    CHECK(f == NULL && result == SMF_MBS_SESS_CREATE_ALREADY_CREATED);
+    /* another MBS session (another TMGI) is another service: the clause names the areas of one service */
+    f = create_part_with_ssm(other, true, "BROADCAST", ssm_v4("232.1.1.1", "10.0.0.1"), "5", &result);
+    CHECK(f != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    /* the SSM of a part that is released is free for another area of the service */
+    smf_mbs_sess_release(a);
+    a = create_part_with_ssm(tmgi, false, "BROADCAST", ssm_v4("232.1.1.1", "10.0.0.1"), "11", &result);
+    CHECK(a != NULL && result == SMF_MBS_SESS_CREATE_OK);
+
+    if (a) smf_mbs_sess_release(a);
+    if (b) smf_mbs_sess_release(b);
+    if (c) smf_mbs_sess_release(c);
+    if (d) smf_mbs_sess_release(d);
+    if (e) smf_mbs_sess_release(e);
+    if (f) smf_mbs_sess_release(f);
+
+    /* multicast: the SSM of the request is the MBS session ID, so a second area with it is another part of the same session */
+    tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    CHECK(tmgi != NULL);
+    if (tmgi) {
+        a = create_part_with_ssm(tmgi, true, "MULTICAST", ssm_v4("232.2.2.2", "10.0.0.1"), "1", &result);
+        CHECK(a != NULL && result == SMF_MBS_SESS_CREATE_OK);
+        b = create_part_with_ssm(tmgi, false, "MULTICAST", ssm_v4("232.2.2.2", "10.0.0.1"), "3", &result);
+        CHECK(b == NULL && result == SMF_MBS_SESS_CREATE_SSM_OF_OTHER_AREA);
+        b = create_part_with_ssm(tmgi, false, "MULTICAST", ssm_v4("232.2.2.3", "10.0.0.1"), "3", &result);
+        CHECK(b != NULL && result == SMF_MBS_SESS_CREATE_OK);
+        if (a) smf_mbs_sess_release(a);
+        if (b) smf_mbs_sess_release(b);
+    }
+    CHECK(smf_tmgi_count() == tmgis_before);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before);
+}
+
 /* TS 29.532 V18.6.0 cl. 5.3.2.2.1: "If the MBS service area received in the request cannot be entirely covered by
  * the MB-SMF service area, the MB-SMF shall reduce the MBS service area to be within the MB-SMF service area and
  * continue the Create service operation using the reduced MBS service area." */
@@ -1526,8 +1620,8 @@ static void test_per_flow_user_plane(void)
                     req->create_qer[i].qer_indications.len == 1 &&
                     (*(uint8_t *)req->create_qer[i].qer_indications.data & 0x01));
             /* the PDR refers to its own QER and FAR, to the endpoint */
-            CHECK(req->create_pdr[i].qer_id.presence && req->create_qer[i].qer_id.presence &&
-                    req->create_pdr[i].qer_id.u32 == req->create_qer[i].qer_id.u32);
+            CHECK(req->create_pdr[i].qer_id[0].presence && req->create_qer[i].qer_id.presence &&
+                    req->create_pdr[i].qer_id[0].u32 == req->create_qer[i].qer_id.u32);
             CHECK(req->create_pdr[i].far_id.presence && req->create_far[i].far_id.presence &&
                     req->create_pdr[i].far_id.u32 == req->create_far[i].far_id.u32);
             CHECK(req->create_pdr[i].pdi.traffic_endpoint_id.presence &&
@@ -1898,6 +1992,77 @@ static void test_requested_arp(void)
         OpenAPI_mbs_service_info_free(info);
 }
 
+/* Case 966d79a8a4ae: the reservation priority of a media component, else that of the MBS service information, gives the ARP of the MBS
+ * QoS flow that the NG-RAN is given, from the table of smf.mbsSdfResPrio, when the mbsQoSReq has no reqMbsArp.
+ * TS 29.571 V19.8.0 table 5.9.4.17-1: “NOTE 2: When present, the value of this attribute shall apply for the MBS service data flow(s) identified by this MBS Media Component. It shall take precedence over the value of the same attribute within the parent MbsServiceInfo data structure.”
+ * The operator says which ARP a reservation priority gets; a priority with no entry, and no priority, keep the ARP that the flow had. */
+static void test_966d79a8a4ae_the_reservation_priority_of_the_media_component_gives_the_arp(void)
+{
+    static const char *const service_info =
+        "{\"mbsSdfResPrio\":\"PRIO_5\",\"mbsMediaComps\":{"
+        "\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":9,\"reqMbsArp\":"
+        "{\"priorityLevel\":3,\"preemptCap\":\"NOT_PREEMPT\",\"preemptVuln\":\"NOT_PREEMPTABLE\"}}},"
+        "\"3\":{\"mbsMedCompNum\":3,\"mbsSdfResPrio\":\"PRIO_7\",\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"4\":{\"mbsMedCompNum\":4,\"mbsSdfResPrio\":\"PRIO_9\",\"mbsQoSReq\":{\"5qi\":9}}}}";
+    smf_mbs_sess_t *mbs_sess;
+    long level = 0, cap = -1, vuln = -1;
+
+    smf_mbs_sdf_res_prio_reset();
+
+    /* no table: every flow without reqMbsArp has priority 8 and no pre-emption */
+    mbs_sess = make_session(service_info, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    CHECK(arp_of_flow(mbs_sess, false, 1, &level, &cap, &vuln));
+    CHECK(level == 8 && cap == NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption &&
+            vuln == NGAP_Pre_emptionVulnerability_not_pre_emptable);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* what the table does not accept */
+    CHECK(!smf_mbs_sdf_res_prio_configure(0, 4, "MAY_PREEMPT", "PREEMPTABLE"));
+    CHECK(!smf_mbs_sdf_res_prio_configure(17, 4, "MAY_PREEMPT", "PREEMPTABLE"));
+    CHECK(!smf_mbs_sdf_res_prio_configure(5, 0, "MAY_PREEMPT", "PREEMPTABLE"));
+    CHECK(!smf_mbs_sdf_res_prio_configure(5, 16, "MAY_PREEMPT", "PREEMPTABLE"));
+    CHECK(!smf_mbs_sdf_res_prio_configure(5, 4, "MAY", "PREEMPTABLE"));
+    CHECK(!smf_mbs_sdf_res_prio_configure(5, 4, "MAY_PREEMPT", "VULNERABLE"));
+    CHECK(!smf_mbs_sdf_res_prio_configure(5, 4, NULL, "PREEMPTABLE"));
+
+    CHECK(smf_mbs_sdf_res_prio_configure(5, 4, "MAY_PREEMPT", "PREEMPTABLE"));
+    CHECK(smf_mbs_sdf_res_prio_configure(7, 6, "NOT_PREEMPT", "NOT_PREEMPTABLE"));
+    CHECK(!smf_mbs_sdf_res_prio_configure(5, 2, "NOT_PREEMPT", "NOT_PREEMPTABLE"));
+
+    mbs_sess = make_session(service_info, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    /* the component without a priority takes that of the service information */
+    CHECK(arp_of_flow(mbs_sess, false, 1, &level, &cap, &vuln));
+    CHECK(level == 4 && cap == NGAP_Pre_emptionCapability_may_trigger_pre_emption &&
+            vuln == NGAP_Pre_emptionVulnerability_pre_emptable);
+    /* a reqMbsArp is first */
+    CHECK(arp_of_flow(mbs_sess, false, 2, &level, &cap, &vuln));
+    CHECK(level == 3 && cap == NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption &&
+            vuln == NGAP_Pre_emptionVulnerability_not_pre_emptable);
+    /* the priority of the component takes precedence over that of the service information */
+    CHECK(arp_of_flow(mbs_sess, false, 3, &level, &cap, &vuln));
+    CHECK(level == 6 && cap == NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption &&
+            vuln == NGAP_Pre_emptionVulnerability_not_pre_emptable);
+    /* and it does so when the table has no entry for it: the flow keeps its ARP, it does not get that of the service information */
+    CHECK(arp_of_flow(mbs_sess, false, 4, &level, &cap, &vuln));
+    CHECK(level == 8 && cap == NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption &&
+            vuln == NGAP_Pre_emptionVulnerability_not_pre_emptable);
+    /* the same in the MBS Distribution Setup Response Transfer of a multicast session */
+    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    CHECK(arp_of_flow(mbs_sess, true, 3, &level, &cap, &vuln));
+    CHECK(level == 6);
+    smf_mbs_sess_release(mbs_sess);
+
+    smf_mbs_sdf_res_prio_reset();
+}
+
 /* The GBR QoS Flow Information of a GBR flow: its Maximum and Guaranteed Flow Bit Rates (TS 38.413 clause 9.3.1.10)
  * are the maxBitRate and guarBitRate of the mbsQoSReq of the flow, in the downlink.
  * - TS 38.413 V19.4.0 clause 9.3.1.12: "This IE shall be present for GBR QoS flows and is ignored otherwise."
@@ -2115,13 +2280,38 @@ static void test_enforced_bit_rates(void)
     CHECK(update.flow_change.num_updated == 0);
     smf_mbs_sess_release(mbs_sess);
 
-    /* two non-GBR flows would have to share a QER: none of them takes the Session-AMBR */
+    /* Case e2f40498578b: two non-GBR flows share one QER, the Session-AMBR is its Maximum Bitrate and the QERs of the flows
+     * have none.
+     * TS 29.244 V19.6.0 table 7.5.2.5-1: “the Session-AMBR, for a QER that is referenced by all the PDRs of the non-GBR QoS flows of a PDU session” */
     mbs_sess = make_session(two_non_gbr, area_1_text);
     CHECK(mbs_sess != NULL);
     if (!mbs_sess)
         return;
     CHECK(create_qer_bit_rates(mbs_sess, 1, &mbr, &gbr) && mbr == 0);
     CHECK(create_qer_bit_rates(mbs_sess, 2, &mbr, &gbr) && mbr == 0);
+    CHECK(mbs_sess->shared_qer != NULL);
+    if (mbs_sess->shared_qer) {
+        uint32_t shared = mbs_sess->shared_qer->id;
+
+        /* the QER has no QFI: it is the one Create QER that has none */
+        CHECK(mbs_sess->shared_qer->qfi == 0 && create_qer_bit_rates(mbs_sess, 0, &mbr, &gbr) && mbr == 1000000);
+        CHECK(flow_of(mbs_sess, "1")->pdr->qer_more[0] == mbs_sess->shared_qer &&
+                flow_of(mbs_sess, "2")->pdr->qer_more[0] == mbs_sess->shared_qer);
+
+        /* another Session-AMBR: an Update QER of the shared QER and nothing else */
+        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+                "/mbsServInfo/mbsSessionAmbr", "\"3 Mbps\"") == SMF_MBS_UPDATE_OK);
+        CHECK(update.flow_change.shared_qer_updated && update.flow_change.num_updated == 0 &&
+                update.flow_change.num_requalified == 0 && !update.n2_info_changed);
+        CHECK(update_qer_mbr(mbs_sess, &update.flow_change, shared, &mbr) && mbr == 3000000);
+
+        /* no Session-AMBR: the QER goes, and the two PDRs name the QER of their flow only */
+        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation__remove,
+                "/mbsServInfo/mbsSessionAmbr", NULL) == SMF_MBS_UPDATE_OK);
+        CHECK(update.flow_change.shared_qer_removed_id == shared && update.flow_change.num_requalified == 2);
+        CHECK(mbs_sess->shared_qer == NULL && flow_of(mbs_sess, "1")->pdr->qer_more[0] == NULL &&
+                flow_of(mbs_sess, "2")->pdr->qer_more[0] == NULL);
+    }
     smf_mbs_sess_release(mbs_sess);
 
     CHECK(!service_info_is_valid("{\"mbsSessionAmbr\":\"1Mbps\",\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,"
@@ -2244,7 +2434,7 @@ static void test_update(void)
             CHECK(req->create_pdr[0].pdr_id.presence && req->create_pdr[0].pdr_id.u16 == update.flow_change.added[0]->id);
             CHECK(req->create_pdr[0].precedence.presence);
             CHECK(req->create_pdr[0].far_id.presence && req->create_pdr[0].far_id.u32 == req->create_far[0].far_id.u32);
-            CHECK(req->create_pdr[0].qer_id.presence && req->create_pdr[0].qer_id.u32 == req->create_qer[0].qer_id.u32);
+            CHECK(req->create_pdr[0].qer_id[0].presence && req->create_pdr[0].qer_id[0].u32 == req->create_qer[0].qer_id.u32);
             CHECK(req->create_far[0].apply_action.presence);
         }
     }
@@ -3525,8 +3715,8 @@ static void test_ip_multicast_addressing_info_layout(void)
     msg = build_and_parse_establishment(mbs_sess);
     CHECK(msg != NULL);
     if (msg) {
-        group = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info.ip_multicast_address;
-        source = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info.source_ip_address;
+        group = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info[0].ip_multicast_address;
+        source = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info[0].source_ip_address[0];
         CHECK(group->presence && group->len == 17);
         CHECK(group->len == 17 && ((uint8_t *)group->data)[0] == 0x01 && memcmp((uint8_t *)group->data + 1, v6_group, 16) == 0);
         CHECK(source->presence && source->len == 17);
@@ -3543,8 +3733,8 @@ static void test_ip_multicast_addressing_info_layout(void)
     if (msg) {
         static const uint8_t g4[4] = { 232, 1, 2, 3 }, s4[4] = { 10, 0, 0, 9 };
 
-        group = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info.ip_multicast_address;
-        source = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info.source_ip_address;
+        group = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info[0].ip_multicast_address;
+        source = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info[0].source_ip_address[0];
         CHECK(group->len == 5 && ((uint8_t *)group->data)[0] == 0x02 && memcmp((uint8_t *)group->data + 1, g4, 4) == 0);
         CHECK(source->len == 5 && ((uint8_t *)source->data)[0] == 0x02 && memcmp((uint8_t *)source->data + 1, s4, 4) == 0);
     }
@@ -6750,7 +6940,7 @@ static void test_amf_takeover(void)
 /* The AMF set and the alternative AMF from the NF instances of the NRF (the lookups of the real MB-SMF): the amfSetId and
  * amfRegionId of the amfInfo of the NF profile; "another AMF of the same AMF set" is a registered AMF instance with the
  * same two values (and the same PLMN when the profiles give one). */
-static ogs_sbi_nf_instance_t *add_amf_instance(const char *id, uint8_t set_id, uint16_t region_id, const char *mnc,
+static ogs_sbi_nf_instance_t *add_amf_instance(const char *id, uint16_t set_id, uint16_t region_id, const char *mnc,
         OpenAPI_nf_status_e status)
 {
     ogs_sbi_nf_instance_t *nf_instance = ogs_sbi_nf_instance_add();
@@ -6822,6 +7012,507 @@ static void test_amf_alternative_from_nrf(void)
     ogs_sbi_nf_instance_remove(d);
     ogs_sbi_nf_instance_remove(e);
     ogs_sbi_nf_instance_remove(f);
+}
+
+/* The AMF Set ID is 10 bits (an AMF set of 257 is not the set of 1): the alternative AMF of the set is one of the same set.
+ *
+ * TS 29.571 V19.8.0 clause 5.3.2: “String representing the AMF Set ID (10 bits) as specified in clause 2.10.1 of TS 23.003 [7].”
+ */
+static void test_amf_set_id_has_ten_bits(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_broadcast_session();
+    smf_mbs_amf_t *amf;
+    ogs_sbi_nf_instance_t *owner, *same_low_bits, *same_set;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    smf_mbs_set_context_create_sender(count_context_create);
+    smf_mbs_set_amf_available_check(fake_amf_available);
+    smf_mbs_set_context_update_sender(record_takeover_update);
+    amf_registered = true;
+
+    owner = add_amf_instance("set-amf-owner", 257, 3, "01", OpenAPI_nf_status_REGISTERED);
+    same_low_bits = add_amf_instance("set-amf-one", 1, 3, "01", OpenAPI_nf_status_REGISTERED);
+    amf = bound_entry(mbs_sess, "41", "set-amf-owner");
+    CHECK(amf->amf_set.known && amf->amf_set.set_id == 257 && amf->amf_set.region_id == 3);
+
+    /* the AMF of set 1 is not of the set of the failed AMF (257): the context is created again */
+    ogs_sbi_nf_instance_remove(owner);
+    takeover_updates = 0;
+    context_creates = 0;
+    CHECK(smf_mbs_amf_instance_lost("set-amf-owner") == 1);
+    CHECK(takeover_updates == 0 && context_creates == 1);
+    mbs_sess->broadcast_context_pending = false;
+
+    /* an AMF of set 257 is */
+    owner = add_amf_instance("set-amf-owner", 257, 3, "01", OpenAPI_nf_status_REGISTERED);
+    same_set = add_amf_instance("set-amf-257", 257, 3, "01", OpenAPI_nf_status_REGISTERED);
+    amf = bound_entry(mbs_sess, "42", "set-amf-owner");
+    ogs_sbi_nf_instance_remove(owner);
+    takeover_updates = 0;
+    context_creates = 0;
+    CHECK(smf_mbs_amf_instance_lost("set-amf-owner") == 1);
+    CHECK(takeover_updates == 1 && context_creates == 0);
+    CHECK_STR("set-amf-257", amf->nf_instance_id);
+
+    smf_mbs_set_context_update_sender(NULL);
+    smf_mbs_set_amf_available_check(NULL);
+    smf_mbs_set_context_create_sender(NULL);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(same_low_bits);
+    ogs_sbi_nf_instance_remove(same_set);
+}
+
+/*
+ * The AMFs of a broadcast MBS session are discovered from its MBS service area.
+ */
+static int tai_creates;
+static bool tai_create_has_tai;
+static ogs_5gs_tai_t tai_create_tai;
+static smf_mbs_amf_t *tai_create_entry;
+static int tai_create_result;
+
+/* The ContextCreate sender of the real MB-SMF adds the entry that waits for the answer, for the TAI it discovers for */
+static int record_tai_create(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_5gs_tai_t tai;
+
+    tai_creates++;
+    tai_create_has_tai = mbs_sess->has_create_tai;
+    tai_create_tai = mbs_sess->create_tai;
+    CHECK(smf_sbi_mbs_create_tai(mbs_sess, &tai));
+    CHECK(tai.tac.v == mbs_sess->create_tai.tac.v);
+    if (tai_create_result != OGS_OK)
+        return tai_create_result;
+    tai_create_entry = smf_mbs_sess_amf_add(mbs_sess);
+    tai_create_entry->has_tai = true;
+    tai_create_entry->tai = tai;
+    return OGS_OK;
+}
+
+static ogs_sbi_nf_instance_t *add_amf_for_tacs(const char *id, const char *tac1, const char *tac2)
+{
+    ogs_sbi_nf_instance_t *nf_instance = add_amf_instance(id, 4, 3, "01", OpenAPI_nf_status_REGISTERED);
+    ogs_sbi_nf_info_t *nf_info = ogs_list_first(&nf_instance->nf_info_list);
+    const char *tacs[2] = { tac1, tac2 };
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        if (!tacs[i]) continue;
+        ogs_plmn_id_build(&nf_info->amf.nr_tai[nf_info->amf.num_of_nr_tai].plmn_id, 1, 1, 2);
+        nf_info->amf.nr_tai[nf_info->amf.num_of_nr_tai].tac = ogs_uint24_from_string_hexadecimal(tacs[i]);
+        nf_info->amf.num_of_nr_tai++;
+    }
+    return nf_instance;
+}
+
+/* The entry of a Create that the AMF answered with 201 Created */
+static smf_mbs_amf_t *answered_entry(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, const char *ref, const char *instance)
+{
+    if (!amf)
+        amf = smf_mbs_sess_amf_add(mbs_sess);
+    amf->mbs_context_ref = ogs_strdup(ref);
+    amf->nf_instance_id = ogs_strdup(instance);
+    smf_mbs_amf_note_set(amf);
+    return amf;
+}
+
+static smf_mbs_sess_t *session_for_tacs(const char *tac1, const char *tac2)
+{
+    smf_mbs_sess_t *mbs_sess = new_broadcast_session();
+
+    if (mbs_sess)
+        mbs_sess->mbs_service_area = area_of_tacs(tac1, tac2);
+    return mbs_sess;
+}
+
+/* The first Create is for the first TAI of the area.
+ *
+ * TS 23.247 V19.3.0 clause 7.3.1: “2. The MB-SMF may use NRF to discover the AMF(s) supporting MBS based on the MBS service area and select the appropriate one(s).”
+ */
+static void test_1dfc6f56ec12_the_amf_is_discovered_for_a_tai_of_the_service_area(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000007", "000008");
+    smf_mbs_sess_t *no_area = new_broadcast_session();
+    ogs_5gs_tai_t tai;
+
+    CHECK(mbs_sess != NULL && no_area != NULL);
+    if (!mbs_sess || !no_area) return;
+
+    /* the first TAI of the TAI list of the area */
+    CHECK(smf_mbs_sess_first_area_tai(mbs_sess, &tai));
+    CHECK(tai.tac.v == 7);
+    CHECK(smf_sbi_mbs_create_tai(mbs_sess, &tai) && tai.tac.v == 7);
+    /* the TAI of a Create for another one is that one */
+    mbs_sess->has_create_tai = true;
+    mbs_sess->create_tai.tac.v = 8;
+    CHECK(smf_sbi_mbs_create_tai(mbs_sess, &tai) && tai.tac.v == 8);
+    mbs_sess->has_create_tai = false;
+    /* a session whose area has no TAI has none: the AMF is not discovered for a TAI */
+    CHECK(!smf_mbs_sess_first_area_tai(no_area, &tai));
+    CHECK(!smf_sbi_mbs_create_tai(no_area, &tai));
+
+    /* the TAIs of the NCGI TAI list are TAIs of the area too, after those of the TAI list */
+    {
+        ogs_mbs_service_area_t *area = mbs_sess->mbs_service_area;
+        ogs_ncgi_tai_t *ncgi_tai = ogs_calloc(1, sizeof(*ncgi_tai));
+
+        ogs_plmn_id_build(&ncgi_tai->tai.plmn_id, 1, 1, 2);
+        ncgi_tai->tai.tac = ogs_strdup("000009");
+        area->ncgi_tai_list = ogs_calloc(1, sizeof(*area->ncgi_tai_list));
+        ogs_list_add(area->ncgi_tai_list, ncgi_tai);
+        CHECK(smf_mbs_sess_first_area_tai(mbs_sess, &tai) && tai.tac.v == 7);
+        while (!ogs_list_empty(area->tai_list)) {
+            ogs_tai_t *first = ogs_list_first(area->tai_list);
+            ogs_list_remove(area->tai_list, first);
+            ogs_tai_free(first);
+        }
+        CHECK(smf_mbs_sess_first_area_tai(mbs_sess, &tai) && tai.tac.v == 9);
+    }
+
+    smf_mbs_sess_release(mbs_sess);
+    smf_mbs_sess_release(no_area);
+}
+
+/* A TAI of the area that the AMF of the session does not serve is asked of the AMF that serves it, one Create at a time.
+ *
+ * TS 23.247 V19.3.0 clause 7.3.1: “The MB-SMF may use NRF to discover the AMF(s) supporting MBS based on the MBS service area and select the appropriate one(s).”
+ *
+ * TS 23.247 V19.3.0 clause 7.3.1: “to the selected AMF(s) in parallel if the service type is broadcast service.”
+ */
+static void test_1dfc6f56ec12_a_tai_that_no_amf_of_the_session_serves_gets_a_create(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000001", "000002");
+    smf_mbs_amf_t *a, *pending, *any, *unbound, *unknown;
+    ogs_sbi_nf_instance_t *amf_one, *amf_two, *amf_any;
+    ogs_5gs_tai_t tai;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    smf_mbs_set_context_create_sender(record_tai_create);
+    tai_creates = 0;
+    tai_create_result = OGS_OK;
+    amf_one = add_amf_for_tacs("tai-amf-one", "000001", NULL);
+    amf_two = add_amf_for_tacs("tai-amf-two", "000002", NULL);
+    amf_any = add_amf_for_tacs("tai-amf-any", NULL, NULL);
+
+    /* no entry: the first Create is the one that smf_mbs_create_first_context() sends, not one for another TAI */
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 0 && tai_creates == 0);
+
+    /* the entry of the first Create waits for its answer: one Create at a time */
+    pending = smf_mbs_sess_amf_add(mbs_sess);
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+    smf_mbs_sess_amf_remove(mbs_sess, pending);
+
+    /* the AMF of the first Create serves TAC 1 only: TAC 2 has no AMF of the session */
+    a = answered_entry(mbs_sess, NULL, "31", "tai-amf-one");
+    CHECK(smf_mbs_sess_uncovered_tai(mbs_sess, &tai) && tai.tac.v == 2);
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 1);
+    CHECK(tai_creates == 1 && tai_create_has_tai && tai_create_tai.tac.v == 2);
+    CHECK(!mbs_sess->has_create_tai);
+    CHECK(tai_create_entry && tai_create_entry->has_tai && tai_create_entry->tai.tac.v == 2);
+    /* that Create waits for its answer: no other is sent */
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 0 && tai_creates == 1);
+
+    /* the AMF that serves TAC 2 answers: both TAIs have an AMF, nothing more is sent */
+    answered_entry(mbs_sess, tai_create_entry, "32", "tai-amf-two");
+    smf_mbs_amf_create_answered(mbs_sess, tai_create_entry);
+    CHECK(tai_creates == 1);
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+    CHECK(mbs_sess->num_unserved_tais == 0);
+    CHECK(ogs_list_count(&mbs_sess->amf_list) == 2);
+    smf_mbs_sess_amf_remove(mbs_sess, tai_create_entry);
+
+    /* an AMF whose profile lists no TAI serves any: nothing is asked of another AMF */
+    smf_mbs_sess_amf_remove(mbs_sess, a);
+    any = answered_entry(mbs_sess, NULL, "33", "tai-amf-any");
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+    smf_mbs_sess_amf_remove(mbs_sess, any);
+
+    /* an entry that is bound to no instance, or to one that nothing is known of, is not taken to miss a TAI */
+    unbound = smf_mbs_sess_amf_add(mbs_sess);
+    unbound->mbs_context_ref = ogs_strdup("34");
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+    smf_mbs_sess_amf_remove(mbs_sess, unbound);
+    unknown = answered_entry(mbs_sess, NULL, "35", "tai-amf-unknown");
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+    smf_mbs_sess_amf_remove(mbs_sess, unknown);
+
+    smf_mbs_set_context_create_sender(NULL);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(amf_one);
+    ogs_sbi_nf_instance_remove(amf_two);
+    ogs_sbi_nf_instance_remove(amf_any);
+}
+
+/* A TAI that no AMF of the NRF serves is asked for once, and not again.
+ *
+ * TS 29.571 V19.8.0 clause 5.9.4.5: “The TAI may be used e.g. to discover and select an AMF that serves NG-RAN nodes supporting the corresponding cells.”
+ */
+static void test_1dfc6f56ec12_a_tai_that_no_amf_serves_is_not_asked_for_again(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000001", "000002");
+    ogs_sbi_nf_instance_t *amf_one, *amf_other;
+    ogs_5gs_tai_t tai;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    smf_mbs_set_context_create_sender(record_tai_create);
+    tai_creates = 0;
+    tai_create_result = OGS_OK;
+    amf_one = add_amf_for_tacs("tai-amf-one", "000001", NULL);
+    amf_other = add_amf_for_tacs("tai-amf-other", "000001", NULL);
+
+    answered_entry(mbs_sess, NULL, "36", "tai-amf-one");
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 1 && tai_creates == 1 && tai_create_tai.tac.v == 2);
+    /* the AMF of the NRF that answers does not serve TAC 2 either: that TAI stays without an AMF and the Create is not
+     * repeated for it */
+    answered_entry(mbs_sess, tai_create_entry, "37", "tai-amf-other");
+    smf_mbs_amf_create_answered(mbs_sess, tai_create_entry);
+    CHECK(mbs_sess->num_unserved_tais == 1 && mbs_sess->unserved_tai[0].tac.v == 2);
+    CHECK(tai_creates == 1);
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 0 && tai_creates == 1);
+    /* a TAI is noted once */
+    smf_mbs_sess_note_unserved_tai(mbs_sess, &tai_create_tai);
+    CHECK(mbs_sess->num_unserved_tais == 1);
+
+    /* a Create that cannot be sent leaves its TAI without an AMF; the TAIs after it are asked for */
+    smf_mbs_sess_amf_remove(mbs_sess, tai_create_entry);
+    mbs_sess->num_unserved_tais = 0;
+    tai_create_result = OGS_ERROR;
+    tai_creates = 0;
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 0);
+    CHECK(tai_creates == 1 && mbs_sess->num_unserved_tais == 1 && mbs_sess->unserved_tai[0].tac.v == 2);
+    CHECK(!mbs_sess->has_create_tai);
+    tai_create_result = OGS_OK;
+
+    /* the area changes: what was left without an AMF is asked for again, and the new TAI is asked for */
+    tai_creates = 0;
+    smf_mbs_sess_area_changed(mbs_sess);
+    CHECK(mbs_sess->num_unserved_tais == 0);
+    CHECK(tai_creates == 1 && tai_create_tai.tac.v == 2);
+
+    smf_mbs_set_context_create_sender(NULL);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(amf_one);
+    ogs_sbi_nf_instance_remove(amf_other);
+}
+
+/* The service area is updated: the TAIs of the new area that no AMF of the session serves get a Create.
+ *
+ * TS 23.247 V19.3.0 clause 7.3.3: “If the broadcast area is updated, the MB-SMF may use NRF to discover the AMF(s) based on the new broadcast area and select the appropriate one(s).”
+ */
+static void test_1dfc6f56ec12_the_new_service_area_gets_the_amfs_that_serve_it(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000001", NULL);
+    ogs_sbi_nf_instance_t *amf_one;
+    ogs_mbs_service_area_t *area;
+    ogs_5gs_tai_t tai;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    smf_mbs_set_context_create_sender(record_tai_create);
+    tai_creates = 0;
+    tai_create_result = OGS_OK;
+    amf_one = add_amf_for_tacs("tai-amf-one", "000001", NULL);
+
+    answered_entry(mbs_sess, NULL, "38", "tai-amf-one");
+    /* the area has no TAI that the AMF does not serve */
+    smf_mbs_sess_area_changed(mbs_sess);
+    CHECK(tai_creates == 0);
+
+    /* the new area has TAC 5, which the AMF does not serve */
+    area = area_of_tacs("000001", "000005");
+    ogs_mbs_service_area_free(mbs_sess->mbs_service_area);
+    mbs_sess->mbs_service_area = area;
+    CHECK(smf_mbs_sess_uncovered_tai(mbs_sess, &tai) && tai.tac.v == 5);
+    smf_mbs_sess_area_changed(mbs_sess);
+    CHECK(tai_creates == 1 && tai_create_has_tai && tai_create_tai.tac.v == 5);
+
+    smf_mbs_set_context_create_sender(NULL);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(amf_one);
+}
+
+/* The service area is updated: the AMFs of the session that serve none of the TAIs of the new area get a ContextRelease, the others stay.
+ *
+ * TS 23.247 V19.3.0 clause 7.3.3: “Depending on the change of the MBS service area, the MB-SMF may send Namf_MBSBroadcast_ContextCreate to some AMFs in the new MBS service area, Namf_MBSBroadcast_ContextRelease to some other AMFs in the old MBS service area.”
+ */
+static int release_sends;
+static smf_mbs_amf_t *release_entries[4];
+static int release_result;
+
+static int record_release(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
+{
+    CHECK(mbs_sess != NULL && amf != NULL);
+    if (release_sends < 4)
+        release_entries[release_sends] = amf;
+    release_sends++;
+    return release_result;
+}
+
+static void test_b6bf2313085c_the_amfs_outside_the_new_service_area_are_released(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000001", "000002");
+    smf_mbs_amf_t *a, *b, *any, *unbound;
+    ogs_sbi_nf_instance_t *amf_one, *amf_two, *amf_any;
+    ogs_mbs_service_area_t *area;
+    ogs_5gs_tai_t tai;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    smf_mbs_set_context_create_sender(record_tai_create);
+    smf_mbs_set_context_release_sender(record_release);
+    tai_creates = 0;
+    tai_create_result = OGS_OK;
+    release_sends = 0;
+    release_result = OGS_OK;
+    amf_one = add_amf_for_tacs("tai-amf-one", "000001", NULL);
+    amf_two = add_amf_for_tacs("tai-amf-two", "000002", NULL);
+    amf_any = add_amf_for_tacs("tai-amf-any", NULL, NULL);
+
+    a = answered_entry(mbs_sess, NULL, "61", "tai-amf-one");
+    b = answered_entry(mbs_sess, NULL, "62", "tai-amf-two");
+    CHECK(smf_mbs_sess_release_amfs_outside_area(mbs_sess) == 0 && release_sends == 0);
+
+    /* the new area is TAC 2 only: the AMF that serves TAC 1 only is released, the one that serves TAC 2 is kept */
+    area = area_of_tacs("000002", NULL);
+    ogs_mbs_service_area_free(mbs_sess->mbs_service_area);
+    mbs_sess->mbs_service_area = area;
+    CHECK(smf_mbs_sess_release_amfs_outside_area(mbs_sess) == 1);
+    CHECK(release_sends == 1 && release_entries[0] == a && a->releasing && !b->releasing);
+    /* an AMF that is being released is not released again, and it is not one that serves a TAI of the area */
+    CHECK(smf_mbs_sess_release_amfs_outside_area(mbs_sess) == 0 && release_sends == 1);
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+
+    /* the area changes to TAC 1: the AMF that is being released does not serve it for the session, so a Create is sent for it */
+    area = area_of_tacs("000001", NULL);
+    ogs_mbs_service_area_free(mbs_sess->mbs_service_area);
+    mbs_sess->mbs_service_area = area;
+    CHECK(smf_mbs_sess_release_amfs_outside_area(mbs_sess) == 1 && release_sends == 2 && release_entries[1] == b && b->releasing);
+    smf_mbs_sess_area_changed(mbs_sess);
+    CHECK(tai_creates == 1 && tai_create_tai.tac.v == 1);
+    smf_mbs_sess_amf_remove(mbs_sess, tai_create_entry);
+    smf_mbs_sess_amf_remove(mbs_sess, a);
+    smf_mbs_sess_amf_remove(mbs_sess, b);
+
+    /* a release that cannot be sent leaves the entry as it was */
+    {
+        smf_mbs_amf_t *kept = answered_entry(mbs_sess, NULL, "65", "tai-amf-two");
+
+        release_result = OGS_ERROR;
+        CHECK(smf_mbs_sess_release_amfs_outside_area(mbs_sess) == 0 && release_sends == 3 && !kept->releasing);
+        release_result = OGS_OK;
+        smf_mbs_sess_amf_remove(mbs_sess, kept);
+        release_sends = 2;
+    }
+
+    /* an AMF whose profile lists no TAI serves any, and an entry bound to no instance is not taken to serve none: nothing is released */
+    any = answered_entry(mbs_sess, NULL, "63", "tai-amf-any");
+    unbound = smf_mbs_sess_amf_add(mbs_sess);
+    unbound->mbs_context_ref = ogs_strdup("64");
+    CHECK(smf_mbs_sess_release_amfs_outside_area(mbs_sess) == 0 && release_sends == 2);
+    CHECK(!any->releasing && !unbound->releasing);
+
+    /* an area that has no TAI says nothing of the AMFs: none is released */
+    ogs_mbs_service_area_free(mbs_sess->mbs_service_area);
+    mbs_sess->mbs_service_area = NULL;
+    CHECK(smf_mbs_sess_release_amfs_outside_area(mbs_sess) == 0 && release_sends == 2);
+
+    smf_mbs_set_context_release_sender(NULL);
+    smf_mbs_set_context_create_sender(NULL);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(amf_one);
+    ogs_sbi_nf_instance_remove(amf_two);
+    ogs_sbi_nf_instance_remove(amf_any);
+}
+
+/* A Create for a TAI that another AMF of the session does not serve does not end the session when it fails: the session has
+ * its context in the AMF of the first Create.
+ *
+ * TS 23.247 V19.3.0 clause 7.3.1: “The MB-SMF may use NRF to discover the AMF(s) supporting MBS based on the MBS service area and select the appropriate one(s).”
+ */
+static void test_1dfc6f56ec12_a_create_for_another_tai_that_fails_keeps_the_session(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000001", "000002");
+    smf_mbs_amf_t *a, *more;
+    ogs_sbi_nf_instance_t *amf_one, *amf_two;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    smf_mbs_set_context_create_sender(record_tai_create);
+    smf_mbs_set_amf_available_check(fake_amf_available);
+    amf_registered = true;
+    tai_creates = 0;
+    tai_create_result = OGS_OK;
+    amf_one = add_amf_for_tacs("tai-amf-one", "000001", NULL);
+    amf_two = add_amf_for_tacs("tai-amf-two", "000002", NULL);
+
+    a = answered_entry(mbs_sess, NULL, "39", "tai-amf-one");
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 1);
+    more = tai_create_entry;
+    CHECK(smf_mbs_amf_create_is_additional(mbs_sess, more));
+    CHECK(!smf_mbs_amf_create_is_additional(mbs_sess, a));
+
+    /* the Create is refused: its entry goes, the TAI stays without an AMF, the session does not wait for a context and no
+     * Create is sent again */
+    mbs_sess->broadcast_context_pending = false;
+    smf_mbs_amf_create_failed(mbs_sess, more);
+    CHECK(ogs_list_count(&mbs_sess->amf_list) == 1 && ogs_list_first(&mbs_sess->amf_list) == a);
+    CHECK(!mbs_sess->broadcast_context_pending);
+    CHECK(mbs_sess->num_unserved_tais == 1 && mbs_sess->unserved_tai[0].tac.v == 2);
+    CHECK(tai_creates == 1);
+
+    /* the same when nothing answers it */
+    mbs_sess->num_unserved_tais = 0;
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 1 && tai_creates == 2);
+    more = tai_create_entry;
+    smf_mbs_namf_request_timed_out(mbs_sess, more);
+    CHECK(ogs_list_count(&mbs_sess->amf_list) == 1);
+    CHECK(!mbs_sess->broadcast_context_pending);
+    CHECK(mbs_sess->num_unserved_tais == 1 && tai_creates == 2);
+
+    /* the AMF of the first Create loses its context: the context of the TAI that it served is created in another AMF */
+    mbs_sess->num_unserved_tais = 0;
+    more = answered_entry(mbs_sess, NULL, "40", "tai-amf-two");
+    tai_creates = 0;
+    CHECK(smf_mbs_amf_context_lost(mbs_sess, a) == OGS_OK);
+    CHECK(tai_creates == 1 && tai_create_has_tai && tai_create_tai.tac.v == 1);
+    CHECK(ogs_list_count(&mbs_sess->amf_list) == 2 && ogs_list_first(&mbs_sess->amf_list) == more);
+    CHECK(!mbs_sess->broadcast_context_pending);
+
+    /* a first Create that fails is asked for again after the operator's time, as before; one for another TAI is not */
+    while (!ogs_list_empty(&mbs_sess->amf_list))
+        smf_mbs_sess_amf_remove(mbs_sess, ogs_list_first(&mbs_sess->amf_list));
+    smf_mbs_set_context_create_sender(count_context_create);
+    smf_self()->has_mbs_context_retry_delay = true;
+    smf_self()->mbs_context_retry_delay = 1;
+    context_creates = 0;
+    more = smf_mbs_sess_amf_add(mbs_sess);
+    mbs_sess->broadcast_context_pending = true;
+    smf_mbs_amf_create_failed(mbs_sess, more);
+    CHECK(ogs_list_empty(&mbs_sess->amf_list));
+    CHECK(smf_mbs_context_retry_scheduled());
+    smf_mbs_context_retry_expired();            /* the time is over */
+    CHECK(context_creates == 1);
+    while (!ogs_list_empty(&mbs_sess->amf_list))
+        smf_mbs_sess_amf_remove(mbs_sess, ogs_list_first(&mbs_sess->amf_list));
+    mbs_sess->broadcast_context_pending = false;
+    smf_self()->has_mbs_context_retry_delay = false;
+
+    smf_mbs_set_amf_available_check(NULL);
+    smf_mbs_set_context_create_sender(NULL);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(amf_one);
+    ogs_sbi_nf_instance_remove(amf_two);
 }
 
 /* TS 23.247 V18.8.0 cl. 7.1.1.2 step 11: "For broadcast communication, if no MBS FSA ID(s) have been received, the MB-SMF
@@ -7258,6 +7949,233 @@ static void test_50541ee9eb58_mb_upf_is_selected_by_the_service_area(void)
     smf_mbs_sess_release(elsewhere);
 }
 
+/* The MBS service area of the session: the TAIs (hexadecimal TACs, as the MbsServiceArea has them) and cells of the JSON */
+static void select_area_set(smf_mbs_sess_t *mbs_sess, const char *text)
+{
+    cJSON *json = cJSON_Parse(text);
+    OpenAPI_mbs_service_area_t *api_area = OpenAPI_mbs_service_area_parseFromJSON(json);
+
+    cJSON_Delete(json);
+    if (mbs_sess->mbs_service_area) {
+        ogs_mbs_service_area_free(mbs_sess->mbs_service_area);
+        mbs_sess->mbs_service_area = NULL;
+    }
+    CHECK(api_area != NULL && smf_mbs_service_area_from_openapi(api_area, &mbs_sess->mbs_service_area));
+    OpenAPI_mbs_service_area_free(api_area);
+}
+
+/* How often each of the nodes is the selected one in \p rounds selections for the session */
+static void select_area_count(smf_mbs_sess_t *mbs_sess, ogs_pfcp_node_t *nodes, int num_nodes, int rounds, int *picked)
+{
+    int i, round;
+
+    memset(picked, 0, num_nodes * sizeof(*picked));
+    for (round = 0; round < rounds; round++) {
+        smf_mbs_sess_select_upf(mbs_sess);
+        for (i = 0; i < num_nodes; i++)
+            if (mbs_sess->pfcp_node == &nodes[i])
+                picked[i]++;
+    }
+}
+
+/*
+ * Case 7ba40fb27217.
+ * TS 23.247 V19.3.0 clause 7.1.3: “For the local Broadcast/Multicast MBS session and location dependent MBS session, the service area is taken into consideration for MB-UPF selection.”
+ * TS 29.571 V19.8.0 clause 5.9.4.6: “In a scenario where an MB-UPF covers a small service area (i.e. a list of TAIs that is a subset of the MBS service area), the MB-SMF needs to find other MB-UPF(s) to cover the whole MBS service area for the MBS session.”
+ *
+ * The TACs and the NR cells of a node of the UPF configuration are what the MB-UPF serves (a node with none serves any area): a session is given
+ * a node that serves every TAI of its service area (the TAIs and those of the cells), the one that has TACs or cells before the one that has
+ * none, and the one that serves the DNN as well first of all; then a node that serves a part of the area (a TAC or NR cell of it, case
+ * 50541ee9eb58); then any associated node as before.
+ */
+static void test_7ba40fb27217_mb_upf_selection_by_service_area(void)
+{
+    static const char *area_tac_1_2 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"},"
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]}";
+    static const char *area_tac_3 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"3\"}]}";
+    static const char *area_tac_1_3 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"},"
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"3\"}]}";
+    static const char *area_tac_7 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"7\"}]}";
+    static const char *area_cell_tac_3 = "{\"ncgiList\":[{\"tai\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"3\"},"
+        "\"cellList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"nrCellId\":\"000000001\"}]}]}";
+    static const char *area_cell_tac_8 = "{\"ncgiList\":[{\"tai\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"8\"},"
+        "\"cellList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"nrCellId\":\"000000020\"}]}]}";
+    ogs_pfcp_node_t n[3];
+    char *dnn_x = (char *)"mbs-x";
+    smf_mbs_sess_t *s = new_broadcast_session();
+    ogs_pfcp_node_t *saved = ogs_pfcp_self()->pfcp_node;
+    int i, picked[3];
+
+    CHECK(s != NULL);
+    if (!s) return;
+    memset(n, 0, sizeof(n));
+    for (i = 0; i < 3; i++) {
+        n[i].sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
+        ogs_list_add(&ogs_pfcp_self()->pfcp_peer_list, &n[i]);
+    }
+    /* the first serves TAC 1 and 2, the second TAC 3, the third has no TAC */
+    n[0].num_of_tac = 2; n[0].tac[0] = 1; n[0].tac[1] = 2;
+    n[1].num_of_tac = 1; n[1].tac[0] = 3;
+    ogs_pfcp_self()->pfcp_node = NULL;
+    if (s->dnn) ogs_free(s->dnn);
+    s->dnn = ogs_strdup("mbs-x");
+
+    /* TAC 1 and 2: the first node, not the second, and not the one without TAC before it */
+    select_area_set(s, area_tac_1_2);
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 6 && picked[1] == 0 && picked[2] == 0);
+
+    /* TAC 3, also as the TAC of the cell of a cell list: the second node */
+    select_area_set(s, area_tac_3);
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 0 && picked[1] == 6 && picked[2] == 0);
+    select_area_set(s, area_cell_tac_3);
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 0 && picked[1] == 6 && picked[2] == 0);
+
+    /* TAC 1 and 3: no node with TACs serves both, the one without TAC does */
+    select_area_set(s, area_tac_1_3);
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 0 && picked[1] == 0 && picked[2] == 6);
+
+    /* the third serves TAC 9 only now: no node serves TAC 1 and 3, those that serve one of them are taken in turn (case 50541ee9eb58) */
+    n[2].num_of_tac = 1; n[2].tac[0] = 9;
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 3 && picked[1] == 3 && picked[2] == 0);
+    /* and an area that no node names at all is given to any associated node in turn, as before */
+    select_area_set(s, area_tac_7);
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 2 && picked[1] == 2 && picked[2] == 2);
+
+    /* the cells of a TAI that the node does not have the TAC of: the node that has all of them serves the area */
+    n[2].num_of_tac = 0; n[2].num_of_nr_cell_id = 1; n[2].nr_cell_id[0] = 0x20;
+    select_area_set(s, area_cell_tac_8);
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 0 && picked[1] == 0 && picked[2] == 6);
+    n[2].num_of_nr_cell_id = 0;
+
+    /* the node that serves the DNN as well comes first of all: the third serves the DNN, and any area as it has no TAC */
+    n[2].num_of_dnn = 1; n[2].dnn[0] = dnn_x;
+    select_area_set(s, area_tac_1_2);
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 0 && picked[1] == 0 && picked[2] == 6);
+    /* the first serves the DNN and the area too: the nodes that serve the DNN and the whole area in turn */
+    n[0].num_of_dnn = 1; n[0].dnn[0] = dnn_x;
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 3 && picked[1] == 0 && picked[2] == 3);
+
+    /* a session without a service area is served by any node, as before */
+    ogs_mbs_service_area_free(s->mbs_service_area);
+    s->mbs_service_area = NULL;
+    n[0].num_of_dnn = 0;
+    n[2].num_of_dnn = 0;
+    n[0].num_of_tac = n[1].num_of_tac = 0;
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 2 && picked[1] == 2 && picked[2] == 2);
+
+    for (i = 0; i < 3; i++)
+        ogs_list_remove(&ogs_pfcp_self()->pfcp_peer_list, &n[i]);
+    ogs_pfcp_self()->pfcp_node = saved;
+    s->pfcp_node = NULL;
+    smf_mbs_sess_release(s);
+}
+
+/*
+ * Case 7ba40fb27217, the second part: the MB-UPFs that together serve the MBS service area.
+ * TS 29.571 V19.8.0 clause 5.9.4.6: “In a scenario where an MB-UPF covers a small service area (i.e. a list of TAIs that is a subset of the MBS service area), the MB-SMF needs to find other MB-UPF(s) to cover the whole MBS service area for the MBS session.”
+ *
+ * The MB-UPF that serves the most of the tracking areas that no part has is taken again and again; a tracking area is in one part only; a
+ * tracking area that no UPF serves is counted and in no part; the UPFs that serve the DNN are the ones taken when there are some.
+ */
+static void test_7ba40fb27217_the_mb_upfs_that_serve_the_whole_area(void)
+{
+    static const char *area_1_2_3 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"},"
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"},{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"3\"}]}";
+    static const char *area_1_3_5 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"},"
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"3\"},{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"5\"}]}";
+    static const char *area_cell = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"3\"}],"
+        "\"ncgiList\":[{\"tai\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"8\"},"
+        "\"cellList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"nrCellId\":\"000000020\"}]}]}";
+    ogs_pfcp_node_t n[3];
+    smf_mbs_upf_part_t parts[SMF_MBS_MAX_UPF_PARTS];
+    smf_mbs_sess_t *s = new_broadcast_session();
+    char *dnn_x = (char *)"mbs-x";
+    int i, num, uncovered;
+
+    CHECK(s != NULL);
+    if (!s) return;
+    memset(n, 0, sizeof(n));
+    for (i = 0; i < 3; i++) {
+        n[i].sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
+        ogs_list_add(&ogs_pfcp_self()->pfcp_peer_list, &n[i]);
+    }
+    /* the first serves TAC 1 and 2, the second TAC 3, the third has no TAC */
+    n[0].num_of_tac = 2; n[0].tac[0] = 1; n[0].tac[1] = 2;
+    n[1].num_of_tac = 1; n[1].tac[0] = 3;
+
+    /* no area, no part */
+    num = smf_mbs_sess_select_upf_cover(s, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    CHECK(num == 0 && uncovered == 0);
+
+    /* TAC 1, 2 and 3: the first serves two of them, the second the other; the one that serves any is taken for none */
+    select_area_set(s, area_1_2_3);
+    num = smf_mbs_sess_select_upf_cover(s, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    CHECK(num == 1 && uncovered == 0);          /* the third serves all three, as it has no TAC */
+    CHECK(num == 1 && parts[0].node == &n[2] && parts[0].num_unit == 3);
+    smf_mbs_upf_parts_free(parts, num);
+
+    /* the third serves TAC 9 only: now two parts, the first with two tracking areas and the second with one */
+    n[2].num_of_tac = 1; n[2].tac[0] = 9;
+    num = smf_mbs_sess_select_upf_cover(s, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    CHECK(num == 2 && uncovered == 0);
+    CHECK(num == 2 && parts[0].node == &n[0] && parts[0].num_unit == 2 && parts[1].node == &n[1] && parts[1].num_unit == 1);
+    CHECK(num == 2 && parts[0].tai[0]->tac && strcmp(parts[0].tai[0]->tac, "1") == 0 && strcmp(parts[0].tai[1]->tac, "2") == 0 &&
+            strcmp(parts[1].tai[0]->tac, "3") == 0);
+    smf_mbs_upf_parts_free(parts, num);
+
+    /* TAC 1, 3 and 5: nobody serves 5, which is counted; one tracking area for each of the first two nodes */
+    select_area_set(s, area_1_3_5);
+    num = smf_mbs_sess_select_upf_cover(s, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    CHECK(num == 2 && uncovered == 1);
+    CHECK(num == 2 && parts[0].node == &n[0] && parts[0].num_unit == 1 && parts[1].node == &n[1] && parts[1].num_unit == 1);
+    smf_mbs_upf_parts_free(parts, num);
+
+    /* the part count is limited: the rest is not covered */
+    select_area_set(s, area_1_2_3);
+    num = smf_mbs_sess_select_upf_cover(s, parts, 1, &uncovered);
+    CHECK(num == 1 && parts[0].node == &n[0] && uncovered == 1);
+    smf_mbs_upf_parts_free(parts, num);
+
+    /* a cell list: the cells of a TAI that no UPF has the TAC of are served by the UPF that has them */
+    n[2].num_of_tac = 0; n[2].num_of_nr_cell_id = 1; n[2].nr_cell_id[0] = 0x20;
+    select_area_set(s, area_cell);
+    num = smf_mbs_sess_select_upf_cover(s, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    CHECK(num == 2 && uncovered == 0);
+    CHECK(num == 2 && parts[0].node == &n[1] && parts[0].num_unit == 1 && parts[1].node == &n[2] && parts[1].num_unit == 1);
+    smf_mbs_upf_parts_free(parts, num);
+    n[2].num_of_nr_cell_id = 0;
+    n[2].num_of_tac = 1; n[2].tac[0] = 9;
+
+    /* a node that is not associated is not taken; the UPFs that serve the DNN are the candidates */
+    n[0].sm.state = NULL;
+    select_area_set(s, area_1_2_3);
+    num = smf_mbs_sess_select_upf_cover(s, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    CHECK(num == 1 && parts[0].node == &n[1] && parts[0].num_unit == 1 && uncovered == 2);
+    smf_mbs_upf_parts_free(parts, num);
+    n[0].sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
+    n[1].num_of_dnn = 1; n[1].dnn[0] = dnn_x;
+    if (s->dnn) ogs_free(s->dnn);
+    s->dnn = ogs_strdup("mbs-x");
+    num = smf_mbs_sess_select_upf_cover(s, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    CHECK(num == 1 && parts[0].node == &n[1] && parts[0].num_unit == 1 && uncovered == 2);
+    smf_mbs_upf_parts_free(parts, num);
+
+    for (i = 0; i < 3; i++)
+        ogs_list_remove(&ogs_pfcp_self()->pfcp_peer_list, &n[i]);
+    s->pfcp_node = NULL;
+    smf_mbs_sess_release(s);
+}
+
 /* TS 23.247 V18.8.0 cl. 7.1.1.3: "Deployment of dynamic PCC is optional." The MB-SMF contacts a PCF only when the
  * operator enables it, and the action for MBS_POLICY_CONTEXT_DENIED has no default (TS 29.537 cl. 5.2.2.2.2: "based
  * on the internally configured failure actions"). */
@@ -7417,6 +8335,21 @@ static void test_npcf_mbspolicycontrol_messages(void)
     ogs_sbi_message_free(&message);
     ogs_sbi_response_free(response);
 
+    /*
+     * TS 29.537 V19.4.0 clause 6.1.3.3.3.1: “This method enables an NF service consumer (e.g. MB-SMF) to retrieve an existing "Individual MBS Policy" resource at the PCF.” (case c64f90fdfbb2)
+     */
+    /* the 200 of Get: the Individual MBS Policy resource, as MbsPolicyData, whose policy decision is the one now in force */
+    response = pcf_response(200, "GET", "/mbs-policies/42", "application/json",
+            "{\"mbsPolicyCtxtData\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"001\","
+            "\"mnc\":\"01\"}}}},\"mbsPolicies\":{\"authMbsSessAmbr\":\"2 Mbps\"},\"suppFeat\":\"1\"}", NULL);
+    rv = ogs_sbi_parse_response(&message, response);
+    CHECK(rv == OGS_OK);
+    CHECK(message.MbsPolicyData && message.MbsPolicyData->mbs_policy_ctxt_data && message.MbsPolicyData->mbs_policies &&
+            message.MbsPolicyData->mbs_policies->auth_mbs_sess_ambr &&
+            !strcmp(message.MbsPolicyData->mbs_policies->auth_mbs_sess_ambr, "2 Mbps"));
+    ogs_sbi_message_free(&message);
+    ogs_sbi_response_free(response);
+
     /* a problem without it */
     response = pcf_response(403, "POST", "/mbs-policies", "application/problem+json",
             "{\"status\":403,\"cause\":\"MBS_POLICY_CONTEXT_DENIED\"}", NULL);
@@ -7461,6 +8394,8 @@ static void test_mbs_pcf_classify(void)
     check_answer(u, 200, NULL, rej, ok, 0, NULL);
     check_answer(d, 204, NULL, rej, ok, 0, NULL);
     check_answer(c, 200, NULL, rej, rjt, 500, "SYSTEM_FAILURE");      /* not the status of Create */
+    check_answer(SMF_MBS_PCF_OP_GET, 200, NULL, rej, ok, 0, NULL);
+    check_answer(SMF_MBS_PCF_OP_GET, 404, NULL, rej, rjt, 500, "SYSTEM_FAILURE");
 
     /* the errors of the PCF with the same cause for the consumer, for Create and Update */
     check_answer(c, 400, "INVALID_MBS_SERVICE_INFO", rej, rjt, 400, "INVALID_MBS_SERVICE_INFO");
@@ -7479,7 +8414,10 @@ static void test_mbs_pcf_classify(void)
 
     /* what no clause maps */
     check_answer(u, 404, "MBS_POLICY_ASSOCIATION_NOT_FOUND", rej, rjt, 500, "SYSTEM_FAILURE");
-    check_answer(c, 500, NULL, rej, rjt, 500, "SYSTEM_FAILURE");
+    check_answer(c, 500, NULL, rej, rjt, 502, "INBOUND_SERVER_ERROR");     /* case 49820d437860: a 5xx of the PCF */
+    check_answer(u, 503, NULL, rej, rjt, 502, "INBOUND_SERVER_ERROR");
+    check_answer(d, 429, "NF_SERVICE_CONGESTION_RISK", rej, rjt, 502, "INBOUND_SERVER_ERROR");
+    check_answer(c, 504, NULL, all, rjt, 502, "INBOUND_SERVER_ERROR");
     check_answer(c, 400, "SOMETHING_ELSE", rej, rjt, 500, "SYSTEM_FAILURE");
     check_answer(c, 403, NULL, all, rjt, 500, "SYSTEM_FAILURE");
     check_answer(c, 308, NULL, rej, rjt, 500, "SYSTEM_FAILURE");
@@ -10010,6 +10948,32 @@ static void test_refused_join_keeps_the_pdu_session(void)
     join_fixture_final(&f);
 }
 
+/* One request with a TMGI the UE may join and one it may not: each TMGI has its own decision, and the UE is joined to the one it may join
+ * (the text of TS 24.501 clause 6.3.2.2 is in test_67d57131fd52_refused_join_has_its_own_decision_in_the_command()); the PDU session stays.
+ * One with a TMGI the SMF holds no MBS Session for next to a refused one has no join. */
+static void test_refused_join_in_a_request_of_several_tmgis(void)
+{
+    join_fixture_t f;
+    int rv;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_B);
+    CHECK(rv == OGS_OK);    /* the state machine ends the PDU session on any other value */
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    join_check_session_kept(&f);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));     /* the TMGI that alone would be accepted is joined */
+    CHECK(ogs_list_empty(&f.mbs_b->joined_sess_list));
+    join_fixture_final(&f);
+
+    join_fixture_init(&f, JOIN_DATA_REVOKED, false);
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_UNKNOWN);
+    CHECK(rv == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK && !join_answer.has_n2);
+    join_check_session_kept(&f);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    join_fixture_final(&f);
+}
+
 /* A request with a TMGI the UE may join and one it may not.
  * TS 24.501 V19.9.0 clause 6.3.2.2:
  * “shall include the TMGI for the multicast MBS session IDs that the UE is allowed to join, if any, in the Received MBS container IE, shall set the MBS decision to "MBS join is accepted" for each of those Received MBS information”
@@ -11865,7 +12829,7 @@ static void test_association_request_of_the_pdu_session(void)
             CHECK(req->create_pdr[i].pdi.qfi.presence && req->create_pdr[i].pdi.qfi.u8 == f.qfi[i]);
             CHECK(req->create_pdr[i].pdi.source_interface.u8 == OGS_PFCP_INTERFACE_CORE);
             CHECK(req->create_pdr[i].far_id.presence && req->create_pdr[i].far_id.u32 == f.qos_flow->dl_far->id);
-            CHECK(req->create_pdr[i].qer_id.presence && req->create_pdr[i].qer_id.u32 == f.qos_flow->qer->id);
+            CHECK(req->create_pdr[i].qer_id[0].presence && req->create_pdr[i].qer_id[0].u32 == f.qos_flow->qer->id);
             CHECK(!req->create_pdr[i].pdi.local_f_teid.presence);
         }
         CHECK(req->create_pdr[0].pdr_id.u16 != req->create_pdr[1].pdr_id.u16);
@@ -14455,7 +15419,7 @@ static void test_68f01e07cedf_individual_delivery_goes_over_the_associated_qos_f
             CHECK(req->create_pdr[i].pdi.qfi.presence && req->create_pdr[i].pdi.qfi.u8 == f.qfi[i]);
             CHECK(req->create_qer[i].qos_flow_identifier.presence && req->create_qer[i].qos_flow_identifier.u8 == assoc[i]->qfi);
             CHECK(assoc[i]->qfi != f.qfi[i] && assoc[i]->qfi != f.qos_flow->qfi);
-            CHECK(req->create_pdr[i].qer_id.presence && req->create_pdr[i].qer_id.u32 == req->create_qer[i].qer_id.u32);
+            CHECK(req->create_pdr[i].qer_id[0].presence && req->create_pdr[i].qer_id[0].u32 == req->create_qer[i].qer_id.u32);
             CHECK(req->create_qer[i].qer_id.u32 != f.qos_flow->qer->id);
         }
         CHECK(req->create_qer[0].qer_id.u32 != req->create_qer[1].qer_id.u32);
@@ -14482,8 +15446,8 @@ static void test_68f01e07cedf_individual_delivery_goes_over_the_associated_qos_f
         req = &msg->pfcp_session_modification_request;
         CHECK(req->create_qer[0].presence && !req->create_qer[1].presence);
         CHECK(req->create_qer[0].qos_flow_identifier.u8 == assoc[0]->qfi);
-        CHECK(req->create_pdr[0].qer_id.u32 == req->create_qer[0].qer_id.u32);
-        CHECK(req->create_pdr[1].qer_id.presence && req->create_pdr[1].qer_id.u32 == f.qos_flow->qer->id);
+        CHECK(req->create_pdr[0].qer_id[0].u32 == req->create_qer[0].qer_id.u32);
+        CHECK(req->create_pdr[1].qer_id[0].presence && req->create_pdr[1].qer_id[0].u32 == f.qos_flow->qer->id);
     }
     msg = indiv_request(f.sess, f.mbs_sess, false);
     CHECK(msg != NULL);
@@ -16891,6 +17855,75 @@ static void test_mbs_chf_update(void)
     chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
 }
 
+/* The service area of the MBS session in the charging information.
+ * TS 32.279 V19.0.0 clause 5.1.3: “service area: the charging information describes the area over which the MBS session data is distributed. MBS service area provided by AF (clause 6.2 of TS 23.247 [9]), or a list of gNBs and UPFs that have established tunnels with MB-UPFs (clause 6.9 of TS 23.247 [9]).”
+ * TS 32.279 V19.0.0 table 6.2.2-1: “MBS Service Area | IUT-”
+ * TS 32.291 V19.7.0 table 6.1.6.2.14.6-1: “serviceArea | ServiceArea | OC | 0..1 | MBS Service Area or a list of gNBs and UPFs.”
+ * TS 32.291 V19.7.0 table 6.1.6.2.14.7-1: “mBSServiceArea | MbsServiceArea | OC | 0..1 | MBS Service Area.” */
+static void test_mbs_chf_service_area(void)
+{
+    static const char *area_json = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}]}";
+    cJSON *json = cJSON_Parse(area_json);
+    OpenAPI_mbs_service_area_t *api = OpenAPI_mbs_service_area_parseFromJSON(json);
+    ogs_mbs_service_area_t *area = NULL;
+    smf_mbs_sess_t *mbs_sess;
+    cJSON *info, *service_area, *tai;
+    bool go_on = false;
+
+    cJSON_Delete(json);
+    CHECK(api != NULL && smf_mbs_service_area_from_openapi(api, &area) && area != NULL);
+    if (api) OpenAPI_mbs_service_area_free(api);
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+
+    /* a session with no MBS service area: the information has no serviceArea */
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    chf_test.sends = 0;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on) && go_on);
+    info = jget(chf_test.body, "mBSSessionChargingInformation");
+    CHECK(jget(info, "mBSSessionID") != NULL);
+    CHECK(jget(info, "serviceArea") == NULL);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_CREATE, 201, LOC, "400000", NULL, NULL);
+
+    /* the AF gave an MBS service area: it goes in the Termination as well as in the Initial ("IUT-") */
+    mbs_sess->mbs_service_area = area;
+    area = NULL;
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    CHECK(chf_test.sends == 2 && chf_test.op == SMF_MBS_CHF_OP_RELEASE);
+    info = jget(chf_test.body, "mBSSessionChargingInformation");
+    service_area = jget(info, "serviceArea");
+    CHECK(service_area != NULL);
+    tai = cJSON_GetArrayItem(jget(jget(service_area, "mBSServiceArea"), "taiList"), 0);
+    CHECK_STR("000001", jget(tai, "tac") ? jget(tai, "tac")->valuestring : NULL);
+    CHECK_STR("999", jget(jget(tai, "plmnId"), "mcc") ? jget(jget(tai, "plmnId"), "mcc")->valuestring : NULL);
+    CHECK(jget(service_area, "ranNodeIDs") == NULL && jget(service_area, "uPFIDs") == NULL);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+
+    /* the Initial of a session that has one */
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    json = cJSON_Parse(area_json);
+    api = OpenAPI_mbs_service_area_parseFromJSON(json);
+    cJSON_Delete(json);
+    CHECK(api != NULL && smf_mbs_service_area_from_openapi(api, &area) && area != NULL);
+    if (api) OpenAPI_mbs_service_area_free(api);
+    mbs_sess->mbs_service_area = area;
+    chf_test.sends = 0;
+    go_on = false;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on) && go_on);
+    CHECK(chf_test.sends == 1 && chf_test.op == SMF_MBS_CHF_OP_CREATE);
+    info = jget(chf_test.body, "mBSSessionChargingInformation");
+    CHECK(jget(jget(info, "serviceArea"), "mBSServiceArea") != NULL);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_CREATE, 201, LOC, "400000", NULL, NULL);
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+}
+
 /* TS 29.500 V19.7.1 clause 6.6.2: an attribute that relates to a feature "shall only be sent ... if the corresponding
  * feature is supported": the CHF that does not answer with 5MBS_CH gets no MBS attributes after the Initial */
 static void test_mbs_chf_feature_negotiation(void)
@@ -18573,6 +19606,192 @@ static void test_6179cbcf8a36_the_join_of_a_location_dependent_session_subscribe
     join_mbs_session_release(part[1]);
     join_mbs_session_release(part[0]);
     join_fixture_final(&f);
+}
+
+/* The PATCH of the subscription of the Area Of Interest that the SMF sent to the AMF, as the test sees it instead of the AMF */
+static struct {
+    int count;
+    ogs_pool_id_t sess_id;
+    char method[16];
+    char uri[256];
+    char content_type[64];
+    cJSON *body;
+} aoi_updated;
+
+static void aoi_updated_reset(void)
+{
+    if (aoi_updated.body)
+        cJSON_Delete(aoi_updated.body);
+    memset(&aoi_updated, 0, sizeof(aoi_updated));
+}
+
+bool __wrap_smf_sbi_send_amf_event_update(smf_sess_t *sess, smf_mbs_aoi_t *aoi);
+bool __wrap_smf_sbi_send_amf_event_update(smf_sess_t *sess, smf_mbs_aoi_t *aoi)
+{
+    ogs_sbi_request_t *request = smf_namf_evts_build_update(aoi->resource_uri, aoi);
+    const char *content_type = NULL;
+
+    if (!request)
+        return false;
+    content_type = request->http.headers ? ogs_hash_get(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_HASH_KEY_STRING) : NULL;
+    aoi_updated.count++;
+    aoi_updated.sess_id = sess->id;
+    snprintf(aoi_updated.method, sizeof(aoi_updated.method), "%s", request->h.method ? request->h.method : "");
+    snprintf(aoi_updated.uri, sizeof(aoi_updated.uri), "%s", request->h.uri ? request->h.uri : "");
+    snprintf(aoi_updated.content_type, sizeof(aoi_updated.content_type), "%s", content_type ? content_type : "");
+    if (aoi_updated.body)
+        cJSON_Delete(aoi_updated.body);
+    aoi_updated.body = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+    ogs_sbi_request_free(request);
+    return true;
+}
+
+/* The answer of the AMF to the PATCH of the subscription: \p status, with the presence \p state of the area \p pra_id (NULL: no report) */
+static void aoi_amf_updated(smf_sess_t *sess, smf_mbs_aoi_t *aoi, int status, const char *pra_id, OpenAPI_presence_state_e state)
+{
+    ogs_sbi_message_t message;
+    OpenAPI_amf_updated_event_subscription_t updated;
+
+    memset(&message, 0, sizeof(message));
+    memset(&updated, 0, sizeof(updated));
+    message.res_status = status;
+    if (pra_id) {
+        updated.report_list = aoi_reports(1, &pra_id, &state);
+        message.AmfUpdatedEventSubscription = &updated;
+    }
+    smf_mbs_aoi_update_answered(sess->id, aoi->serial, &message);
+    if (pra_id)
+        aoi_reports_free(updated.report_list);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.6: “[Conditional] For an MBS Service Area update, if the SMF previously subscribed at the AMF to notifications about the UE moving in or out of a subscribed "Area Of Interest", the SMF updates the subscription with the new MBS Service Area as area of interest.”
+ * TS 29.518 V19.8.0 clause 5.3.2.2.3: "The NF Service Consumer shall modify the subscription by using HTTP method PATCH with the URI of the individual subscription resource (see clauses 6.2.3.3 and 6.2.3.5) to be modified."
+ * TS 29.518 V19.8.0 clause 5.3.2.2.3: "On success, the request is accepted, the AMF shall return the representation of the modified subscription resource or its sub-resource together with the status code 200 OK."
+ *
+ * Cases 6179cbcf8a36, df7fdd4acc3f and 9667a8e870c4, the part of the update of the MBS service area (the ledger has no row of its own for
+ * step 10 of clause 7.2.6). A UE that joined a local multicast MBS session has its Area Of Interest subscribed at the AMF; when the MB-SMF
+ * updates the MBS service area of the session, the SMF replaces the event of the subscription (PATCH of the individual subscription, op
+ * "replace" of "/eventList/0", the Presence-In-AOI-Report event with the new area and the immediate report), takes the presence of the UE in the
+ * new area from its location, and applies the report of the AMF. A session that has no area any more has no Area Of Interest and the
+ * subscription is ended; a session that gets an area subscribes the UEs that joined it; an update made while the Create of the subscription is
+ * still out is sent when the AMF has created it; a subscription that the AMF no longer has is created again. */
+static void test_6179cbcf8a36_the_service_area_update_updates_the_subscription_of_the_area_of_interest(void)
+{
+    static const char *const uri = "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-u1";
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = sess ? smf_ue_find_by_id(sess->smf_ue_id) : NULL;
+    ogs_sbi_nf_instance_t *amf = add_events_amf_instance();
+    const char *pra[1] = { "0" };
+    OpenAPI_presence_state_e presence[1] = { OpenAPI_presence_state_IN_AREA };
+    smf_mbs_aoi_t *aoi;
+    ogs_sbi_xact_t *xact;
+    cJSON *item, *event, *areas;
+
+    CHECK(mbs_sess && sess && smf_ue);
+    if (!mbs_sess || !sess || !smf_ue) {
+        ogs_sbi_nf_instance_remove(amf);
+        return;
+    }
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_a_text);
+    join_stream_init();
+    aoi_updated_reset();
+    memset(&aoi_unsubscribed, 0, sizeof(aoi_unsubscribed));
+    ogs_plmn_id_build(&sess->nr_tai.plmn_id, 1, 1, 2);
+    sess->nr_tai.tac.v = 1;
+
+    /* the UE joined in the area of TAC 1, the AMF created the subscription */
+    CHECK(smf_mbs_sess_add_joined_ue(mbs_sess, sess->id));
+    smf_mbs_aoi_joined(sess, mbs_sess);
+    xact = aoi_subscribe_xact(sess);
+    aoi = smf_mbs_aoi_find(sess, mbs_sess->tmgi);
+    CHECK(xact != NULL && aoi != NULL && aoi->num_area == 1);
+    if (!xact || !aoi)
+        goto out;
+    aoi_amf_created(sess, xact, uri, 1, pra, presence);
+    CHECK(aoi->resource_uri && strcmp(aoi->resource_uri, uri) == 0 && !aoi->outside);
+
+    /* the MBS service area is updated to TAC 2: the subscription is updated with it, and the UE (in TAC 1) is outside */
+    CHECK(patch_area(mbs_sess, "2"));
+    CHECK(aoi_updated.count == 1 && aoi_updated.sess_id == sess->id);
+    CHECK_STR("PATCH", aoi_updated.method);
+    CHECK_STR(uri, aoi_updated.uri);
+    CHECK_STR("application/json-patch+json", aoi_updated.content_type);
+    CHECK(cJSON_IsArray(aoi_updated.body) && cJSON_GetArraySize(aoi_updated.body) == 1);
+    item = aoi_updated.body ? cJSON_GetArrayItem(aoi_updated.body, 0) : NULL;
+    CHECK(item && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(item, "op")) &&
+            strcmp(cJSON_GetObjectItemCaseSensitive(item, "op")->valuestring, "replace") == 0);
+    CHECK(item && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(item, "path")) &&
+            strcmp(cJSON_GetObjectItemCaseSensitive(item, "path")->valuestring, "/eventList/0") == 0);
+    event = item ? cJSON_GetObjectItemCaseSensitive(item, "value") : NULL;
+    CHECK(event && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(event, "type")) &&
+            strcmp(cJSON_GetObjectItemCaseSensitive(event, "type")->valuestring, "PRESENCE_IN_AOI_REPORT") == 0);
+    CHECK(event && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(event, "immediateFlag")));
+    areas = event ? cJSON_GetObjectItemCaseSensitive(event, "areaList") : NULL;
+    CHECK(cJSON_IsArray(areas) && cJSON_GetArraySize(areas) == 1);
+    item = areas ? cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(areas, 0), "presenceInfo"),
+            "trackingAreaList") : NULL;
+    CHECK(cJSON_IsArray(item) && cJSON_GetArraySize(item) == 1 &&
+            strcmp(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(item, 0), "tac")->valuestring, "2") == 0);
+    CHECK(aoi->outside && aoi->area[0].presence == SMF_MBS_AOI_PRESENCE_OUT_OF_AREA);
+
+    /* the AMF answers 200 with the current presence: the UE is in the new area (its location was not up to date) */
+    aoi_amf_updated(sess, aoi, OGS_SBI_HTTP_STATUS_OK, "0", OpenAPI_presence_state_IN_AREA);
+    CHECK(!aoi->outside && aoi->area[0].presence == SMF_MBS_AOI_PRESENCE_IN_AREA);
+
+    /* the same area: nothing is sent */
+    CHECK(patch_area(mbs_sess, "2"));
+    CHECK(aoi_updated.count == 1);
+
+    /* the AMF does not have the subscription (404): the SMF creates it again with the areas it has */
+    CHECK(patch_area(mbs_sess, "3"));
+    CHECK(aoi_updated.count == 2);
+    aoi_amf_updated(sess, aoi, OGS_SBI_HTTP_STATUS_NOT_FOUND, NULL, OpenAPI_presence_state_NULL);
+    xact = aoi_subscribe_xact(sess);
+    CHECK(xact != NULL && aoi->pending && aoi->resource_uri == NULL);
+    if (xact)
+        aoi_amf_created(sess, xact, uri, 1, pra, presence);
+    CHECK(aoi->resource_uri && strcmp(aoi->resource_uri, uri) == 0 && !aoi->pending);
+
+    /* an update while the Create is out: it is sent when the AMF has created the subscription */
+    smf_mbs_aoi_left(sess, mbs_sess->tmgi);
+    aoi_unsubscribed.count = 0;
+    aoi_updated_reset();
+    smf_mbs_aoi_joined(sess, mbs_sess);
+    xact = aoi_subscribe_xact(sess);
+    aoi = smf_mbs_aoi_find(sess, mbs_sess->tmgi);
+    CHECK(xact != NULL && aoi != NULL && aoi->pending);
+    if (!xact || !aoi)
+        goto out;
+    CHECK(patch_area(mbs_sess, "4"));
+    CHECK(aoi_updated.count == 0);
+    aoi_amf_created(sess, xact, uri, 1, pra, presence);
+    CHECK(aoi_updated.count == 1 && strcmp(aoi_updated.uri, uri) == 0);
+
+    /* the session has no area any more: available everywhere, the subscription is ended */
+    ogs_mbs_service_area_free(mbs_sess->mbs_service_area);
+    mbs_sess->mbs_service_area = NULL;
+    smf_mbs_aoi_service_area_updated(mbs_sess);
+    CHECK(smf_mbs_aoi_find(sess, mbs_sess->tmgi) == NULL);
+    CHECK(aoi_unsubscribed.count == 1 && strcmp(aoi_unsubscribed.uri[0], uri) == 0);
+
+    /* and one that gets an area subscribes the UE that joined it */
+    mbs_sess->mbs_service_area = area_of_tacs("1", NULL);
+    smf_mbs_aoi_service_area_updated(mbs_sess);
+    aoi = smf_mbs_aoi_find(sess, mbs_sess->tmgi);
+    CHECK(aoi != NULL && aoi->num_area == 1 && aoi_subscribe_xact(sess) != NULL);
+
+out:
+    smf_mbs_aoi_sess_removed(sess);
+    n1n2_sent_reset();
+    join_answer_reset();
+    aoi_updated_reset();
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(smf_ue);
+    ogs_sbi_nf_instance_remove(amf);
 }
 
 /* TS 23.247 V19.3.0 clause 7.2.4.3.2: "If the Join Request from the UE is accepted, the SMF subscribes to the UE mobility event
@@ -21817,6 +23036,7 @@ int main(void)
     test_tmgi_kept_after_release();
     test_tmgi_validity();
     test_create_outcomes();
+    test_location_dependent_parts_use_different_ssm();
     test_own_service_area();
     test_reduced_area_is_used();
     test_tac_spelling_is_not_significant();
@@ -21839,6 +23059,7 @@ int main(void)
     test_flow_description_restrictions();
     test_per_flow_user_plane();
     test_requested_arp();
+    test_966d79a8a4ae_the_reservation_priority_of_the_media_component_gives_the_arp();
     test_requested_flow_bit_rates();
     test_media_component_takes_its_qos_from_mbs_qos_req();
     test_enforced_bit_rates();
@@ -21884,6 +23105,7 @@ int main(void)
     test_bcef8dcd9ec0_a_ue_outside_the_area_of_a_local_session_is_refused_the_join();
     test_6179cbcf8a36_the_join_of_a_location_dependent_session_subscribes_all_its_areas();
     test_6179cbcf8a36_the_join_of_a_local_session_subscribes_its_area();
+    test_6179cbcf8a36_the_service_area_update_updates_the_subscription_of_the_area_of_interest();
     test_935f09030f9e_a_ue_that_left_all_areas_is_removed_after_the_grace_period();
     test_935f09030f9e_a_ue_that_left_the_area_of_a_local_session_is_removed_after_the_grace_period();
     test_012859ac0451_an_area_update_puts_the_ue_outside_the_updated_area();
@@ -21933,8 +23155,17 @@ int main(void)
     test_no_ngap_signalling_ind_in_request();
     test_amf_takeover();
     test_amf_alternative_from_nrf();
+    test_amf_set_id_has_ten_bits();
+    test_1dfc6f56ec12_the_amf_is_discovered_for_a_tai_of_the_service_area();
+    test_1dfc6f56ec12_a_tai_that_no_amf_of_the_session_serves_gets_a_create();
+    test_1dfc6f56ec12_a_tai_that_no_amf_serves_is_not_asked_for_again();
+    test_1dfc6f56ec12_the_new_service_area_gets_the_amfs_that_serve_it();
+    test_b6bf2313085c_the_amfs_outside_the_new_service_area_are_released();
+    test_1dfc6f56ec12_a_create_for_another_tai_that_fails_keeps_the_session();
     test_mb_upf_selection();
     test_50541ee9eb58_mb_upf_is_selected_by_the_service_area();
+    test_7ba40fb27217_mb_upf_selection_by_service_area();
+    test_7ba40fb27217_the_mb_upfs_that_serve_the_whole_area();
     test_mbs_policy_control_config();
     test_npcf_mbspolicycontrol_messages();
     test_mbs_pcf_classify();
@@ -21955,6 +23186,7 @@ int main(void)
     test_mbs_data_change_notification();
     test_mbs_data_subscription_goes_with_the_last_session();
     test_refused_join_keeps_the_pdu_session();
+    test_refused_join_in_a_request_of_several_tmgis();
     test_67d57131fd52_refused_join_has_its_own_decision_in_the_command();
     test_pdu_session_is_used_after_a_refused_join();
     test_setup_transfer_names_the_joined_mbs_sessions();
@@ -22029,6 +23261,7 @@ int main(void)
     test_mbs_chf_classify();
     test_mbs_chf_create_release();
     test_mbs_chf_update();
+    test_mbs_chf_service_area();
     test_mbs_chf_feature_negotiation();
     test_mbs_chf_create_failures();
     test_mbs_chf_charging_id();

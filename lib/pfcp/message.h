@@ -1237,8 +1237,7 @@ typedef struct ogs_pfcp_tlv_redundant_transmission_parameters_s {
 typedef struct ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_s {
     ogs_tlv_presence_t presence;
     ogs_pfcp_tlv_ip_multicast_address_t ip_multicast_address;
-    ogs_pfcp_tlv_source_ip_address_t source_ip_address;
-    ogs_pfcp_tlv_source_ip_address_t source_ip_address_1;
+    ogs_pfcp_tlv_source_ip_address_t source_ip_address[8];
 } ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t;
 
 typedef struct ogs_pfcp_tlv_rtp_header_extension_information_s {
@@ -1282,7 +1281,7 @@ typedef struct ogs_pfcp_tlv_pdi_s {
     ogs_pfcp_tlv_framed_routing_t framed_routing;
     ogs_pfcp_tlv_framed_ipv6_route_t framed_ipv6_route[8];
     ogs_pfcp_tlv__interface_type_t source_interface_type;
-    ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t ip_multicast_addressing_info;
+    ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t ip_multicast_addressing_info[8];
     ogs_pfcp_tlv_dns_query_response_filter_t dns_query_filter;
     ogs_pfcp_tlv_mbs_session_identifier_t mbs_session_identifier;
     ogs_pfcp_tlv_area_session_id_t area_session_id;
@@ -1305,13 +1304,13 @@ typedef struct ogs_pfcp_tlv_create_pdr_s {
     ogs_pfcp_tlv_outer_header_removal_t outer_header_removal;
     ogs_pfcp_tlv_far_id_t far_id;
     ogs_pfcp_tlv_urr_id_t urr_id[8];
-    ogs_pfcp_tlv_qer_id_t qer_id;
-    ogs_pfcp_tlv_activate_predefined_rules_t activate_predefined_rules;
+    ogs_pfcp_tlv_qer_id_t qer_id[8];
+    ogs_pfcp_tlv_activate_predefined_rules_t activate_predefined_rules[8];
     ogs_pfcp_tlv_activation_time_t activation_time;
     ogs_pfcp_tlv_deactivation_time_t deactivation_time;
     ogs_pfcp_tlv_mar_id_t mar_id;
     ogs_pfcp_tlv_packet_replication_and_detection_carry_on_information_t packet_replication_and_detection_carry_on_information;
-    ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t ip_multicast_addressing_info;
+    ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t ip_multicast_addressing_info[8];
     ogs_pfcp_tlv_ue_ip_address_t ue_ip_address_pool_identity;
     ogs_pfcp_tlv_multipath_applicable_indication_t multipath_applicable_indication;
     ogs_pfcp_tlv_transport_delay_reporting_t transport_delay_reporting;
@@ -1518,13 +1517,13 @@ typedef struct ogs_pfcp_tlv_pmf_parameters_s {
 typedef struct ogs_pfcp_tlv_join_ip_multicast_information_ie_within_usage_report_s {
     ogs_tlv_presence_t presence;
     ogs_pfcp_tlv_ip_multicast_address_t ip_multicast_address;
-    ogs_pfcp_tlv_source_ip_address_t source_ip_address;
+    ogs_pfcp_tlv_source_ip_address_t source_ip_address[8];
 } ogs_pfcp_tlv_join_ip_multicast_information_ie_within_usage_report_t;
 
 typedef struct ogs_pfcp_tlv_leave_ip_multicast_information_ie_within_usage_report_s {
     ogs_tlv_presence_t presence;
     ogs_pfcp_tlv_ip_multicast_address_t ip_multicast_address;
-    ogs_pfcp_tlv_source_ip_address_t source_ip_address;
+    ogs_pfcp_tlv_source_ip_address_t source_ip_address[8];
 } ogs_pfcp_tlv_leave_ip_multicast_information_ie_within_usage_report_t;
 
 typedef struct ogs_pfcp_tlv_create_urr_s {
@@ -1599,12 +1598,12 @@ typedef struct ogs_pfcp_tlv_update_pdr_s {
     ogs_pfcp_tlv_pdi_t pdi;
     ogs_pfcp_tlv_far_id_t far_id;
     ogs_pfcp_tlv_urr_id_t urr_id[8];
-    ogs_pfcp_tlv_qer_id_t qer_id;
-    ogs_pfcp_tlv_activate_predefined_rules_t activate_predefined_rules;
-    ogs_pfcp_tlv_deactivate_predefined_rules_t deactivate_predefined_rules;
+    ogs_pfcp_tlv_qer_id_t qer_id[8];
+    ogs_pfcp_tlv_activate_predefined_rules_t activate_predefined_rules[8];
+    ogs_pfcp_tlv_deactivate_predefined_rules_t deactivate_predefined_rules[8];
     ogs_pfcp_tlv_activation_time_t activation_time;
     ogs_pfcp_tlv_deactivation_time_t deactivation_time;
-    ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t ip_multicast_addressing_info;
+    ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t ip_multicast_addressing_info[8];
     ogs_pfcp_tlv_transport_delay_reporting_t transport_delay_reporting;
     ogs_pfcp_tlv_rat_type_t rat_type;
 } ogs_pfcp_tlv_update_pdr_t;
@@ -1768,8 +1767,8 @@ typedef struct ogs_pfcp_tlv_usage_report_session_report_request_s {
     ogs_pfcp_tlv_query_urr_reference_t query_urr_reference;
     ogs_pfcp_tlv_time_stamp_t event_time_stamp;
     ogs_pfcp_tlv_ethernet_traffic_information_t ethernet_traffic_information;
-    ogs_pfcp_tlv_join_ip_multicast_information_ie_within_usage_report_t join_ip_muticast_information;
-    ogs_pfcp_tlv_leave_ip_multicast_information_ie_within_usage_report_t leave_ip_muticast_information;
+    ogs_pfcp_tlv_join_ip_multicast_information_ie_within_usage_report_t join_ip_muticast_information[8];
+    ogs_pfcp_tlv_leave_ip_multicast_information_ie_within_usage_report_t leave_ip_muticast_information[8];
     ogs_pfcp_tlv_predefined_rules_name_t predefined_rules_name;
 } ogs_pfcp_tlv_usage_report_session_report_request_t;
 
@@ -1842,7 +1841,7 @@ typedef struct ogs_pfcp_tlv_create_traffic_endpoint_s {
     ogs_pfcp_tlv_qfi_t qfi;
     ogs_pfcp_tlv__interface_type_t source_interface_type;
     ogs_pfcp_tlv_local_ingress_tunnel_t local_ingress_tunnel;
-    ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t ip_multicast_addressing_info;
+    ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t ip_multicast_addressing_info[8];
     ogs_pfcp_tlv_mbs_session_identifier_t mbs_session_identifier;
     ogs_pfcp_tlv_area_session_id_t area_session_id;
     ogs_pfcp_tlv_rat_type_t rat_type;
@@ -2246,7 +2245,7 @@ typedef struct ogs_pfcp_association_setup_request_s {
     ogs_pfcp_tlv_recovery_time_stamp_t recovery_time_stamp;
     ogs_pfcp_tlv_up_function_features_t up_function_features;
     ogs_pfcp_tlv_cp_function_features_t cp_function_features;
-    ogs_pfcp_tlv_alternative_smf_ip_address_t alternative_smf_ip_address;
+    ogs_pfcp_tlv_alternative_smf_ip_address_t alternative_smf_ip_address[8];
     ogs_pfcp_tlv_smf_set_id_t smf_set_id;
     ogs_pfcp_tlv_pfcp_session_retention_information_within_pfcp_association_setup_request_t pfcp_session_retention_information;
     ogs_pfcp_tlv_ue_ip_address_t ue_ip_address_pool_information;
@@ -2286,7 +2285,7 @@ typedef struct ogs_pfcp_association_update_request_s {
     ogs_pfcp_tlv_pfcp_association_release_request_t pfcp_association_release_request;
     ogs_pfcp_tlv_graceful_release_period_t graceful_release_period;
     ogs_pfcp_tlv_pfcpaureq_flags_t pfcpaureq_flags;
-    ogs_pfcp_tlv_alternative_smf_ip_address_t alternative_smf_ip_address;
+    ogs_pfcp_tlv_alternative_smf_ip_address_t alternative_smf_ip_address[8];
     ogs_pfcp_tlv_smf_set_id_t smf_set_id;
     ogs_pfcp_tlv_clock_drift_control_information_t clock_drift_control_information;
     ogs_pfcp_tlv_ue_ip_address_t ue_ip_address_pool_information;
@@ -2496,7 +2495,7 @@ typedef struct ogs_pfcp_session_modification_response_s {
     ogs_pfcp_tlv_failed_rule_id_t failed_rule_id;
     ogs_pfcp_tlv_additional_usage_reports_information_t additional_usage_reports_information;
     ogs_pfcp_tlv_created_traffic_endpoint_t created_updated_traffic_endpoint;
-    ogs_pfcp_tlv_tsc_management_information_ie_within_pfcp_session_modification_request_t tsc_management_information;
+    ogs_pfcp_tlv_tsc_management_information_ie_within_pfcp_session_modification_response_t tsc_management_information;
     ogs_pfcp_tlv_atsss_control_parameters_t atsss_control_parameters;
     ogs_pfcp_tlv_updated_pdr_t updated_pdr;
     ogs_pfcp_tlv_packet_rate_status_report_t packet_rate_status_report;
@@ -2535,7 +2534,7 @@ typedef struct ogs_pfcp_session_report_request_s {
     ogs_pfcp_tlv_f_seid_t old_cp_f_seid;
     ogs_pfcp_tlv_smf_change_reason_t smf_change_reason;
     ogs_pfcp_tlv_packet_rate_status_report_t packet_rate_status_report;
-    ogs_pfcp_tlv_tsc_management_information_ie_within_pfcp_session_modification_request_t tsc_management_information;
+    ogs_pfcp_tlv_tsc_management_information_ie_within_pfcp_session_report_request_t tsc_management_information;
     ogs_pfcp_tlv_session_report_t session_report;
     ogs_pfcp_tlv_cause_t cause;
 } ogs_pfcp_session_report_request_t;

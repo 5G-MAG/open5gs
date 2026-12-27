@@ -28,6 +28,7 @@
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
 #include "mbs-pcc.h"
+#include "mbs-chf.h"
 #include "asn_internal.h"
 
 static int checks, failures;

@@ -31,6 +31,9 @@ static bool handle_sepp_info(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_sepp_info_t *SeppInfo);
 static bool handle_amf_info(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_amf_info_t *AmfInfo);
+static bool handle_tai_scope_info(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_type_e nf_type,
+        OpenAPI_list_t *TaiList, OpenAPI_list_t *TaiRangeList);
 
 void ogs_nnrf_nfm_handle_nf_register(
         ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_message_t *recvmsg)
@@ -112,6 +115,12 @@ bool ogs_nnrf_nfm_handle_nf_profile(
 
     if (NFProfile->fqdn)
         nf_instance->fqdn = ogs_strdup(NFProfile->fqdn);
+
+    if (NFProfile->locality)
+        nf_instance->locality = ogs_strdup(NFProfile->locality);
+
+    if (NFProfile->recovery_time)
+        nf_instance->recovery_time = ogs_strdup(NFProfile->recovery_time);
 
     if (NFProfile->is_priority == true)
         nf_instance->priority = NFProfile->priority;
@@ -367,6 +376,36 @@ bool ogs_nnrf_nfm_handle_nf_profile(
                 handle_amf_info(nf_instance, AmfInfoMap->value) == false)
             return false;
     }
+    /*
+     * The TAIs that an NEF, an NWDAF, a DCCF and an MFAF serve, which the tai-list of a discovery is held against.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+     */
+    if (NFProfile->nef_info &&
+            handle_tai_scope_info(nf_instance, OpenAPI_nf_type_NEF,
+                NFProfile->nef_info->tai_list, NFProfile->nef_info->tai_range_list) == false)
+        return false;
+    if (NFProfile->nwdaf_info &&
+            handle_tai_scope_info(nf_instance, OpenAPI_nf_type_NWDAF,
+                NFProfile->nwdaf_info->tai_list, NFProfile->nwdaf_info->tai_range_list) == false)
+        return false;
+    OpenAPI_list_for_each(NFProfile->nwdaf_info_list, node) {
+        OpenAPI_map_t *NwdafInfoMap = node->data;
+        OpenAPI_nwdaf_info_t *NwdafInfo = NwdafInfoMap ? NwdafInfoMap->value : NULL;
+
+        if (NwdafInfo &&
+                handle_tai_scope_info(nf_instance, OpenAPI_nf_type_NWDAF,
+                    NwdafInfo->tai_list, NwdafInfo->tai_range_list) == false)
+            return false;
+    }
+    if (NFProfile->dccf_info &&
+            handle_tai_scope_info(nf_instance, OpenAPI_nf_type_DCCF,
+                NFProfile->dccf_info->tai_list, NFProfile->dccf_info->tai_range_list) == false)
+        return false;
+    if (NFProfile->mfaf_info &&
+            handle_tai_scope_info(nf_instance, OpenAPI_nf_type_MFAF,
+                NFProfile->mfaf_info->tai_list, NFProfile->mfaf_info->tai_range_list) == false)
+        return false;
+
     if (NFProfile->scp_info &&
             handle_scp_info(nf_instance, NFProfile->scp_info) == false)
         return false;
@@ -468,10 +507,14 @@ static void handle_nf_service(
         }
     }
 
-    if (NFService->is_priority == true)
+    if (NFService->is_priority == true) {
         nf_service->priority = NFService->priority;
-    if (NFService->is_capacity == true)
+        nf_service->is_priority = true;
+    }
+    if (NFService->is_capacity == true) {
         nf_service->capacity = NFService->capacity;
+        nf_service->is_capacity = true;
+    }
     if (NFService->is_load == true)
         nf_service->load = NFService->load;
 
@@ -510,6 +553,10 @@ static bool handle_smf_info(
         ogs_error("Failed to add SMF nfInfo");
         return false;
     }
+
+    /* a combined SMF/PGW-C registers its pgwFqdn */
+    if (SmfInfo->pgw_fqdn)
+        nf_info->smf.pgw_fqdn = ogs_strdup(SmfInfo->pgw_fqdn);
 
     sNssaiSmfInfoList = SmfInfo->s_nssai_smf_info_list;
     OpenAPI_list_for_each(sNssaiSmfInfoList, node) {
@@ -853,6 +900,98 @@ static bool handle_sepp_info(
     return true;
 }
 
+/* The GUAMIs of a list of the AmfInfo (backupInfoAmfFailure, backupInfoAmfRemoval) */
+static bool handle_amf_info_guami_list(
+        OpenAPI_list_t *GuamiList, ogs_guami_t *guami, int *num_of_guami)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    OpenAPI_list_for_each(GuamiList, node) {
+        OpenAPI_guami_t *GuamiItem = node->data;
+
+        if (!GuamiItem || !GuamiItem->amf_id || !GuamiItem->plmn_id ||
+                !GuamiItem->plmn_id->mnc || !GuamiItem->plmn_id->mcc)
+            continue;
+
+        if (*num_of_guami >= OGS_MAX_NUM_OF_SERVED_GUAMI) {
+            ogs_error("OVERFLOW Guami [%d:%d]",
+                    *num_of_guami, OGS_MAX_NUM_OF_SERVED_GUAMI);
+            return false;
+        }
+
+        ogs_sbi_parse_guami(&guami[*num_of_guami], GuamiItem);
+        (*num_of_guami)++;
+    }
+
+    return true;
+}
+
+static bool handle_tai_scope_info(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_type_e nf_type,
+        OpenAPI_list_t *TaiList, OpenAPI_list_t *TaiRangeList)
+{
+    ogs_sbi_nf_info_t *nf_info = NULL;
+    ogs_sbi_tai_scope_info_t *scope = NULL;
+    OpenAPI_lnode_t *node = NULL, *node2 = NULL;
+
+    ogs_assert(nf_instance);
+
+    nf_info = ogs_sbi_nf_info_add(&nf_instance->nf_info_list, nf_type);
+    if (!nf_info) {
+        ogs_error("Failed to add %s nfInfo", OpenAPI_nf_type_ToString(nf_type));
+        return false;
+    }
+    scope = &nf_info->tai_scope;
+
+    OpenAPI_list_for_each(TaiList, node) {
+        OpenAPI_tai_t *TaiItem = node->data;
+
+        if (TaiItem && TaiItem->plmn_id && TaiItem->tac) {
+            ogs_5gs_tai_t *nr_tai = NULL;
+
+            if (scope->num_of_nr_tai >= OGS_MAX_NUM_OF_TAI) {
+                ogs_error("OVERFLOW TaiItem [%d:%d]", scope->num_of_nr_tai, OGS_MAX_NUM_OF_TAI);
+                return false;
+            }
+            nr_tai = &scope->nr_tai[scope->num_of_nr_tai++];
+            ogs_sbi_parse_plmn_id(&nr_tai->plmn_id, TaiItem->plmn_id);
+            nr_tai->tac = ogs_uint24_from_string_hexadecimal(TaiItem->tac);
+        }
+    }
+
+    OpenAPI_list_for_each(TaiRangeList, node) {
+        OpenAPI_tai_range_t *TaiRangeItem = node->data;
+
+        if (TaiRangeItem && TaiRangeItem->plmn_id && TaiRangeItem->tac_range_list) {
+            int range = scope->num_of_nr_tai_range;
+
+            if (range >= OGS_MAX_NUM_OF_TAI) {
+                ogs_error("OVERFLOW TaiRangeItem [%d:%d]", range, OGS_MAX_NUM_OF_TAI);
+                return false;
+            }
+            ogs_sbi_parse_plmn_id(&scope->nr_tai_range[range].plmn_id, TaiRangeItem->plmn_id);
+
+            OpenAPI_list_for_each(TaiRangeItem->tac_range_list, node2) {
+                OpenAPI_tac_range_t *TacRangeItem = node2->data;
+                int tac_index = scope->nr_tai_range[range].num_of_tac_range;
+
+                if (TacRangeItem && TacRangeItem->start && TacRangeItem->end) {
+                    if (tac_index >= OGS_MAX_NUM_OF_TAI) {
+                        ogs_error("OVERFLOW TAI [%d:%d]", tac_index, OGS_MAX_NUM_OF_TAI);
+                        return false;
+                    }
+                    scope->nr_tai_range[range].start[tac_index] = ogs_uint24_from_string_hexadecimal(TacRangeItem->start);
+                    scope->nr_tai_range[range].end[tac_index] = ogs_uint24_from_string_hexadecimal(TacRangeItem->end);
+                    scope->nr_tai_range[range].num_of_tac_range++;
+                }
+            }
+            scope->num_of_nr_tai_range++;
+        }
+    }
+
+    return true;
+}
+
 static bool handle_amf_info(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_amf_info_t *AmfInfo)
 {
@@ -905,6 +1044,19 @@ static bool handle_amf_info(
             }
         }
     }
+    if (rv == false) goto out;
+
+    /*
+     * The GUAMIs the AMF acts as a backup for.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.11.
+     */
+    rv = handle_amf_info_guami_list(AmfInfo->backup_info_amf_failure,
+            nf_info->amf.backup_info_amf_failure,
+            &nf_info->amf.num_of_backup_info_amf_failure);
+    if (rv == false) goto out;
+    rv = handle_amf_info_guami_list(AmfInfo->backup_info_amf_removal,
+            nf_info->amf.backup_info_amf_removal,
+            &nf_info->amf.num_of_backup_info_amf_removal);
     if (rv == false) goto out;
 
     TaiList = AmfInfo->tai_list;
@@ -1278,11 +1430,19 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
         return false;
     }
 
+    /*
+     * Why: a change of the profile that comes with the whole profile is taken as a registration is: the profile that the NF
+     * instance has here is replaced by it (the other forms of NF_PROFILE_CHANGED, with the changes only, are not supported).
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.17.
+     */
     if (NotificationData->event ==
-            OpenAPI_notification_event_type_NF_REGISTERED) {
+            OpenAPI_notification_event_type_NF_REGISTERED ||
+        NotificationData->event ==
+            OpenAPI_notification_event_type_NF_PROFILE_CHANGED) {
 
         OpenAPI_nf_profile_t *NFProfile = NULL;
         bool nf_instance_created = false;
+        char *old_recovery_time = NULL;
 
         NFProfile = NotificationData->nf_profile;
         if (!NFProfile) {
@@ -1357,7 +1517,12 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
             }
         }
 
+        if (nf_instance->recovery_time)
+            old_recovery_time = ogs_strdup(nf_instance->recovery_time);
+
         if (ogs_nnrf_nfm_handle_nf_profile(nf_instance, NFProfile) == false) {
+            if (old_recovery_time)
+                ogs_free(old_recovery_time);
             ogs_error("[%s] (NRF-notify) Invalid NFProfile [type:%s]",
                     NFProfile->nf_instance_id,
                     OpenAPI_nf_type_ToString(NFProfile->nf_type));
@@ -1386,6 +1551,15 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
         ogs_info("[%s] (NRF-notify) NF Profile updated [type:%s]",
                     nf_instance->id,
                     OpenAPI_nf_type_ToString(nf_instance->nf_type));
+
+        /* A NF that has restarted may have lost what this NF created in it (the recovery time of the profile moved on). */
+        if (old_recovery_time && nf_instance->recovery_time &&
+                strcmp(old_recovery_time, nf_instance->recovery_time) != 0)
+            ogs_warn("[%s] (NRF-notify) NF restarted [recoveryTime:%s -> %s]",
+                    nf_instance->id, old_recovery_time,
+                    nf_instance->recovery_time);
+        if (old_recovery_time)
+            ogs_free(old_recovery_time);
 
         ogs_sbi_client_associate(nf_instance);
 

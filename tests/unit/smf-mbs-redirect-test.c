@@ -17,9 +17,11 @@
 #include "smf-sm.h"
 #include "sbi-path.h"
 #include "nmbsmf-handler.h"
+#include "mbs-session-id.h"
 #include "mbs-subsc.h"
 #include "mbs-ctxsubsc.h"
 #include "mbs-redirect.h"
+#include "mbs-pcf.h"
 
 static int checks, failures;
 
@@ -125,6 +127,9 @@ static int smf_context_setup(void)
 typedef struct sent_s {
     char *uri;
     char *content;
+    char *method;
+    char *host;                 /* the address of the client the request went to */
+    uint16_t port;
     ogs_sbi_client_cb_f cb;
     void *data;
 } sent_t;
@@ -138,8 +143,12 @@ bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_cli
 bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
         ogs_sbi_request_t *request, void *data)
 {
-    (void)client;
     if (num_sent < MAX_SENT) {
+        char host[OGS_ADDRSTRLEN];
+
+        sent[num_sent].method = request->h.method ? ogs_strdup(request->h.method) : NULL;
+        sent[num_sent].host = client && client->addr ? ogs_strdup(OGS_ADDR(client->addr, host)) : NULL;
+        sent[num_sent].port = client && client->addr ? OGS_PORT(client->addr) : 0;
         sent[num_sent].uri = request->h.uri ? ogs_strdup(request->h.uri) : NULL;
         sent[num_sent].content = request->http.content ? ogs_strdup(request->http.content) : NULL;
         sent[num_sent].cb = client_cb;
@@ -149,6 +158,32 @@ bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_cli
     return true;
 }
 
+/* What the MB-SMF asks the discovery of the PCF to send: the request to the PCF is not built here, its builder and its state are noted */
+static struct {
+    int count;
+    int state;
+} pcf_discovered;
+
+int __wrap_smf_sbi_old_discover_and_send(OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, int state,
+        void *data);
+
+int __wrap_smf_sbi_old_discover_and_send(OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, int state,
+        void *data)
+{
+    (void)service_name;
+    (void)build;
+    (void)mbs_sess;
+    (void)stream;
+    (void)data;
+    if (discovery_option)
+        ogs_sbi_discovery_option_free(discovery_option);
+    pcf_discovered.count++;
+    pcf_discovered.state = state;
+    return OGS_OK;
+}
+
 static void sent_clear(void)
 {
     int i;
@@ -156,6 +191,8 @@ static void sent_clear(void)
     for (i = 0; i < num_sent; i++) {
         ogs_free(sent[i].uri);
         ogs_free(sent[i].content);
+        ogs_free(sent[i].method);
+        ogs_free(sent[i].host);
     }
     memset(sent, 0, sizeof(sent));
     num_sent = 0;
@@ -168,6 +205,7 @@ typedef struct answer_s {
     char *location;
     char *target_nf_id;
     char *cause;
+    char *param;
 } answer_t;
 
 static answer_t answer;
@@ -177,12 +215,15 @@ static void answer_clear(void)
     ogs_free(answer.location);
     ogs_free(answer.target_nf_id);
     ogs_free(answer.cause);
+    ogs_free(answer.param);
     memset(&answer, 0, sizeof(answer));
 }
 
 bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
 bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
         const char *title, const char *detail, const char *cause);
+bool __wrap_ogs_sbi_server_send_invalid_param(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause, const char *param, const char *reason);
 ogs_sbi_server_t *__wrap_ogs_sbi_server_from_stream(ogs_sbi_stream_t *stream);
 
 bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
@@ -212,6 +253,15 @@ bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_
     answer.answered = true;
     answer.status = status;
     answer.cause = cause ? ogs_strdup(cause) : NULL;
+    return true;
+}
+
+bool __wrap_ogs_sbi_server_send_invalid_param(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause, const char *param, const char *reason)
+{
+    (void)reason;
+    __wrap_ogs_sbi_server_send_error(stream, status, message, title, detail, cause);
+    answer.param = param ? ogs_strdup(param) : NULL;
     return true;
 }
 
@@ -286,32 +336,44 @@ static void test_target_uri(void)
     char *target;
     const char *scp = "{\"cause\":\"SCP_REDIRECTION\",\"targetScp\":\"http://scp2.example:7777/\"}";
 
-    target = smf_mbs_redirect_target_uri(NOTIFY_URI, 307, "http://127.0.91.51:9100/moved", NULL, 0, &permanent);
+    target = ogs_sbi_redirect_target(NOTIFY_URI, 307, "http://127.0.91.51:9100/moved", NULL, 0, &permanent);
     CHECK_STR("http://127.0.91.51:9100/moved", target);
     CHECK(!permanent);
     ogs_free(target);
 
-    target = smf_mbs_redirect_target_uri(NOTIFY_URI, 308, "http://127.0.91.51:9100/moved", NULL, 0, &permanent);
+    target = ogs_sbi_redirect_target(NOTIFY_URI, 308, "http://127.0.91.51:9100/moved", NULL, 0, &permanent);
     CHECK_STR("http://127.0.91.51:9100/moved", target);
     CHECK(permanent);
     ogs_free(target);
 
     /* a reference to a path stays on the origin of the request */
-    target = smf_mbs_redirect_target_uri(NOTIFY_URI, 307, "/other", NULL, 0, &permanent);
+    target = ogs_sbi_redirect_target(NOTIFY_URI, 307, "/other", NULL, 0, &permanent);
     CHECK_STR("http://127.0.91.50:9000/other", target);
     ogs_free(target);
 
     /* the SCP redirection: the apiRoot of the SCP, the path and the query of the request, the Location ignored, never permanent */
-    target = smf_mbs_redirect_target_uri(NOTIFY_URI "/x?y=1", 308, "http://ignored.example/z", scp, strlen(scp), &permanent);
+    target = ogs_sbi_redirect_target(NOTIFY_URI "/x?y=1", 308, "http://ignored.example/z", scp, strlen(scp), &permanent);
     CHECK_STR("http://scp2.example:7777/notify/x?y=1", target);
     CHECK(!permanent);
     ogs_free(target);
 
     /* no answer to follow */
-    CHECK(smf_mbs_redirect_target_uri(NOTIFY_URI, 204, "http://127.0.91.51:9100/moved", NULL, 0, &permanent) == NULL);
-    CHECK(smf_mbs_redirect_target_uri(NOTIFY_URI, 307, NULL, NULL, 0, &permanent) == NULL);
-    CHECK(smf_mbs_redirect_target_uri(NOTIFY_URI, 307, "ftp://127.0.91.51/moved", NULL, 0, &permanent) == NULL);
-    CHECK(smf_mbs_redirect_target_uri(NOTIFY_URI, 307, "//other.example/moved", NULL, 0, &permanent) == NULL);
+    CHECK(ogs_sbi_redirect_target(NOTIFY_URI, 204, "http://127.0.91.51:9100/moved", NULL, 0, &permanent) == NULL);
+    CHECK(ogs_sbi_redirect_target(NOTIFY_URI, 307, NULL, NULL, 0, &permanent) == NULL);
+    CHECK(ogs_sbi_redirect_target(NOTIFY_URI, 307, "ftp://127.0.91.51/moved", NULL, 0, &permanent) == NULL);
+    CHECK(ogs_sbi_redirect_target(NOTIFY_URI, 307, "//other.example/moved", NULL, 0, &permanent) == NULL);
+
+    /* the URIs that a redirection can name, and the client for one (the helpers that the SMF and the PCF share in lib/sbi) */
+    CHECK(ogs_sbi_uri_is_absolute_http("http://127.0.91.51:9100/moved") && ogs_sbi_uri_is_absolute_http("https://nf.example"));
+    CHECK(!ogs_sbi_uri_is_absolute_http("ftp://nf.example") && !ogs_sbi_uri_is_absolute_http("http:///x") &&
+            !ogs_sbi_uri_is_absolute_http("/path") && !ogs_sbi_uri_is_absolute_http(NULL));
+    {
+        ogs_sbi_client_t *first = ogs_sbi_client_find_or_add_by_uri("http://127.0.91.52:9101/a");
+
+        CHECK(first != NULL);
+        CHECK(ogs_sbi_client_find_or_add_by_uri("http://127.0.91.52:9101/b") == first);
+        CHECK(ogs_sbi_client_find_or_add_by_uri("not a uri") == NULL);
+    }
 }
 
 /* The MB-SMF notifies the subscription of \p mbs_sess, and the first request is left in sent[0] */
@@ -681,6 +743,65 @@ static void test_31f79d72343c_context_status_subscribe_redirects_what_is_not_hel
     answer_clear();
 }
 
+/* The answer of the PCF to a request of the MBS Policy Association, as the SMF gets it */
+static void pcf_answers(smf_mbs_sess_t *mbs_sess, int op, int status, const char *location)
+{
+    ogs_sbi_message_t recvmsg;
+
+    memset(&recvmsg, 0, sizeof(recvmsg));
+    recvmsg.res_status = status;
+    recvmsg.http.location = (char *)location;
+    smf_mbs_pcf_handle_response(mbs_sess, op, &recvmsg);
+}
+
+/* Case e750e651a109.
+ * TS 23.247 V19.3.0 clause 7.1.1.3: “The MB-SMF then repeats step 22 towards that other PCF.”
+ * The PCF that does not handle the MBS Session ID answers 307 or 308 with the other PCF in the Location: the request to the PCF is sent
+ * again to it (the same request), at most SMF_MBS_REDIRECT_MAX_HOPS times, and the answer of that PCF is the answer of the exchange.
+ * A request that carries data of its own (the service information of an Update) is not repeated. */
+static void test_e750e651a109_the_request_to_the_pcf_is_repeated_towards_the_other_pcf(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_new("232.9.9.20");
+    ogs_pool_id_t id;
+    int i;
+
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    mbs_sess->pcf_policy_id = ogs_strdup("policy-1");
+    memset(&pcf_discovered, 0, sizeof(pcf_discovered));
+    sent_clear();
+
+    /* the deletion of the association goes to a PCF that redirects it to the other one */
+    CHECK(smf_mbs_pcf_delete_send(mbs_sess, NULL));
+    CHECK(pcf_discovered.count == 1 && pcf_discovered.state == SMF_MBS_PCF_OP_DELETE && num_sent == 0);
+    pcf_answers(mbs_sess, SMF_MBS_PCF_OP_DELETE, 308, "http://127.0.93.7:7001/npcf-mbspolicycontrol/v1/mbs-policies/policy-1");
+    CHECK(num_sent == 1 && mbs_sess->pcf_pending == SMF_MBS_PCF_OP_DELETE);
+    if (num_sent == 1) {
+        CHECK_STR("DELETE", sent[0].method);
+        CHECK_STR("127.0.93.7", sent[0].host);
+        CHECK(sent[0].port == 7001 && sent[0].cb != NULL && sent[0].data != NULL);
+    }
+
+    /* that PCF redirects it again: followed, up to the limit */
+    for (i = 1; i < SMF_MBS_REDIRECT_MAX_HOPS; i++)
+        pcf_answers(mbs_sess, SMF_MBS_PCF_OP_DELETE, 307, "http://127.0.93.8:7002/npcf-mbspolicycontrol/v1/mbs-policies/policy-1");
+    CHECK(num_sent == SMF_MBS_REDIRECT_MAX_HOPS && smf_mbs_sess_find_by_id(id) == mbs_sess && mbs_sess->pcf_pending == SMF_MBS_PCF_OP_DELETE);
+
+    /* one more is the answer of the exchange, and the release of the session goes on without the association */
+    pcf_answers(mbs_sess, SMF_MBS_PCF_OP_DELETE, 307, "http://127.0.93.9:7003/npcf-mbspolicycontrol/v1/mbs-policies/policy-1");
+    CHECK(num_sent == SMF_MBS_REDIRECT_MAX_HOPS && smf_mbs_sess_find_by_id(id) == NULL);
+
+    /* a redirection without a Location is not followed either */
+    sent_clear();
+    mbs_sess = session_new("232.9.9.21");
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    mbs_sess->pcf_policy_id = ogs_strdup("policy-2");
+    CHECK(smf_mbs_pcf_delete_send(mbs_sess, NULL));
+    pcf_answers(mbs_sess, SMF_MBS_PCF_OP_DELETE, 307, NULL);
+    CHECK(num_sent == 0 && smf_mbs_sess_find_by_id(id) == NULL);
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -697,6 +818,7 @@ int main(void)
     test_c02fc6b74a1c_handlers_redirect_what_is_not_held();
     test_31f79d72343c_context_update_redirects_what_is_not_held();
     test_31f79d72343c_context_status_subscribe_redirects_what_is_not_held();
+    test_e750e651a109_the_request_to_the_pcf_is_repeated_towards_the_other_pcf();
 
     sent_clear();
     answer_clear();

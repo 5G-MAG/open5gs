@@ -18,10 +18,12 @@
  */
 
 #include "ngap-handler.h"
+#include "namf-evts.h"
 #include "ngap-path.h"
 #include "sbi-path.h"
 #include "nas-path.h"
 #include "namf-handler.h"
+#include "gmm-handler.h"
 #include "nmbsmf-build.h"
 
 static bool maximum_number_of_gnbs_is_reached(void)
@@ -656,6 +658,41 @@ void ngap_handle_ng_setup_request(amf_gnb_t *gnb, ogs_ngap_message_t *message)
     amf_namf_handle_mbs_broadcast_ng_setup(gnb);
 }
 
+/* The Additional ULI of an UE served by an MBSR is an extension of the NR user location information; none is none.
+ * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.6. */
+void ngap_additional_uli_from_asn(
+        const NGAP_UserLocationInformationNR_t *nr, amf_additional_uli_t *uli)
+{
+    const NGAP_ProtocolExtensionContainer_14713P459_t *extensions;
+    int i;
+
+    ogs_assert(nr);
+    ogs_assert(uli);
+
+    memset(uli, 0, sizeof(*uli));
+    extensions = (const NGAP_ProtocolExtensionContainer_14713P459_t *)nr->iE_Extensions;
+    if (!extensions)
+        return;
+
+    for (i = 0; i < extensions->list.count; i++) {
+        const NGAP_UserLocationInformationNR_ExtIEs_t *ie = extensions->list.array[i];
+        const NGAP_AdditionalULI_t *additional;
+
+        if (!ie || ie->id != NGAP_ProtocolIE_ID_id_AdditionalULI ||
+                ie->extensionValue.present !=
+                    NGAP_UserLocationInformationNR_ExtIEs__extensionValue_PR_AdditionalULI)
+            continue;
+        additional = ie->extensionValue.choice.AdditionalULI;
+        if (!additional || !additional->nRCGI || !additional->tAI)
+            continue;
+
+        ogs_ngap_ASN_to_nr_cgi(additional->nRCGI, &uli->cgi);
+        ogs_ngap_ASN_to_5gs_tai(additional->tAI, &uli->tai);
+        uli->present = true;
+        return;
+    }
+}
+
 void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
 {
     int i, r;
@@ -674,6 +711,7 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
     NGAP_UserLocationInformationNR_t *UserLocationInformationNR = NULL;
     NGAP_FiveG_S_TMSI_t *FiveG_S_TMSI = NULL;
     NGAP_UEContextRequest_t *UEContextRequest = NULL;
+    NGAP_MobileIABNodeIndication_t *MobileIABNodeIndication = NULL;
 
     ogs_assert(gnb);
     ogs_assert(gnb->sctp.sock);
@@ -703,6 +741,9 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
             break;
         case NGAP_ProtocolIE_ID_id_UEContextRequest:
             UEContextRequest = ie->value.choice.UEContextRequest;
+            break;
+        case NGAP_ProtocolIE_ID_id_MobileIABNodeIndication:
+            MobileIABNodeIndication = ie->value.choice.MobileIABNodeIndication;
             break;
         default:
             break;
@@ -767,6 +808,10 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
         ogs_assert(r != OGS_ERROR);
         return;
     }
+
+    /* The UE is a mobile IAB node (an MBSR) when the NG-RAN node says so.
+     * Basis: 3GPP TS 38.413 V19.4.0, clause 8.6.1.2. */
+    ran_ue->mobile_iab_node = MobileIABNodeIndication != NULL;
 
     /* Find AMF_UE if 5G-S_TMSI included */
     if (FiveG_S_TMSI) {
@@ -893,6 +938,8 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
     ran_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
     ogs_ngap_ASN_to_5gs_tai(
             UserLocationInformationNR->tAI, &ran_ue->saved.nr_tai);
+    ngap_additional_uli_from_asn(
+            UserLocationInformationNR, &ran_ue->saved.additional_uli);
 
     ogs_info("    RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld] "
             "TAC[%d] CellID[0x%llx]",
@@ -1065,6 +1112,8 @@ void ngap_handle_uplink_nas_transport(
     ran_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
     ogs_ngap_ASN_to_5gs_tai(
             UserLocationInformationNR->tAI, &ran_ue->saved.nr_tai);
+    ngap_additional_uli_from_asn(
+            UserLocationInformationNR, &ran_ue->saved.additional_uli);
 
     ogs_debug("    RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld] "
             "TAC[%d] CellID[0x%llx]",
@@ -1075,6 +1124,8 @@ void ngap_handle_uplink_nas_transport(
     memcpy(&amf_ue->nr_tai, &ran_ue->saved.nr_tai, sizeof(ogs_5gs_tai_t));
     memcpy(&amf_ue->nr_cgi, &ran_ue->saved.nr_cgi, sizeof(ogs_nr_cgi_t));
     amf_ue->nr_cgi_gnb_id_length = ran_ue->saved.nr_cgi_gnb_id_length;
+    amf_ue->additional_uli = ran_ue->saved.additional_uli;
+    amf_evts_ue_location_changed(amf_ue);
 
     ogs_expect(OGS_OK == ngap_send_to_nas(
                 ran_ue, NGAP_ProcedureCode_id_UplinkNASTransport, NAS_PDU));
@@ -1824,6 +1875,16 @@ void ngap_handle_ue_context_release_request(
                 NGAP_UE_CTX_REL_NG_CONTEXT_REMOVE, 0);
         ogs_expect(r == OGS_OK);
         ogs_assert(r != OGS_ERROR);
+    } else if (Cause->present == NGAP_Cause_PR_nas &&
+            Cause->choice.nas == NGAP_CauseNas_mobile_IAB_not_authorized &&
+            amf_ue->mbsr.node && OGS_FSM_CHECK(&amf_ue->sm, gmm_state_registered) &&
+            gmm_mbsr_deregister(amf_ue) == OGS_OK) {
+        /* The MBSR that the NG-RAN node released because it is not authorized is deregistered first; the release of the
+         * signalling connection that ends the procedure continues the AN release. The MBSR is registered because it
+         * is allowed to operate as a UE, so the UE is asked to register again, unless the PLMN does not allow it to
+         * remain registered.
+         * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.6. */
+        ogs_info("[%s] MBSR released as not authorized: Network-initiated Deregistration", amf_ue->supi);
     } else {
         int xact_count = amf_sess_xact_count(amf_ue);
 
@@ -3347,12 +3408,16 @@ void ngap_handle_path_switch_request(
     ran_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
     ogs_ngap_ASN_to_5gs_tai(
             UserLocationInformationNR->tAI, &ran_ue->saved.nr_tai);
+    ngap_additional_uli_from_asn(
+            UserLocationInformationNR, &ran_ue->saved.additional_uli);
 
     /* Copy Stream-No/TAI/ECGI from ran_ue */
     amf_ue->gnb_ostream_id = ran_ue->gnb_ostream_id;
     memcpy(&amf_ue->nr_tai, &ran_ue->saved.nr_tai, sizeof(ogs_5gs_tai_t));
     memcpy(&amf_ue->nr_cgi, &ran_ue->saved.nr_cgi, sizeof(ogs_nr_cgi_t));
     amf_ue->nr_cgi_gnb_id_length = ran_ue->saved.nr_cgi_gnb_id_length;
+    amf_ue->additional_uli = ran_ue->saved.additional_uli;
+    amf_evts_ue_location_changed(amf_ue);
 
     ogs_info("    [NEW] TAC[%d] CellID[0x%llx]",
         amf_ue->nr_tai.tac.v, (long long)amf_ue->nr_cgi.cell_id);
@@ -3373,6 +3438,25 @@ void ngap_handle_path_switch_request(
                 "EUTRA_EA[0x%x] EUTRA_IA[0x%x]",
                 received_nr_ea, received_nr_ia,
                 received_eutra_ea, received_eutra_ia);
+    }
+
+    /* A mobile IAB-MT without PDU sessions switches the path of a dummy PDU session, which no SMF knows: the AMF
+     * answers with the dummy PDU session information.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.3.4. */
+    amf_ue->handover.dummy_path_switch = false;
+    PDUSessionItem = OGS_ASN_LIST_COUNT(PDUSessionResourceToBeSwitchedDLList) ?
+        (NGAP_PDUSessionResourceToBeSwitchedDLItem_t *)OGS_ASN_LIST_GET(PDUSessionResourceToBeSwitchedDLList, 0) : NULL;
+    if (PDUSessionItem && amf_ue_mbsr_dummy_pdu_session(amf_ue,
+                OGS_ASN_LIST_COUNT(PDUSessionResourceToBeSwitchedDLList), PDUSessionItem->pDUSessionID)) {
+        amf_ue->handover.dummy_path_switch = true;
+
+        amf_ue->nhcc++;
+        ogs_kdf_nh_gnb(amf_ue->kamf, amf_ue->nh, amf_ue->nh);
+
+        r = ngap_send_path_switch_ack_to_ue(amf_ue);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+        return;
     }
 
     for (i = 0; i < OGS_ASN_LIST_COUNT(PDUSessionResourceToBeSwitchedDLList); i++) {
@@ -3788,6 +3872,28 @@ void ngap_handle_handover_required(
     OGS_ASN_STORE_DATA(&amf_ue->handover.container,
             SourceToTarget_TransparentContainer);
 
+    /* A mobile IAB-MT without PDU sessions hands over with a dummy PDU session, which no SMF knows: its PDU session
+     * information goes to the target NG-RAN node only, with the No PDU Session Indication.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.3.4. */
+    amf_ue->handover.dummy_pdu_session = false;
+    OGS_ASN_CLEAR_DATA(&amf_ue->handover.dummy_transfer);
+    PDUSessionItem = OGS_ASN_LIST_COUNT(PDUSessionList) ?
+        (NGAP_PDUSessionResourceItemHORqd_t *)OGS_ASN_LIST_GET(PDUSessionList, 0) : NULL;
+    if (PDUSessionItem && amf_ue_mbsr_dummy_pdu_session(amf_ue,
+                OGS_ASN_LIST_COUNT(PDUSessionList), PDUSessionItem->pDUSessionID)) {
+        amf_ue->handover.dummy_pdu_session = true;
+        amf_ue->handover.dummy_psi = PDUSessionItem->pDUSessionID;
+        OGS_ASN_STORE_DATA(&amf_ue->handover.dummy_transfer, &PDUSessionItem->handoverRequiredTransfer);
+
+        amf_ue->nhcc++;
+        ogs_kdf_nh_gnb(amf_ue->kamf, amf_ue->nh, amf_ue->nh);
+
+        r = ngap_send_handover_request(amf_ue);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+        return;
+    }
+
     for (i = 0; i < OGS_ASN_LIST_COUNT(PDUSessionList); i++) {
         amf_sess_t *sess = NULL;
         PDUSessionItem = (NGAP_PDUSessionResourceItemHORqd_t *)
@@ -4030,7 +4136,7 @@ void ngap_handle_handover_request_ack(
         (long long)target_ue->ran_ue_ngap_id,
         (long long)target_ue->amf_ue_ngap_id);
 
-    if (!PDUSessionList) {
+    if (!PDUSessionList && !amf_ue->handover.dummy_pdu_session) {
         ogs_error("No PDUSessionList");
         r = ngap_send_error_indication2(target_ue,
                 NGAP_Cause_PR_protocol, NGAP_CauseProtocol_semantic_error);
@@ -4051,6 +4157,16 @@ void ngap_handle_handover_request_ack(
     /* Store Container */
     OGS_ASN_STORE_DATA(&amf_ue->handover.container,
             TargetToSource_TransparentContainer);
+
+    /* The target NG-RAN node was asked for the dummy PDU session of an MBSR, and the AMF ignores the PDU Session
+     * Resources Admitted List of the answer: no SMF is involved, the source NG-RAN node is answered at once.
+     * Basis: 3GPP TS 38.413 V19.4.0, clause 8.4.2.2. */
+    if (amf_ue->handover.dummy_pdu_session) {
+        r = ngap_send_handover_command(amf_ue);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+        return;
+    }
 
     for (i = 0; i < OGS_ASN_LIST_COUNT(PDUSessionList); i++) {
         amf_sess_t *sess = NULL;
@@ -4715,6 +4831,8 @@ void ngap_handle_handover_notification(
     target_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
     ogs_ngap_ASN_to_5gs_tai(
             UserLocationInformationNR->tAI, &target_ue->saved.nr_tai);
+    ngap_additional_uli_from_asn(
+            UserLocationInformationNR, &target_ue->saved.additional_uli);
 
     ogs_debug("    Source : RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld] ",
         (long long)source_ue->ran_ue_ngap_id,
@@ -4734,6 +4852,8 @@ void ngap_handle_handover_notification(
     memcpy(&amf_ue->nr_tai, &target_ue->saved.nr_tai, sizeof(ogs_5gs_tai_t));
     memcpy(&amf_ue->nr_cgi, &target_ue->saved.nr_cgi, sizeof(ogs_nr_cgi_t));
     amf_ue->nr_cgi_gnb_id_length = target_ue->saved.nr_cgi_gnb_id_length;
+    amf_ue->additional_uli = target_ue->saved.additional_uli;
+    amf_evts_ue_location_changed(amf_ue);
 
     r = ngap_send_ran_ue_context_release_command(source_ue,
             NGAP_Cause_PR_radioNetwork,

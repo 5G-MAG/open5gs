@@ -88,6 +88,9 @@
 #include "model/authorized_network_slice_info.h"
 #include "model/pcf_binding.h"
 #include "model/pcf_binding_patch.h"
+#include "model/mbs_binding_resp.h"
+#include "model/pcf_mbs_binding.h"
+#include "model/pcf_mbs_binding_patch.h"
 #include "model/app_session_context.h"
 #include "model/app_session_context_update_data_patch.h"
 #include "model/policy_update.h"
@@ -118,9 +121,20 @@
 #include "model/status_notify_req_data.h"
 #include "model/mbs_session_subscription.h"
 #include "model/mbs_ngap_ie_type.h"
+#include "model/mbs_app_session_ctxt.h"
+#include "model/mbs_app_session_ctxt_patch.h"
 #include "model/mbs_policy_ctxt_data.h"
 #include "model/mbs_policy_ctxt_data_update.h"
 #include "model/mbs_policy_data.h"
+#include "model/mbs_sess_pol_ctrl_data.h"
+#include "model/mbs_sess_pol_data_id.h"
+#include "model/iptv_config_data.h"
+#include "model/iptv_config_data_patch.h"
+#include "model/application_data_subs.h"
+#include "model/application_data_change_notif.h"
+#include "model/data_filter.h"
+#include "model/multicast_access_control.h"
+#include "model/access_right_status.h"
 #include "model/charging_data_request.h"
 #include "model/charging_data_response.h"
 #include "model/charging_notify_request.h"
@@ -176,6 +190,7 @@
 
 #include "sbi/server.h"
 #include "sbi/client.h"
+#include "sbi/redirect.h"
 #include "sbi/context.h"
 
 #include "sbi/nf-sm.h"
@@ -186,6 +201,7 @@
 #include "sbi/nnrf-path.h"
 
 #include "sbi/path.h"
+#include "sbi/oauth2.h"
 
 #undef OGS_SBI_INSIDE
 

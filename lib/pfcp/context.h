@@ -62,6 +62,14 @@ typedef struct ogs_pfcp_context_s {
 
     /* CP Function Features */
     ogs_pfcp_cp_function_features_t cp_function_features;
+    /* FQDN of the (MB-)SMF set this CP function belongs to; empty when it is in no set */
+    char            smf_set_id[OGS_MAX_FQDN_LEN];
+    /* The alternative PFCP entities of this CP function (pfcp.alternative_smf of the configuration), given in its association messages */
+    struct {
+        ogs_ip_t    ip;
+        bool        ppe;
+    } alternative_smf[8];
+    int             num_of_alternative_smf;
     /* UP Function Features */
     ogs_pfcp_up_function_features_t up_function_features;
     int up_function_features_len;
@@ -71,6 +79,8 @@ typedef struct ogs_pfcp_context_s {
 
     ogs_list_t      dev_list;       /* Tun Device List */
     ogs_list_t      subnet_list;    /* UE Subnet List */
+
+    ogs_list_t      predefined_pdr_list;    /* Pre-defined PDRs (ADPDP), configured in the UP function */
 
     ogs_list_t      llssm_list;    /* Lower Layer SSM List (N3mb) */
     /* First group of the low layer SSM addresses the MB-UPF allocates (IPv4, host order) */
@@ -127,6 +137,18 @@ typedef struct ogs_pfcp_node_s {
 
     ogs_pfcp_up_function_features_t up_function_features;
     int up_function_features_len;
+
+    /* What the peer CP function said in its association messages (TS 29.244 clause 5.22) */
+    ogs_pfcp_cp_function_features_t cp_function_features;
+    char            smf_set_id[OGS_MAX_FQDN_LEN];   /* empty: none given */
+
+    /* The alternative SMFs (PFCP entities) the CP function gave in the Alternative SMF IP Address IEs of its association messages */
+#define OGS_PFCP_MAX_ALT_SMF 8
+    struct {
+        ogs_ip_t    ip;
+        bool        ppe;                        /* Preferred PFCP Entity */
+    } alt_smf[OGS_PFCP_MAX_ALT_SMF];
+    int             num_of_alt_smf;
 } ogs_pfcp_node_t;
 
 typedef enum {
@@ -146,6 +168,41 @@ typedef struct ogs_pfcp_object_s {
 
 typedef struct ogs_pfcp_sess_s ogs_pfcp_sess_t;
 #define OGS_PFCP_MAX_RTP_PAYLOAD_TYPE   16
+
+/*
+ * The IP Multicast Addressing Info IEs of a PDR, one for each IP multicast flow (or set of flows), each with the source specific
+ * addresses of the flow. The 8 and 8 are the room of the repeated IEs in the message (ogs_tlv_desc_more8).
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2.
+ */
+#define OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW       8
+#define OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_SOURCE     8
+
+typedef struct ogs_pfcp_ip_multicast_addressing_info_s {
+    ogs_pfcp_ip_multicast_address_t ip_multicast_address;
+    int                             ip_multicast_address_len;
+    struct {
+        ogs_pfcp_source_ip_address_t    addr;
+        int                             len;
+    } source_ip_address[OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_SOURCE];
+    int                             num_of_source_ip_address;
+} ogs_pfcp_ip_multicast_addressing_info_t;
+
+/*
+ * A pre-defined PDR, configured in the UP function (clause 5.19): the traffic it matches is named by the Predefined Rules Name that
+ * a Create PDR IE activates. It matches the packets of one IP protocol (the IPv4 Protocol or the last IPv6 Next Header) and, when
+ * it has ICMP types, of these ICMP or ICMPv6 types.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.19.
+ */
+#define OGS_PFCP_MAX_NUM_OF_ACTIVATED_PREDEFINED_RULES  8   /* the room of the repeated IEs in the message (ogs_tlv_desc_more8) */
+#define OGS_PFCP_MAX_NUM_OF_PREDEFINED_ICMP_TYPE        8
+
+typedef struct ogs_pfcp_predefined_pdr_s {
+    ogs_lnode_t     lnode;
+    char            *name;
+    uint8_t         ip_protocol;
+    int             num_of_icmp_type;
+    uint8_t         icmp_type[OGS_PFCP_MAX_NUM_OF_PREDEFINED_ICMP_TYPE];
+} ogs_pfcp_predefined_pdr_t;
 
 typedef struct ogs_pfcp_pdr_s ogs_pfcp_pdr_t;
 typedef struct ogs_pfcp_far_s ogs_pfcp_far_t;
@@ -210,6 +267,19 @@ typedef struct ogs_pfcp_pdr_s {
     ogs_pfcp_outer_header_removal_t outer_header_removal;
     int                     outer_header_removal_len;
 
+    /*
+     * Packet Replication and Detection Carry-On Information (clause 8.2.130, 5G VN group communication): a PDR that has it may overlap
+     * the PDRs of other PFCP sessions. priueai: a packet from the PDU session of this PFCP session is not copied for the PDR; prin19i and
+     * prin6i: the same for a packet from N19 and from N6; dcaroni: the packet detection goes on with the PDRs of other PFCP sessions.
+     */
+    struct {
+        bool                presence;
+        bool                priueai;
+        bool                prin19i;
+        bool                prin6i;
+        bool                dcaroni;
+    } carry_on;
+
     uint8_t                 qfi;
 
     ogs_pfcp_far_t          *far;
@@ -218,6 +288,12 @@ typedef struct ogs_pfcp_pdr_s {
     ogs_pfcp_urr_t          *urr[OGS_MAX_NUM_OF_URR];
 
     ogs_pfcp_qer_t          *qer;
+    /* The QERs of the PDR after the first: the PDR is associated with a list of QERs, qer and then qer_more in the order of the QER ID IEs
+     * (the QER of the Session-AMBR, which all the PDRs of the non-GBR QoS flows share, is one of them). The clause sets no number; a PDR
+     * names the QERs of its session at most, and the message that carries the list holds OGS_MAX_NUM_OF_QER_IN_PDR QER ID IEs, so the
+     * list is as long as that. TS 29.244 V19.6.0, clause 7.5.2.2. */
+    int                     num_of_qer_more;
+    ogs_pfcp_qer_t          *qer_more[OGS_MAX_NUM_OF_QER_IN_PDR - 1];
 
     int                     num_of_flow;
     struct {
@@ -256,14 +332,13 @@ typedef struct ogs_pfcp_pdr_s {
 
     ogs_list_t              rule_list;      /* Rule List */
 
-    /* PDI IP Multicast Addressing Info grouped IE */
-    struct {
-        ogs_pfcp_ip_multicast_address_t ip_multicast_address;
-        int                             ip_multicast_address_len;
-        ogs_pfcp_source_ip_address_t    source_ip_address;
-        int                             source_ip_address_len;
-    } ip_multicast_addressing_info;
-    int                     ip_multicast_addressing_info_len;
+    /* The names of the pre-defined PDRs that the PDR activates (Activate Predefined Rules IEs); the allocated copies */
+    char                    *predefined_rules_name[OGS_PFCP_MAX_NUM_OF_ACTIVATED_PREDEFINED_RULES];
+    int                     num_of_predefined_rules;
+
+    /* PDI IP Multicast Addressing Info grouped IEs, one for each IP multicast flow; the room is allocated with the first one */
+    ogs_pfcp_ip_multicast_addressing_info_t *ip_multicast_addressing_info;
+    int                     num_of_ip_multicast_addressing_info;
 
     /* Related Context */
     ogs_pfcp_sess_t         *sess;
@@ -359,6 +434,9 @@ typedef struct ogs_pfcp_urr_s {
     ogs_pfcp_reporting_triggers_t rep_triggers;
     ogs_pfcp_measurement_information_t meas_info;
     ogs_pfcp_measurement_period_t meas_period;
+
+    /* The UP function does not measure the usage of the URR now (Inactive Measurement, or the pause of charging of an ASPOC URR) */
+    bool                    inactive;
 
     ogs_pfcp_volume_threshold_t vol_threshold;
     ogs_pfcp_volume_quota_t vol_quota;
@@ -611,7 +689,19 @@ void ogs_pfcp_pdr_reorder_by_precedence(
 void ogs_pfcp_pdr_associate_far(ogs_pfcp_pdr_t *pdr, ogs_pfcp_far_t *far);
 void ogs_pfcp_pdr_associate_urr(ogs_pfcp_pdr_t *pdr, ogs_pfcp_urr_t *urr);
 void ogs_pfcp_pdr_associate_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer);
+/* Another QER of the list of the PDR, after the one that ogs_pfcp_pdr_associate_qer() gave it; a QER that the list has already is not
+ * listed twice */
+void ogs_pfcp_pdr_associate_more_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer);
+/* The list of the PDR holds its first QER only */
+void ogs_pfcp_pdr_clear_more_qers(ogs_pfcp_pdr_t *pdr);
+/* Whether the QER is in the list of the PDR, as its first or as another one */
+bool ogs_pfcp_pdr_lists_qer(const ogs_pfcp_pdr_t *pdr, const ogs_pfcp_qer_t *qer);
 void ogs_pfcp_pdr_remove(ogs_pfcp_pdr_t *pdr);
+
+/* The next free IP Multicast Addressing Info of the PDR (zeroed), or NULL when the PDR has all of them */
+ogs_pfcp_ip_multicast_addressing_info_t *ogs_pfcp_pdr_add_ip_multicast_addressing_info(ogs_pfcp_pdr_t *pdr);
+/* The PDR has none of them any more */
+void ogs_pfcp_pdr_clear_ip_multicast_addressing_info(ogs_pfcp_pdr_t *pdr);
 void ogs_pfcp_pdr_remove_all(ogs_pfcp_sess_t *sess);
 
 ogs_pfcp_far_t *ogs_pfcp_far_add(ogs_pfcp_sess_t *sess);
@@ -673,6 +763,23 @@ void ogs_pfcp_qer_remove_all(ogs_pfcp_sess_t *sess);
 
 ogs_pfcp_bar_t *ogs_pfcp_bar_new(ogs_pfcp_sess_t *sess);
 void ogs_pfcp_bar_delete(ogs_pfcp_bar_t *bar);
+
+/* The pre-defined PDRs of the UP function (the CP function has none): add, find by name, remove all */
+ogs_pfcp_predefined_pdr_t *ogs_pfcp_predefined_pdr_add(
+        const char *name, uint8_t ip_protocol, const uint8_t *icmp_type, int num_of_icmp_type);
+ogs_pfcp_predefined_pdr_t *ogs_pfcp_predefined_pdr_find(const char *name);
+void ogs_pfcp_predefined_pdr_remove_all(void);
+
+/* The name of a pre-defined PDR that the PDR activates: false when the name is already there or the PDR has no room for another */
+bool ogs_pfcp_pdr_activate_predefined_rules(ogs_pfcp_pdr_t *pdr, const char *name);
+void ogs_pfcp_pdr_deactivate_predefined_rules(ogs_pfcp_pdr_t *pdr, const char *name);
+
+/*
+ * Whether the packet is one the PDR identifies by its filters: the SDF filters of the PDI (the rule list) and, when the PDR activates
+ * pre-defined PDRs, one of those. A PDR with neither identifies every packet that its traffic endpoint and QFI matched.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.19.
+ */
+bool ogs_pfcp_pdr_packet_matches(ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *pkbuf);
 
 ogs_pfcp_rule_t *ogs_pfcp_rule_add(ogs_pfcp_pdr_t *pdr);
 ogs_pfcp_rule_t *ogs_pfcp_rule_find_by_sdf_filter_id(

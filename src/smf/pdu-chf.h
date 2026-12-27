@@ -83,6 +83,11 @@ void smf_pdu_chf_usage(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, uint64_t down
  * is reported now */
 void smf_pdu_chf_usage_settled(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
 
+/* The observer of the delivery method of the joins that the multicast branch has (smf_mbs_indiv_set_delivery_observer(): \p individual is
+ * true for the 5GC Individual MBS traffic delivery method and false for the shared one): the same as smf_pdu_chf_delivery_changed(). The
+ * multicast branch refers to it as a weak symbol, so that the two branches meet without a registration call. */
+void smf_pdu_chf_delivery_observer(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool individual);
+
 /* The PDU session is removed: the time of the sessions still joined is closed and the charging session terminated; the
  * state of the charging goes with it */
 void smf_pdu_chf_sess_release(smf_sess_t *sess);

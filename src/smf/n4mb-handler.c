@@ -20,13 +20,16 @@
 
 #include "context.h"
 #include "n4mb-handler.h"
+#include "mbs-session-id.h"
 #include "mbs-subsc.h"
 #include "mbs-ctxsubsc.h"
+#include "mbs-features.h"
 #include "pfcp-path.h"
 
 // NOTE (borieher): Needed for the SBI request
 #include "sbi-path.h"
 #include "mbs-restore.h"
+#include "mbs-legs.h"
 #include "mbs-charging.h"
 #include "mbs-chf.h"
 #include "mbs-n3mb.h"
@@ -118,9 +121,17 @@ static void _abandon_failed_establishment(smf_mbs_sess_t *mbs_sess,
         ogs_pfcp_f_seid_t *up_f_seid = rsp->up_f_seid.data;
         ogs_assert(up_f_seid);
         mbs_sess->upf_n4mb_seid = be64toh(up_f_seid->seid);
-        if (smf_5gc_pfcp_n4mb_send_session_deletion_request(mbs_sess) == OGS_OK)
-            return;
-        ogs_error("Cannot delete the unused MB-UPF session");
+        /* a Create with MB-UPFs besides the session's own: the sessions are deleted when the last of them has answered */
+        if (!smf_mbs_sess_est_is_open(mbs_sess)) {
+            if (smf_5gc_pfcp_n4mb_send_session_deletion_request(mbs_sess) == OGS_OK)
+                return;
+            ogs_error("Cannot delete the unused MB-UPF session");
+        }
+    }
+
+    if (smf_mbs_sess_est_is_open(mbs_sess)) {
+        smf_mbs_sess_est_failed(mbs_sess);
+        return;
     }
 
     smf_mbs_chf_release_session(mbs_sess);
@@ -135,6 +146,17 @@ bool smf_n4mb_handle_session_establishment_failure(smf_mbs_sess_t *mbs_sess, ogs
 
     ogs_error("MBS session mbsSessionRef[%s]: no answer to the N4mb Session Establishment Request",
             mbs_sess->mbs_session_ref ? mbs_sess->mbs_session_ref : "");
+    /* a Create with MB-UPFs besides the session's own: the consumer is told once, and the other answers are waited for */
+    if (smf_mbs_sess_est_is_open(mbs_sess)) {
+        ogs_sbi_stream_t *waiting = smf_mbs_sess_est_take_stream(mbs_sess);
+
+        if (waiting)
+            ogs_assert(true == ogs_sbi_server_send_error(waiting, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL,
+                        "Unable to establish MBS session", "No answer from the MB-UPF to the N4mb Session Establishment",
+                        "SYSTEM_FAILURE"));
+        smf_mbs_sess_est_failed(mbs_sess);
+        return true;
+    }
     if (stream)
         ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL,
                     "Unable to establish MBS session", "No answer from the MB-UPF to the N4mb Session Establishment",
@@ -175,6 +197,10 @@ uint8_t smf_n4mb_handle_session_establishment_response(
     ogs_debug("N4mb Session Establishment Response");
 
     ogs_sbi_stream_t *sbi_stream = ogs_sbi_stream_find_by_id(xact->assoc_stream_id);
+
+    /* a Create with MB-UPFs besides the session's own that has failed was answered with the failure: nobody waits for this answer */
+    if (smf_mbs_sess_est_is_open(mbs_sess) && mbs_sess->est_failed)
+        sbi_stream = NULL;
 
     ogs_pfcp_xact_commit(xact);
 
@@ -302,8 +328,20 @@ uint8_t smf_n4mb_handle_session_establishment_response(
 
     /* TS 29.244 V18.10.0 clause 5.34.2.2: the MB-UPF gave no low layer SSM, so only unicast transport can be used and
      * its DL F-TEIDs are not known yet: the FARs drop until a tunnel is given. A session created inactive drops too. */
-    if (smf_mbs_sess_drop_until_dl_tunnels(mbs_sess) || smf_mbs_sess_forwarding_stopped(mbs_sess))
+    if (smf_mbs_sess_drop_until_dl_tunnels(mbs_sess) || smf_mbs_sess_forwarding_stopped(mbs_sess) ||
+            (mbs_sess->leg && !mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6))
         smf_mbs_sess_send_apply_action(mbs_sess);
+
+    /* A Create with MB-UPFs besides the session's own is answered when the last of them has answered: the consumer is given the ingress
+     * tunnel address of each. The MB-UPF of this answer is no longer the one in hand then.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6. */
+    if (smf_mbs_sess_est_is_open(mbs_sess)) {
+        if (!smf_mbs_sess_est_succeeded(mbs_sess))
+            return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+        if (mbs_sess->leg)
+            smf_mbs_sess_leg_leave(mbs_sess);
+        smf_mbs_sess_est_take_stream(mbs_sess);
+    }
 
     // Send response to SBI session
     memset(&sendmsg, 0, sizeof(sendmsg));
@@ -338,7 +376,7 @@ uint8_t smf_n4mb_handle_session_establishment_response(
 
     Ext_mbs_session = smf_mbs_sess_build_representation(mbs_sess, Red_mbs_service_area, mbs_session_subsc);
 
-    CreateRspData = OpenAPI_create_rsp_data_create(Ext_mbs_session, NULL, NULL);
+    CreateRspData = smf_mbs_sess_build_create_rsp_data(mbs_sess, Ext_mbs_session);
 
     /*********************************************************************
      * Send OGS_SBI_HTTP_STATUS_CREATED (/nmbsmf-mbssession/v1/mbs-sessions) to the consumer NF
@@ -556,6 +594,10 @@ uint8_t smf_n4mb_handle_session_deletion_response(
         // smf_nmbsmf_handle_mbs_session_release() before this request was even dispatched.
         ogs_error("MBS Session N4mb deletion rejected by UPF, releasing local state anyway");
     }
+
+    /* the sessions of the other MB-UPFs of the session are still to be deleted: the session is released when the last is */
+    if (!smf_mbs_sess_del_answered(mbs_sess))
+        return cause_value;
 
     /* TS 32.279 V19.0.0 clause 5.2.2.2.3: step "7ch-a" follows the steps "1 to 7" of TS 23.247 (the release of the MB-UPF,
      * whose answer holds the final usage): the session is kept until the CHF has answered the Termination */
@@ -814,6 +856,56 @@ uint8_t smf_n4mb_handle_session_restoration_response(
     }
 
     return cause_value;
+}
+
+smf_mbs_sess_t *smf_n4mb_find_session_to_take_over(const ogs_pfcp_session_report_request_t *req)
+{
+    const ogs_pfcp_f_seid_t *f_seid;
+
+    if (!req->old_cp_f_seid.presence || !req->old_cp_f_seid.data || req->old_cp_f_seid.len < 1 + sizeof(uint64_t))
+        return NULL;
+
+    f_seid = req->old_cp_f_seid.data;
+    return smf_mbs_sess_find_by_seid(be64toh(f_seid->seid));
+}
+
+/*
+ * The MB-SMF that takes the session over answers with the CP F-SEID it assigns and its Node ID.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.9.1.
+ */
+void smf_n4mb_take_over_session(
+        smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact, ogs_pfcp_session_report_request_t *req)
+{
+    uint16_t offending_ie = 0;
+    uint8_t cause;
+    ogs_pkbuf_t *n4buf;
+    ogs_pfcp_header_t h;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(xact);
+    ogs_assert(req);
+
+    cause = smf_n4mb_handle_session_report_request(mbs_sess, req, &offending_ie);
+    if (cause != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+        ogs_pfcp_send_error_message(xact, mbs_sess->upf_n4mb_seid, OGS_PFCP_SESSION_REPORT_RESPONSE_TYPE,
+                cause, offending_ie);
+        return;
+    }
+
+    n4buf = ogs_pfcp_build_session_report_response_takeover(
+            OGS_PFCP_SESSION_REPORT_RESPONSE_TYPE, cause, mbs_sess->smf_n4mb_seid);
+    if (!n4buf) {
+        ogs_error("Cannot build the PFCP Session Report Response of the takeover");
+        return;
+    }
+    memset(&h, 0, sizeof(h));
+    h.type = OGS_PFCP_SESSION_REPORT_RESPONSE_TYPE;
+    h.seid = mbs_sess->upf_n4mb_seid;
+    if (ogs_pfcp_xact_update_tx(xact, &h, n4buf) != OGS_OK) {
+        ogs_error("ogs_pfcp_xact_update_tx() failed");
+        return;
+    }
+    ogs_expect(ogs_pfcp_xact_commit(xact) == OGS_OK);
 }
 
 uint8_t smf_n4mb_handle_session_report_request(

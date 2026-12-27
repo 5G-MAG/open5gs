@@ -166,6 +166,10 @@ cJSON *OpenAPI_recur_time_convertToJSON(OpenAPI_recur_time_t *recur_time)
         goto end;
     }
     OpenAPI_list_for_each(recur_time->recur_date, node) {
+        if (cJSON_AddStringToObject(recur_dateList, "", (char*)node->data) == NULL) {
+            ogs_error("OpenAPI_recur_time_convertToJSON() failed [recur_date]");
+            goto end;
+        }
     }
     }
 
@@ -309,6 +313,11 @@ OpenAPI_recur_time_t *OpenAPI_recur_time_parseFromJSON(cJSON *recur_timeJSON)
         cJSON_ArrayForEach(recur_date_local, recur_date) {
             double *localDouble = NULL;
             int *localInt = NULL;
+            if (!cJSON_IsString(recur_date_local)) {
+                ogs_error("OpenAPI_recur_time_parseFromJSON() failed [recur_date]");
+                goto end;
+            }
+            OpenAPI_list_add(recur_dateList, ogs_strdup(recur_date_local->valuestring));
         }
     }
 

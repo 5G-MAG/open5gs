@@ -75,6 +75,47 @@ ogs_pkbuf_t *ogs_pfcp_build_heartbeat_response(uint8_t type)
     return pkbuf;
 }
 
+/*
+ * The SMF Set ID of the (MB-)SMF, when it is in a set, in the association messages that it sends.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.3.
+ */
+static void build_smf_set_id(ogs_pfcp_tlv_smf_set_id_t *ie, uint8_t *buf)
+{
+    const char *fqdn = ogs_pfcp_self()->smf_set_id;
+
+    if (strlen(fqdn) == 0)
+        return;
+
+    buf[0] = 0;     /* spare */
+    ie->presence = 1;
+    ie->data = buf;
+    ie->len = 1 + ogs_fqdn_build((char *)&buf[1], fqdn, strlen(fqdn));
+}
+
+/*
+ * The alternative PFCP entities of the (MB-)SMF, one Alternative SMF IP Address IE each, with the PPE flag of a preferred one.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.3.
+ */
+static void build_alternative_smf(ogs_pfcp_tlv_alternative_smf_ip_address_t *ies, int max, uint8_t buf[][1 + OGS_IPV6_LEN])
+{
+    int i;
+
+    for (i = 0; i < ogs_pfcp_self()->num_of_alternative_smf && i < max; i++) {
+        const ogs_ip_t *ip = &ogs_pfcp_self()->alternative_smf[i].ip;
+
+        buf[i][0] = (ogs_pfcp_self()->alternative_smf[i].ppe ? 0x04 : 0) | (ip->ipv4 ? 0x02 : 0x01);
+        if (ip->ipv4) {
+            memcpy(&buf[i][1], &ip->addr, OGS_IPV4_LEN);
+            ies[i].len = 1 + OGS_IPV4_LEN;
+        } else {
+            memcpy(&buf[i][1], ip->addr6, OGS_IPV6_LEN);
+            ies[i].len = 1 + OGS_IPV6_LEN;
+        }
+        ies[i].presence = 1;
+        ies[i].data = buf[i];
+    }
+}
+
 ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_request(uint8_t type)
 {
     ogs_pfcp_message_t *pfcp_message = NULL;
@@ -82,6 +123,8 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_request(uint8_t type)
     ogs_pkbuf_t *pkbuf = NULL;
 
     ogs_pfcp_node_id_t node_id;
+    uint8_t smf_set_id[OGS_MAX_FQDN_LEN + 1];
+    uint8_t alternative_smf[8][1 + OGS_IPV6_LEN];
     int node_id_len = 0, rv;
 
     ogs_debug("Association Setup Request");
@@ -110,6 +153,9 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_request(uint8_t type)
     req->cp_function_features.presence = 1;
     req->cp_function_features.u8 = ogs_pfcp_self()->cp_function_features.octet5;
 
+    build_alternative_smf(req->alternative_smf_ip_address, OGS_ARRAY_SIZE(req->alternative_smf_ip_address), alternative_smf);
+    build_smf_set_id(&req->smf_set_id, smf_set_id);
+
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
@@ -127,6 +173,8 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_response(uint8_t type,
     ogs_pkbuf_t *pkbuf = NULL;
 
     ogs_pfcp_node_id_t node_id;
+    uint8_t smf_set_id[OGS_MAX_FQDN_LEN + 1];
+    uint8_t alternative_smf[1][1 + OGS_IPV6_LEN];
     int node_id_len = 0, rv;
 
     ogs_debug("Association Setup Response");
@@ -158,10 +206,164 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_response(uint8_t type,
     rsp->cp_function_features.presence = 1;
     rsp->cp_function_features.u8 = ogs_pfcp_self()->cp_function_features.octet5;
 
+    /* the response of the Association Setup Response has the room for one of them */
+    build_alternative_smf(&rsp->alternative_smf_ip_address, 1, alternative_smf);
+    build_smf_set_id(&rsp->smf_set_id, smf_set_id);
+
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
 
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+ogs_pkbuf_t *ogs_pfcp_up_build_association_update_response(uint8_t type,
+        uint8_t cause)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_association_update_response_t *rsp = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+
+    ogs_pfcp_node_id_t node_id;
+    int node_id_len = 0, rv;
+
+    ogs_debug("Association Update Response");
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+
+    rsp = &pfcp_message->pfcp_association_update_response;
+
+    rv = ogs_pfcp_sockaddr_to_node_id(&node_id, &node_id_len);
+    if (rv != OGS_OK) {
+        ogs_error("ogs_pfcp_sockaddr_to_node_id() failed");
+        ogs_free(pfcp_message);
+        return NULL;
+    }
+    rsp->node_id.presence = 1;
+    rsp->node_id.data = &node_id;
+    rsp->node_id.len = node_id_len;
+
+    rsp->cause.presence = 1;
+    rsp->cause.u8 = cause;
+
+    ogs_assert(ogs_pfcp_self()->up_function_features_len);
+    rsp->up_function_features.presence = 1;
+    rsp->up_function_features.data = &ogs_pfcp_self()->up_function_features;
+    rsp->up_function_features.len = ogs_pfcp_self()->up_function_features_len;
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+ogs_pkbuf_t *ogs_pfcp_up_build_association_release_response(uint8_t type,
+        uint8_t cause)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_association_release_response_t *rsp = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+
+    ogs_pfcp_node_id_t node_id;
+    int node_id_len = 0, rv;
+
+    ogs_debug("Association Release Response");
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+
+    rsp = &pfcp_message->pfcp_association_release_response;
+
+    rv = ogs_pfcp_sockaddr_to_node_id(&node_id, &node_id_len);
+    if (rv != OGS_OK) {
+        ogs_error("ogs_pfcp_sockaddr_to_node_id() failed");
+        ogs_free(pfcp_message);
+        return NULL;
+    }
+    rsp->node_id.presence = 1;
+    rsp->node_id.data = &node_id;
+    rsp->node_id.len = node_id_len;
+
+    rsp->cause.presence = 1;
+    rsp->cause.u8 = cause;
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+ogs_pkbuf_t *ogs_pfcp_up_build_session_report_request_move(uint8_t type,
+        const ogs_pfcp_f_seid_t *old_cp_f_seid, uint8_t smf_change_reason)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_report_request_t *req = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_pfcp_report_type_t report_type;
+    ogs_pfcp_f_seid_t f_seid;
+    int f_seid_len = 0;
+
+    ogs_assert(old_cp_f_seid);
+
+    ogs_debug("PFCP session report request that moves the session");
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_report_request;
+
+    /* UISR, as nothing else is reported with the move */
+    report_type.value = 0;
+    report_type.up_initiated_session_request = 1;
+    req->report_type.presence = 1;
+    req->report_type.u8 = report_type.value;
+
+    memset(&f_seid, 0, sizeof(f_seid));
+    f_seid.ipv4 = old_cp_f_seid->ipv4;
+    f_seid.ipv6 = old_cp_f_seid->ipv6;
+    f_seid.seid = htobe64(old_cp_f_seid->seid);
+    f_seid_len = 1 + sizeof(f_seid.seid);
+    if (f_seid.ipv4 && f_seid.ipv6) {
+        f_seid.both.addr = old_cp_f_seid->both.addr;
+        memcpy(f_seid.both.addr6, old_cp_f_seid->both.addr6, OGS_IPV6_LEN);
+        f_seid_len += OGS_IPV4_LEN + OGS_IPV6_LEN;
+    } else if (f_seid.ipv4) {
+        f_seid.addr = old_cp_f_seid->addr;
+        f_seid_len += OGS_IPV4_LEN;
+    } else if (f_seid.ipv6) {
+        memcpy(f_seid.addr6, old_cp_f_seid->addr6, OGS_IPV6_LEN);
+        f_seid_len += OGS_IPV6_LEN;
+    }
+    req->old_cp_f_seid.presence = 1;
+    req->old_cp_f_seid.data = &f_seid;
+    req->old_cp_f_seid.len = f_seid_len;
+
+    if (smf_change_reason) {
+        req->smf_change_reason.presence = 1;
+        req->smf_change_reason.data = &smf_change_reason;
+        req->smf_change_reason.len = 1;
+    }
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
     ogs_free(pfcp_message);
 
     return pkbuf;
@@ -274,9 +476,13 @@ static struct {
         uint8_t payload_type[OGS_PFCP_MAX_RTP_PAYLOAD_TYPE];
         uint8_t payload_format;
     } protocol_description;
-    uint8_t ip_multicast_address[OGS_PFCP_IP_MULTICAST_ADDRESS_MAX_LEN];
-    uint8_t source_ip_address[OGS_PFCP_SOURCE_IP_ADDRESS_MAX_LEN];
+    struct {
+        uint8_t ip_multicast_address[OGS_PFCP_IP_MULTICAST_ADDRESS_MAX_LEN];
+        uint8_t source_ip_address[OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_SOURCE]
+                                 [OGS_PFCP_SOURCE_IP_ADDRESS_MAX_LEN];
+    } ip_multicast[OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW];
     uint16_t area_session_id;
+    uint8_t carry_on;
 } pdrbuf[OGS_MAX_NUM_OF_PDR];
 
 void ogs_pfcp_pdrbuf_init(void)
@@ -339,6 +545,28 @@ static void build_protocol_description(
             message->rtp_payload_information.rtp_payload_format.len = 1;
         }
     }
+}
+
+/* One QER ID IE for each QER of the list of the PDR.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2. */
+int ogs_pfcp_build_pdr_qer_ids(
+    ogs_pfcp_tlv_qer_id_t *ids, size_t size, const ogs_pfcp_pdr_t *pdr)
+{
+    int i, n = 0;
+
+    ogs_assert(ids);
+    ogs_assert(pdr);
+    ogs_assert(size >= 1 + OGS_ARRAY_SIZE(pdr->qer_more));
+
+    if (pdr->qer) {
+        ids[n].presence = 1;
+        ids[n++].u32 = pdr->qer->id;
+    }
+    for (i = 0; i < pdr->num_of_qer_more; i++) {
+        ids[n].presence = 1;
+        ids[n++].u32 = pdr->qer_more[i]->id;
+    }
+    return n;
 }
 
 void ogs_pfcp_build_create_pdr(
@@ -472,50 +700,73 @@ void ogs_pfcp_build_create_pdr(
         message->outer_header_removal.len = pdr->outer_header_removal_len;
     }
 
+    /* Packet Replication and Detection Carry-On Information: PRIUEAI bit 1, PRIN19I bit 2, PRIN6I bit 3, DCARONI bit 4. */
+    if (pdr->carry_on.presence) {
+        pdrbuf[i].carry_on = (pdr->carry_on.priueai ? 0x01 : 0) | (pdr->carry_on.prin19i ? 0x02 : 0) |
+            (pdr->carry_on.prin6i ? 0x04 : 0) | (pdr->carry_on.dcaroni ? 0x08 : 0);
+        message->packet_replication_and_detection_carry_on_information.presence = 1;
+        message->packet_replication_and_detection_carry_on_information.data = &pdrbuf[i].carry_on;
+        message->packet_replication_and_detection_carry_on_information.len = 1;
+    }
+
     if (pdr->far) {
         message->far_id.presence = 1;
         message->far_id.u32 = pdr->far->id;
     }
 
     ogs_assert(pdr->num_of_urr <= OGS_ARRAY_SIZE(message->urr_id));
-    for (i = 0; i < pdr->num_of_urr; i++) {
-        message->urr_id[i].presence = 1;
-        message->urr_id[i].u32 = pdr->urr[i]->id;
+    for (j = 0; j < pdr->num_of_urr; j++) {
+        message->urr_id[j].presence = 1;
+        message->urr_id[j].u32 = pdr->urr[j]->id;
     }
 
-    if (pdr->qer) {
-        message->qer_id.presence = 1;
-        message->qer_id.u32 = pdr->qer->id;
+    ogs_pfcp_build_pdr_qer_ids(message->qer_id, OGS_ARRAY_SIZE(message->qer_id), pdr);
+
+    /* One Activate Predefined Rules IE for each pre-defined PDR that the PDR activates. Basis: 3GPP TS 29.244 V19.6.0, clause 5.19. */
+    for (j = 0; j < pdr->num_of_predefined_rules &&
+            j < OGS_ARRAY_SIZE(message->activate_predefined_rules); j++) {
+        message->activate_predefined_rules[j].presence = 1;
+        message->activate_predefined_rules[j].data = pdr->predefined_rules_name[j];
+        message->activate_predefined_rules[j].len = strlen(pdr->predefined_rules_name[j]);
     }
 
-    // IP Multicast Addressing Info in PDI IE. The IEs are encoded as TS 29.244 V18.10.0 figures 8.2.137-1 and
-    // 8.2.138-1 draw them, not copied from the structure, which holds an IPv6 address after the IPv4 one.
-    if (pdr->ip_multicast_addressing_info_len) {
-        int16_t len;
+    /*
+     * IP Multicast Addressing Info IEs, one for each flow of the PDR: of the Create PDR IE for an UL PDR that controls the IGMP and MLD
+     * traffic, of its PDI for a DL PDR that controls the DL IP multicast traffic. The IEs are encoded as TS 29.244 V18.10.0 figures
+     * 8.2.137-1 and 8.2.138-1 draw them, not copied from the structure, which holds an IPv6 address after the IPv4 one.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2.
+     */
+    for (j = 0; j < pdr->num_of_ip_multicast_addressing_info; j++) {
+        const ogs_pfcp_ip_multicast_addressing_info_t *flow =
+            &pdr->ip_multicast_addressing_info[j];
+        ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *ie =
+            pdr->src_if == OGS_PFCP_INTERFACE_ACCESS ?
+                &message->ip_multicast_addressing_info[j] : &message->pdi.ip_multicast_addressing_info[j];
+        int16_t flen;
+        int k, n = 0;
 
-        message->pdi.ip_multicast_addressing_info.presence = 1;
+        ie->presence = 1;
 
-        if (pdr->ip_multicast_addressing_info.ip_multicast_address_len) {
-            len = ogs_pfcp_build_ip_multicast_address(
-                    pdrbuf[i].ip_multicast_address, &pdr->ip_multicast_addressing_info.ip_multicast_address);
-            if (len > 0) {
-                message->pdi.ip_multicast_addressing_info.ip_multicast_address.presence = 1;
-                message->pdi.ip_multicast_addressing_info.ip_multicast_address.data =
-                        pdrbuf[i].ip_multicast_address;
-                message->pdi.ip_multicast_addressing_info.ip_multicast_address.len = len;
+        if (flow->ip_multicast_address_len) {
+            flen = ogs_pfcp_build_ip_multicast_address(
+                    pdrbuf[i].ip_multicast[j].ip_multicast_address, &flow->ip_multicast_address);
+            if (flen > 0) {
+                ie->ip_multicast_address.presence = 1;
+                ie->ip_multicast_address.data = pdrbuf[i].ip_multicast[j].ip_multicast_address;
+                ie->ip_multicast_address.len = flen;
             } else {
                 ogs_error("The IP Multicast Address of PDR [%d] cannot be encoded", pdr->id);
             }
         }
 
-        if (pdr->ip_multicast_addressing_info.source_ip_address_len) {
-            len = ogs_pfcp_build_source_ip_address(
-                    pdrbuf[i].source_ip_address, &pdr->ip_multicast_addressing_info.source_ip_address);
-            if (len > 0) {
-                message->pdi.ip_multicast_addressing_info.source_ip_address.presence = 1;
-                message->pdi.ip_multicast_addressing_info.source_ip_address.data =
-                        pdrbuf[i].source_ip_address;
-                message->pdi.ip_multicast_addressing_info.source_ip_address.len = len;
+        for (k = 0; k < flow->num_of_source_ip_address; k++) {
+            flen = ogs_pfcp_build_source_ip_address(
+                    pdrbuf[i].ip_multicast[j].source_ip_address[k], &flow->source_ip_address[k].addr);
+            if (flen > 0) {
+                ie->source_ip_address[n].presence = 1;
+                ie->source_ip_address[n].data = pdrbuf[i].ip_multicast[j].source_ip_address[k];
+                ie->source_ip_address[n].len = flen;
+                n++;
             } else {
                 ogs_error("The Source IP Address of PDR [%d] cannot be encoded", pdr->id);
             }
@@ -1104,9 +1355,59 @@ void ogs_pfcp_build_create_bar(
 }
 
 /* One buffer for each Usage Report of a message: the octet strings are read when the message is rendered */
+typedef struct {
+    uint8_t ip_multicast_address[OGS_PFCP_IP_MULTICAST_ADDRESS_MAX_LEN];
+    uint8_t source_ip_address[OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_SOURCE][OGS_PFCP_SOURCE_IP_ADDRESS_MAX_LEN];
+} ip_multicast_flow_buf_t;
+
 static struct {
     ogs_pfcp_volume_measurement_t vol_meas;
+    ip_multicast_flow_buf_t join[OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW];
+    ip_multicast_flow_buf_t leave[OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW];
 } usage_report_buf[OGS_MAX_NUM_OF_URR];
+
+/* The Join IP Multicast Information and Leave IP Multicast Information IEs of a Usage Report are the same grouped IE (the IP Multicast
+ * Address and the Source IP Addresses of a flow), of two types; one builder for each of them. */
+#define BUILD_USAGE_REPORT_IP_MULTICAST_FLOWS(name, tlv_type) \
+static void name(tlv_type *ies, const ogs_pfcp_ip_multicast_addressing_info_t *flows, int num_of_flows, \
+        ip_multicast_flow_buf_t *buf) \
+{ \
+    int j, k, n; \
+    int16_t flen; \
+    \
+    if (num_of_flows > OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW) { \
+        ogs_error("%d IP multicast flows in a Usage Report, only %d are built", \
+                num_of_flows, OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW); \
+        num_of_flows = OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW; \
+    } \
+    for (j = 0; j < num_of_flows; j++) { \
+        ies[j].presence = 1; \
+        flen = ogs_pfcp_build_ip_multicast_address(buf[j].ip_multicast_address, &flows[j].ip_multicast_address); \
+        if (flen > 0) { \
+            ies[j].ip_multicast_address.presence = 1; \
+            ies[j].ip_multicast_address.data = buf[j].ip_multicast_address; \
+            ies[j].ip_multicast_address.len = flen; \
+        } else { \
+            ogs_error("The IP Multicast Address of a Usage Report cannot be encoded"); \
+        } \
+        for (k = 0, n = 0; k < flows[j].num_of_source_ip_address; k++) { \
+            flen = ogs_pfcp_build_source_ip_address(buf[j].source_ip_address[k], &flows[j].source_ip_address[k].addr); \
+            if (flen > 0) { \
+                ies[j].source_ip_address[n].presence = 1; \
+                ies[j].source_ip_address[n].data = buf[j].source_ip_address[k]; \
+                ies[j].source_ip_address[n].len = flen; \
+                n++; \
+            } else { \
+                ogs_error("The Source IP Address of a Usage Report cannot be encoded"); \
+            } \
+        } \
+    } \
+}
+
+BUILD_USAGE_REPORT_IP_MULTICAST_FLOWS(build_usage_report_join,
+        ogs_pfcp_tlv_join_ip_multicast_information_ie_within_usage_report_t)
+BUILD_USAGE_REPORT_IP_MULTICAST_FLOWS(build_usage_report_leave,
+        ogs_pfcp_tlv_leave_ip_multicast_information_ie_within_usage_report_t)
 
 /* Create SRR and Update SRR carry the QoS monitoring control of the rule (TS 29.244 V19.6.0 tables 7.5.2.9-1 and 7.5.4.9-1); buf outlives the building of the message */
 void ogs_pfcp_build_create_srr(
@@ -1274,6 +1575,20 @@ ogs_pkbuf_t *ogs_pfcp_build_session_report_request(
                 req->usage_report[i].time_of_last_packet.u32 =
                     report->usage_report[i].time_of_last_packet;
             }
+
+            /* the IP multicast flows added to the PDU session, and those removed from it (TS 29.244 V19.6.0 table 7.5.8.3-1) */
+            if (report->usage_report[i].num_of_join) {
+                ogs_assert(report->usage_report[i].join);
+                build_usage_report_join(req->usage_report[i].join_ip_muticast_information,
+                        report->usage_report[i].join, report->usage_report[i].num_of_join,
+                        usage_report_buf[i].join);
+            }
+            if (report->usage_report[i].num_of_leave) {
+                ogs_assert(report->usage_report[i].leave);
+                build_usage_report_leave(req->usage_report[i].leave_ip_muticast_information,
+                        report->usage_report[i].leave, report->usage_report[i].num_of_leave,
+                        usage_report_buf[i].leave);
+            }
         }
     }
 
@@ -1338,6 +1653,60 @@ ogs_pkbuf_t *ogs_pfcp_build_session_report_response(
 
     rsp->cause.presence = 1;
     rsp->cause.u8 = cause;
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+/*
+ * The CP F-SEID of the (MB-)SMF that took over the session is the one the UPF uses from then on, and the Node ID names it.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.9.1.
+ */
+ogs_pkbuf_t *ogs_pfcp_build_session_report_response_takeover(
+        uint8_t type, uint8_t cause, uint64_t cp_seid)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_report_response_t *rsp = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_pfcp_node_id_t node_id;
+    ogs_pfcp_f_seid_t f_seid;
+    int node_id_len = 0, f_seid_len = 0;
+
+    ogs_debug("PFCP session report response (takeover)");
+
+    if (ogs_pfcp_sockaddr_to_node_id(&node_id, &node_id_len) != OGS_OK) {
+        ogs_error("ogs_pfcp_sockaddr_to_node_id() failed");
+        return NULL;
+    }
+    if (ogs_pfcp_sockaddr_to_f_seid(&f_seid, &f_seid_len) != OGS_OK) {
+        ogs_error("ogs_pfcp_sockaddr_to_f_seid() failed");
+        return NULL;
+    }
+    f_seid.seid = htobe64(cp_seid);
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+
+    rsp = &pfcp_message->pfcp_session_report_response;
+
+    rsp->cause.presence = 1;
+    rsp->cause.u8 = cause;
+
+    rsp->cp_f_seid.presence = 1;
+    rsp->cp_f_seid.data = &f_seid;
+    rsp->cp_f_seid.len = f_seid_len;
+
+    rsp->node_id.presence = 1;
+    rsp->node_id.data = &node_id;
+    rsp->node_id.len = node_id_len;
 
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);

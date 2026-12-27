@@ -77,6 +77,8 @@ void pcf_context_init(void)
     ogs_pool_init(&pcf_ue_sm_pool, ogs_global_conf()->max.ue);
     ogs_pool_init(&pcf_sess_pool, ogs_app()->pool.sess);
     ogs_pool_init(&pcf_app_pool, ogs_app()->pool.sess);
+    pcf_mbs_policy_init();
+    pcf_mbs_sbi_init();
 
     ogs_list_init(&self.pcf_ue_am_list);
     ogs_list_init(&self.pcf_ue_sm_list);
@@ -102,6 +104,9 @@ void pcf_context_final(void)
 
     pcf_qos_profile_clear();
     pcf_bdt_final();
+    pcf_mbs_sbi_final();
+    pcf_mbs_policy_final();
+    pcf_iptv_subs_final();
 
     ogs_assert(self.supi_am_hash);
     ogs_hash_destroy(self.supi_am_hash);
@@ -561,12 +566,20 @@ int pcf_context_parse_config(void)
                     /* handle config in sbi library */
                 } else if (!strcmp(pcf_key, "discovery")) {
                     /* handle config in sbi library */
+                } else if (!strcmp(pcf_key, "oauth2")) {
+                    /* handle config in sbi library */
                 } else if (!strcmp(pcf_key, "metrics")) {
                     /* handle config in metrics library */
                 } else if (!strcmp(pcf_key, "qos_profiles")) {
                     rv = parse_qos_profiles_conf(&pcf_iter);
                     if (rv != OGS_OK) {
                         ogs_error("parse_qos_profiles_conf() failed");
+                        return rv;
+                    }
+                } else if (!strcmp(pcf_key, "mbsPolicy")) {
+                    rv = pcf_mbs_policy_parse_config(&pcf_iter);
+                    if (rv != OGS_OK) {
+                        ogs_error("pcf_mbs_policy_parse_config() failed");
                         return rv;
                     }
                 } else if (!strcmp(pcf_key, "bdt")) {
@@ -783,6 +796,9 @@ pcf_sess_t *pcf_sess_add(pcf_ue_sm_t *pcf_ue_sm, uint8_t psi)
             OGS_SBI_NPCF_SMPOLICYCONTROL_MPX_MEDIA);
     OGS_SBI_FEATURES_HI_SET(sess->smpolicycontrol_features_hi,
             OGS_SBI_NPCF_SMPOLICYCONTROL_TRAFFIC_CHAR_CHANGE);
+    /* the Multicast Access Control information of the IPTV service (TS 29.512 V19.7.0 clause C.3.6.1) */
+    OGS_SBI_FEATURES_SET(sess->smpolicycontrol_features,
+            OGS_SBI_NPCF_SMPOLICYCONTROL_WWC);
 
     OGS_SBI_FEATURES_SET(sess->management_features,
             OGS_SBI_NBSF_MANAGEMENT_BINDING_UPDATE);
@@ -874,6 +890,8 @@ void pcf_sess_remove(pcf_sess_t *sess)
         OpenAPI_ambr_free(sess->subscribed_sess_ambr);
     if (sess->subscribed_default_qos)
         OpenAPI_subscribed_default_qos_free(sess->subscribed_default_qos);
+
+    pcf_iptv_sess_clear(sess);
 
     ogs_pool_id_free(&pcf_sess_pool, sess);
 }

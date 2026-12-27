@@ -29,6 +29,7 @@
 #include "ogs-gtp.h"
 #include "ogs-pfcp.h"
 #include "ogs-app.h"
+#include "ogs-sbi.h"
 
 #include "ipfw/ogs-ipfw.h"
 
@@ -154,6 +155,16 @@ typedef struct upf_sess_s {
 
     char            *gx_sid;            /* Gx Session ID */
     ogs_pfcp_node_t *pfcp_node;
+
+    /* The CN-TL function (src/upf/tsn-tl.c): the TN streams that the SMF/CUC configured, and the TL-Container of the last response */
+#define UPF_TSN_MAX_STREAM 8
+    ogs_pfcp_tl_stream_t tn_stream[UPF_TSN_MAX_STREAM];
+    bool            tn_stream_used[UPF_TSN_MAX_STREAM];
+    uint8_t         tl_response[512];
+    int             tl_response_len;
+    /* The NW-TT (src/upf/nw-tt.c): the MANAGE USER PLANE NODE COMPLETE of the UMIC of the last Session Modification Request */
+    uint8_t         umic_response[512];
+    int             umic_response_len;
 
     /* Accounting: */
     upf_sess_urr_acc_t urr_acc[OGS_MAX_NUM_OF_URR]; /* FIXME: This probably needs to be mved to a hashtable or alike */
@@ -301,6 +312,8 @@ void upf_sess_urr_acc_snapshot(upf_sess_t *sess, ogs_pfcp_urr_t *urr);
 void upf_sess_urr_acc_timers_setup(upf_sess_t *sess, ogs_pfcp_urr_t *urr);
 
 upf_mbs_sess_t *upf_mbs_sess_find_by_smf_n4mb_f_seid(ogs_pfcp_f_seid_t *f_seid);
+bool upf_mbs_sess_set_smf_n4mb_f_seid(upf_mbs_sess_t *mbs_sess, ogs_pfcp_f_seid_t *f_seid);
+bool upf_sess_set_smf_n4_f_seid(upf_sess_t *sess, ogs_pfcp_f_seid_t *f_seid);
 upf_mbs_sess_t *upf_mbs_sess_find_by_seid(uint64_t seid);
 upf_mbs_sess_t *upf_mbs_sess_add_by_message(ogs_pfcp_message_t *message);
 upf_mbs_sess_t *upf_mbs_sess_find_by_ipv4(uint32_t addr);

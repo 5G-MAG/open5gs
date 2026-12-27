@@ -258,11 +258,42 @@ bool ogs_sbi_server_send_problem(
     return true;
 }
 
+static bool send_error_with_param(ogs_sbi_stream_t *stream,
+        int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause,
+        const char *param, const char *reason);
+
 bool ogs_sbi_server_send_error(ogs_sbi_stream_t *stream,
         int status, ogs_sbi_message_t *message,
         const char *title, const char *detail, const char *cause)
 {
+    return send_error_with_param(
+            stream, status, message, title, detail, cause, NULL, NULL);
+}
+
+/*
+ * The error names the IE or the query parameter at fault in invalidParams.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+ */
+bool ogs_sbi_server_send_invalid_param(ogs_sbi_stream_t *stream,
+        int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause,
+        const char *param, const char *reason)
+{
+    ogs_assert(param);
+
+    return send_error_with_param(
+            stream, status, message, title, detail, cause, param, reason);
+}
+
+static bool send_error_with_param(ogs_sbi_stream_t *stream,
+        int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause,
+        const char *param, const char *reason)
+{
     OpenAPI_problem_details_t problem;
+    OpenAPI_invalid_param_t invalid_param;
+    OpenAPI_list_t *invalid_params = NULL;
 
     ogs_assert(stream);
 
@@ -288,9 +319,20 @@ bool ogs_sbi_server_send_error(ogs_sbi_stream_t *stream,
     problem.title = (char*)title;
     problem.detail = (char*)detail;
     problem.cause = (char*)cause;
+    if (param) {
+        memset(&invalid_param, 0, sizeof(invalid_param));
+        invalid_param.param = (char*)param;
+        invalid_param.reason = (char*)reason;
+        invalid_params = OpenAPI_list_create();
+        ogs_assert(invalid_params);
+        OpenAPI_list_add(invalid_params, &invalid_param);
+        problem.invalid_params = invalid_params;
+    }
 
     ogs_sbi_server_send_problem(stream, &problem);
 
+    if (invalid_params)
+        OpenAPI_list_free(invalid_params);
     if (problem.type)
         ogs_free(problem.type);
     if (problem.instance)

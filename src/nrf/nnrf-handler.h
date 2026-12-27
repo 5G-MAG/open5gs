@@ -31,6 +31,9 @@ bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+/* An update changed what the NFs that subscribed are told about: the status of the profile, or the time the NF was (re)started */
+bool nrf_nnrf_profile_has_changed(OpenAPI_nf_status_e old_status, const char *old_recovery_time,
+        const ogs_sbi_nf_instance_t *nf_instance);
 
 bool nrf_nnrf_handle_nf_status_subscribe(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);

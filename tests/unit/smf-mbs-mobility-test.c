@@ -1278,7 +1278,9 @@ void __wrap_smf_pdu_chf_delivery_observer(smf_sess_t *sess, smf_mbs_sess_t *mbs_
 }
 
 /* Case 1d23616b361e, where the two branches meet: the join is known to the charging of the PDU session before the delivery method of it is
- * told, the method goes to the charging without a registration, and the leave is told to it.
+ * told, the method goes to the charging by the observer that is set (the SMF does not set smf_pdu_chf_delivery_observer() itself: the
+ * charging is told of the method when the UPF has answered, with the usage settled, smf_mbs_indiv_handle_response(), case 030dc5898d3e),
+ * and the leave is told to it.
  * TS 32.255 V19.7.0 clause 5.2.2.24.3: “After joining the multicast session, the UE may move from an NG-RAN supporting MBS to an NG-RAN not supporting MBS and vice versa, which requires the handover procedure to provide the appropriate delivery method and collect the corresponding charging information.” */
 static void test_1d23616b361e_the_charging_knows_the_join_before_the_delivery_method(void)
 {
@@ -1290,6 +1292,7 @@ static void test_1d23616b361e_the_charging_knows_the_join_before_the_delivery_me
     CHECK(charging.left == 1 && charging.sess == f.sess && charging.mbs_sess == f.mbs_sess);
 
     memset(&charging, 0, sizeof(charging));
+    smf_mbs_indiv_set_delivery_observer(__wrap_smf_pdu_chf_delivery_observer);
     smf_mbs_sess_add_joined_ue(f.mbs_sess, f.sess->id);
     CHECK(charging.joined == 1 && charging.sess == f.sess && charging.mbs_sess == f.mbs_sess && charging.observed == 0);
 
@@ -1303,6 +1306,7 @@ static void test_1d23616b361e_the_charging_knows_the_join_before_the_delivery_me
     smf_mbs_sess_add_joined_ue(f.mbs_sess, f.sess->id);
     CHECK(charging.joined == 1);
 
+    smf_mbs_indiv_set_delivery_observer(NULL);
     drop_xacts(&f);
     fixture_final(&f);
 }

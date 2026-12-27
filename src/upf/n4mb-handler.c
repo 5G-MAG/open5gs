@@ -129,15 +129,28 @@ static int _open_udp_tunnel(upf_mbs_sess_t *mbs_sess, ogs_sockaddr_t *bind_addre
  * Returns OGS_ERROR with the Offending IE set if an IE is not valid or the Traffic Endpoint ID is unknown.
  */
 static int _decode_addressing_info(
-        const ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *info,
+        const ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *infos,
         bool *has_dest, ogs_pfcp_decoded_ip_multicast_address_t *dest,
         bool *has_src, ogs_pfcp_decoded_source_ip_address_t *src, uint16_t *offending_ie_value)
 {
+    const ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *info = &infos[0];
+
     *has_dest = false;
     *has_src = false;
 
     if (!info->presence)
         return OGS_OK;
+
+    /* Over N4mb the IE is the SSM of the MBS session, a single multicast address and a single source: the several IEs of
+     * the N4 flows have no meaning there. Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2. */
+    if (infos[1].presence) {
+        *offending_ie_value = OGS_PFCP_IP_MULTICAST_ADDRESSING_INFO_WITHIN_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE;
+        return OGS_ERROR;
+    }
+    if (info->source_ip_address[1].presence) {
+        *offending_ie_value = OGS_PFCP_SOURCE_IP_ADDRESS_TYPE;
+        return OGS_ERROR;
+    }
 
     if (info->ip_multicast_address.presence) {
         if (ogs_pfcp_parse_ip_multicast_address(dest, &info->ip_multicast_address) < 0) {
@@ -146,8 +159,8 @@ static int _decode_addressing_info(
         }
         *has_dest = true;
     }
-    if (info->source_ip_address.presence) {
-        if (ogs_pfcp_parse_source_ip_address(src, &info->source_ip_address) < 0) {
+    if (info->source_ip_address[0].presence) {
+        if (ogs_pfcp_parse_source_ip_address(src, &info->source_ip_address[0]) < 0) {
             *offending_ie_value = OGS_PFCP_SOURCE_IP_ADDRESS_TYPE;
             return OGS_ERROR;
         }
@@ -185,7 +198,7 @@ static int _decode_pdr_addressing(const ogs_pfcp_session_establishment_request_t
     const ogs_pfcp_tlv_create_pdr_t *cpdr = &req->create_pdr[pdr_index];
     const ogs_pfcp_tlv_create_traffic_endpoint_t *te = &req->create_traffic_endpoint;
     const ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *info =
-        &cpdr->pdi.ip_multicast_addressing_info;
+        cpdr->pdi.ip_multicast_addressing_info;
 
     *has_dest = false;
     *has_src = false;
@@ -198,7 +211,7 @@ static int _decode_pdr_addressing(const ogs_pfcp_session_establishment_request_t
             *offending_ie_value = OGS_PFCP_TRAFFIC_ENDPOINT_ID_TYPE;
             return OGS_ERROR;
         }
-        info = &te->ip_multicast_addressing_info;
+        info = te->ip_multicast_addressing_info;
     }
 
     return _decode_addressing_info(info, has_dest, dest, has_src, src, offending_ie_value);
@@ -1226,7 +1239,6 @@ cleanup:
 static bool _modification_ie_not_supported(const ogs_pfcp_session_modification_request_t *req, uint16_t *type)
 {
     static const struct { size_t offset; uint16_t type; } ies[] = {
-        { offsetof(ogs_pfcp_session_modification_request_t, cp_f_seid), OGS_PFCP_F_SEID_TYPE },
         { offsetof(ogs_pfcp_session_modification_request_t, remove_traffic_endpoint),
             OGS_PFCP_REMOVE_TRAFFIC_ENDPOINT_TYPE },
         { offsetof(ogs_pfcp_session_modification_request_t, create_traffic_endpoint),
@@ -1307,6 +1319,12 @@ static bool _creates_qer(const ogs_pfcp_session_modification_request_t *req, uin
     return false;
 }
 
+/* The QER that a request gives a PDR is one of the session that stays, or one that the request creates */
+static bool _qer_known(const ogs_pfcp_session_modification_request_t *req, upf_mbs_sess_t *mbs_sess, uint32_t id)
+{
+    return (ogs_pfcp_qer_find(&mbs_sess->pfcp, id) && !_removes_qer(req, id)) || _creates_qer(req, id);
+}
+
 /* The Update PDR of a request that names this PDR, or NULL. */
 static const ogs_pfcp_tlv_update_pdr_t *_updates_pdr(const ogs_pfcp_session_modification_request_t *req, uint16_t id)
 {
@@ -1346,7 +1364,7 @@ static int _check_flow_pdi(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_tlv_pdi_t *p
             (pdi->traffic_endpoint_id.len < 1 || !mbs_sess->traffic_endpoint_id_presence ||
              *(const uint8_t *)pdi->traffic_endpoint_id.data != mbs_sess->traffic_endpoint_id))
         FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_TRAFFIC_ENDPOINT_ID_TYPE);
-    if (_decode_addressing_info(&pdi->ip_multicast_addressing_info, &has_dest, &dest, &has_src, &src,
+    if (_decode_addressing_info(pdi->ip_multicast_addressing_info, &has_dest, &dest, &has_src, &src,
                 offending_ie_value) != OGS_OK)
         FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, *offending_ie_value);
     if (_check_addressing_members(has_dest, has_src, cause_value, offending_ie_value) != OGS_OK)
@@ -1371,7 +1389,7 @@ static int _check_flow_changes(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_session_
         uint8_t *cause_value, uint16_t *offending_ie_value, int32_t *failed_pdr_id)
 {
     ogs_pfcp_pdr_t *pdr;
-    size_t i, j;
+    size_t i, j, k;
 
 #define FAIL(c, t) do { *cause_value = (c); *offending_ie_value = (t); return OGS_ERROR; } while (0)
 
@@ -1420,10 +1438,9 @@ static int _check_flow_changes(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_session_
                 !(ogs_pfcp_far_find(&mbs_sess->pfcp, u->far_id.u32) && !_removes_far(req, u->far_id.u32)) &&
                 !_creates_far(req, u->far_id.u32))
             FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_FAR_ID_TYPE);
-        if (u->qer_id.presence &&
-                !(ogs_pfcp_qer_find(&mbs_sess->pfcp, u->qer_id.u32) && !_removes_qer(req, u->qer_id.u32)) &&
-                !_creates_qer(req, u->qer_id.u32))
-            FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_QER_ID_TYPE);
+        for (k = 0; k < OGS_ARRAY_SIZE(u->qer_id); k++)
+            if (u->qer_id[k].presence && !_qer_known(req, mbs_sess, u->qer_id[k].u32))
+                FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_QER_ID_TYPE);
         if (u->pdi.presence) {
             if (!u->pdi.source_interface.presence)
                 FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_MISSING, OGS_PFCP_SOURCE_INTERFACE_TYPE);
@@ -1466,8 +1483,15 @@ static int _check_flow_changes(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_session_
         u = _updates_pdr(req, pdr->id);
         if (!(u && u->far_id.presence) && pdr->far && _removes_far(req, pdr->far->id))
             FAIL(OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, OGS_PFCP_FAR_ID_TYPE);
-        if (!(u && u->qer_id.presence) && pdr->qer && _removes_qer(req, pdr->qer->id))
-            FAIL(OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, OGS_PFCP_QER_ID_TYPE);
+        if (!(u && u->qer_id[0].presence)) {
+            /* Why: a QER that the list of the PDR names stays while the PDR names it.
+             * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.2. */
+            if (pdr->qer && _removes_qer(req, pdr->qer->id))
+                FAIL(OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, OGS_PFCP_QER_ID_TYPE);
+            for (k = 0; k < (size_t)pdr->num_of_qer_more; k++)
+                if (_removes_qer(req, pdr->qer_more[k]->id))
+                    FAIL(OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, OGS_PFCP_QER_ID_TYPE);
+        }
     }
 
     for (i = 0; i < OGS_ARRAY_SIZE(req->create_pdr) && req->create_pdr[i].presence; i++) {
@@ -1493,10 +1517,9 @@ static int _check_flow_changes(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_session_
         if (!(ogs_pfcp_far_find(&mbs_sess->pfcp, c->far_id.u32) && !_removes_far(req, c->far_id.u32)) &&
                 !_creates_far(req, c->far_id.u32))
             FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_FAR_ID_TYPE);
-        if (c->qer_id.presence &&
-                !(ogs_pfcp_qer_find(&mbs_sess->pfcp, c->qer_id.u32) && !_removes_qer(req, c->qer_id.u32)) &&
-                !_creates_qer(req, c->qer_id.u32))
-            FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_QER_ID_TYPE);
+        for (k = 0; k < OGS_ARRAY_SIZE(c->qer_id); k++)
+            if (c->qer_id[k].presence && !_qer_known(req, mbs_sess, c->qer_id[k].u32))
+                FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_QER_ID_TYPE);
         if (_check_flow_pdi(mbs_sess, &c->pdi, cause_value, offending_ie_value) != OGS_OK)
             return OGS_ERROR;
         if (_unknown_application_id(&c->pdr_id, &c->pdi)) {
@@ -1644,8 +1667,17 @@ static void _update_pdrs(upf_mbs_sess_t *mbs_sess, ogs_pfcp_session_modification
             ogs_pfcp_pdr_reorder_by_precedence(pdr, u->precedence.u32);
         if (u->far_id.presence)
             ogs_pfcp_pdr_associate_far(pdr, ogs_pfcp_far_find(&mbs_sess->pfcp, u->far_id.u32));
-        if (u->qer_id.presence)
-            ogs_pfcp_pdr_associate_qer(pdr, ogs_pfcp_qer_find(&mbs_sess->pfcp, u->qer_id.u32));
+        if (u->qer_id[0].presence) {
+            size_t k;
+
+            /* the list of all the QER IDs of the PDR replaces the one that it had.
+             * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.2. */
+            ogs_pfcp_pdr_associate_qer(pdr, ogs_pfcp_qer_find(&mbs_sess->pfcp, u->qer_id[0].u32));
+            ogs_pfcp_pdr_clear_more_qers(pdr);
+            for (k = 1; k < OGS_ARRAY_SIZE(u->qer_id); k++)
+                if (u->qer_id[k].presence)
+                    ogs_pfcp_pdr_associate_more_qer(pdr, ogs_pfcp_qer_find(&mbs_sess->pfcp, u->qer_id[k].u32));
+        }
         if (u->outer_header_removal.presence) {
             memset(&pdr->outer_header_removal, 0, sizeof(pdr->outer_header_removal));
             pdr->outer_header_removal_len = ogs_min(u->outer_header_removal.len, sizeof(pdr->outer_header_removal));
@@ -1847,6 +1879,84 @@ static int _update_far_unicast(ogs_pfcp_far_t *far, ogs_pfcp_tlv_update_far_t *u
     return OGS_OK;
 }
 
+/* The (MB-)SMFs of a set are the PFCP associations that gave the same SMF Set ID with the MPAS feature. */
+static bool _same_smf_set(const ogs_pfcp_node_t *a, const ogs_pfcp_node_t *b)
+{
+    return a->smf_set_id[0] && a->cp_function_features.mpas &&
+        b->smf_set_id[0] && b->cp_function_features.mpas &&
+        strcasecmp(a->smf_set_id, b->smf_set_id) == 0;
+}
+
+static bool _node_has_ip(const ogs_pfcp_node_t *node, const ogs_ip_t *ip)
+{
+    const ogs_sockaddr_t *addr;
+
+    for (addr = node->addr_list; addr; addr = addr->next) {
+        if (ip->ipv4 && addr->ogs_sa_family == AF_INET && addr->sin.sin_addr.s_addr == ip->addr)
+            return true;
+        if (ip->ipv6 && addr->ogs_sa_family == AF_INET6 &&
+                memcmp(&addr->sin6.sin6_addr, ip->addr6, OGS_IPV6_LEN) == 0)
+            return true;
+    }
+    return false;
+}
+
+/*
+ * A new MB-SMF of the set takes over the PFCP session with its Node ID, and the CP function may change the CP F-SEID: the
+ * request is checked before anything of it is applied. On success *new_node is the association the session is
+ * controlled through afterwards, and *new_f_seid is set when the request changes the CP F-SEID. The Node ID of the
+ * request is the one of the association it arrives on (the node was found by it).
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.3.
+ */
+static bool _check_takeover(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_xact_t *xact,
+        const ogs_pfcp_session_modification_request_t *req, ogs_pfcp_node_t **new_node,
+        ogs_pfcp_f_seid_t *new_f_seid, bool *has_new_f_seid, uint8_t *cause_value, uint16_t *offending_ie_value)
+{
+    *new_node = mbs_sess->pfcp_node;
+    *has_new_f_seid = false;
+
+    if (req->node_id.presence && xact->node && xact->node != mbs_sess->pfcp_node) {
+        if (!mbs_sess->pfcp_node || !_same_smf_set(xact->node, mbs_sess->pfcp_node)) {
+            ogs_error("Node ID of a PFCP association that is not of the SMF set of the session");
+            *cause_value = OGS_PFCP_CAUSE_REQUEST_REJECTED;
+            *offending_ie_value = OGS_PFCP_NODE_ID_TYPE;
+            return false;
+        }
+        *new_node = xact->node;
+    }
+
+    if (req->cp_f_seid.presence) {
+        ogs_ip_t ip;
+        upf_mbs_sess_t *other;
+
+        if (!_cp_f_seid_valid(&req->cp_f_seid, cause_value)) {
+            *offending_ie_value = OGS_PFCP_F_SEID_TYPE;
+            return false;
+        }
+        memset(new_f_seid, 0, sizeof(*new_f_seid));
+        memcpy(new_f_seid, req->cp_f_seid.data, ogs_min(req->cp_f_seid.len, sizeof(*new_f_seid)));
+        new_f_seid->seid = be64toh(new_f_seid->seid);
+        ogs_assert(OGS_OK == ogs_pfcp_f_seid_to_ip(new_f_seid, &ip));
+
+        /* the UPF sends to the address of the CP F-SEID, so it has to be the one of an association */
+        if (!*new_node || !_node_has_ip(*new_node, &ip)) {
+            ogs_error("CP F-SEID address of no PFCP association of the session");
+            *cause_value = OGS_PFCP_CAUSE_NO_ESTABLISHED_PFCP_ASSOCIATION;
+            *offending_ie_value = OGS_PFCP_F_SEID_TYPE;
+            return false;
+        }
+        other = upf_mbs_sess_find_by_smf_n4mb_f_seid(new_f_seid);
+        if (other && other != mbs_sess) {
+            ogs_error("CP F-SEID of another session");
+            *cause_value = OGS_PFCP_CAUSE_REQUEST_REJECTED;
+            *offending_ie_value = OGS_PFCP_F_SEID_TYPE;
+            return false;
+        }
+        *has_new_f_seid = true;
+    }
+    return true;
+}
+
 /*
  * N4mb Session Modification Request (TS 29.244 cl. 7.5.4, N4mb column of Table 7.5.4.1-1): the Apply Action and the
  * remote GTP-U peers of the FARs of the MBS session. The request is applied as a whole or not at all.
@@ -1864,6 +1974,9 @@ void upf_n4mb_handle_session_modification_request(
     bool delete_all_f_teids = false;
     bool query_all_urrs = false;
     ogs_pfcp_user_plane_report_t *report = NULL;
+    ogs_pfcp_node_t *new_node = NULL;
+    ogs_pfcp_f_seid_t new_f_seid;
+    bool has_new_f_seid = false;
 
     ogs_assert(xact);
     ogs_assert(req);
@@ -1885,6 +1998,9 @@ void upf_n4mb_handle_session_modification_request(
         cause_value = OGS_PFCP_CAUSE_SERVICE_NOT_SUPPORTED;
         goto reject;
     }
+
+    if (!_check_takeover(mbs_sess, xact, req, &new_node, &new_f_seid, &has_new_f_seid, &cause_value, &offending_ie_value))
+        goto reject;
 
     /* PFCPSMReq-Flags (TS 29.244 Table 7.5.4.1-1): of its flags, DETEID is the one of the MB-UPF's MBS procedures
      * (cl. 5.34.2.4); the others ask for what this handler does not do (buffered packets, usage reports) */
@@ -1988,6 +2104,11 @@ void upf_n4mb_handle_session_modification_request(
     upf_mbs_urr_query_and_remove(mbs_sess, req->query_urr, OGS_ARRAY_SIZE(req->query_urr), query_all_urrs,
             req->remove_urr, OGS_ARRAY_SIZE(req->remove_urr), report);
     upf_mbs_urr_create(mbs_sess, req->create_urr, OGS_ARRAY_SIZE(req->create_urr));
+
+    /* the session is controlled through the association of the new MB-SMF from here on, and by its CP F-SEID */
+    mbs_sess->pfcp_node = new_node;
+    if (has_new_f_seid)
+        ogs_expect(upf_mbs_sess_set_smf_n4mb_f_seid(mbs_sess, &new_f_seid));
 
     ogs_assert(OGS_OK == upf_pfcp_n4mb_send_session_modification_response_report(xact, mbs_sess, report,
                 req->query_urr_reference.presence ? req->query_urr_reference.data : NULL,

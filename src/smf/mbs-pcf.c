@@ -19,6 +19,8 @@
 
 #include "mbs-pcf.h"
 #include "mbs-pcc.h"
+#include "mbs-redirect.h"
+#include "mbs-http.h"
 #include "n4mb-build.h"
 #include "pfcp-path.h"
 #include "nmbsmf-handler.h"
@@ -34,7 +36,8 @@ void smf_mbs_pcf_classify(smf_mbs_pcf_op_e op, int pcf_status, const char *pcf_c
     memset(answer, 0, sizeof(*answer));
 
     if ((op == SMF_MBS_PCF_OP_CREATE && pcf_status == OGS_SBI_HTTP_STATUS_CREATED) ||
-            ((op == SMF_MBS_PCF_OP_UPDATE || op == SMF_MBS_PCF_OP_REPORT) && pcf_status == OGS_SBI_HTTP_STATUS_OK) ||
+            ((op == SMF_MBS_PCF_OP_UPDATE || op == SMF_MBS_PCF_OP_REPORT || op == SMF_MBS_PCF_OP_GET) &&
+                pcf_status == OGS_SBI_HTTP_STATUS_OK) ||
             (op == SMF_MBS_PCF_OP_DELETE && pcf_status == OGS_SBI_HTTP_STATUS_NO_CONTENT)) {
         answer->outcome = SMF_MBS_PCF_OUTCOME_OK;
         return;
@@ -86,7 +89,12 @@ void smf_mbs_pcf_classify(smf_mbs_pcf_op_e op, int pcf_status, const char *pcf_c
         }
     }
 
-    /* no clause maps the other answers (a 404 of the association, a 5xx, a redirect): TS 29.500 V18.10.0 table
+    /* Why: the consumer is told a 502 when the PCF answers with a 5xx or a 429.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.4.2.1. */
+    if (smf_mbs_http_inbound_server_error(pcf_status, &answer->status, &answer->cause, &answer->title))
+        return;
+
+    /* no clause maps the other answers (a 404 of the association, a redirect): TS 29.500 V18.10.0 table
      * 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error": "The request is rejected due to generic error
      * condition in the NF." */
     answer->status = OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR;
@@ -279,6 +287,29 @@ ogs_sbi_request_t *smf_npcf_mbspolicycontrol_build_delete(smf_mbs_sess_t *mbs_se
     return request;
 }
 
+/* Retrieves the Individual MBS Policy resource: a GET with no query parameter and no body.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.3.3.1. */
+ogs_sbi_request_t *smf_npcf_mbspolicycontrol_build_get(smf_mbs_sess_t *mbs_sess, void *data)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(mbs_sess->pcf_policy_id);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_GET;
+    message.h.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_npcf_mbspolicycontrol);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_MBS_POLICIES;
+    message.h.resource.component[1] = mbs_sess->pcf_policy_id;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    return request;
+}
+
 /* The exchange in flight */
 
 static void pcf_timeout_cb(void *data)
@@ -299,6 +330,7 @@ static void pcf_exchange_end(smf_mbs_sess_t *mbs_sess)
     if (mbs_sess->pcf_timer)
         ogs_timer_stop(mbs_sess->pcf_timer);
     mbs_sess->pcf_pending = SMF_MBS_PCF_OP_NONE;
+    mbs_sess->pcf_build = NULL;
 }
 
 void smf_mbs_pcf_sess_clear(smf_mbs_sess_t *mbs_sess)
@@ -326,6 +358,40 @@ void smf_mbs_pcf_sess_clear(smf_mbs_sess_t *mbs_sess)
     mbs_sess->pcf_pending = SMF_MBS_PCF_OP_NONE;
 }
 
+/* How a PCF is reached: discovered at the NRF, or the PCF whose apiRoot is locally configured (smf.mbsPolicyControl.selection, nrf
+ * when absent). A discovery that finds no PCF is not told to the sender at once, so there is no order of the two to fall back on.
+ * Basis: 3GPP TS 29.513 V19.7.0, clause 8.6.1. */
+static struct {
+    bool local;
+    char *uri;
+    ogs_sbi_client_t *client;
+} pcf_conf;
+
+bool smf_mbs_pcf_configure_local(const char *selection, const char *uri)
+{
+    bool local;
+
+    if (!selection)
+        return false;
+    if (!strcmp(selection, "nrf"))
+        local = false;
+    else if (!strcmp(selection, "local"))
+        local = true;
+    else
+        return false;
+    /* the apiRoot is an HTTP or HTTPS URI */
+    if (local && (!uri || (strncmp(uri, "http://", 7) && strncmp(uri, "https://", 8))))
+        return false;
+
+    if (pcf_conf.uri)
+        ogs_free(pcf_conf.uri);
+    pcf_conf.uri = local ? ogs_strdup(uri) : NULL;
+    /* the client of an earlier configuration stays with the SBI context */
+    pcf_conf.client = NULL;
+    pcf_conf.local = local;
+    return true;
+}
+
 /* The requests of the exchange go through the discovery of a PCF at the NRF. The SBI client has its own time limit
  * (time.message.sbi.client_wait_duration), but a request that cannot be delivered is dropped without an event: the
  * session keeps its own timer of the same length, so that the consumer is always answered. */
@@ -348,10 +414,16 @@ static bool pcf_send(smf_mbs_sess_t *mbs_sess, smf_mbs_pcf_op_e op, ogs_sbi_stre
 
     mbs_sess->pcf_pending = op;
     mbs_sess->pcf_stream_id = stream ? ogs_sbi_id_from_stream(stream) : 0;
+    mbs_sess->pcf_build = build;
+    mbs_sess->pcf_build_has_data = data != NULL;
+    mbs_sess->pcf_redirects = 0;
 
     /* no stream is given to the sender, which would answer it with 504 itself: the caller answers */
-    if (smf_sbi_old_discover_and_send(OpenAPI_service_name_npcf_mbspolicycontrol, NULL, build, mbs_sess, NULL,
-                (int)op, data) != OGS_OK) {
+    if ((pcf_conf.local ?
+                smf_sbi_send_to_local_nf(mbs_sess, OpenAPI_service_name_npcf_mbspolicycontrol, pcf_conf.uri,
+                    &pcf_conf.client, build, (int)op, data) :
+                smf_sbi_old_discover_and_send(OpenAPI_service_name_npcf_mbspolicycontrol, NULL, build, mbs_sess, NULL,
+                    (int)op, data)) != OGS_OK) {
         ogs_error("MBS session mbsSessionRef[%s]: the request to the PCF could not be sent", mbs_sess->mbs_session_ref);
         pcf_exchange_end(mbs_sess);
         return false;
@@ -422,8 +494,10 @@ bool smf_mbs_pcf_create_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
     ogs_assert(stream);
 
     if (!pcf_send(mbs_sess, SMF_MBS_PCF_OP_CREATE, stream, smf_npcf_mbspolicycontrol_build_create, NULL)) {
+        /* A PCF that cannot be reached is a target NF that is not reachable, the response names that cause.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL, "Cannot discover",
-                "MBS Session Create failed, no PCF could be reached for the MBS policy", NULL);
+                "MBS Session Create failed, no PCF could be reached for the MBS policy", "TARGET_NF_NOT_REACHABLE");
         return false;
     }
     return true;
@@ -614,17 +688,26 @@ void smf_mbs_pcf_report_flush(smf_mbs_sess_t *mbs_sess)
 }
 
 /* The change of the flows that the decision brought, told to the MB-UPF and the NG-RAN as an Update does it. */
-static void decision_flows_applied(smf_mbs_sess_t *mbs_sess, const smf_mbs_pcc_result_t *result)
+static void flow_change_send(smf_mbs_sess_t *mbs_sess, const smf_mbs_flow_change_t *change)
 {
-    if (result->flow_change.num_added || result->flow_change.num_removed || result->flow_change.num_updated) {
+    if (change->num_added || change->num_removed || change->num_updated) {
         smf_n4mb_modification_t mod;
 
         memset(&mod, 0, sizeof(mod));
-        mod.flows = &result->flow_change;
+        mod.flows = change;
         if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
             ogs_error("MBS session mbsSessionRef[%s]: the MB-UPF could not be told of the change of the QoS flows of the "
                     "MBS policy", mbs_sess->mbs_session_ref);
     }
+}
+
+static void decision_flows_applied(smf_mbs_sess_t *mbs_sess, const smf_mbs_pcc_result_t *result)
+{
+    /* a change that did not fit one message goes in two, the flows that go first; the second is sent without waiting for the answer to
+     * the first (assumption: the two messages reach the MB-UPF in the order they were sent) */
+    if (result->has_flow_change_first)
+        flow_change_send(mbs_sess, &result->flow_change_first);
+    flow_change_send(mbs_sess, &result->flow_change);
     if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0 && result->flows_changed)
         smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, false, true);
 }
@@ -714,8 +797,11 @@ bool smf_mbs_pcf_update_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
                 service_info ? (void *)serv_info_json : NULL)) {
         ogs_free(mbs_sess->pcf_patch_json);
         mbs_sess->pcf_patch_json = NULL;
+        /* A PCF that cannot be reached is a target NF that is not reachable, the response names that cause.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL, "Cannot discover",
-                "Requested MBS Session Update failed, no PCF could be reached for the MBS policy", NULL);
+                "Requested MBS Session Update failed, no PCF could be reached for the MBS policy",
+                "TARGET_NF_NOT_REACHABLE");
         return false;
     }
     return true;
@@ -872,6 +958,119 @@ static void delete_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
     smf_nmbsmf_mbs_session_release_continue(mbs_sess, stream);
 }
 
+/* The PCF that does not handle the MBS session answers 307 or 308 and gives the other PCF in the Location: the request is sent again, the
+ * same one, to that PCF, at most SMF_MBS_REDIRECT_MAX_HOPS times for one request (no clause gives a limit). A request that has data of its
+ * own (the service information of an Update) is not repeated: the data is not kept. Returns whether the request was sent again; the
+ * exchange then goes on. */
+static bool pcf_redirected(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
+{
+    bool permanent = false;
+    char *target = NULL;
+    ogs_sbi_client_t *client = NULL;
+    ogs_sbi_xact_t *xact = NULL;
+    ogs_sbi_request_t *request = NULL;
+    bool sent;
+
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT && recvmsg->res_status != OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT)
+        return false;
+    if (!mbs_sess->pcf_build || mbs_sess->pcf_build_has_data)
+        return false;
+    if (mbs_sess->pcf_redirects >= SMF_MBS_REDIRECT_MAX_HOPS) {
+        ogs_error("MBS session mbsSessionRef[%s]: the PCF redirected the request more than [%d] times, not followed",
+                mbs_sess->mbs_session_ref, SMF_MBS_REDIRECT_MAX_HOPS);
+        return false;
+    }
+
+    /* Why: the PCF that serves the MBS session is another one, and the MB-SMF repeats the request towards it.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.1.3. */
+    target = ogs_sbi_redirect_target("", recvmsg->res_status, recvmsg->http.location, NULL, 0, &permanent);
+    if (!target) {
+        ogs_error("MBS session mbsSessionRef[%s]: the PCF redirected the request [%d] without a usable Location",
+                mbs_sess->mbs_session_ref, recvmsg->res_status);
+        return false;
+    }
+    client = ogs_sbi_client_find_or_add_by_uri(target);
+    xact = client ? ogs_sbi_xact_add(mbs_sess->id, &mbs_sess->sbi, OpenAPI_service_name_npcf_mbspolicycontrol, NULL,
+            (ogs_sbi_build_f)mbs_sess->pcf_build, mbs_sess, NULL) : NULL;
+    if (!xact) {
+        ogs_error("MBS session mbsSessionRef[%s]: the request cannot be sent to the PCF [%s]", mbs_sess->mbs_session_ref, target);
+        ogs_free(target);
+        return false;
+    }
+    xact->state = mbs_sess->pcf_pending;
+    request = mbs_sess->pcf_build(mbs_sess, NULL);
+    if (!request) {
+        ogs_sbi_xact_remove(xact);
+        ogs_free(target);
+        return false;
+    }
+    mbs_sess->pcf_redirects++;
+    /* the client keeps its own copy of the request */
+    sent = ogs_sbi_send_request_to_client(client, ogs_sbi_client_handler, request, OGS_UINT_TO_POINTER(xact->id));
+    ogs_sbi_request_free(request);
+    if (!sent) {
+        ogs_error("MBS session mbsSessionRef[%s]: the request cannot be sent to the PCF [%s]", mbs_sess->mbs_session_ref, target);
+        ogs_sbi_xact_remove(xact);
+        ogs_free(target);
+        return false;
+    }
+    ogs_info("MBS session mbsSessionRef[%s]: the PCF redirected the request; sent to [%s]", mbs_sess->mbs_session_ref, target);
+    ogs_free(target);
+    return true;
+}
+
+/* The Get (TS 29.537 clause 6.1.3.3.3.1) */
+
+/* Whether the MB-SMF retrieves the policy after an exchange that timed out: no clause says when an MB-SMF retrieves it, so
+ * it is the operator's choice, off by default. Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.3.3.1. */
+static bool retrieve_after_timeout;
+
+bool smf_mbs_pcf_configure_retrieve(const char *value)
+{
+    if (!value) {
+        retrieve_after_timeout = false;
+        return true;
+    }
+    if (!strcmp(value, "true")) {
+        retrieve_after_timeout = true;
+        return true;
+    }
+    if (!strcmp(value, "false")) {
+        retrieve_after_timeout = false;
+        return true;
+    }
+    return false;
+}
+
+bool smf_mbs_pcf_retrieve_send(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    if (!mbs_sess->pcf_policy_id || mbs_sess->pcf_pending || mbs_sess->release_triggered)
+        return false;
+    return pcf_send(mbs_sess, SMF_MBS_PCF_OP_GET, NULL, smf_npcf_mbspolicycontrol_build_get, NULL);
+}
+
+/* The answer to the Get: the policy decision that the PCF holds replaces the one in force, as for an error report.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.3.3.1. */
+static void get_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
+{
+    smf_mbs_pcc_result_t result;
+
+    pcf_take_stream(mbs_sess);
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK) {
+        ogs_warn("MBS session mbsSessionRef[%s]: the PCF answered %d [%s] to the retrieval of the MBS Policy",
+                mbs_sess->mbs_session_ref, recvmsg->res_status, problem_cause(recvmsg) ? problem_cause(recvmsg) : "");
+        return;
+    }
+    if (mbs_sess->release_triggered)
+        return;
+    if (decision_install(mbs_sess, recvmsg, true, &result))
+        decision_flows_applied(mbs_sess, &result);
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_pcf_report_flush(mbs_sess);
+}
+
 void smf_mbs_pcf_handle_response(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_sbi_message_t *recvmsg)
 {
     ogs_assert(mbs_sess);
@@ -882,6 +1081,8 @@ void smf_mbs_pcf_handle_response(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_s
                 mbs_sess->mbs_session_ref);
         return;
     }
+    if (pcf_redirected(mbs_sess, recvmsg))
+        return;
 
     switch (mbs_sess->pcf_pending) {
     case SMF_MBS_PCF_OP_CREATE:
@@ -895,6 +1096,9 @@ void smf_mbs_pcf_handle_response(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_s
         break;
     case SMF_MBS_PCF_OP_REPORT:
         report_answered(mbs_sess, recvmsg);
+        break;
+    case SMF_MBS_PCF_OP_GET:
+        get_answered(mbs_sess, recvmsg);
         break;
     default:
         ogs_error("MBS session mbsSessionRef[%s]: unknown exchange with the PCF", mbs_sess->mbs_session_ref);
@@ -918,9 +1122,12 @@ void smf_mbs_pcf_timeout(ogs_pool_id_t mbs_sess_id, int serial)
 
     switch (op) {
     case SMF_MBS_PCF_OP_CREATE:
-        if (stream)
+        if (stream) {
+            /* A PCF that cannot be reached is a target NF that is not reachable, the response names that cause.
+             * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL, "Cannot receive SBI message",
-                    "MBS Session Create failed, the PCF did not answer", NULL);
+                    "MBS Session Create failed, the PCF did not answer", "TARGET_NF_NOT_REACHABLE");
+        }
         smf_mbs_sess_release(mbs_sess);
         break;
     case SMF_MBS_PCF_OP_UPDATE:
@@ -928,9 +1135,14 @@ void smf_mbs_pcf_timeout(ogs_pool_id_t mbs_sess_id, int serial)
             ogs_free(mbs_sess->pcf_patch_json);
             mbs_sess->pcf_patch_json = NULL;
         }
-        if (stream)
+        if (stream) {
+            /* A PCF that cannot be reached is a target NF that is not reachable, the response names that cause.
+             * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL, "Cannot receive SBI message",
-                    "Requested MBS Session Update failed, the PCF did not answer", NULL);
+                    "Requested MBS Session Update failed, the PCF did not answer", "TARGET_NF_NOT_REACHABLE");
+        }
+        if (retrieve_after_timeout)
+            smf_mbs_pcf_retrieve_send(mbs_sess);
         break;
     case SMF_MBS_PCF_OP_REPORT:
         /* the report is not sent again: the PCF learns of the state with the next Update */
@@ -938,6 +1150,11 @@ void smf_mbs_pcf_timeout(ogs_pool_id_t mbs_sess_id, int serial)
             ogs_free(mbs_sess->pcf_report_sent);
             mbs_sess->pcf_report_sent = NULL;
         }
+        if (retrieve_after_timeout)
+            smf_mbs_pcf_retrieve_send(mbs_sess);
+        break;
+    case SMF_MBS_PCF_OP_GET:
+        /* not repeated: the policy is retrieved again with the next exchange that times out */
         break;
     case SMF_MBS_PCF_OP_DELETE:
         /* no answer: the MBS session is released, the association is left to the PCF */

@@ -222,6 +222,18 @@ typedef struct smf_context_s {
     bool has_mbs_context_retry_delay;
     int mbs_context_retry_delay;
 
+    /* The operator's policy to pause the charging of a PDU session when downlink data arrives for it and it has no N3 tunnel (smf.yaml
+     * `pauseOfCharging`); false when not configured. */
+    bool pause_of_charging;
+
+    /* This SMF supports HR-SBO (smf.yaml `hrSbo`): as a V-SMF it asks the H-SMF to authorize the breakout, as an H-SMF it answers the request;
+     * hr_sbo_authorize (`hrSboAuthorize`) is the H-SMF's policy to authorize (default false). */
+    bool hr_sbo;
+    bool hr_sbo_authorize;
+
+    /* This SMF is a CUC for the TSN in the transport network (smf.yaml `tsnCuc`): it talks to the CN-TL of the UPF; default false */
+    bool tsn_cuc;
+
     /* The MBS FSA IDs the MB-SMF selects for a broadcast MBS session whose Create request has none (smf.yaml
      * `mbsFsaIds`, smf_mbs_fsa_id_t entries); empty when not configured, and then it selects none. */
     ogs_list_t mbs_fsa_id_list;
@@ -345,6 +357,12 @@ bool smf_nudm_sdm_unsubscribe_mbs_data(smf_ue_t *smf_ue);
 
 typedef struct smf_bearer_s smf_bearer_t;
 typedef struct smf_sess_s smf_sess_t;
+
+#include "iptv.h"
+#include "vn-group.h"
+#include "charging-pause.h"
+#include "hr-sbo.h"
+#include "tsn-cuc.h"
 
 typedef struct smf_pf_s {
     ogs_lnode_t     lnode;
@@ -817,6 +835,14 @@ typedef struct smf_sess_s {
         bool            qos_mon_trigger;    /* QOS_MONITORING armed by the PCF: the reports go to it (clause 4.2.4.24) */
     } policy; /* Saved from N7 or Gx */
 
+    smf_iptv_sess_t iptv;       /* the IPTV service of the PDU session (src/smf/iptv.c) */
+    smf_vn_sess_t   vn;         /* the 5G VN group communication of the PDU session (src/smf/vn-group.c) */
+    bool            charging_paused;    /* the charging of the PDU session is paused: the UP function stopped its usage measurement */
+    bool            hrsbo_allowed;      /* V-SMF: the AMF says that the breakout for the HR session in the VPLMN is allowed */
+    bool            hrsbo_auth_requested;   /* H-SMF: the V-SMF requested the authorization of the breakout */
+    bool            hr_sbo_mode;        /* V-SMF: the H-SMF authorized the breakout, the PDU session works in HR-SBO mode */
+    smf_tsn_sess_t  tsn;                /* the SMF/CUC of the TSN in the transport network: the CN-TL of the PDU session (src/smf/tsn-cuc.c) */
+
     /* Paging */
     struct {
         char *n1n2message_location;
@@ -986,8 +1012,11 @@ typedef struct smf_mbs_qos_flow_s {
     bool gbr;
     uint64_t mfbr;
     uint64_t gfbr;
-    /* The MBS Session-AMBR in bit/s when this is the only non-GBR flow of the session, else 0 */
+    /* The MBS Session-AMBR in bit/s of a non-GBR flow, else 0. The MB-UPF enforces it on the QER of the flow when this is
+     * the only non-GBR flow of the session, and on one QER that the PDRs of all the non-GBR flows name when there are two
+     * or more (ambr_shared, smf_mbs_qos_flows_set_session_ambr()). */
     uint64_t session_ambr;
+    bool ambr_shared;
     /* The key of the media component in mbsMediaComps (the mbsMedCompNum attribute) that gave the flow, NULL
      * for the default flow of a session without MBS service information. An update keeps the QFI and the user
      * plane rules of the flow with the same key. */
@@ -1036,8 +1065,8 @@ typedef struct smf_mbs_fsa_id_s {
 /* The AMF set of an AMF instance, from the amfInfo of its NF profile */
 typedef struct smf_mbs_amf_set_s {
     bool known;
-    uint8_t set_id;
-    uint16_t region_id;
+    uint16_t set_id;            /* the AMF Set ID is 10 bits, TS 29.571 V19.8.0 clause 5.3.2 (AmfSetId) */
+    uint8_t region_id;          /* the AMF Region ID is 8 bits */
     bool has_plmn;              /* the PLMN of the first GUAMI of the profile */
     ogs_plmn_id_t plmn_id;
 } smf_mbs_amf_set_t;
@@ -1072,6 +1101,16 @@ typedef struct smf_mbs_amf_s {
     /* A ContextUpdate that hands the context to an alternative AMF (noNgapSignallingInd true) has been sent and is not
      * answered yet. */
     bool takeover;
+
+    /* The Create of the entry was sent to an AMF that serves this TAI of the MBS service area, one that no other AMF of
+     * the session served (TS 23.247 V19.3.0 clause 7.3.1 step 2: the AMF(s) are discovered from the MBS service area). */
+    bool has_tai;
+    ogs_5gs_tai_t tai;
+
+    /* The MB-SMF sent the ContextRelease of the entry because the AMF serves none of the TAIs of the new MBS service area and has not answered
+     * yet: the AMF is not sent a ContextUpdate, nor a second release, and it does not serve a TAI of the area for the session (TS 23.247
+     * V19.3.0 clause 7.3.3). */
+    bool releasing;
 } smf_mbs_amf_t;
 
 /* An N3mb DL tunnel of an NG-RAN node that wants the session by unicast transport (TS 23.247 V18.8.0 cl. 7.3.1 step
@@ -1168,6 +1207,36 @@ typedef struct smf_mbs_tunnel_changes_s {
     smf_mbs_tunnel_change_t change[SMF_MBS_MAX_TUNNEL_CHANGES];
 } smf_mbs_tunnel_changes_t;
 
+/*
+ * Another MB-UPF of an MBS session (a leg): the session has one MB-UPF in the fields of smf_mbs_sess_t that carry its N4mb
+ * session (pfcp_node, smf_n4mb_seid, upf_n4mb_seid, c_teid, upf_n3mb_addr, ll_ssm, ingress_tun_addr), and a leg for each MB-UPF
+ * that the MB-SMF found besides it to cover the whole MBS service area. The rules of the PFCP session (PDRs, FARs, QERs, URRs) are
+ * the session's: every MB-UPF is given the same ones. While a message of a leg is handled or built, the leg is swapped into the
+ * fields of the session (smf_mbs_sess_leg_enter()), so that the code of the N4mb session of the session serves every MB-UPF.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6.
+ */
+typedef struct smf_mbs_leg_s {
+    ogs_lnode_t lnode;
+
+    ogs_5gs_tai_t *tai;         /* the tracking areas of the MBS service area that the MB-UPF serves */
+    int num_tai;
+
+    /* the N4mb state of the MB-UPF: the fields of smf_mbs_sess_t of the same names */
+    ogs_pfcp_node_t *pfcp_node;
+    ogs_pool_id_t *smf_n4mb_seid_node;
+    uint64_t smf_n4mb_seid;
+    uint64_t upf_n4mb_seid;
+    uint32_t c_teid;
+    ogs_sockaddr_t *upf_n3mb_addr;
+    ogs_sockaddr_t *upf_n3mb_addr6;
+    ogs_ssm_t ll_ssm;
+    bool ingress_tun_addr_req;
+    ogs_sockaddr_t *ingress_tun_addr;
+
+    /* not swapped: the SEID of the leg, in the memory the SEID table reads it from */
+    uint64_t seid_key;
+} smf_mbs_leg_t;
+
 typedef struct smf_mbs_sess_s {
     ogs_lnode_t lnode;      /* A node of list_t */
 
@@ -1190,6 +1259,14 @@ typedef struct smf_mbs_sess_s {
      * has an mbs_context_ref once its AMF answered the Namf_MBSBroadcast ContextCreate with "201 Created". */
     ogs_list_t amf_list;
     uint32_t next_amf_id;
+
+    /* The TAI of the MBS service area that the AMF of the next ContextCreate is discovered for (smf_mbs_sess_create_more_contexts()),
+     * and the TAIs for which no AMF was found: they are not asked for again. */
+    bool has_create_tai;
+    ogs_5gs_tai_t create_tai;
+#define SMF_MBS_MAX_UNSERVED_TAIS 32
+    ogs_5gs_tai_t unserved_tai[SMF_MBS_MAX_UNSERVED_TAIS];
+    int num_unserved_tais;
 
     /* The broadcast context of the session is to be created again: the AMF that held it is gone. Cleared when an AMF
      * answers the ContextCreate with 201 Created. */
@@ -1227,9 +1304,13 @@ typedef struct smf_mbs_sess_s {
     const char *state;
 
     ogs_pfcp_sess_t pfcp;   /* PFCP session context */
+    /* The QER with the MBS Session-AMBR as Maximum Bitrate, which the PDRs of all the non-GBR flows name next to their own
+     * QER; NULL unless the session has two or more non-GBR flows and an MBS Session-AMBR (TS 29.244 V19.6.0 clause 7.5.2.5) */
+    ogs_pfcp_qer_t *shared_qer;
 
     ogs_pool_id_t *smf_n4mb_seid_node; /* A node of SMF-N4mb-SEID */
     uint64_t smf_n4mb_seid; /* SMF N4mb SEID is derived from NODE */
+    uint64_t smf_n4mb_seid_key; /* the memory the SEID table reads the SMF N4mb SEID of the session from */
     uint64_t upf_n4mb_seid; /* UPF N4mb SEID is received from Peer */
 
     uint32_t c_teid; /* C-TEID */
@@ -1240,6 +1321,17 @@ typedef struct smf_mbs_sess_s {
     ogs_ssm_t ll_ssm; /* lower layer SSM N3mb IPv4/IPv6 */
 
     ogs_pfcp_node_t *pfcp_node;
+
+    /* The MB-UPFs besides the one of the session (smf_mbs_leg_t, mbs-legs.c), the one whose N4mb state is in the fields of the session
+     * while a message of it is handled (NULL: the session's own), and the answers that are due: the N4mb Session Establishment Requests
+     * of the Create (the consumer is answered when the last one is), whether one of them failed, and the stream of the consumer; the N4mb
+     * Session Deletion Requests (the session is released when the last one is answered). */
+    ogs_list_t leg_list;
+    smf_mbs_leg_t *leg;
+    int est_pending;
+    bool est_failed;
+    ogs_pool_id_t est_stream_id;
+    int del_pending;
 
     char *dnn;
 
@@ -1284,6 +1376,10 @@ typedef struct smf_mbs_sess_s {
     ogs_pool_id_t pcf_stream_id;
     ogs_timer_t *pcf_timer;
     int pcf_serial;
+    /* the builder of the request in flight and whether it has data of its own, and the redirections of it followed (src/smf/mbs-pcf.c) */
+    ogs_sbi_request_t *(*pcf_build)(struct smf_mbs_sess_s *mbs_sess, void *data);
+    bool pcf_build_has_data;
+    int pcf_redirects;
     char *pcf_patch_json;       /* the Update waiting for the answer of the PCF: its patch items, as a JSON array */
     char *pcf_report_json;      /* the MbsErrorReport that waits to be sent to the PCF, as JSON */
     char *pcf_report_sent;      /* the one that is in flight */
@@ -1299,6 +1395,10 @@ typedef struct smf_mbs_sess_s {
     /* TS 29.532 MbsSession.mbsFsaIdList, parsed from the Create/Update request -- see
      * smf_nmbsmf_handle_mbs_session_create()'s own comment for what this closes. */
     ogs_list_t mbs_fsa_id_list;
+
+    /* The features of the Nmbsmf_MBSSession API negotiated by the Create request (mbs-features.h): the ones the consumer
+     * indicated in supportedFeatures and this MB-SMF supports; 0 when it indicated none */
+    uint64_t supported_features;
 
     /* TS 29.532 MbsSession.nrRedCapUeInfo of a broadcast session, from the Create request or the last Update */
     smf_mbs_nr_red_cap_e nr_red_cap_ue_info;
@@ -1543,6 +1643,7 @@ typedef enum smf_mbs_sess_create_result_e {
     SMF_MBS_SESS_CREATE_POOL_FULL,                      /* no free MBS session: not a collision */
     SMF_MBS_SESS_CREATE_ALREADY_CREATED,                /* the MBS session already exists */
     SMF_MBS_SESS_CREATE_OVERLAPPING_MBS_SERVICE_AREA,   /* its area overlaps that of a session with the same ID */
+    SMF_MBS_SESS_CREATE_SSM_OF_OTHER_AREA,              /* the SSM of a part of the location dependent MBS session in another area */
 } smf_mbs_sess_create_result_e;
 
 ogs_sockaddr_t smf_pfcp_node_addr(ogs_pfcp_node_t *node);
@@ -1558,10 +1659,65 @@ smf_mbs_sess_t *smf_mbs_sess_stand_in_add(ogs_pool_id_t cons_id);
 void smf_mbs_sess_stand_in_remove(smf_mbs_sess_t *stand_in);
 smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_ref(char *mbs_session_ref);
 smf_mbs_sess_t *smf_mbs_sess_find_by_seid(uint64_t seid);
+/* A SEID of the SMF for another N4mb session of \p mbs_sess (the session of a leg, mbs-legs.h): found by smf_mbs_sess_find_by_seid() */
+uint64_t smf_mbs_sess_seid_new(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t **node, uint64_t *key);
+void smf_mbs_sess_seid_free(ogs_pool_id_t *node, uint64_t seid);
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi(ogs_tmgi_t *tmgi_to_find);
 smf_mbs_amf_t *smf_mbs_sess_amf_add(smf_mbs_sess_t *mbs_sess);
 smf_mbs_amf_t *smf_mbs_sess_amf_find(smf_mbs_sess_t *mbs_sess, uint32_t id);
 void smf_mbs_sess_amf_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
+
+/*
+ * The AMFs of a broadcast MBS session by the TAIs of its MBS service area (src/smf/mbs-amf-area.c; TS 23.247 V19.3.0
+ * clauses 7.3.1 and 7.3.3: the MB-SMF discovers the AMF(s) from the MBS service area and sends the ContextCreate to each of
+ * them). The first Create is for the first TAI of the area; once its AMF has answered, the TAIs that no AMF of the session
+ * serves are asked of another AMF, one Create at a time.
+ */
+
+/* The first TAI of the MBS service area of \p mbs_sess (the TAI list, then the NCGI TAI list); false when it has none */
+bool smf_mbs_sess_first_area_tai(const smf_mbs_sess_t *mbs_sess, ogs_5gs_tai_t *tai);
+
+/* A TAI of the MBS service area that no AMF of the session serves and that was not found an AMF for. False while an entry is
+ * waiting for the answer of its Create, when the session has no entry, and when it has no such TAI. An entry serves a TAI when
+ * the NF profile of its AMF lists it (a profile with no TAI serves any), or when nothing is known of the AMF. */
+bool smf_mbs_sess_uncovered_tai(smf_mbs_sess_t *mbs_sess, ogs_5gs_tai_t *tai);
+
+/* No AMF is to be asked for \p tai any more */
+void smf_mbs_sess_note_unserved_tai(smf_mbs_sess_t *mbs_sess, const ogs_5gs_tai_t *tai);
+
+/* Sends the ContextCreate for the TAI that smf_mbs_sess_uncovered_tai() gives (mbs_sess->create_tai while the sender runs). A
+ * Create that cannot be sent leaves its TAI without an AMF and the next one is asked for. Returns 1 when one was sent, 0 when
+ * none was needed. */
+int smf_mbs_sess_create_more_contexts(smf_mbs_sess_t *mbs_sess);
+
+/* The MBS service area of \p mbs_sess changed: the TAIs that were left without an AMF are asked for again, and the TAIs of the
+ * new area that no AMF of the session serves are asked of the AMF that serves them. */
+void smf_mbs_sess_area_changed(smf_mbs_sess_t *mbs_sess);
+
+/* The AMF of the entry \p amf answered its ContextCreate with 201 Created, and the entry is bound to its instance: a TAI that
+ * its profile does not list stays without an AMF, and the next TAI that no AMF serves is asked for. */
+void smf_mbs_amf_create_answered(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
+
+/* Whether the Create of \p amf is for a TAI that the AMFs that answered do not serve: the session has a context in another AMF */
+bool smf_mbs_amf_create_is_additional(const smf_mbs_sess_t *mbs_sess, const smf_mbs_amf_t *amf);
+
+/* The Create of \p amf failed (refused, or no answer): the entry is dropped; a Create for another TAI leaves that TAI without
+ * an AMF and the session goes on, the first Create is asked for again as smf_mbs_context_create_failed() says. */
+void smf_mbs_amf_create_failed(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
+
+/* The ContextCreate sender of the MB-SMF (src/smf/mbs-restore.c; a test replaces it) */
+int smf_mbs_context_create_send(smf_mbs_sess_t *mbs_sess);
+
+/* The MBS service area of \p mbs_sess changed: the ContextRelease goes to each AMF of the session whose context is bound to an AMF that serves
+ * none of the TAIs of the new area (the NF profile of the AMF lists TAIs and none is one of the area), and the entry is marked releasing; the
+ * entry is dropped when the AMF answers. An area that has no TAI, an AMF whose profile lists no TAI, and an entry bound to no known instance
+ * are not released. Returns the number of releases sent. Call it before the ContextUpdate goes to the other AMFs. */
+int smf_mbs_sess_release_amfs_outside_area(smf_mbs_sess_t *mbs_sess);
+
+/* The ContextRelease sender of the MB-SMF (src/smf/mbs-restore.c; a test replaces it) */
+int smf_mbs_context_release_send(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
+/* The ContextRelease sender, replaceable for a test that has no SBI (NULL: the real one) */
+void smf_mbs_set_context_release_sender(int (*sender)(smf_mbs_sess_t *, smf_mbs_amf_t *));
 /* The N3mb DL tunnel of an NG-RAN node: made, or replaced when the node gave another one; *changed tells whether
  * it is new or another one. */
 smf_mbs_dl_tunnel_t *smf_mbs_sess_dl_tunnel_set(smf_mbs_sess_t *mbs_sess, const char *ran_id,
@@ -1601,6 +1757,26 @@ bool smf_mbs_service_area_covers(const ogs_mbs_service_area_t *area, const ogs_5
 smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id);
 void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess);
 
+/*
+ * The MB-UPFs that together serve the MBS service area of the session, where no single one does: each part is an MB-UPF (a PFCP node) and
+ * the tracking areas of the area that it is to serve. Every tracking area of the area (the TAIs, and the TAI of each cell list) is in at most
+ * one part, because an AMF of an AMF set must receive one MBS Session Information Request Transfer only; a tracking area that no MB-UPF serves
+ * is in no part (\p uncovered counts them). A node that has neither TACs nor NR cells in its configuration serves any tracking area.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6, NOTE 2.
+ */
+#define SMF_MBS_MAX_UPF_PARTS 16
+typedef struct smf_mbs_upf_part_s {
+    ogs_pfcp_node_t *node;
+    int num_unit;           /* the tracking areas of the part */
+    const ogs_tai_t **tai;  /* the TAI of each, valid as long as the service area is */
+} smf_mbs_upf_part_t;
+
+/* Fills \p parts (at most \p max) and returns their number: the MB-UPF that serves the most of the tracking areas that no part has, again and
+ * again (among those that serve the DNN of the session, when some do); so 1 when a single MB-UPF serves the whole area, 0 when the
+ * session has no service area or no node serves any of it. Free the parts with smf_mbs_upf_parts_free(). */
+int smf_mbs_sess_select_upf_cover(const smf_mbs_sess_t *mbs_sess, smf_mbs_upf_part_t *parts, int max, int *uncovered);
+void smf_mbs_upf_parts_free(smf_mbs_upf_part_t *parts, int num);
+
 smf_mbs_subsc_t *smf_mbs_subsc_add(smf_mbs_sess_t *mbs_sess, uint32_t events, const char *notify_uri,
         const char *notify_correlation_id, const char *expiry_time, const char *nf_instance_id);
 smf_mbs_subsc_t *smf_mbs_subsc_find_by_id(const char *id);
@@ -1628,6 +1804,18 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm);
  * nothing provisioned, when there are more flows than the QERs of a PFCP session (OGS_MAX_NUM_OF_QER). */
 bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess);
 
+/* Gives the MBS Session-AMBR \p ambr to the non-GBR flows of \p flows, for the MB-UPF to enforce: on the QER of the flow
+ * when there is one non-GBR flow, on a QER that the PDRs of all of them name when there are more. */
+void smf_mbs_qos_flows_set_session_ambr(ogs_list_t *flows, uint64_t ambr);
+/* The QERs that the user plane rules of \p flows need: one for each flow and one more for the Session-AMBR of two or more
+ * non-GBR flows. A PFCP session holds OGS_MAX_NUM_OF_QER QERs. */
+int smf_mbs_qos_flows_num_qers(const ogs_list_t *flows);
+
+/* Whether the QERs of \p new_flows fit a PFCP session: the QERs that the session holds now (the flows that go are taken
+ * out after the new ones are made, and the QER of the Session-AMBR with them) and those that come are in it together for one
+ * message. A session that the MB-UPF does not know yet (\p announced false) has no flows that go. */
+bool smf_mbs_sess_flows_fit(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, bool announced);
+
 /* What the replacement of the QoS flows of an MBS session did to its user plane rules: the PDRs created (their
  * FAR and QER are the PDR's own) and the identifiers of the rules removed. */
 typedef struct smf_mbs_flow_change_s {
@@ -1647,9 +1835,23 @@ typedef struct smf_mbs_flow_change_s {
     bool qos_changed;       /* a flow that stays has other QoS parameters (5QI, ARP, bit rates, Averaging Window...) */
     int num_modified;       /* those flows */
     uint8_t modified_qfi[OGS_MAX_NUM_OF_PDR];
+    /* The QER of the Session-AMBR that the PDRs of two or more non-GBR flows name (smf_mbs_sess_t.shared_qer): created,
+     * with another Maximum Bitrate, or the identifier of the one that is gone (0 for none) */
+    bool shared_qer_created;
+    bool shared_qer_updated;
+    uint32_t shared_qer_removed_id;
+    /* The PDRs of flows that stay whose list of QERs is another one (a PDR that is added has its list in its Create PDR) */
+    int num_requalified;
+    ogs_pfcp_pdr_t *requalified[OGS_MAX_NUM_OF_PDR];
 } smf_mbs_flow_change_t;
 
 bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, smf_mbs_flow_change_t *change);
+
+/* The first of two replacements of the flows that one change takes when the flows that go and those that come do not fit one N4mb
+ * message (smf_mbs_sess_flows_fit()) but \p new_flows fit alone: the flows of \p new_flows that the session has stay (with their
+ * new parameters) and the others go, as the change \p first says; \p new_flows is not touched, and replacing the flows by it then
+ * adds those that come. Returns false, changing nothing, when the first part cannot be made. */
+bool smf_mbs_sess_split_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, smf_mbs_flow_change_t *first);
 
 bool smf_context_have_matching_mbs_session_id(smf_mbs_sess_t *mbs_session);
 

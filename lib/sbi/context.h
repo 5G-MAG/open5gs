@@ -181,6 +181,8 @@ typedef struct ogs_sbi_nf_instance_s {
     int num_of_plmn_id;
 
     char *fqdn;
+    char *locality;     /* the operator defined location of the NF instance (locality) */
+    char *recovery_time;    /* when the NF was (re)started (recoveryTime), the text of the DateTime */
     char *hnrf_uri; /* NRF Only */
 
 #define OGS_SBI_MAX_NUM_OF_IP_ADDRESS 8
@@ -401,6 +403,9 @@ typedef struct ogs_sbi_nf_service_s {
     int num_of_allowed_nf_type;
     OpenAPI_nf_type_e allowed_nf_type[OGS_SBI_MAX_NUM_OF_NF_TYPE];
 
+    /* the priority and the capacity were registered with the NF service (they have precedence over those of the NF profile) */
+    bool is_priority;
+    bool is_capacity;
     int priority;
     int capacity;
     int load;
@@ -452,6 +457,9 @@ typedef struct ogs_sbi_subscription_data_s {
 } ogs_sbi_subscription_data_t;
 
 typedef struct ogs_sbi_smf_info_s {
+    /* the FQDN of the PGW-C of a combined SMF/PGW-C (pgwFqdn); NULL for a standalone SMF */
+    char *pgw_fqdn;
+
     int num_of_slice;
     struct {
         ogs_s_nssai_t s_nssai;
@@ -544,6 +552,13 @@ typedef struct ogs_sbi_amf_info_s {
     int num_of_guami;
     ogs_guami_t guami[OGS_MAX_NUM_OF_SERVED_GUAMI];
 
+    /* The GUAMIs the AMF acts as a backup for, when the serving AMF has failed and when it is under planned removal
+     * (backupInfoAmfFailure and backupInfoAmfRemoval of the AmfInfo, TS 29.510 clause 6.1.6.2.11) */
+    int num_of_backup_info_amf_failure;
+    ogs_guami_t backup_info_amf_failure[OGS_MAX_NUM_OF_SERVED_GUAMI];
+    int num_of_backup_info_amf_removal;
+    ogs_guami_t backup_info_amf_removal[OGS_MAX_NUM_OF_SERVED_GUAMI];
+
     int num_of_nr_tai;
     ogs_5gs_tai_t nr_tai[OGS_MAX_NUM_OF_TAI];
 
@@ -561,6 +576,22 @@ typedef struct ogs_sbi_amf_info_s {
     } nr_tai_range[OGS_MAX_NUM_OF_TAI];
 } ogs_sbi_amf_info_t;
 
+/*
+ * The TAIs that an NEF, an NWDAF, a DCCF or an MFAF serves (taiList and taiRangeList of its NefInfo, NwdafInfo, DccfInfo or MfafInfo),
+ * which the tai-list of a discovery is held against.
+ */
+typedef struct ogs_sbi_tai_scope_info_s {
+    int num_of_nr_tai;
+    ogs_5gs_tai_t nr_tai[OGS_MAX_NUM_OF_TAI];
+
+    int num_of_nr_tai_range;
+    struct {
+        ogs_plmn_id_t plmn_id;
+        int num_of_tac_range;
+        ogs_uint24_t start[OGS_MAX_NUM_OF_TAI], end[OGS_MAX_NUM_OF_TAI];
+    } nr_tai_range[OGS_MAX_NUM_OF_TAI];
+} ogs_sbi_tai_scope_info_t;
+
 typedef struct ogs_sbi_nf_info_s {
     ogs_lnode_t lnode;
 
@@ -570,6 +601,7 @@ typedef struct ogs_sbi_nf_info_s {
         ogs_sbi_mb_smf_info_t mb_smf;
         ogs_sbi_mb_upf_info_t mb_upf;
         ogs_sbi_amf_info_t amf;
+        ogs_sbi_tai_scope_info_t tai_scope;     /* NEF, NWDAF, DCCF and MFAF */
         ogs_sbi_scp_info_t scp;
         ogs_sbi_sepp_info_t sepp;
     };
@@ -625,6 +657,16 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_by_discovery_param(
         OpenAPI_nf_type_e nf_type,
         OpenAPI_nf_type_e requester_nf_type,
         ogs_sbi_discovery_option_t *discovery_option);
+/*
+ * The NF instance to select among the ones that match the query: the one with the lowest priority value, and among those the one a
+ * weighted choice gives, as the priority and the weight of the servers of a DNS SRV record are used. The number given is what the choice is
+ * made with.
+ */
+ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
+        OpenAPI_nf_type_e target_nf_type,
+        OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option,
+        uint32_t random);
 ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_by_service(
         OpenAPI_service_name_e service_name,
         OpenAPI_nf_type_e requester_nf_type);
@@ -658,6 +700,16 @@ ogs_sbi_nf_info_t *ogs_sbi_nf_info_find(
 
 bool ogs_sbi_check_amf_info_guami(
         ogs_sbi_amf_info_t *amf_info, ogs_guami_t *guami);
+/* Whether the AMF acts as a backup for \p guami, when the AMF that serves it has failed (\p failure) or is under planned removal */
+bool ogs_sbi_check_amf_info_backup_guami(
+        ogs_sbi_amf_info_t *amf_info, ogs_guami_t *guami, bool failure);
+bool ogs_sbi_check_amf_info_tai(
+        ogs_sbi_amf_info_t *amf_info, ogs_5gs_tai_t *tai);
+/* An NEF, NWDAF, DCCF or MFAF with no TAI in its info serves any TAI */
+bool ogs_sbi_check_tai_scope_info_tai(
+        ogs_sbi_tai_scope_info_t *tai_scope, ogs_5gs_tai_t *tai);
+/* The nf_info of the types that have the TAIs they serve (NEF, NWDAF, DCCF, MFAF) */
+bool ogs_sbi_nf_type_has_tai_scope_info(OpenAPI_nf_type_e nf_type);
 bool ogs_sbi_check_smf_info_slice(
         ogs_sbi_smf_info_t *smf_info, ogs_s_nssai_t *s_nssai, char *dnn);
 bool ogs_sbi_check_smf_info_tai(
@@ -758,6 +810,44 @@ bool ogs_sbi_discovery_param_is_matched(
 
 bool ogs_sbi_discovery_param_serving_plmn_list_is_matched(
         ogs_sbi_nf_instance_t *nf_instance);
+
+/*
+ * The NRF keeps the GUAMIs of the AMFs it found failed (no heartbeat) until an AMF registers that serves them again, to
+ * tell a failure from a planned removal (a de-registration) when it returns a backup AMF.
+ */
+void ogs_sbi_nf_instance_set_amf_failed(ogs_sbi_nf_instance_t *nf_instance);
+void ogs_sbi_nf_instance_clear_amf_failed(ogs_sbi_nf_instance_t *nf_instance);
+/* Whether \p nf_instance acts as a backup for the GUAMI of the discovery, for the failure or the planned removal of the AMF
+ * that serves it, and complies with the other parameters of the discovery */
+bool ogs_sbi_discovery_option_is_backup_amf_matched(
+        ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option);
+
+/*
+ * The preferences of a discovery query (preferred-nf-instances, preferred-tai, preferred-locality, preferred-pgw-ind, preferred-collocated-nf-types): the ones the
+ * query has, and the ones an NF instance meets. The NRF returns the NFs that meet the preferences of the query that some matching NF
+ * meets, and the others when none does.
+ */
+#define OGS_SBI_PREFERENCE_NF_INSTANCE  (1 << 0)
+#define OGS_SBI_PREFERENCE_TAI          (1 << 1)
+#define OGS_SBI_PREFERENCE_LOCALITY     (1 << 2)
+#define OGS_SBI_PREFERENCE_PGW          (1 << 3)
+#define OGS_SBI_PREFERENCE_COLLOCATED   (1 << 4)
+uint32_t ogs_sbi_discovery_option_preferences(
+        ogs_sbi_discovery_option_t *discovery_option);
+uint32_t ogs_sbi_discovery_option_preferences_met(
+        ogs_sbi_nf_instance_t *nf_instance,
+        ogs_sbi_discovery_option_t *discovery_option);
+
+/*
+ * The preferences of the query that the NFs that are returned have to meet: those that some NF that matches the query meets, when
+ * some NF meets all of them together; 0 otherwise, so that the NFs that match the query without the preferences are returned.
+ */
+uint32_t ogs_sbi_discovery_required_preferences(
+        OpenAPI_nf_type_e target_nf_type,
+        OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option);
 
 bool ogs_sbi_discovery_option_is_matched(
         ogs_sbi_nf_instance_t *nf_instance,

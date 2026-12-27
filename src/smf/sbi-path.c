@@ -25,6 +25,7 @@
 #include "mbs-aoi.h"
 #include "mbs-subsc.h"
 #include "mbs-redirect.h"
+#include "mbs-features.h"
 
 /* The NF instance of the MB-SMF collocated with this SMF, NULL when the MBS services are not offered. */
 static ogs_sbi_nf_instance_t *mbs_nf_instance = NULL;
@@ -133,11 +134,17 @@ static ogs_sbi_nf_instance_t *build_mbs_nf_instance(ogs_sbi_nf_instance_t *smf)
         service = ogs_sbi_nf_service_build_default(mbs, OpenAPI_service_name_nmbsmf_mbssession);
         ogs_assert(service);
         ogs_sbi_nf_service_add_version(service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
+        /*
+         * The MB-SMF takes the associatedSessionId and the NrRedCapUeInfo of a broadcast session: the features MOCNS and REDCAP.
+         * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.8.
+         */
+        service->supported_features = smf_mbs_features_to_string(SMF_MBS_FEATURES_SUPPORTED);
+        ogs_assert(service->supported_features);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_NEF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MBSF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AF);
-        /* The AMF and the SMF consume the ContextUpdate of the MBS session.
-         * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.5.1. */
+        /* The AMF and the SMF consume ContextUpdate: TS 29.532 V19.3.0 clause 5.3.2.5.1, "The NF Service Consumer
+         * (e.g. AMF or SMF) shall update the MBS session context" */
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AMF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);
     }
@@ -807,6 +814,9 @@ void smf_sbi_send_pdu_session_created_data(
     sendmsg.http.location = ogs_sbi_server_uri(server, &header);
     ogs_assert(sendmsg.http.location);
 
+    /* the answer to the request of the V-SMF for the authorization of the breakout for the HR session in the VPLMN */
+    PduSessionCreatedData.hrsbo_info = smf_hrsbo_answer_info(sess);
+
     sendmsg.PduSessionCreatedData = &PduSessionCreatedData;
 
     response = ogs_sbi_build_response(&sendmsg,
@@ -835,6 +845,8 @@ end:
         ogs_free(PduSessionCreatedData.ue_ipv4_address);
     if (PduSessionCreatedData.ue_ipv6_prefix)
         ogs_free(PduSessionCreatedData.ue_ipv6_prefix);
+    if (PduSessionCreatedData.hrsbo_info)
+        OpenAPI_hrsbo_info_from_hplmn_free(PduSessionCreatedData.hrsbo_info);
 }
 
 void smf_sbi_send_sm_context_updated_data(
@@ -1164,13 +1176,13 @@ static bool mbs_status_notify_redirect(mbs_notify_t *notify, ogs_sbi_response_t 
     /* Why: the subscriber redirects the notification to another endpoint, which is sent the same notification.
      * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.5.2.3.1. */
     location = response->http.headers ? ogs_sbi_header_get(response->http.headers, OGS_SBI_LOCATION) : NULL;
-    target = smf_mbs_redirect_target_uri(notify->request->h.uri, response->status, location, response->http.content,
+    target = ogs_sbi_redirect_target(notify->request->h.uri, response->status, location, response->http.content,
             response->http.content_length, &permanent);
     if (!target) {
         ogs_error("MBS Session StatusNotify redirected [%d] without a usable Location", response->status);
         return false;
     }
-    client = smf_mbs_redirect_client(target);
+    client = ogs_sbi_client_find_or_add_by_uri(target);
     request = client ? smf_mbs_redirect_clone_request(notify->request, target) : NULL;
     if (!request) {
         ogs_error("MBS Session StatusNotify cannot be sent to the redirection [%s]", target);
@@ -1210,6 +1222,14 @@ static int mbs_status_notify_cb(
     }
 
     ogs_assert(response);
+
+    /* the notification of a context status subscription is not tracked: there is no subscription to tell of the answer */
+    if (!notify) {
+        if (response->status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
+            ogs_error("MBS Session context StatusNotify failed [%d]", response->status);
+        ogs_sbi_response_free(response);
+        return OGS_OK;
+    }
 
     if (mbs_status_notify_redirect(notify, response)) {
         ogs_sbi_response_free(response);
@@ -1335,6 +1355,59 @@ bool smf_sbi_send_amf_event_unsubscribe(ogs_sbi_client_t *client, const char *re
     }
 
     rc = ogs_sbi_send_request_to_client(client, amf_event_unsubscribe_cb, request, NULL);
+    ogs_expect(rc == true);
+
+    ogs_sbi_request_free(request);
+
+    return rc;
+}
+
+static int amf_event_update_cb(int status, ogs_sbi_response_t *response, void *data)
+{
+    uint64_t key = (uint64_t)(uintptr_t)data;
+    ogs_sbi_message_t message;
+
+    if (status != OGS_OK) {
+        ogs_log_message(status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
+                "amf_event_update_cb() failed [%d]", status);
+        return OGS_ERROR;
+    }
+
+    ogs_assert(response);
+
+    memset(&message, 0, sizeof(message));
+    if (response->status == OGS_SBI_HTTP_STATUS_OK && ogs_sbi_parse_response(&message, response) != OGS_OK) {
+        ogs_error("Namf_EventExposure_Subscribe: the answer to the update of the subscription cannot be read");
+        ogs_sbi_message_free(&message);
+        memset(&message, 0, sizeof(message));
+    }
+    message.res_status = response->status;
+    smf_mbs_aoi_update_answered((ogs_pool_id_t)(key >> 32), (uint32_t)key, &message);
+
+    ogs_sbi_message_free(&message);
+    ogs_sbi_response_free(response);
+    return OGS_OK;
+}
+
+bool smf_sbi_send_amf_event_update(smf_sess_t *sess, smf_mbs_aoi_t *aoi)
+{
+    bool rc;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(aoi);
+
+    if (!aoi->client || !aoi->resource_uri)
+        return false;
+
+    request = smf_namf_evts_build_update(aoi->resource_uri, aoi);
+    if (!request) {
+        ogs_error("smf_namf_evts_build_update() failed");
+        return false;
+    }
+
+    rc = ogs_sbi_send_request_to_client(aoi->client, amf_event_update_cb, request,
+            (void *)(uintptr_t)(((uint64_t)sess->id << 32) | aoi->serial));
     ogs_expect(rc == true);
 
     ogs_sbi_request_free(request);
@@ -1742,6 +1815,32 @@ void smf_sbi_send_smpolicycontrol_qos_monitoring_report(
     ogs_expect(r == OGS_OK);
 }
 
+void smf_sbi_send_smpolicycontrol_ip_multicast_report(
+        smf_sess_t *sess, bool join, OpenAPI_list_t *infos)
+{
+    smf_npcf_smpolicycontrol_ip_multicast_report_t *report = NULL;
+    int r;
+
+    ogs_assert(sess);
+
+    if (!infos)
+        return;
+    if (!PCF_SM_POLICY_ASSOCIATED(sess)) {
+        smf_iptv_mul_addr_infos_free(infos);
+        return;
+    }
+
+    report = ogs_calloc(1, sizeof(*report));
+    ogs_assert(report);
+    report->join = join;
+    report->infos = infos;
+
+    r = smf_sbi_discover_and_send(
+            OpenAPI_service_name_npcf_smpolicycontrol, NULL,
+            smf_npcf_smpolicycontrol_build_ip_multicast_update, sess, NULL, 0, report);
+    ogs_expect(r == OGS_OK);
+}
+
 static void rule_report_send(
         smf_sess_t *sess, bool success, smf_bearer_t **qos_flow, int num_of_qos_flow, const char *alt_qos_param_id)
 {
@@ -1879,8 +1978,37 @@ int smf_sbi_old_discover_and_send(
     return OGS_OK;
 }
 
-int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi_client_t **client,
-        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), int state, void *data)
+/* The client of the NF at \p uri, made with the first request and kept in \p *client */
+static int local_nf_client(const char *uri, ogs_sbi_client_t **client)
+{
+    if (!*client) {
+        OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
+        char *fqdn = NULL;
+        uint16_t fqdn_port = 0;
+        ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+
+        if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)uri) ||
+                scheme == OpenAPI_uri_scheme_NULL) {
+            ogs_error("The apiRoot of the NF [%s] is not a URI", uri);
+            return OGS_ERROR;
+        }
+        *client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
+        if (!*client)
+            *client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
+        ogs_free(fqdn);
+        ogs_freeaddrinfo(addr);
+        ogs_freeaddrinfo(addr6);
+        if (!*client) {
+            ogs_error("ogs_sbi_client_add() failed for the NF [%s]", uri);
+            return OGS_ERROR;
+        }
+    }
+    return OGS_OK;
+}
+
+int smf_sbi_send_to_local_nf(smf_mbs_sess_t *mbs_sess, OpenAPI_service_name_e service_name, const char *uri,
+        ogs_sbi_client_t **client, ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), int state,
+        void *data)
 {
     ogs_sbi_xact_t *xact = NULL;
     ogs_sbi_request_t *request = NULL;
@@ -1891,33 +2019,13 @@ int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi
     ogs_assert(client);
     ogs_assert(build);
 
-    if (!*client) {
-        OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
-        char *fqdn = NULL;
-        uint16_t fqdn_port = 0;
-        ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+    if (local_nf_client(uri, client) != OGS_OK)
+        return OGS_ERROR;
 
-        if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)uri) ||
-                scheme == OpenAPI_uri_scheme_NULL) {
-            ogs_error("The apiRoot of the CHF [%s] is not a URI", uri);
-            return OGS_ERROR;
-        }
-        *client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
-        if (!*client)
-            *client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
-        ogs_free(fqdn);
-        ogs_freeaddrinfo(addr);
-        ogs_freeaddrinfo(addr6);
-        if (!*client) {
-            ogs_error("ogs_sbi_client_add() failed for the CHF [%s]", uri);
-            return OGS_ERROR;
-        }
-    }
-
-    xact = ogs_sbi_xact_add(mbs_sess->id, &mbs_sess->sbi, OpenAPI_service_name_nchf_convergedcharging, NULL,
+    xact = ogs_sbi_xact_add(mbs_sess->id, &mbs_sess->sbi, service_name, NULL,
             (ogs_sbi_build_f)build, mbs_sess, data);
     if (!xact) {
-        ogs_error("ogs_sbi_xact_add() failed for the CHF [%s]", uri);
+        ogs_error("ogs_sbi_xact_add() failed for the NF [%s]", uri);
         return OGS_ERROR;
     }
     xact->state = state;
@@ -1931,11 +2039,18 @@ int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi
     sent = ogs_sbi_send_request_to_client(*client, ogs_sbi_client_handler, request, OGS_UINT_TO_POINTER(xact->id));
     ogs_sbi_request_free(request);
     if (!sent) {
-        ogs_error("ogs_sbi_send_request_to_client() failed for the CHF [%s]", uri);
+        ogs_error("ogs_sbi_send_request_to_client() failed for the NF [%s]", uri);
         ogs_sbi_xact_remove(xact);
         return OGS_ERROR;
     }
     return OGS_OK;
+}
+
+int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi_client_t **client,
+        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), int state, void *data)
+{
+    return smf_sbi_send_to_local_nf(mbs_sess, OpenAPI_service_name_nchf_convergedcharging, uri, client, build, state,
+            data);
 }
 
 int smf_sbi_send_to_local_chf_of_sess(smf_sess_t *sess, const char *uri, ogs_sbi_client_t **client,
@@ -1950,28 +2065,8 @@ int smf_sbi_send_to_local_chf_of_sess(smf_sess_t *sess, const char *uri, ogs_sbi
     ogs_assert(client);
     ogs_assert(build);
 
-    if (!*client) {
-        OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
-        char *fqdn = NULL;
-        uint16_t fqdn_port = 0;
-        ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
-
-        if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)uri) ||
-                scheme == OpenAPI_uri_scheme_NULL) {
-            ogs_error("The apiRoot of the CHF [%s] is not a URI", uri);
-            return OGS_ERROR;
-        }
-        *client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
-        if (!*client)
-            *client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
-        ogs_free(fqdn);
-        ogs_freeaddrinfo(addr);
-        ogs_freeaddrinfo(addr6);
-        if (!*client) {
-            ogs_error("ogs_sbi_client_add() failed for the CHF [%s]", uri);
-            return OGS_ERROR;
-        }
-    }
+    if (local_nf_client(uri, client) != OGS_OK)
+        return OGS_ERROR;
 
     xact = ogs_sbi_xact_add(sess->id, &sess->sbi, OpenAPI_service_name_nchf_convergedcharging, NULL,
             (ogs_sbi_build_f)build, sess, data);
@@ -1999,9 +2094,24 @@ int smf_sbi_send_to_local_chf_of_sess(smf_sess_t *sess, const char *uri, ogs_sbi
 
 static void mbs_bc_reset_cached_instance(smf_mbs_sess_t *mbs_sess);
 
+bool smf_sbi_mbs_create_tai(const smf_mbs_sess_t *mbs_sess, ogs_5gs_tai_t *tai)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(tai);
+
+    if (mbs_sess->has_create_tai) {
+        *tai = mbs_sess->create_tai;
+        return true;
+    }
+    return smf_mbs_sess_first_area_tai(mbs_sess, tai);
+}
+
 int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_amf_t *amf = NULL;
+    ogs_sbi_discovery_option_t *discovery_option = NULL;
+    ogs_5gs_tai_t tai;
+    bool has_tai;
     int r;
 
     ogs_assert(mbs_sess);
@@ -2010,9 +2120,22 @@ int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess)
      * AMF, so the AMF of the new context is discovered again. The slot is empty for the first Create. */
     mbs_bc_reset_cached_instance(mbs_sess);
 
+    /* The AMF is discovered from the MBS service area: it has to serve a TAI of the area, the first one for the first
+     * Create and, for a Create that follows, a TAI that no AMF of the session serves.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.1. */
+    has_tai = smf_sbi_mbs_create_tai(mbs_sess, &tai);
+    if (has_tai) {
+        discovery_option = ogs_sbi_discovery_option_new();
+        ogs_assert(discovery_option);
+        ogs_sbi_discovery_option_add_tai_list(discovery_option, &tai);
+    }
+
     amf = smf_mbs_sess_amf_add(mbs_sess);
+    amf->has_tai = has_tai;
+    if (has_tai)
+        amf->tai = tai;
     r = smf_sbi_old_discover_and_send(
-            OpenAPI_service_name_namf_mbs_bc, NULL,
+            OpenAPI_service_name_namf_mbs_bc, discovery_option,
             smf_namf_build_mbs_broadcast_context_create_request,
             mbs_sess, NULL, amf->id, amf);
     if (r != OGS_OK) {
@@ -2052,6 +2175,19 @@ static void mbs_bc_reset_cached_instance(smf_mbs_sess_t *mbs_sess)
     mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_bc].nf_instance_id = NULL;
 }
 
+int smf_sbi_send_mbs_broadcast_context_delete(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(amf);
+
+    mbs_bc_reset_cached_instance(mbs_sess);
+
+    return smf_sbi_old_discover_and_send(
+            OpenAPI_service_name_namf_mbs_bc, amf_discovery_option(amf),
+            smf_namf_build_mbs_broadcast_context_delete_request,
+            mbs_sess, NULL, amf->id, amf);
+}
+
 int smf_sbi_send_mbs_broadcast_context_delete_all(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_amf_t *amf = NULL;
@@ -2060,15 +2196,11 @@ int smf_sbi_send_mbs_broadcast_context_delete_all(smf_mbs_sess_t *mbs_sess)
     ogs_assert(mbs_sess);
 
     ogs_list_for_each(&mbs_sess->amf_list, amf) {
-        if (!amf->mbs_context_ref)
+        /* an AMF that is being released was sent its ContextRelease, and its answer drops the entry */
+        if (!amf->mbs_context_ref || amf->releasing)
             continue;
 
-        mbs_bc_reset_cached_instance(mbs_sess);
-
-        if (smf_sbi_old_discover_and_send(
-                OpenAPI_service_name_namf_mbs_bc, amf_discovery_option(amf),
-                smf_namf_build_mbs_broadcast_context_delete_request,
-                mbs_sess, NULL, amf->id, amf) != OGS_OK) {
+        if (smf_sbi_send_mbs_broadcast_context_delete(mbs_sess, amf) != OGS_OK) {
             ogs_error("Failed to send MBS Broadcast ContextDelete for mbsContextRef[%s]", amf->mbs_context_ref);
             failures++;
         }
@@ -2102,10 +2234,15 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
 
     ogs_assert(mbs_sess);
 
+    /* The AMFs that serve none of the TAIs of the new area are released instead of updated.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.3. */
+    if (service_area)
+        smf_mbs_sess_release_amfs_outside_area(mbs_sess);
+
     ogs_list_for_each(&mbs_sess->amf_list, amf) {
         smf_namf_context_update_param_t param;
 
-        if (!amf->mbs_context_ref)
+        if (!amf->mbs_context_ref || amf->releasing)
             continue;
 
         memset(&param, 0, sizeof(param));
@@ -2123,6 +2260,12 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
             failures++;
         }
     }
+
+    /* The service area changed: the AMFs are discovered again from the new area, so the TAIs of it that no AMF of the
+     * session serves get a context in the AMF that serves them.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.3. */
+    if (service_area)
+        smf_mbs_sess_area_changed(mbs_sess);
 
     return failures;
 }

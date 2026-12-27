@@ -22,6 +22,9 @@
 #include "gtp-path.h"
 #include "qos-monitoring.h"
 #include "mbs-n19mb.h"
+#include "smf-set.h"
+#include "tsn-tl.h"
+#include "nw-tt.h"
 #include "n4-handler.h"
 
 /* Create SRR and Update SRR: start or change the QoS monitoring of a QoS flow (TS 29.244 V19.6.0 clause 5.39.2) */
@@ -53,6 +56,19 @@ static void upf_n4_handle_create_urr(upf_sess_t *sess, ogs_pfcp_tlv_create_urr_t
             upf_sess_urr_acc_timers_setup(sess, urr);
         }
     }
+}
+
+/*
+ * SUMPC stops, RUMUC resumes, the usage measurement of all the URRs with ASPOC, whatever stopped it before.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.30.
+ */
+static void upf_n4_pause_charging(upf_sess_t *sess, bool pause)
+{
+    ogs_pfcp_urr_t *urr = NULL;
+
+    ogs_list_for_each(&sess->pfcp.urr_list, urr)
+        if (urr->meas_info.aspoc)
+            urr->inactive = pause;
 }
 
 void upf_n4_handle_session_establishment_request(
@@ -115,6 +131,9 @@ void upf_n4_handle_session_establishment_request(
     upf_n4_handle_create_urr(sess, &req->create_urr[0], &cause_value, &offending_ie_value);
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
         goto cleanup;
+
+    if (sereq_flags.stop_of_usage_measurement_to_pause_charging)
+        upf_n4_pause_charging(sess, true);
 
     if (req->create_srr.presence) {
         upf_n4_handle_srr(sess, true, &req->create_srr.srr_id,
@@ -238,6 +257,10 @@ void upf_n4_handle_session_establishment_request(
             OGS_ARRAY_SIZE(req->mbs_session_n4_control_information), &offending_ie_value);
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
         goto cleanup;
+
+    /* the Get Request of the SMF/CUC for the End Station parameters of the CN-TL.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.26A.1. */
+    upf_tsn_handle_container(sess, &req->tl_container);
 
     /* Send Buffered Packet to gNB/SGW */
     ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
@@ -387,6 +410,30 @@ void upf_n4_handle_session_modification_request(
     }
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
         goto cleanup;
+
+    /* SUMPC and RUMUC come in the PFCPSMReq-Flags, which do not have both set. Basis: 3GPP TS 29.244 V19.6.0, clause 8.2.31. */
+    if (req->pfcpsmreq_flags.presence) {
+        ogs_pfcp_smreq_flags_t smreq_flags;
+
+        smreq_flags.value = req->pfcpsmreq_flags.u8;
+        if (smreq_flags.stop_of_usage_measurement_to_pause_charging &&
+                smreq_flags.resume_of_usage_measurement_to_un_pause_of_charging) {
+            ogs_error("PFCPSMReq-Flags have SUMPC and RUMUC both set");
+            cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+            offending_ie_value = OGS_PFCP_PFCPSMREQ_FLAGS_TYPE;
+            goto cleanup;
+        }
+        if (smreq_flags.stop_of_usage_measurement_to_pause_charging)
+            upf_n4_pause_charging(sess, true);
+        else if (smreq_flags.resume_of_usage_measurement_to_un_pause_of_charging)
+            upf_n4_pause_charging(sess, false);
+    }
+
+    /* the Set Request of the SMF/CUC for a TN stream of the CN-TL. Basis: 3GPP TS 29.244 V19.6.0, clause 5.26A.1. */
+    upf_tsn_handle_container(sess, &req->tl_container);
+
+    /* the UMIC of the TSN AF for the NW-TT, in the TSC Management Information IE. Basis: 3GPP TS 29.244 V19.6.0, clause 5.26.3.1. */
+    upf_nwtt_handle_container(sess, &req->tsc_management_information);
 
     if (req->remove_srr.presence && req->remove_srr.srr_id.len >= 1) {
         uint8_t srr_id = ((uint8_t *)req->remove_srr.srr_id.data)[0];
@@ -584,5 +631,8 @@ void upf_n4_handle_session_report_response(
     } else {
         upf_metrics_inst_global_inc(UPF_METR_GLOB_CTR_SM_N4SESSIONREPORTSUCC);
     }
+
+    /* the (MB-)SMF that took the PFCP session over from another one of its set gives the CP F-SEID it assigned: the session is controlled by it */
+    upf_smf_set_session_taken_over(sess, xact->node, rsp);
 
 }

@@ -25,13 +25,14 @@
 
 #include "nas-path.h"
 #include "ngap-build.h"
+#include "gmm-handler.h"
 #include "ngap-path.h"
 #include "sbi-path.h"
 #include "namf-build.h"
+#include "namf-mbs-set.h"
 
 static bool amf_namf_parse_tai(ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool amf_namf_parse_ncgi(ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
-static void amf_namf_parse_mbs_service_area(ogs_mbs_service_area_t **out, OpenAPI_mbs_service_area_t *api_area);
 static void note_unreachable(amf_mbs_comm_result_t *result, const char *notify_uri, OpenAPI_global_ran_node_id_t *ran_id);
 static void notify_unreachable(amf_mbs_comm_result_t *result, const ogs_tmgi_t *tmgi, bool has_area_session_id,
         uint16_t area_session_id, const char *notify_uri, const char *notify_correlation_id);
@@ -704,6 +705,15 @@ int amf_namf_callback_handle_dereg_notify(
      * 10. Signalling Connecion Release
      */
     if (CM_CONNECTED(amf_ue)) {
+        /*
+         * The Network-initiated Deregistration of an MBSR that is registered with authorization to act as MBSR waits for the
+         * NG-RAN node, which is updated first.
+         * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4.
+         */
+        if (gmm_mbsr_hold_back_deregistration(amf_ue,
+                    DeregistrationData->dereg_reason, OGS_5GMM_CAUSE_5GS_SERVICES_NOT_ALLOWED))
+            goto cleanup;
+
         r = nas_5gs_send_de_registration_request(
                 amf_ue,
                 DeregistrationData->dereg_reason,
@@ -962,6 +972,103 @@ static int update_ambr(OpenAPI_change_item_t *item_change,
     }
 }
 
+int amf_namf_update_mbsr_operation_allowed(
+        OpenAPI_change_item_t *change_item, amf_ue_t *amf_ue, bool *changed)
+{
+    OpenAPI_mbsr_operation_allowed_t *mbsr_operation_allowed = NULL;
+    cJSON *json = NULL;
+
+    if (!change_item->path) {
+        ogs_error("No 'path' field present");
+        return OGS_ERROR;
+    }
+
+    switch (change_item->op) {
+    case OpenAPI_change_type_REPLACE:
+    case OpenAPI_change_type_ADD:
+        if (!change_item->new_value || !change_item->new_value->json) {
+            ogs_error("No 'new_value' field present");
+            return OGS_ERROR;
+        }
+        json = change_item->new_value->json;
+
+        if (!strcmp(change_item->path, "")) {
+            if (!cJSON_IsObject(json)) {
+                ogs_error("Invalid type of am-data");
+                return OGS_ERROR;
+            }
+            json = cJSON_GetObjectItemCaseSensitive(json, "mbsrOperationAllowed");
+        } else if (strcmp(change_item->path, "/mbsrOperationAllowed")) {
+            return OGS_OK;
+        }
+
+        if (json && !cJSON_IsNull(json)) {
+            mbsr_operation_allowed = OpenAPI_mbsr_operation_allowed_parseFromJSON(json);
+            if (!mbsr_operation_allowed) {
+                ogs_error("Invalid mbsrOperationAllowed");
+                return OGS_ERROR;
+            }
+        }
+        break;
+
+    case OpenAPI_change_type__REMOVE:
+        if (strcmp(change_item->path, "/mbsrOperationAllowed"))
+            return OGS_OK;
+        break;
+
+    default:
+        return OGS_OK;
+    }
+
+    /* The authorization of an MBSR follows its subscription.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4. */
+    amf_ue_set_mbsr_operation_allowed(amf_ue, mbsr_operation_allowed);
+    if (mbsr_operation_allowed)
+        OpenAPI_mbsr_operation_allowed_free(mbsr_operation_allowed);
+    *changed = true;
+    return OGS_OK;
+}
+
+/*
+ * Starts the Network-initiated Deregistration of a UE in CM-CONNECTED state: the DEREGISTRATION REQUEST, then the
+ * release of the subscription and policy association, which carries the procedure on (the PDU sessions, the signalling
+ * connection) as for the other triggers of this file.
+ */
+int amf_namf_network_initiated_deregistration(
+        amf_ue_t *amf_ue, OpenAPI_deregistration_reason_e dereg_reason, ogs_nas_5gmm_cause_t gmm_cause)
+{
+    int r;
+    int state = AMF_NETWORK_INITIATED_EXPLICIT_DE_REGISTERED;
+
+    ogs_assert(amf_ue);
+
+    if (!CM_CONNECTED(amf_ue))
+        return OGS_NOTFOUND;
+
+    r = nas_5gs_send_de_registration_request(amf_ue, dereg_reason, gmm_cause);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+
+    if (UDM_SDM_SUBSCRIBED(amf_ue)) {
+        r = amf_ue_sbi_discover_and_send(
+                OpenAPI_service_name_nudm_sdm, NULL,
+                amf_nudm_sdm_build_subscription_delete,
+                amf_ue, state, NULL);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+    } else if (PCF_AM_POLICY_ASSOCIATED(amf_ue)) {
+        r = amf_ue_sbi_discover_and_send(
+                OpenAPI_service_name_npcf_am_policy_control,
+                NULL,
+                amf_npcf_am_policy_control_build_delete,
+                amf_ue, state, NULL);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+    }
+
+    return OGS_OK;
+}
+
 int amf_namf_callback_handle_sdm_data_change_notify(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -978,6 +1085,7 @@ int amf_namf_callback_handle_sdm_data_change_notify(
     char *ueid = NULL;
     char *res_name = NULL;
 
+    bool mbsr_changed = false;
     bool ambr_changed = false;
     amf_qmc_change_t qmc_change;
 
@@ -1033,6 +1141,11 @@ int amf_namf_callback_handle_sdm_data_change_notify(
                     status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
                     goto cleanup;
                 }
+                if (amf_namf_update_mbsr_operation_allowed(
+                            change_item, amf_ue, &mbsr_changed)) {
+                    status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+                    goto cleanup;
+                }
             }
             break;
         DEFAULT
@@ -1050,6 +1163,12 @@ int amf_namf_callback_handle_sdm_data_change_notify(
 
     if (amf_ue) {
         ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+
+        if (mbsr_changed && ran_ue && !amf_ue_is_rat_restricted(amf_ue)) {
+            r = gmm_update_mbsr_authorization(amf_ue);
+            ogs_expect(r == OGS_OK);
+        }
+
         if (!ran_ue) {
             if (qmc_change.configure || qmc_change.deactivate) {
                 /* the UE is in CM-IDLE: a job it should have is given when it connects (Initial Context Setup) */
@@ -1062,6 +1181,14 @@ int amf_namf_callback_handle_sdm_data_change_notify(
                 state = AMF_NETWORK_INITIATED_IMPLICIT_DE_REGISTERED;
             }
 
+        } else if (amf_ue_is_rat_restricted(amf_ue) &&
+                gmm_mbsr_hold_back_deregistration(amf_ue,
+                    OpenAPI_deregistration_reason_SUBSCRIPTION_WITHDRAWN, OGS_5GMM_CAUSE_5GS_SERVICES_NOT_ALLOWED)) {
+            /*
+             * An MBSR that is registered with authorization, and is not allowed to operate as a UE, is deregistered when the
+             * NG-RAN node has completed its operation (gmm_mbsr_deregister()).
+             * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4, and 3GPP TS 24.501 V19.9.0, clause 5.5.2.3.1.
+             */
         } else if (amf_ue_is_rat_restricted(amf_ue)) {
             /*
              * - AMF_NETWORK_INITIATED_EXPLICIT_DE_REGISTERED
@@ -1297,6 +1424,10 @@ int amf_namf_comm_handle_ue_context_transfer_request(
         UeContext.session_context_list = SessionContextList;
     }
 
+    /* The MBSR operation data of the subscription go to the new AMF in the UE context.
+     * Basis: 3GPP TS 29.518 V19.8.0, clause 6.1.6.2.25. */
+    UeContext.mbsr_operation_allowed = amf_ue->mbsr.operation_allowed;
+
     /* TODO ueRadioCapability */
 
     response = ogs_sbi_build_response(&sendmsg, status);
@@ -1448,6 +1579,11 @@ int amf_namf_comm_handle_ue_context_transfer_response(
         if (UeContext->mm_context_list)
             amf_ue_save_to_release_session_list(amf_ue);
     }
+    /* The MBSR operation data of the old AMF are those of the UE until the subscription data are read.
+     * Basis: 3GPP TS 29.518 V19.8.0, clause 6.1.6.2.25. */
+    if (UeContext->mbsr_operation_allowed)
+        amf_ue_set_mbsr_operation_allowed(amf_ue, UeContext->mbsr_operation_allowed);
+
     /* TODO ueRadioCapability */
 
     return OGS_OK;
@@ -2185,7 +2321,7 @@ static bool amf_namf_parse_ncgi(ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi)
 /* Fills (allocating as needed) *out with api_area's own tai_list and ncgi_list, converted. Shared by
  * both branches of amf_namf_handle_mbs_broadcast_context_create() (mbsServiceArea and each entry of
  * mbsServiceAreaInfoList carry the same OpenAPI_mbs_service_area_t shape). */
-static void amf_namf_parse_mbs_service_area(ogs_mbs_service_area_t **out, OpenAPI_mbs_service_area_t *api_area)
+void amf_namf_parse_mbs_service_area(ogs_mbs_service_area_t **out, OpenAPI_mbs_service_area_t *api_area)
 {
     OpenAPI_lnode_t *node;
 
@@ -2414,7 +2550,7 @@ static bool amf_namf_gnb_affected_by_area_change(const amf_gnb_t *gnb,
  * TAIs does not narrow the choice here. NOT IMPLEMENTED: whether the gNB supports MBS (no NGAP indication of it is held),
  * matching of the cells themselves.
  */
-static bool amf_gnb_takes_mbs_session(amf_gnb_t *gnb, amf_mbs_context_t *mbs_context)
+bool amf_gnb_takes_mbs_session(amf_gnb_t *gnb, amf_mbs_context_t *mbs_context)
 {
     ogs_assert(gnb);
     ogs_assert(mbs_context);
@@ -2614,7 +2750,7 @@ bool amf_namf_area_info_list_is_valid(const OpenAPI_list_t *list)
  * Parses a validated mbsServiceAreaInfoList into \p items (an amf_mbs_area_item_t per entry, in order) and adds the
  * areas of all its entries to \p union_area, which the choice of the NG-RANs uses.
  */
-static void amf_namf_parse_area_info_list(const OpenAPI_list_t *list, ogs_list_t *items, ogs_mbs_service_area_t **union_area)
+void amf_namf_parse_area_info_list(const OpenAPI_list_t *list, ogs_list_t *items, ogs_mbs_service_area_t **union_area)
 {
     OpenAPI_lnode_t *node = NULL;
 
@@ -3195,6 +3331,10 @@ static void amf_namf_send_mbs_broadcast_context_create_response(amf_mbs_context_
 
     // What did not fit in the response follows in notifications, now that the consumer has the context's reference.
     amf_namf_notify_remaining_n2_info(mbs_context, &rest, operation_status);
+
+    // The context exists for the consumer: the AMFs of the AMF set keep a copy of it.
+    // Basis: 3GPP TS 23.527 V19.5.0, clause 8.3.2.4.
+    amf_mbs_set_context_changed(mbs_context);
 }
 
 /*
@@ -3243,6 +3383,9 @@ static void amf_mbs_update_accept(amf_mbs_context_t *mbs_context, amf_mbs_area_u
         ogs_warn("MBS Broadcast ContextUpdate: the N2 MBS SM container could not be kept for restoration");
     if (notify_uri)
         amf_namf_set_mbs_context_notify_client(mbs_context, notify_uri, "ContextUpdate");
+    // The copies of the context in the AMFs of the AMF set follow it.
+    // Basis: 3GPP TS 23.527 V19.5.0, clause 8.3.2.4.
+    amf_mbs_set_context_changed(mbs_context);
 }
 
 int amf_namf_handle_mbs_broadcast_context_update(
@@ -3296,6 +3439,11 @@ int amf_namf_handle_mbs_broadcast_context_update(
         rv = OGS_ERROR;
         goto cleanup;
     }
+
+        // The MB-SMF addresses the copy of a context of an AMF that has failed: it has chosen this AMF as the AMF of the
+        // session (TS 23.527 V19.5.0 cl. 8.3.2.4, alternative B), and the request is dealt with as for any context.
+    if (mbs_context->standby)
+        amf_mbs_context_take_over(mbs_context, false);
 
         // One deferred response per context: the stream, the request count and the response count are shared by
         // ContextCreate, ContextUpdate and ContextRelease. An update that arrived now would take the stream of the
@@ -3453,6 +3601,9 @@ int amf_namf_handle_mbs_broadcast_context_update(
             rv = OGS_ERROR;
             goto cleanup;
         }
+        // The copies of the context in the AMFs of the AMF set follow the new notification URI.
+        // Basis: 3GPP TS 23.527 V19.5.0, clause 8.3.2.4.
+        amf_mbs_set_context_changed(mbs_context);
         memset(&sendmsg, 0, sizeof(sendmsg));
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
         ogs_assert(response);
@@ -4010,7 +4161,7 @@ void amf_namf_handle_mbs_broadcast_ng_setup(amf_gnb_t *gnb)
     // TS 23.527 V18.6.0 cl. 8.3.2.2 step 3: the NG-RAN "serves at least one TAI or one cell being part of the MBS service
     // area of an existing MBS session". A session that is being released is not restored.
     ogs_list_for_each(&amf_self()->amf_mbs_context_list, mbs_context) {
-        if (mbs_context->release_pending || !amf_gnb_takes_mbs_session(gnb, mbs_context))
+        if (mbs_context->standby || mbs_context->release_pending || !amf_gnb_takes_mbs_session(gnb, mbs_context))
             continue;
 
         if (amf_self()->mbs_restoration == AMF_MBS_RESTORATION_BY_AMF)
@@ -4515,6 +4666,10 @@ int amf_namf_handle_mbs_broadcast_context_delete(
             recvmsg, "Not Found", "Requested MBS Broadcast ContextDelete failed, mbsContextRef not found", NULL);
         return OGS_ERROR;
     }
+
+        // As for a ContextUpdate: the MB-SMF has chosen this AMF, which holds the copy of the context of an AMF that failed.
+    if (mbs_context->standby)
+        amf_mbs_context_take_over(mbs_context, false);
 
     if (mbs_context->release_pending) {
         ogs_error("MBS Broadcast ContextDelete: mbsContextRef[%s] is already being released", mbs_context_ref);

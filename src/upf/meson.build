@@ -65,6 +65,14 @@ libupf_sources = files('''
     mbs-report.h
     mbs-charging.h
     mbs-n19mb.h
+    ip-multicast.h
+    smf-set.h
+    pim.h
+    nw-tt.h
+    nw-tt.c
+    pim.c
+    tsn-tl.h
+    sbi-path.h
 
     rule-match.c
     init.c
@@ -88,6 +96,10 @@ libupf_sources = files('''
     mbs-report.c
     mbs-charging.c
     mbs-n19mb.c
+    ip-multicast.c
+    smf-set.c
+    tsn-tl.c
+    sbi-path.c
 '''.split())
 
 libtins_dep = dependency('libtins',
@@ -110,6 +122,7 @@ libupf = static_library('upf',
     dependencies : [
         libmetrics_dep,
         libpfcp_dep,
+        libsbi_dep,
         libtun_dep,
         libarp_nd_dep,
     ],
@@ -120,6 +133,7 @@ libupf_dep = declare_dependency(
     dependencies : [
         libmetrics_dep,
         libpfcp_dep,
+        libsbi_dep,
         libtun_dep,
         libarp_nd_dep,
         libmulticastrouter_dep,

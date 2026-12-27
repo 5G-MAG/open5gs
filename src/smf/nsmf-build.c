@@ -114,6 +114,9 @@ ogs_sbi_request_t *smf_nsmf_pdusession_build_create_data(
         PduSessionCreateData.hplmn_snssai = &hplmnSnssai;
     }
 
+    /* the V-SMF asks for the authorization of the breakout for the HR session in the VPLMN */
+    PduSessionCreateData.hrsbo_info = smf_hrsbo_request_info(sess);
+
     PduSessionCreateData.vsmf_id = NF_INSTANCE_ID(ogs_sbi_self()->nf_instance);
     if (!PduSessionCreateData.vsmf_id) {
         ogs_error("No vsmfId");
@@ -321,6 +324,8 @@ end:
     }
     if (PduSessionCreateData.ue_time_zone)
         ogs_free(PduSessionCreateData.ue_time_zone);
+    if (PduSessionCreateData.hrsbo_info)
+        OpenAPI_hrsbo_info_from_vplmn_free(PduSessionCreateData.hrsbo_info);
 
     if (sess->n1SmBufFromUe) {
         ogs_pkbuf_free(sess->n1SmBufFromUe);

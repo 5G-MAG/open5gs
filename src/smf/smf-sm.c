@@ -35,6 +35,7 @@
 #include "binding.h"
 #include "nmbsmf-handler.h"
 #include "mbs-redirect.h"
+#include "mbs-http.h"
 #include "mbs-aoi.h"
 #include "mbs-subsc.h"
 #include "mbs-ctxsubsc.h"
@@ -45,6 +46,7 @@
 #include "mbs-pcf.h"
 #include "mbs-chf.h"
 #include "pdu-chf.h"
+#include "mbs-upf-nrf.h"
 
 void smf_state_initial(ogs_fsm_t *s, smf_event_t *e)
 {
@@ -534,9 +536,15 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             break;
         }
 
+        /* The protocol errors of the requests of the Nmbsmf APIs are answered before the body is read. */
+        if (smf_mbs_http_reject(stream, sbi_request))
+            break;
+
         rv = ogs_sbi_parse_request(&sbi_message, sbi_request);
         if (rv != OGS_OK) {
             /* 'sbi_message' buffer is released in ogs_sbi_parse_request() */
+            if (smf_mbs_http_answer_unparsable(stream, sbi_request))
+                break;
             ogs_error("cannot parse HTTP sbi_message");
             ogs_assert(true ==
                 ogs_sbi_server_send_error(
@@ -906,6 +914,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             smf_mbs_redirect_begin(sbi_request);
             if (smf_mbs_redirect_answer(stream, &sbi_message, true))
                 break;
+            if (smf_mbs_http_resource_uri_has_extra_segment(&sbi_message)) {
+                smf_mbs_http_resource_not_found(stream, &sbi_message);
+                break;
+            }
             SWITCH(sbi_message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_TMGI)
                 SWITCH(sbi_message.h.method)
@@ -918,22 +930,12 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     break;
 
                 DEFAULT
-                    ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
-                    ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
-                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                    smf_mbs_http_method_not_allowed(stream, &sbi_message, "POST, DELETE");
                 END
                 break;
 
             DEFAULT
-                ogs_error("Invalid resource name [%s]",
-                        sbi_message.h.resource.component[0]);
-                ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
-                        "Invalid resource name",
-                        sbi_message.h.resource.component[0], NULL));
+                smf_mbs_http_resource_not_found(stream, &sbi_message);
             END
             break;
 
@@ -941,6 +943,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             smf_mbs_redirect_begin(sbi_request);
             if (smf_mbs_redirect_answer(stream, &sbi_message, true))
                 break;
+            if (smf_mbs_http_resource_uri_has_extra_segment(&sbi_message)) {
+                smf_mbs_http_resource_not_found(stream, &sbi_message);
+                break;
+            }
             SWITCH(sbi_message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_MBS_SESSIONS)
                 // TS 29.532 ContextUpdate: POST /mbs-sessions/contexts/update, a fixed sub-resource of
@@ -1002,11 +1008,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         smf_nmbsmf_handle_mbs_session_context_update(stream, &sbi_message);
                         break;
                     DEFAULT
-                        ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
-                        ogs_assert(true ==
-                            ogs_sbi_server_send_error(stream,
-                                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                    "Invalid HTTP method", sbi_message.h.method, NULL));
+                        smf_mbs_http_method_not_allowed(stream, &sbi_message, "POST");
                     END
                     break;
                 }
@@ -1018,11 +1020,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         smf_nmbsmf_handle_mbs_session_create(stream, &sbi_message);
                         break;
                     DEFAULT
-                        ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
-                        ogs_assert(true ==
-                            ogs_sbi_server_send_error(stream,
-                                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                    "Invalid HTTP method", sbi_message.h.method, NULL));
+                        smf_mbs_http_method_not_allowed(stream, &sbi_message, "POST");
                     END
                     break;
                 CASE(OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS)
@@ -1035,21 +1033,15 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                             smf_nmbsmf_handle_status_subscribe(stream, &sbi_message);
                             break;
                         DEFAULT
-                            ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
-                            ogs_assert(true ==
-                                ogs_sbi_server_send_error(stream,
-                                        OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                        "Invalid HTTP method", sbi_message.h.method, NULL));
+                            smf_mbs_http_method_not_allowed(stream, &sbi_message, "POST");
                         END
                         break;
                     DEFAULT
                         mbs_subsc = smf_mbs_subsc_find_by_id(sbi_message.h.resource.component[2]);
                         if (!mbs_subsc) {
-                            ogs_warn("Not found [%s]", sbi_message.h.uri);
                             if (smf_mbs_redirect_answer(stream, &sbi_message, false))
                                 break;
-                            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
-                                    &sbi_message, "Not Found", "Unknown MBS session subscription", NULL);
+                            smf_mbs_http_subscription_not_found(stream, &sbi_message);
                             break;
                         }
                         SWITCH(sbi_message.h.method)
@@ -1060,11 +1052,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                             smf_nmbsmf_handle_status_unsubscribe(mbs_subsc, stream, &sbi_message);
                             break;
                         DEFAULT
-                            ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
-                            ogs_assert(true ==
-                                ogs_sbi_server_send_error(stream,
-                                        OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                        "Invalid HTTP method", sbi_message.h.method, NULL));
+                            smf_mbs_http_method_not_allowed(stream, &sbi_message, "PATCH, DELETE");
                         END
                     END
                     break;
@@ -1088,22 +1076,12 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         smf_nmbsmf_handle_mbs_session_patch(mbs_sess, stream, &sbi_message);
                         break;
                     DEFAULT
-                        ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
-                        ogs_assert(true ==
-                            ogs_sbi_server_send_error(stream,
-                                OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                "Invalid HTTP method", sbi_message.h.method, NULL));
+                        smf_mbs_http_method_not_allowed(stream, &sbi_message, "DELETE, PATCH");
                     END
                 END
 		break;
             DEFAULT
-                ogs_error("Invalid resource name [%s]",
-                        sbi_message.h.resource.component[0]);
-                ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_NOT_FOUND, &sbi_message,
-                        "Invalid resource name",
-                        sbi_message.h.resource.component[0], NULL));
+                smf_mbs_http_resource_not_found(stream, &sbi_message);
             END
 	    break;
 
@@ -1383,6 +1361,12 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         case OpenAPI_service_name_nnrf_disc:
             SWITCH(sbi_message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_NF_INSTANCES)
+                /* the periodic discovery of the MB-UPFs has no SBI transaction */
+                if (!e->h.sbi.data) {
+                    smf_mbs_upf_nrf_handle_discover(&sbi_message);
+                    break;
+                }
+
                 sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
                 ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
                         sbi_xact_id <= OGS_MAX_POOL_ID);
@@ -1788,8 +1772,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         /* only an AMF that answered success is stored as a downstream node */
                         ogs_error("HTTP response error : %d",
                                 sbi_message.res_status);
-                        smf_mbs_sess_amf_remove(mbs_sess, mbs_amf);
-                        smf_mbs_context_create_failed(mbs_sess);
+                        smf_mbs_amf_create_failed(mbs_sess, mbs_amf);
                     }
                     break;
 

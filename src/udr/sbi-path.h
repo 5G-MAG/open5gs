@@ -29,6 +29,10 @@ extern "C" {
 int udr_sbi_open(void);
 void udr_sbi_close(void);
 
+/* The notification of a change of application data to the notificationUri of a subscription (TS 29.519 V19.9.0 clause 6.3.4): a POST
+ * with an array of one ApplicationDataChangeNotif, which stays with the caller */
+bool udr_sbi_send_application_data_notify(const char *notification_uri, OpenAPI_application_data_change_notif_t *notif);
+
 #ifdef __cplusplus
 }
 #endif

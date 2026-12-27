@@ -1,0 +1,268 @@
+logger:
+  file:
+    path: @localstatedir@/log/open5gs/nef.log
+#  level: info   # fatal|error|warn|info(default)|debug|trace
+
+global:
+  max:
+    ue: 1024  # The number of UE can be increased depending on memory size.
+#    peer: 64
+
+nef:
+  sbi:
+    server:
+      - address: 127.0.0.16
+        port: 7777
+    client:
+#      nrf:
+#        - uri: http://127.0.0.10:7777
+      scp:
+        - uri: http://127.0.0.200:7777
+
+  # The NEF relays the MBS northbound APIs of TS 29.522 (3gpp-mbs-us, 3gpp-mbs-ud-ingest) to the MBSF it
+  # discovers at the NRF, and 3gpp-mbs-tmgi and 3gpp-mbs-session to the Nmbsmf_TMGI and Nmbsmf_MBSSession
+  # services of the MB-SMF it discovers at the NRF.
+  # With no list of AF identifiers every AF is authorised; with one, the APIs that carry an afId (3gpp-mbs-tmgi,
+  # 3gpp-mbs-session) are open to those AFs only (a later request on a resource of 3gpp-mbs-session is checked by the
+  # afId of the AF that created it), and the APIs that carry none (3gpp-mbs-us, 3gpp-mbs-ud-ingest) are closed.
+  #af_list:
+  #  - af-1
+
+  # The checks of a request of an AF before an API handles it (TS 29.122, table 5.2.6-1). A POST, PUT or PATCH that has a body and
+  # no Content-Length header is answered 411 (content_length_required, on by default). With max_requests_per_second above 0, the
+  # requests over that number in a second are answered 429 with Retry-After: 1 (off by default).
+  #request:
+  #  content_length_required: true
+  #  max_requests_per_second: 100
+
+  # The NEF, or the northbound APIs of the NEF, that this NEF has out of service, for instance for maintenance or while it is drained:
+  # "nf" answers every request of the NEF with 500 and the cause NF_FAILOVER; the names of the APIs (3gpp-mbs-us, 3gpp-mbs-ud-ingest,
+  # 3gpp-mbs-tmgi, 3gpp-mbs-session, 3gpp-mbs-group-msg, 3gpp-iptvconfiguration), separated by commas or blanks, answer the requests of those APIs with 500 and
+  # the cause NF_SERVICE_FAILOVER and serve the others. The requester may select another NF or another NF service at once. Off when absent.
+  #unavailable: 3gpp-mbs-session
+
+  # With mbs_policy_authorization on, a request of 3gpp-mbs-session that carries MBS service information (mbsServInfo)
+  # is authorised at the PCF the NEF discovers at the NRF (Npcf_MBSPolicyAuthorization) before the MB-SMF is asked, and
+  # the NEF allocates the TMGI first when the AF names none and asks for one. Off by default.
+  #mbs_policy_authorization: true
+
+  # With mbs_pcf_binding_lookup on (and mbs_policy_authorization), a session that is part of a location dependent MBS
+  # (locationDependent true) goes to the PCF that already serves the other sessions of that MBS: the NEF asks the BSF
+  # (Nbsf_Management) for the PCF binding of the MBS session identifier and uses the PCF the binding names. With no binding,
+  # or no BSF, the PCF is the one the NRF discovers. Not needed in a deployment with a single PCF. Off by default.
+  #mbs_pcf_binding_lookup: true
+
+  # The alternative NEF of this NEF set that a request is redirected to (307 or 308, TS 29.500 clause 6.10.9.1). uri is its apiRoot
+  # (an http or https URI without a path); nf_instance_id, if given (8-4-4-4-12 hexadecimal digits), goes in
+  # 3gpp-Sbi-Target-Nf-Id as nfinst=<nf_instance_id>. status is 307 (the default) or
+  # 308. when is unknownResource (the default: a request for an MBS session, subscription, TMGI or delivery this NEF does not hold)
+  # or always (every request of a northbound API: a NEF that hands its resources over). Off when absent: the NEF then answers 404 for
+  # what it does not hold.
+  #redirect:
+  #  uri: http://127.0.0.16:7777
+  #  nf_instance_id: 3f1b2c3e-0000-4000-8000-000000000016
+  #  status: 307
+  #  when: unknownResource
+
+  # An AF may give an MBS service area as geographical areas or civic addresses (extMbsServiceArea, mbsServArea in the external
+  # form); the NEF translates it to the tracking areas and cells that the MB-SMF and the MBSF take (TS 29.522, clauses 4.4.29.2.2
+  # and 4.4.29.7.2). The specification leaves the way to the operator, so this is the table the NEF translates with. An entry says
+  # which civic addresses (the elements of CivicAddress, TS 29.572: an address stands for the entry when no element both have
+  # differs, ignoring case, and one is shared) and which geographical areas (the area overlaps the box, in degrees) it stands for,
+  # and the TAIs (tac is a number) and cells (nr_cell_id is 9 hexadecimal digits) it translates to. An area that some entry does not
+  # cover is refused 403 MBS_SERVICE_AREA_NOT_SUPPORTED. With no table every external area is. An entry that is covered over
+  # NR NTN also has intended_service_area, the NR NTN Intended Service Areas (MBS Intended Service Area List of TS 38.413, in
+  # Base64) that go with the TAIs and cells when an AF gives a geographical area that overlaps its box (TS 23.247, clause 6.21).
+  #external_areas:
+  #  - name: Geneva
+  #    civic:
+  #      country: CH
+  #      A1: GE
+  #    box:
+  #      min_lat: 46.10
+  #      max_lat: 46.40
+  #      min_lon: 5.95
+  #      max_lon: 6.30
+  #    tai:
+  #      - plmn_id:
+  #          mcc: 999
+  #          mnc: 70
+  #        tac: 1
+  #    ncgi:
+  #      - plmn_id:
+  #          mcc: 999
+  #          mnc: 70
+  #        tac: 1
+  #        nr_cell_id: 00000001A
+  #    intended_service_area:
+  #      - AAEC
+
+  # The MBSGroupMsgDelivery API (3gpp-mbs-group-msg) provisions the MBSF with an MBS User Service and an MBS User Data Ingest Session of the
+  # Object Distribution Method for each group message, and serves the file the MBSTF pulls on an HTTP/1.1 server of its own. A request
+  # does not carry what the MBS User Service needs besides the group (its class, announcement modes, name and language) nor the bit rate
+  # of the distribution session, so they are configured; the external service identifier is service_id_prefix followed by the
+  # external group identifier. Deliveries are refused 501 until all of it is.
+  #group_msg_delivery:
+  #  service_id_prefix: "urn:example:group:"
+  #  service_class: "urn:example:class"
+  #  service_name: Group messages
+  #  service_language: en
+  #  service_announcement_modes:
+  #    - PASSED_BACK
+  #  max_content_bit_rate: 1 Mbps
+  #  object_server:
+  #    address: 127.0.0.17
+  #    port: 7778
+  #    advertise: nef.example.org:7778   # host[:port] of the URL given to the MBSTF, default the address and the port above
+
+  # Access tokens (see "OAuth 2.0" in nrf.yaml): with oauth2.require_token the requests of an AF to the northbound APIs (3gpp-mbs-us,
+  # 3gpp-mbs-ud-ingest, 3gpp-mbs-tmgi, 3gpp-mbs-session, 3gpp-mbs-group-msg, 3gpp-iptvconfiguration) need an access token of the NRF whose scope is the name of
+  # the API, and the NEF then lists these services in its NF profile so that the NRF grants the scope (for 3gpp-mbs-us and
+  # 3gpp-mbs-ud-ingest the names of TS 29.510 are 3gpp-mb-us and 3gpp-mb-ud-ingest; a token of either is taken). Off by default.
+  #oauth2:
+  #  require_token: true
+  #  issuer: 5a0e0d8a-0000-4000-8000-000000000001                   # the NF instance id of the NRF
+  #  issuer_public_key: @sysconfdir@/open5gs/oauth2/nrf-ec-public.pem
+
+################################################################################
+# SBI Server
+################################################################################
+#  o Bind to the address on the eth0 and advertise as open5gs-nef.svc.local
+#  sbi:
+#    server:
+#      - dev:eth0
+#        advertise: open5gs-nef.svc.local
+#
+#  o Specify a custom port number 7777 while binding to the given address
+#  sbi:
+#    server:
+#      - address: nef.localdomain
+#        port: 7777
+#
+#  o Bind to 127.0.0.16 and advertise as open5gs-nef.svc.local
+#  sbi:
+#    server:
+#      - address: 127.0.0.16
+#        port: 7777
+#        advertise: open5gs-nef.svc.local
+#
+#  o Bind to port 7777 but advertise with a different port number 8888
+#  sbi:
+#    server:
+#      - address: 127.0.0.16
+#        port: 7777
+#        advertise: open5gs-nef.svc.local:8888
+#
+################################################################################
+# SBI Client
+################################################################################
+#  o Direct Communication with NRF
+#  sbi:
+#    client:
+#      nrf:
+#        - uri: http://127.0.0.10:7777
+#
+#  o Indirect Communication by Delegating to SCP
+#  sbi:
+#    client:
+#      scp:
+#        - uri: http://127.0.0.200:7777
+#
+#  o Indirect Communication without Delegation
+#  sbi:
+#    client:
+#      nrf:
+#        - uri: http://127.0.0.10:7777
+#      scp:
+#        - uri: http://127.0.0.200:7777
+#      delegated:
+#        nrf:
+#          nfm: no    # Directly communicate NRF management functions
+#          disc: no   # Directly communicate NRF discovery
+#        scp:
+#          next: no   # Do not delegate to SCP for next-hop
+#
+#  o Indirect Communication with Delegated Discovery
+#  sbi:
+#    client:
+#      nrf:
+#        - uri: http://127.0.0.10:7777
+#      scp:
+#        - uri: http://127.0.0.200:7777
+#      delegated:
+#        nrf:
+#          nfm: no    # Directly communicate NRF management functions
+#          disc: yes  # Delegate discovery to SCP
+#        scp:
+#          next: yes  # Delegate to SCP for next-hop communications
+#
+#  o Default delegation: all communications are delegated to the SCP
+#  sbi:
+#    client:
+#      nrf:
+#        - uri: http://127.0.0.10:7777
+#      scp:
+#        - uri: http://127.0.0.200:7777
+#      # No 'delegated' section; defaults to AUTO delegation
+#
+################################################################################
+# HTTPS scheme with TLS
+################################################################################
+#  o Set as default if not individually set
+#  default:
+#    tls:
+#      server:
+#        scheme: https
+#        private_key: @sysconfdir@/open5gs/tls/nef.key
+#        cert: @sysconfdir@/open5gs/tls/nef.crt
+#      client:
+#        scheme: https
+#        cacert: @sysconfdir@/open5gs/tls/ca.crt
+#  sbi:
+#    server:
+#      - address: nef.localdomain
+#    client:
+#      nrf:
+#        - uri: https://nrf.localdomain
+#
+#  o Enable SSL key logging for Wireshark
+#    - This configuration allows capturing SSL/TLS session keys
+#      for debugging or analysis purposes using Wireshark.
+#  default:
+#    tls:
+#      server:
+#        scheme: https
+#        private_key: @sysconfdir@/open5gs/tls/nef.key
+#        cert: @sysconfdir@/open5gs/tls/nef.crt
+#        sslkeylogfile: @localstatedir@/log/open5gs/tls/nef-server-sslkeylog.log
+#      client:
+#        scheme: https
+#        cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        client_sslkeylogfile: @localstatedir@/log/open5gs/tls/nef-client-sslkeylog.log
+#  sbi:
+#    server:
+#      - address: nef.localdomain
+#    client:
+#      nrf:
+#        - uri: https://nrf.localdomain
+#
+#  o Add client TLS verification
+#  default:
+#    tls:
+#      server:
+#        scheme: https
+#        private_key: @sysconfdir@/open5gs/tls/nef.key
+#        cert: @sysconfdir@/open5gs/tls/nef.crt
+#        verify_client: true
+#        verify_client_cacert: @sysconfdir@/open5gs/tls/ca.crt
+#      client:
+#        scheme: https
+#        cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        client_private_key: @sysconfdir@/open5gs/tls/nef.key
+#        client_cert: @sysconfdir@/open5gs/tls/nef.crt
+#  sbi:
+#    server:
+#      - address: nef.localdomain
+#    client:
+#      nrf:
+#        - uri: https://nrf.localdomain

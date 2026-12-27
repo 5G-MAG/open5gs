@@ -25,6 +25,7 @@
 #include "pfcp-path.h"
 #include "n4-handler.h"
 #include "n4mb-handler.h"
+#include "smf-set.h"
 
 static void pfcp_restoration(ogs_pfcp_node_t *node);
 static void node_timeout(ogs_pfcp_xact_t *xact, void *data);
@@ -276,6 +277,17 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
             ogs_pfcp_up_handle_association_setup_response(node, xact,
                     &message->pfcp_association_setup_response);
             break;
+        case OGS_PFCP_ASSOCIATION_UPDATE_REQUEST_TYPE:
+            ogs_pfcp_up_handle_association_update_request(node, xact,
+                    &message->pfcp_association_update_request);
+            break;
+        case OGS_PFCP_ASSOCIATION_RELEASE_REQUEST_TYPE:
+            /* the UP function always accepts it: the PFCP sessions go to another (MB-)SMF of the set or are deleted, and the association ends.
+             * Basis: 3GPP TS 29.244 V19.6.0, clause 6.2.8.3. */
+            ogs_pfcp_up_send_association_release_response(xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+            upf_smf_set_association_released(node);
+            OGS_FSM_TRAN(s, upf_pfcp_state_will_associate);
+            break;
         case OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE:
             // TODO (borieher): Find a better way to differentiate the messages
             if (message->pfcp_session_establishment_request.mbs_session_n4mb_control_information.presence) {
@@ -336,6 +348,8 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
                     ogs_error("PFCP Session Report Response (MBS session): cause %d, not accepted",
                             message->pfcp_session_report_response.cause.presence ?
                             message->pfcp_session_report_response.cause.u8 : -1);
+                else
+                    upf_smf_set_mbs_session_taken_over(mbs_sess, node, &message->pfcp_session_report_response);
                 break;
             }
             upf_n4_handle_session_report_response(
@@ -377,6 +391,7 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
     case UPF_EVT_N4_NO_HEARTBEAT:
         ogs_warn("No Heartbeat from SMF %s",
                 ogs_sockaddr_to_string_static(node->addr_list));
+        upf_smf_set_node_lost(node);
         OGS_FSM_TRAN(s, upf_pfcp_state_will_associate);
         break;
     default:

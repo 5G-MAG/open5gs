@@ -23,6 +23,7 @@
 
 #include "n4-handler.h"
 #include "n4mb-handler.h"
+#include "mbs-legs.h"
 #include "n4mb-build.h"
 #include "mbs-restore.h"
 #include "namf-build.h"
@@ -191,6 +192,8 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
 
     smf_sess_t *sess = NULL;
     smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_leg_scope_t leg_scope;
+    uint64_t n4mb_seid = 0;
 
     ogs_assert(s);
     ogs_assert(e);
@@ -265,6 +268,9 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
         }
         if (sess)
             e->sess_id = sess->id;
+
+        /* the SEID of the N4mb session that the message is of: a leg of the MBS session has one of its own */
+        n4mb_seid = (message->h.seid_presence && message->h.seid) ? message->h.seid : xact->local_seid;
 
         switch (message->h.type) {
         case OGS_PFCP_HEARTBEAT_REQUEST_TYPE:
@@ -348,12 +354,14 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
             if (mbs_sess) {
                 // mbs_sess was already resolved from the same SEID at the top of this function, by the
                 // same two-way lookup, and nothing reassigns it in between.
+                smf_mbs_leg_scope_begin(&leg_scope, mbs_sess, n4mb_seid);
                 if (mbs_sess->restoring || mbs_sess->relocating)    /* no consumer waits for these answers */
                     smf_n4mb_handle_session_restoration_response(mbs_sess, xact,
                         &message->pfcp_session_establishment_response);
                 else
                     smf_n4mb_handle_session_establishment_response(mbs_sess, xact,
                         &message->pfcp_session_establishment_response);
+                smf_mbs_leg_scope_end(&leg_scope);
                 break;
             }
 
@@ -384,8 +392,10 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
 
             /* the answer to an N4mb Session Modification Request: `sess` is NULL for an MBS SEID */
             if (mbs_sess) {
+                smf_mbs_leg_scope_begin(&leg_scope, mbs_sess, n4mb_seid);
                 smf_n4mb_handle_session_modification_response(mbs_sess, xact,
                     &message->pfcp_session_modification_response);
+                smf_mbs_leg_scope_end(&leg_scope);
                 break;
             }
 
@@ -407,8 +417,10 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
                                 // OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE case above.
                 // mbs_sess was already resolved from the same SEID at the top of this function, as above.
                 if (mbs_sess) {
+                    smf_mbs_leg_scope_begin(&leg_scope, mbs_sess, n4mb_seid);
                     smf_n4mb_handle_session_deletion_response(mbs_sess, xact,
                         &message->pfcp_session_deletion_response);
+                    smf_mbs_leg_scope_end(&leg_scope);
                     break;
                 }
 
@@ -463,15 +475,31 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
         case OGS_PFCP_SESSION_REPORT_REQUEST_TYPE:
             if (!message->h.seid_presence) ogs_error("No SEID");
 
+            /* a UPF that moves the PFCP session of an MBS session to this MB-SMF: SEID 0, and the CP F-SEID that the
+             * previous MB-SMF assigned in the Old CP F-SEID (TS 29.244 V19.6.0 clause 5.22.3) */
+            if (message->h.seid_presence && message->h.seid == 0 && !mbs_sess && !sess) {
+                smf_mbs_sess_t *taken =
+                    smf_n4mb_find_session_to_take_over(&message->pfcp_session_report_request);
+
+                if (taken) {
+                    smf_n4mb_take_over_session(taken, xact, &message->pfcp_session_report_request);
+                    break;
+                }
+            }
+
             /* the report of the MB-UPF on an MBS session (the SEID is that of the MB-SMF, found among the MBS
              * sessions above); answered with the SEID the MB-UPF gave */
             if (mbs_sess) {
                 uint16_t offending_ie = 0;
-                uint8_t cause = smf_n4mb_handle_session_report_request(
+                uint8_t cause;
+
+                smf_mbs_leg_scope_begin(&leg_scope, mbs_sess, n4mb_seid);
+                cause = smf_n4mb_handle_session_report_request(
                         mbs_sess, &message->pfcp_session_report_request, &offending_ie);
 
                 ogs_pfcp_send_error_message(xact, mbs_sess->upf_n4mb_seid, OGS_PFCP_SESSION_REPORT_RESPONSE_TYPE,
                         cause, offending_ie);
+                smf_mbs_leg_scope_end(&leg_scope);
                 break;
             }
 

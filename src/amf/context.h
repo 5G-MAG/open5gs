@@ -40,6 +40,16 @@ extern int __gmm_log_domain;
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __amf_log_domain
 
+/*
+ * The Additional ULI of a UE that is served by an MBSR: the NR CGI and the TAI that the IAB-donor-CU gives in the User
+ * Location Information of the N2 message (TS 23.501 V19.9.0 clause 5.35A.6). Not present when the message does not give it.
+ */
+typedef struct amf_additional_uli_s {
+    bool            present;
+    ogs_5gs_tai_t   tai;
+    ogs_nr_cgi_t    cgi;
+} amf_additional_uli_t;
+
 typedef struct ran_ue_s ran_ue_t;
 typedef struct amf_ue_s amf_ue_t;
 
@@ -162,6 +172,40 @@ typedef struct amf_context_s {
     } mbs_paging_strategy[AMF_MAX_NUM_OF_MBS_PAGING_STRATEGY];
     int             mbs_num_of_paging_strategy;
 
+    /* amf.mbsr: the operator configuration of the MBSR authorization (TS 23.501 V19.9.0 cl. 5.35A.4); the defaults are
+     * set in amf_context_init(). */
+    struct {
+        /* how the MBSR is told that its authorization changed: UE Configuration Update (default) or Deregistration */
+        enum {
+            AMF_MBSR_UPDATE_BY_CONFIGURATION_UPDATE = 0,
+            AMF_MBSR_UPDATE_BY_DEREGISTRATION,
+        } update;
+        /* whether the PLMN allows an MBSR-UE that is not authorized as MBSR to be registered, and to remain registered */
+        bool        register_not_authorized;
+        /* the 5GMM cause of the Registration Reject, and of the Deregistration without re-registration required, for
+         * an MBSR-UE that the PLMN does not allow */
+        int         reject_cause;
+        /* seconds that the AMF waits for the NG-RAN node to complete the operation for a non-authorized MBSR before it
+         * deregisters the MBSR */
+        int         deregistration_delay;
+        /* amf.mbsr.area_code: the TAIs that an Area Code of the mbsrLocationAreas of mbsrOperationAllowed is interpreted
+         * into; no document says where the interpretation comes from, so none unless configured.
+         * Basis: 3GPP TS 23.502 V19.10.0, clause 5.2.3.3.1. */
+#define AMF_MAX_NUM_OF_MBSR_AREA_CODE   32
+#define AMF_MAX_LEN_OF_MBSR_AREA_CODE   64
+#define AMF_MAX_NUM_OF_MBSR_AREA_TAI    64
+        int         num_of_area_code;
+        struct {
+            char            code[AMF_MAX_LEN_OF_MBSR_AREA_CODE + 1];
+            int             num_of_tai;
+            ogs_5gs_tai_t   tai[AMF_MAX_NUM_OF_MBSR_AREA_TAI];
+        } area_code[AMF_MAX_NUM_OF_MBSR_AREA_CODE];
+        /* whether the AMF considers the Additional ULI of a UE served by an MBSR when it determines the presence of the
+         * UE in an Area Of Interest; the clause makes it optional, so true unless configured.
+         * Basis: 3GPP TS 23.502 V19.10.0, clause D.1. */
+        bool        additional_uli;
+    } mbsr;
+
     /* Generator for unique identification */
     uint64_t        amf_ue_ngap_id; /* amf_ue_ngap_id generator */
 
@@ -265,6 +309,9 @@ struct ran_ue_s {
     bool            ue_context_requested;
     bool            initial_context_setup_request_sent;
 
+    /* The NG-RAN node sent the Mobile IAB Node Indication of this NG connection (the UE is a mobile IAB-MT, an MBSR) */
+    bool            mobile_iab_node;
+
 #define CONTEXT_SETUP_ESTABLISHED(__aMF) \
     CM_CONNECTED(__aMF) && \
     (ran_ue_find_by_id((__aMF)->ran_ue_id)-> \
@@ -288,6 +335,7 @@ struct ran_ue_s {
         ogs_5gs_tai_t   nr_tai;
         ogs_nr_cgi_t    nr_cgi;
         uint8_t         nr_cgi_gnb_id_length;
+        amf_additional_uli_t additional_uli;
     } saved;
 
     /* NG Holding timer for removing this context */
@@ -431,6 +479,21 @@ struct amf_ue_s {
     int             num_of_msisdn;
     char            *msisdn[OGS_MAX_NUM_OF_MSISDN];
 
+    /* MBSR: mbsrOperationAllowed of the Access and Mobility Subscription data (TS 29.503 clause 6.1.6.2.103), and
+     * whether the UE has indicated itself as a mobile IAB node on its NG connection (node) */
+    struct {
+        bool allowed;
+        bool restricted;    /* with location or time information, evaluated by amf_ue_mbsr_authorization() */
+        bool node;
+        int indicated;      /* the MBSRAI that the UE has last been told (AMF_MBSR_*) */
+        bool tell_ran;      /* the DOWNLINK NAS TRANSPORT that is built carries the status to the NG-RAN node too */
+        bool deregistering; /* the NG-RAN node has been told of the new status and the AMF waits to deregister the MBSR */
+        bool dereg_given;   /* a Network-initiated Deregistration that waits for the NG-RAN node has its reason and cause (below) */
+        OpenAPI_deregistration_reason_e dereg_reason;
+        ogs_nas_5gmm_cause_t dereg_cause;
+        OpenAPI_mbsr_operation_allowed_t *operation_allowed; /* the data as the subscription (or the old AMF) gave them */
+    } mbsr;
+
     struct {
         amf_m_tmsi_t *m_tmsi;
         ogs_nas_5gs_guti_t guti;
@@ -447,6 +510,7 @@ struct amf_ue_s {
     ogs_5gs_tai_t   nr_tai;
     ogs_nr_cgi_t    nr_cgi;
     uint8_t         nr_cgi_gnb_id_length;
+    amf_additional_uli_t additional_uli;    /* of the last N2 message that gave the User Location Information */
     ogs_time_t      ue_location_timestamp;
     ogs_plmn_id_t   last_visited_plmn_id;
     ogs_nas_ue_usage_setting_t ue_usage_setting;
@@ -715,6 +779,7 @@ struct amf_ue_s {
         CLEAR_AMF_UE_TIMER((__aMF)->t3570); \
         CLEAR_AMF_UE_TIMER((__aMF)->mobile_reachable); \
         CLEAR_AMF_UE_TIMER((__aMF)->implicit_deregistration); \
+        CLEAR_AMF_UE_TIMER((__aMF)->mbsr_deregistration); \
     } while(0);
 #define CLEAR_AMF_UE_TIMER(__aMF_UE_TIMER) \
     do { \
@@ -729,7 +794,7 @@ struct amf_ue_s {
         ogs_pkbuf_t     *pkbuf;
         ogs_timer_t     *timer;
         uint32_t        retry_count;;
-    } t3513, t3522, t3550, t3555, t3560, t3570, mobile_reachable, implicit_deregistration;
+    } t3513, t3522, t3550, t3555, t3560, t3570, mobile_reachable, implicit_deregistration, mbsr_deregistration;
 
     /* UE Radio Capability */
     OCTET_STRING_t  ueRadioCapability;
@@ -740,6 +805,14 @@ struct amf_ue_s {
         OCTET_STRING_t container;
         NGAP_Cause_PR group;
         long cause;
+
+        /* An MBSR (a mobile IAB-MT) that operates without PDU sessions hands over with a dummy PDU session: its PDU
+         * session information goes to the target NG-RAN node and to no SMF. dummy_transfer is the transfer container of
+         * the HANDOVER REQUIRED item, dummy_path_switch the PATH SWITCH REQUEST that carried the dummy item. */
+        bool dummy_pdu_session;
+        NGAP_PDUSessionID_t dummy_psi;
+        OCTET_STRING_t dummy_transfer;
+        bool dummy_path_switch;
     } handover;
 
     /* SubscriptionId of Subscription to Data Change Notification to UDM */
@@ -1264,6 +1337,19 @@ typedef struct amf_mbs_context_s {
     ogs_time_t response_deadline;
     bool response_window_is_update;
 
+    /*
+     * The AMF set (TS 23.527 V19.5.0 cl. 8.3.2.4): the AMF that holds the context keeps a copy of it in the other AMFs
+     * of its AMF set, so that one of them can become the AMF of the broadcast MBS session when it fails (namf-mbs-set.c).
+     * standby is true in such a copy: it is no context of an NG-RAN procedure, nothing is sent to an NG-RAN for it, and
+     * owner_instance_id is the NF instance ID of the AMF that holds the context. The copy has the mbsContextRef of the
+     * context (the MB-SMF addresses the AMF that took over with it). holder_instance_id are the AMFs that hold a copy.
+     */
+#define AMF_MBS_SET_MAX_HOLDERS 16
+    bool standby;
+    char *owner_instance_id;
+    char *holder_instance_id[AMF_MBS_SET_MAX_HOLDERS];
+    int num_holders;
+
 } amf_mbs_context_t;
 
 /*
@@ -1537,6 +1623,11 @@ bool amf_pdu_res_setup_req_transfer_needed(amf_ue_t *amf_ue);
     (amf_handover_request_transfer_needed(__aMF) == true)
 bool amf_handover_request_transfer_needed(amf_ue_t *amf_ue);
 
+/* The UE is an MBSR (mobile IAB-MT) without PDU sessions that hands over with a dummy PDU session (PDU session identity
+ * 0, "no PDU session identity assigned"): \p count is the length of the PDU session list of the HANDOVER REQUIRED or of
+ * the PATH SWITCH REQUEST and \p psi the PDU session identity of its first item */
+bool amf_ue_mbsr_dummy_pdu_session(amf_ue_t *amf_ue, int count, NGAP_PDUSessionID_t psi);
+
 #define PAGING_ONGOING(__aMF) \
     (amf_paging_ongoing(__aMF) == true)
 bool amf_paging_ongoing(amf_ue_t *amf_ue);
@@ -1557,6 +1648,20 @@ bool amf_gnb_without_mbs(const amf_gnb_t *gnb);
 typedef struct amf_mbs_paging_strategy_s amf_mbs_paging_strategy_t;
 const amf_mbs_paging_strategy_t *amf_mbs_paging_strategy_find(bool has_five_qi, int five_qi, bool has_arp,
         int arp_priority_level);
+
+/* The MBSRAI values of the Feature authorization indication (TS 24.501 clause 9.11.3.105) */
+#define AMF_MBSR_NO_INFORMATION     0
+#define AMF_MBSR_NOT_AUTHORIZED     1   /* not authorized to operate as MBSR but allowed to operate as a UE */
+#define AMF_MBSR_AUTHORIZED         2
+void amf_ue_set_mbsr_operation_allowed(
+        amf_ue_t *amf_ue, OpenAPI_mbsr_operation_allowed_t *mbsr_operation_allowed);
+/* The MBSR authorization of the UE, for the UE that indicated itself as a mobile IAB node on its NG connection */
+int amf_ue_mbsr_authorization(amf_ue_t *amf_ue);
+/* Whether the Area Code \p code is configured (amf.mbsr.area_code) with the TAI of the PLMN \p plmn_id and the TAC \p tac */
+bool amf_mbsr_area_code_has_tai(const char *code, const ogs_plmn_id_t *plmn_id, uint32_t tac);
+/* Whether the Registration of the UE is rejected because it is an MBSR that is not authorized and the PLMN, by the
+ * operator configuration, does not allow such an MBSR-UE to be registered */
+bool amf_ue_mbsr_registration_refused(amf_ue_t *amf_ue);
 ogs_s_nssai_t *amf_find_s_nssai(
         ogs_plmn_id_t *served_plmn_id, ogs_s_nssai_t *s_nssai);
 

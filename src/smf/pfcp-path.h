@@ -29,6 +29,7 @@ extern "C" {
 
 int smf_pfcp_open(void);
 void smf_pfcp_close(void);
+void smf_pfcp_peer_start(ogs_pfcp_node_t *node);
 
 int smf_pfcp_send_modify_list(
         smf_sess_t *sess,
@@ -45,6 +46,21 @@ int smf_5gc_pfcp_send_qos_flow_list_modification_request(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
         uint64_t flags, ogs_time_t duration);
 int smf_5gc_pfcp_send_usage_monitoring_request(smf_sess_t *sess);
+
+/*
+ * The S-NSSAI of the session changed: a Session Modification Request of its own carries it to the UP function. The flag is the
+ * SMF's own (xact->modify_flags, bit 62), it is not a PFCP library flag.
+ */
+#define SMF_PFCP_MODIFY_S_NSSAI ((uint64_t)1<<62)
+int smf_5gc_pfcp_send_s_nssai_update_request(smf_sess_t *sess);
+
+/* The pause of the charging of the PDU session starts or stops: the Session Modification Request has the SUMPC or the RUMUC flag */
+#define SMF_PFCP_MODIFY_CHARGING_PAUSE ((uint64_t)1<<61)
+int smf_5gc_pfcp_send_charging_pause_request(smf_sess_t *sess);
+
+/* The TL-Container of the SMF/CUC for the CN-TL goes in a Session Modification Request of its own (sess->tsn.request) */
+#define SMF_PFCP_MODIFY_TL_CONTAINER ((uint64_t)1<<60)
+int smf_5gc_pfcp_send_tl_container_request(smf_sess_t *sess);
 int smf_5gc_pfcp_send_qos_monitoring_request(smf_sess_t *sess, smf_bearer_t *qos_flow);
 int smf_5gc_pfcp_send_l4s_request(smf_sess_t *sess, smf_bearer_t *qos_flow);
 /* Associates the PDU session with the multicast MBS session (DL PDRs for its data and the MBS Session N4 Control Information), or
@@ -55,6 +71,7 @@ int smf_5gc_pfcp_send_mbs_association_request(smf_sess_t *sess, smf_mbs_sess_t *
 int smf_5gc_pfcp_send_mbs_suspension_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool resume);
 /* The new Multicast Transport Information of the MBS session to the UPF of the PDU session that is associated with it */
 int smf_5gc_pfcp_send_mbs_transport_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+int smf_5gc_pfcp_send_iptv_request(smf_sess_t *sess);
 int smf_5gc_pfcp_send_one_qos_flow_modification_request(
         smf_bearer_t *qos_flow, ogs_sbi_stream_t *stream,
         uint64_t flags, ogs_time_t duration);

@@ -180,10 +180,13 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
         ogs_pfcp_build_create_qer(&req->create_qer[i], i, qer);
         /* TS 29.244 V18.10.0 cl. 5.34.2.2: "the IQFISN (Insert DL MBS QFI Sequence Number) flag in the Create QER
          * IE shall be set to "1" to request the MB-UPF to insert the DL MBS QFI Sequence Number in the PDU session
-         * container in user plane packets"; cl. 8.2.216: "Bit 1 - IQFISN" of octet 5. */
-        req->create_qer[i].qer_indications.presence = 1;
-        req->create_qer[i].qer_indications.data = &qer_indications;
-        req->create_qer[i].qer_indications.len = sizeof(qer_indications);
+         * container in user plane packets"; cl. 8.2.216: "Bit 1 - IQFISN" of octet 5. The QER of the Session-AMBR is
+         * not the QER of a flow: it has no QFI and inserts nothing. */
+        if (qer->qfi) {
+            req->create_qer[i].qer_indications.presence = 1;
+            req->create_qer[i].qer_indications.data = &qer_indications;
+            req->create_qer[i].qer_indications.len = sizeof(qer_indications);
+        }
         i++;
     }
 
@@ -400,6 +403,9 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
     ogs_pfcp_session_modification_request_t *req = NULL;
     ogs_pkbuf_t *pkbuf = NULL;
     ogs_pfcp_smreq_flags_t smreq_flags;
+    ogs_pfcp_node_id_t node_id;
+    ogs_pfcp_f_seid_t f_seid;
+    int len;
     uint8_t qer_indications = 0x01;    /* IQFISN */
     uint8_t traffic_endpoint_id = 1;
     uint32_t up_inactivity_timer, up_inactivity_seconds;
@@ -417,6 +423,29 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
     }
 
     req = &pfcp_message->pfcp_session_modification_request;
+
+    /* A takeover carries the Node ID of this MB-SMF of the set and the CP F-SEID it assigns.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.1. */
+    if (mod->takeover) {
+        if (ogs_pfcp_sockaddr_to_node_id(&node_id, &len) != OGS_OK) {
+            ogs_error("ogs_pfcp_sockaddr_to_node_id() failed");
+            ogs_free(pfcp_message);
+            return NULL;
+        }
+        req->node_id.presence = 1;
+        req->node_id.data = &node_id;
+        req->node_id.len = len;
+
+        if (ogs_pfcp_sockaddr_to_f_seid(&f_seid, &len) != OGS_OK) {
+            ogs_error("ogs_pfcp_sockaddr_to_f_seid() failed");
+            ogs_free(pfcp_message);
+            return NULL;
+        }
+        f_seid.seid = htobe64(mbs_sess->smf_n4mb_seid);
+        req->cp_f_seid.presence = 1;
+        req->cp_f_seid.data = &f_seid;
+        req->cp_f_seid.len = len;
+    }
 
     ogs_pfcp_pdrbuf_init();
 
@@ -531,6 +560,12 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         req->remove_qer[i].qer_id.presence = 1;
         req->remove_qer[i].qer_id.u32 = flows->removed[i].qer_id;
     }
+    /* the QER of the Session-AMBR that is gone (the PDRs that named it name their own QER only, in the Update PDR below) */
+    if (flows && flows->shared_qer_removed_id) {
+        req->remove_qer[flows->num_removed].presence = 1;
+        req->remove_qer[flows->num_removed].qer_id.presence = 1;
+        req->remove_qer[flows->num_removed].qer_id.u32 = flows->shared_qer_removed_id;
+    }
 
     for (i = 0; flows && i < flows->num_added; i++) {
         ogs_pfcp_pdr_t *pdr = flows->added[i];
@@ -552,6 +587,22 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         req->create_qer[i].qer_indications.data = &qer_indications;
         req->create_qer[i].qer_indications.len = sizeof(qer_indications);
     }
+    /* the QER of the Session-AMBR that comes (no QFI, no QER Indications: it is not the QER of a flow) */
+    if (flows && flows->shared_qer_created) {
+        ogs_assert(mbs_sess->shared_qer);
+        ogs_pfcp_build_create_qer(&req->create_qer[flows->num_added], flows->num_added, mbs_sess->shared_qer);
+    }
+
+    /* The PDRs of the flows that stay name another list of QERs: the whole list, as a PDR names the list of all its QERs
+     * (TS 29.244 V19.6.0 table 7.5.4.2-1, QER ID). */
+    for (i = 0; flows && i < flows->num_requalified; i++) {
+        const ogs_pfcp_pdr_t *pdr = flows->requalified[i];
+
+        req->update_pdr[i].presence = 1;
+        req->update_pdr[i].pdr_id.presence = 1;
+        req->update_pdr[i].pdr_id.u16 = pdr->id;
+        ogs_pfcp_build_pdr_qer_ids(req->update_pdr[i].qer_id, OGS_ARRAY_SIZE(req->update_pdr[i].qer_id), pdr);
+    }
 
     /* A flow that stays with other bit rates (TS 29.244 table 7.5.4.1-1, Update QER). */
     for (i = 0; flows && i < flows->num_updated; i++) {
@@ -563,6 +614,13 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
             req->update_qer[i].maximum_bitrate.presence = 1;
         if (flows->updated_gbr_removed[i])
             req->update_qer[i].guaranteed_bitrate.presence = 1;
+    }
+    /* the QER of the Session-AMBR with another Maximum Bitrate */
+    if (flows && flows->shared_qer_updated) {
+        ogs_assert(mbs_sess->shared_qer);
+        ogs_pfcp_build_update_qer(&req->update_qer[flows->num_updated], flows->num_updated, mbs_sess->shared_qer,
+                OGS_PFCP_MODIFY_QOS_MODIFY);
+        req->update_qer[flows->num_updated].qer_indications.presence = 0;
     }
 
     /* TS 29.244 V18.10.0 clause 5.34.2.5: "The MB-SMF may request the MB-UPF, in a PFCP Session Modification Request, to

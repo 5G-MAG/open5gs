@@ -157,6 +157,163 @@ amf_mbs_context_unit_exe = executable('amf-mbs-context',
 
 test('amf-mbs-context', amf_mbs_context_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_evts_unit_exe = executable('amf-evts',
+    sources : files('amf-evts-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libamf_dep)
+
+test('amf-evts', amf_evts_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbs_set_unit_exe = executable('amf-mbs-set',
+    sources : files('amf-mbs-set-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libamf_dep)
+
+test('amf-mbs-set', amf_mbs_set_unit_exe, is_parallel : false, suite: 'unit')
+
+nrf_profile_changed_unit_exe = executable('nrf-profile-changed',
+    sources : files('nrf-profile-changed-test.c'),
+    include_directories : include_directories('../../src/nrf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libnrf_dep)
+
+test('nrf-profile-changed', nrf_profile_changed_unit_exe, is_parallel : false, suite: 'unit')
+
+pcf_mbs_policy_unit_exe = executable('pcf-mbs-policy',
+    sources : files('pcf-mbs-policy-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs-policy', pcf_mbs_policy_unit_exe, is_parallel : false, suite: 'unit')
+
+pcf_mbs_auth_unit_exe = executable('pcf-mbs-auth',
+    sources : files('pcf-mbs-auth-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs-auth', pcf_mbs_auth_unit_exe, is_parallel : false, suite: 'unit')
+
+pcf_mbs_udr_data_unit_exe = executable('pcf-mbs-udr-data',
+    sources : files('pcf-mbs-udr-data-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs-udr-data', pcf_mbs_udr_data_unit_exe, is_parallel : false, suite: 'unit')
+
+pcf_mbs_sbi_unit_exe = executable('pcf-mbs-sbi',
+    sources : files('pcf-mbs-sbi-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs-sbi', pcf_mbs_sbi_unit_exe, is_parallel : false, suite: 'unit')
+
+pcf_mbs_charging_unit_exe = executable('pcf-mbs-charging',
+    sources : files('pcf-mbs-charging-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs-charging', pcf_mbs_charging_unit_exe, is_parallel : false, suite: 'unit')
+
+pcf_mbs_qoschar_unit_exe = executable('pcf-mbs-qoschar',
+    sources : files('pcf-mbs-qoschar-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs-qoschar', pcf_mbs_qoschar_unit_exe, is_parallel : false, suite: 'unit')
+
+pcf_mbs_redirect_unit_exe = executable('pcf-mbs-redirect',
+    sources : files('pcf-mbs-redirect-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs-redirect', pcf_mbs_redirect_unit_exe, is_parallel : false, suite: 'unit')
+
+pcf_mbs_triggers_unit_exe = executable('pcf-mbs-triggers',
+    sources : files('pcf-mbs-triggers-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs-triggers', pcf_mbs_triggers_unit_exe, is_parallel : false, suite: 'unit')
+
+pcf_mbs_failure_unit_exe = executable('pcf-mbs-failure',
+    sources : files('pcf-mbs-failure-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs-failure', pcf_mbs_failure_unit_exe, is_parallel : false, suite: 'unit')
+
+bsf_mbs_binding_unit_exe = executable('bsf-mbs-binding',
+    sources : files('bsf-mbs-binding-test.c'),
+    include_directories : include_directories('../../src/bsf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libbsf_dep)
+
+test('bsf-mbs-binding', bsf_mbs_binding_unit_exe, is_parallel : false, suite: 'unit')
+
+udr_mbs_policy_unit_exe = executable('udr-mbs-policy',
+    sources : files('udr-mbs-policy-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudr_dep)
+
+test('udr-mbs-policy', udr_mbs_policy_unit_exe, is_parallel : false, suite: 'unit')
+
+udr_iptv_config_unit_exe = executable('udr-iptv-config',
+    sources : files('udr-iptv-config-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudr_dep)
+
+test('udr-iptv-config', udr_iptv_config_unit_exe, is_parallel : false, suite: 'unit')
+
+udr_app_subs_unit_exe = executable('udr-app-subs',
+    sources : files('udr-app-subs-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudr_dep)
+
+test('udr-app-subs', udr_app_subs_unit_exe, is_parallel : false, suite: 'unit')
+
+udr_iptv_yaml_unit_exe = executable('udr-iptv-yaml',
+    sources : files('udr-iptv-yaml-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudr_dep)
+
+test('udr-iptv-yaml', udr_iptv_yaml_unit_exe, is_parallel : false, suite: 'unit')
+foreach refused : ['no-id', 'supi-and-group', 'no-channel', 'same-id-twice', 'id-with-capitals', 'unknown-access-status']
+    test('udr-iptv-yaml-' + refused, udr_iptv_yaml_unit_exe, args : [refused], is_parallel : false, suite: 'unit')
+endforeach
+
+udr_mbsr_operation_allowed_unit_exe = executable('udr-mbsr-operation-allowed',
+    sources : files('udr-mbsr-operation-allowed-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : [libudr_dep, libdbi_dep])
+
+test('udr-mbsr-operation-allowed', udr_mbsr_operation_allowed_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_inactive_unit_exe = executable('amf-inactive',
     sources : files('amf-inactive-test.c'),
     include_directories : include_directories('../../src/amf'),
@@ -191,6 +348,7 @@ smf_mbs_unit_exe = executable('smf-mbs',
                  '-Wl,--wrap=smf_namf_comm_send_n1_n2_message_transfer',
                  '-Wl,--wrap=smf_5gc_pfcp_send_qos_flow_list_modification_request',
                  '-Wl,--wrap=smf_sbi_send_amf_event_unsubscribe',
+                 '-Wl,--wrap=smf_sbi_send_amf_event_update',
                  '-Wl,--wrap=smf_gtp2_send_modify_bearer_response',
                  '-Wl,--wrap=ogs_sbi_stream_find_by_id'],
     dependencies : libsmf_dep)
@@ -213,17 +371,74 @@ smf_mbs_mobility_unit_exe = executable('smf-mbs-mobility',
 
 test('smf-mbs-mobility', smf_mbs_mobility_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_legs_unit_exe = executable('smf-mbs-legs',
+    sources : files('smf-mbs-legs-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_pfcp_xact_local_create',
+                 '-Wl,--wrap=ogs_pfcp_xact_update_tx',
+                 '-Wl,--wrap=ogs_pfcp_xact_commit',
+                 '-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_from_stream',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=smf_mbs_nrf_session_created',
+                 '-Wl,--wrap=ogs_asn_ip_to_BIT_STRING'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-legs', smf_mbs_legs_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_mbs_subsc_unit_exe = executable('smf-mbs-subsc',
+    sources : files('smf-mbs-subsc-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_invalid_param',
+                 '-Wl,--wrap=ogs_sbi_server_from_stream',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-subsc', smf_mbs_subsc_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_redirect_unit_exe = executable('smf-mbs-redirect',
     sources : files('smf-mbs-redirect-test.c'),
     include_directories : include_directories('../../src/smf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
     link_args : ['-Wl,--wrap=ogs_sbi_send_request_to_client',
+                 '-Wl,--wrap=smf_sbi_old_discover_and_send',
                  '-Wl,--wrap=ogs_sbi_server_send_response',
                  '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_invalid_param',
                  '-Wl,--wrap=ogs_sbi_server_from_stream'],
     dependencies : libsmf_dep)
 
 test('smf-mbs-redirect', smf_mbs_redirect_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_mbs_features_unit_exe = executable('smf-mbs-features',
+    sources : files('smf-mbs-features-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_invalid_param',
+                 '-Wl,--wrap=ogs_sbi_server_from_stream'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-features', smf_mbs_features_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_mbs_http_unit_exe = executable('smf-mbs-http',
+    sources : files('smf-mbs-http-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_invalid_param',
+                 '-Wl,--wrap=ogs_sbi_server_send_method_not_allowed'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-http', smf_mbs_http_unit_exe, is_parallel : false, suite: 'unit')
 
 smf_mbs_pcc_unit_exe = executable('smf-mbs-pcc',
     sources : files('smf-mbs-pcc-test.c'),
@@ -232,6 +447,18 @@ smf_mbs_pcc_unit_exe = executable('smf-mbs-pcc',
     dependencies : libsmf_dep)
 
 test('smf-mbs-pcc', smf_mbs_pcc_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_mbs_pcf_local_unit_exe = executable('smf-mbs-pcf-local',
+    sources : files('smf-mbs-pcf-local-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_send_request_to_client',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-pcf-local', smf_mbs_pcf_local_unit_exe, is_parallel : false, suite: 'unit')
 
 smf_pdu_chf_unit_exe = executable('smf-pdu-chf',
     sources : files('smf-pdu-chf-test.c'),
@@ -266,6 +493,7 @@ smf_nf_instance_unit_exe = executable('smf-nf-instance',
 
 test('smf-nf-instance', smf_nf_instance_unit_exe, is_parallel : false, suite: 'unit')
 
+
 smf_qos_modify_unit_exe = executable('smf-qos-modify',
     sources : files('smf-qos-modify-test.c'),
     include_directories : include_directories('../../src/smf'),
@@ -285,6 +513,61 @@ smf_n4_unit_exe = executable('smf-n4',
 
 test('smf-n4', smf_n4_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_s_nssai_update_unit_exe = executable('smf-s-nssai-update',
+    sources : files('smf-s-nssai-update-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=smf_5gc_pfcp_send_s_nssai_update_request',
+                 '-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=smf_sbi_send_sm_context_update_error'],
+    dependencies : libsmf_dep)
+
+test('smf-s-nssai-update', smf_s_nssai_update_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_vn_group_unit_exe = executable('smf-vn-group',
+    sources : files('smf-vn-group-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-vn-group', smf_vn_group_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_charging_pause_unit_exe = executable('smf-charging-pause',
+    sources : files('smf-charging-pause-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=smf_5gc_pfcp_send_charging_pause_request',
+                 '-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=smf_sbi_send_sm_context_update_error'],
+    dependencies : libsmf_dep)
+
+test('smf-charging-pause', smf_charging_pause_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_hr_sbo_unit_exe = executable('smf-hr-sbo',
+    sources : files('smf-hr-sbo-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-hr-sbo', smf_hr_sbo_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_tsn_cuc_unit_exe = executable('smf-tsn-cuc',
+    sources : files('smf-tsn-cuc-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=smf_5gc_pfcp_send_tl_container_request'],
+    dependencies : libsmf_dep)
+
+test('smf-tsn-cuc', smf_tsn_cuc_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_iptv_unit_exe = executable('smf-iptv',
+    sources : files('smf-iptv-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-iptv', smf_iptv_unit_exe, is_parallel : false, suite: 'unit')
+
 upf_mbs_tunnel_unit_exe = executable('upf-mbs-tunnel',
     sources : files('upf-mbs-tunnel-test.c'),
     include_directories : include_directories('../../src/upf'),
@@ -293,6 +576,108 @@ upf_mbs_tunnel_unit_exe = executable('upf-mbs-tunnel',
 
 test('upf-mbs-tunnel', upf_mbs_tunnel_unit_exe, is_parallel : false, suite: 'unit')
 
+upf_nf_instance_unit_exe = executable('upf-nf-instance',
+    sources : files('upf-nf-instance-test.c'),
+    include_directories : include_directories('../../src/upf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libupf_dep)
+
+test('upf-nf-instance', upf_nf_instance_unit_exe, is_parallel : false, suite: 'unit')
+
+nrf_discovery_selection_unit_exe = executable('nrf-discovery-selection',
+    sources : files('nrf-discovery-selection-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsbi_dep)
+
+test('nrf-discovery-selection', nrf_discovery_selection_unit_exe, is_parallel : false, suite: 'unit')
+
+nef_session_discovery_unit_exe = executable('nef-session-discovery',
+    sources : files('nef-session-discovery-test.c'),
+    include_directories : include_directories('../../src/nef'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libnef_dep)
+
+test('nef-session-discovery', nef_session_discovery_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_mb_smf_features_unit_exe = executable('smf-mb-smf-features',
+    sources : files('smf-mb-smf-features-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-mb-smf-features', smf_mb_smf_features_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_mbs_upf_nrf_unit_exe = executable('smf-mbs-upf-nrf',
+    sources : files('smf-mbs-upf-nrf-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-upf-nrf', smf_mbs_upf_nrf_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_mbs_takeover_unit_exe = executable('smf-mbs-takeover',
+    sources : files('smf-mbs-takeover-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-takeover', smf_mbs_takeover_unit_exe, is_parallel : false, suite: 'unit')
+
+nef_unit_exe = executable('nef',
+    sources : files('nef-test.c'),
+    include_directories : include_directories('../../src/nef'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libnef_dep)
+
+test('nef', nef_unit_exe, is_parallel : false, suite: 'unit')
+
+nef_redirect_unit_exe = executable('nef-redirect',
+    sources : files('nef-redirect-test.c'),
+    include_directories : include_directories('../../src/nef'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error'],
+    dependencies : libnef_dep)
+
+test('nef-redirect', nef_redirect_unit_exe, is_parallel : false, suite: 'unit')
+
+scp_redirect_unit_exe = executable('scp-redirect',
+    sources : files('scp-redirect-test.c'),
+    include_directories : include_directories('../../src/scp'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libscp_dep)
+
+test('scp-redirect', scp_redirect_unit_exe, is_parallel : false, suite: 'unit')
+
+nef_iptv_unit_exe = executable('nef-iptv',
+    sources : files('nef-iptv-test.c'),
+    include_directories : include_directories('../../src/nef'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_invalid_param',
+                 '-Wl,--wrap=ogs_sbi_server_from_stream',
+                 '-Wl,--wrap=ogs_sbi_server_uri',
+                 '-Wl,--wrap=nef_sbi_discover_and_send'],
+    dependencies : libnef_dep)
+
+test('nef-iptv', nef_iptv_unit_exe, is_parallel : false, suite: 'unit')
+
+nef_mbs_pp_unit_exe = executable('nef-mbs-pp',
+    sources : files('nef-mbs-pp-test.c'),
+    include_directories : include_directories('../../src/nef'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libnef_dep)
+
+test('nef-mbs-pp', nef_mbs_pp_unit_exe, is_parallel : false, suite: 'unit')
+
+sbi_server_error_unit_exe = executable('sbi-server-error',
+    sources : files('sbi-server-error-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsbi_dep)
+
+test('sbi-server-error', sbi_server_error_unit_exe, is_parallel : false, suite: 'unit')
+
 nas_bitrate_unit_exe = executable('nas-bitrate',
     sources : files('nas-bitrate-test.c'),
     c_args : testunit_core_cc_flags,
@@ -300,6 +685,102 @@ nas_bitrate_unit_exe = executable('nas-bitrate',
 
 test('nas-bitrate', nas_bitrate_unit_exe, is_parallel : false, suite: 'unit')
 
+nas_feature_authorization_unit_exe = executable('nas-feature-authorization',
+    sources : files('nas-feature-authorization-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libnas_5gs_dep)
+
+test('nas-feature-authorization', nas_feature_authorization_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbsr_unit_exe = executable('amf-mbsr',
+    sources : files('amf-mbsr-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=nas_5gs_send_configuration_update_command'],
+    dependencies : libamf_dep)
+
+test('amf-mbsr', amf_mbsr_unit_exe, is_parallel : false, suite: 'unit')
+
+sbi_custom_headers_unit_exe = executable('sbi-custom-headers',
+    sources : files('sbi-custom-headers-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsbi_dep)
+
+test('sbi-custom-headers', sbi_custom_headers_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbsr_recur_unit_exe = executable('amf-mbsr-recur',
+    sources : files('amf-mbsr-recur-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-mbsr-recur', amf_mbsr_recur_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbsr_handover_unit_exe = executable('amf-mbsr-handover',
+    sources : files('amf-mbsr-handover-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-mbsr-handover', amf_mbsr_handover_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_additional_uli_unit_exe = executable('amf-additional-uli',
+    sources : files('amf-additional-uli-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-additional-uli', amf_additional_uli_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbsr_dereg_unit_exe = executable('amf-mbsr-deregistration',
+    sources : files('amf-mbsr-deregistration-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=nas_5gs_send_de_registration_request'],
+    dependencies : libamf_dep)
+
+test('amf-mbsr-deregistration', amf_mbsr_dereg_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbsr_update_modes_unit_exe = executable('amf-mbsr-update-modes',
+    sources : files('amf-mbsr-update-modes-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=nas_5gs_send_de_registration_request',
+                 '-Wl,--wrap=nas_5gs_send_gmm_reject',
+                 '-Wl,--wrap=amf_ue_sbi_discover_and_send'],
+    dependencies : libamf_dep)
+
+test('amf-mbsr-update-modes', amf_mbsr_update_modes_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbsr_held_back_unit_exe = executable('amf-mbsr-held-back',
+    sources : files('amf-mbsr-held-back-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=nas_5gs_send_de_registration_request',
+                 '-Wl,--wrap=nas_5gs_send_gmm_reject',
+                 '-Wl,--wrap=amf_ue_sbi_discover_and_send',
+                 '-Wl,--wrap=ogs_sbi_server_send_response'],
+    dependencies : libamf_dep)
+
+test('amf-mbsr-held-back', amf_mbsr_held_back_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbsr_ue_context_unit_exe = executable('amf-mbsr-ue-context',
+    sources : files('amf-mbsr-ue-context-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_response'],
+    dependencies : libamf_dep)
+
+test('amf-mbsr-ue-context', amf_mbsr_ue_context_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbsr_ran_update_unit_exe = executable('amf-mbsr-ran-update',
+    sources : files('amf-mbsr-ran-update-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-mbsr-ran-update', amf_mbsr_ran_update_unit_exe, is_parallel : false, suite: 'unit')
 dbi_mbs_unit_exe = executable('dbi-mbs',
     sources : files('dbi-mbs-test.c'),
     c_args : testunit_core_cc_flags,
@@ -367,3 +848,39 @@ udm_pp_data_unit_exe = executable('udm-pp-data',
     dependencies : libudm_dep)
 
 test('udm-pp-data', udm_pp_data_unit_exe, is_parallel : false, suite: 'unit')
+
+pfcp_update_pdr_unit_exe = executable('pfcp-update-pdr',
+    sources : files('pfcp-update-pdr-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libpfcp_dep)
+
+test('pfcp-update-pdr', pfcp_update_pdr_unit_exe, is_parallel : false, suite: 'unit')
+
+pfcp_ip_multicast_report_unit_exe = executable('pfcp-ip-multicast-report',
+    sources : files('pfcp-ip-multicast-report-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libpfcp_dep)
+
+test('pfcp-ip-multicast-report', pfcp_ip_multicast_report_unit_exe, is_parallel : false, suite: 'unit')
+
+pfcp_tl_container_unit_exe = executable('pfcp-tl-container',
+    sources : files('pfcp-tl-container-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libpfcp_dep)
+
+test('pfcp-tl-container', pfcp_tl_container_unit_exe, is_parallel : false, suite: 'unit')
+
+pfcp_smf_set_unit_exe = executable('pfcp-smf-set',
+    sources : files('pfcp-smf-set-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libpfcp_dep)
+
+test('pfcp-smf-set', pfcp_smf_set_unit_exe, is_parallel : false, suite: 'unit')
+
+pcf_iptv_unit_exe = executable('pcf-iptv',
+    sources : files('pcf-iptv-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-iptv', pcf_iptv_unit_exe, is_parallel : false, suite: 'unit')

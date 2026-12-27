@@ -807,6 +807,8 @@ bool pcf_npcf_smpolicycontrol_handle_create(pcf_sess_t *sess,
             sess->home.presence == true ? &sess->home.plmn_id : NULL,
             &sess->s_nssai, PCF_METR_CTR_PA_POLICYSMASSOREQ, 1);
 
+    pcf_iptv_sess_set_groups(sess, SmPolicyContextData->inter_grp_ids);
+
     if (SmPolicyContextData->subs_sess_ambr)
         sess->subscribed_sess_ambr = OpenAPI_ambr_copy(
             sess->subscribed_sess_ambr, SmPolicyContextData->subs_sess_ambr);
@@ -3594,6 +3596,24 @@ bool pcf_npcf_smpolicycontrol_handle_update(pcf_sess_t *sess,
                 recvmsg, "No SmPolicyUpdateContextData", recvmsg->h.uri,
                 NULL));
         return false;
+    }
+
+    /* the joins and the leaves of the 5G-RG of the IPTV service (TS 29.512 V19.7.0 clause C.3.4.2) */
+    switch (pcf_iptv_sess_report(sess, UpdateData)) {
+    case PCF_IPTV_REPORT_INCOMPLETE:
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                recvmsg, "An IpMulticastAddressInfo has neither ipv4MulAddr nor ipv6MulAddr", recvmsg->h.uri,
+                "MANDATORY_IE_MISSING"));
+        return false;
+    case PCF_IPTV_REPORT_INVALID:
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                recvmsg, "An address of mulAddrInfos is not valid", recvmsg->h.uri,
+                "OPTIONAL_IE_INCORRECT"));
+        return false;
+    default:
+        break;
     }
 
     OpenAPI_list_for_each(UpdateData->rule_reports, node) {

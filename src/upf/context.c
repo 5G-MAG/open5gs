@@ -19,9 +19,13 @@
 #include <inttypes.h>
 
 #include "context.h"
+#include "tsn-tl.h"
+#include "nw-tt.h"
+#include "pim.h"
 #include "path-management.h"
 #include "mbs-charging.h"
 #include "mbs-n19mb.h"
+#include "ip-multicast.h"
 #include "pfcp-path.h"
 #include "qos-monitoring.h"
 #include "multicastrouter/multicastrouter.h"
@@ -75,6 +79,18 @@ void upf_context_init(void)
     /* The UPF sends the MBS data it receives over N19mb to the PDU sessions that are associated with the MBS session.
      * Basis: 3GPP TS 29.244 V19.6.0, clause 8.2.25. */
     ogs_pfcp_self()->up_function_features.mbsn4 = 1;
+    /* The UPF supports IPTV: it ends the IGMP and MLD messages of the UE and replicates the IP multicast traffic of N6.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.25. */
+    ogs_pfcp_self()->up_function_features.iptv = 1;
+    /* The UPF forwards the traffic of a 5G VN group by its internal interface, locally between the PDU sessions of the group.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.23.1. */
+    ogs_pfcp_self()->up_function_features.gcom = 1;
+    /* The CP function stops and resumes the usage measurement of the URRs with ASPOC with the SUMPC and RUMUC flags.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.30. */
+    ogs_pfcp_self()->up_function_features.nspoc = 1;
+    /* The UPF activates and deactivates pre-defined PDRs on request of the SMF (octet 7).
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.19. */
+    ogs_pfcp_self()->up_function_features.adpdp = 1;
     ogs_pfcp_self()->up_function_features_len = 10;
 
     ogs_list_init(&self.sess_list);
@@ -104,6 +120,8 @@ void upf_context_init(void)
     memset(self.mbs_multicastrouter_output_interface, 0, sizeof self.mbs_multicastrouter_output_interface);
     self.mbs_multicastrouter_activate = false;
 
+    upf_ipmc_init();
+
     context_initialized = 1;
 }
 
@@ -122,6 +140,10 @@ void upf_context_final(void)
 
     upf_gtpu_path_final();
     upf_sess_remove_all();
+    upf_ipmc_final();
+    upf_tsn_final();
+    upf_nwtt_final();
+    upf_pim_final();
     upf_n19mb_final();
     upf_mbs_sess_remove_all();
 
@@ -176,6 +198,30 @@ static int upf_context_validation(void)
         ogs_error("No upf.session.subnet: in '%s'", ogs_app()->file);
         return OGS_ERROR;
     }
+    /*
+     * The S-NSSAI list of an MbUpfInfo has at least one entry; the profile builder lists the DNNs of each S-NSSAI.
+     * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.1.6.2.94 and 6.1.6.2.14.
+     */
+    if (ogs_sbi_self()->nf_instance) {
+        ogs_sbi_nf_info_t *nf_info = NULL;
+        int i;
+
+        ogs_list_for_each(&ogs_sbi_self()->nf_instance->nf_info_list, nf_info) {
+            if (nf_info->nf_type != OpenAPI_nf_type_MB_UPF)
+                continue;
+            if (nf_info->mb_upf.served.num_of_slice == 0) {
+                ogs_error("No upf.mbs.info.s_nssai in '%s'", ogs_app()->file);
+                return OGS_ERROR;
+            }
+            for (i = 0; i < nf_info->mb_upf.served.num_of_slice; i++) {
+                if (nf_info->mb_upf.served.slice[i].num_of_dnn == 0) {
+                    ogs_error("No DNN for upf.mbs.info.s_nssai [SST:%d] in '%s'",
+                            nf_info->mb_upf.served.slice[i].s_nssai.sst, ogs_app()->file);
+                    return OGS_ERROR;
+                }
+            }
+        }
+    }
     /* TS 29.281 cl. 7.2.1: an Echo Request is not sent "more often than every 60 s on each path"; cl. 12.2: T3-RESPONSE has
      * no value in the specification, and cl. 12.3 gives 5 as the recommended N3-REQUESTS */
     if (self.mbs_path_echo_interval) {
@@ -194,6 +240,190 @@ static int upf_context_validation(void)
         ogs_error("upf.mbs.gtpu_path.t3_response and n3_requests without echo_interval in '%s'", ogs_app()->file);
         return OGS_ERROR;
     }
+    return OGS_OK;
+}
+
+/*
+ * One entry of upf.mbs.info: the MbUpfInfo of an MB-UPF. The keys are those of smf.info (s_nssai with dnn, tai) and
+ * mb_smf_serving_area. The entry is kept as an nf_info of type MB_UPF of the NF instance of this UPF; the NF instance of
+ * the MB-UPF takes it over (see upf_sbi_build_nf_instances()).
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.94.
+ */
+static int parse_mb_upf_info(ogs_yaml_iter_t *info_iter)
+{
+    ogs_sbi_nf_info_t *nf_info = NULL;
+    ogs_sbi_mb_upf_info_t *mb_upf = NULL;
+    ogs_sbi_smf_info_t *served = NULL;
+
+    nf_info = ogs_sbi_nf_info_add(&ogs_sbi_self()->nf_instance->nf_info_list, OpenAPI_nf_type_MB_UPF);
+    if (!nf_info) {
+        ogs_error("Too many upf.mbs.info entries in '%s'", ogs_app()->file);
+        return OGS_ERROR;
+    }
+    mb_upf = &nf_info->mb_upf;
+    served = &mb_upf->served;
+
+    while (ogs_yaml_iter_next(info_iter)) {
+        const char *info_key = ogs_yaml_iter_key(info_iter);
+
+        ogs_assert(info_key);
+        if (!strcmp(info_key, "s_nssai")) {
+            ogs_yaml_iter_t s_nssai_array, s_nssai_iter;
+
+            ogs_yaml_iter_recurse(info_iter, &s_nssai_array);
+            do {
+                const char *sst = NULL, *sd = NULL, *dnn[OGS_MAX_NUM_OF_DNN];
+                int i, num_of_dnn = 0;
+
+                OGS_YAML_ARRAY_NEXT(&s_nssai_array, &s_nssai_iter);
+                while (ogs_yaml_iter_next(&s_nssai_iter)) {
+                    const char *key = ogs_yaml_iter_key(&s_nssai_iter);
+
+                    ogs_assert(key);
+                    if (!strcmp(key, "sst")) {
+                        sst = ogs_yaml_iter_value(&s_nssai_iter);
+                    } else if (!strcmp(key, "sd")) {
+                        sd = ogs_yaml_iter_value(&s_nssai_iter);
+                    } else if (!strcmp(key, "dnn")) {
+                        ogs_yaml_iter_t dnn_array;
+
+                        ogs_yaml_iter_recurse(&s_nssai_iter, &dnn_array);
+                        do {
+                            const char *v = NULL;
+
+                            if (ogs_yaml_iter_type(&dnn_array) == YAML_SEQUENCE_NODE && !ogs_yaml_iter_next(&dnn_array))
+                                break;
+                            v = ogs_yaml_iter_value(&dnn_array);
+                            if (v && num_of_dnn < OGS_MAX_NUM_OF_DNN)
+                                dnn[num_of_dnn++] = v;
+                        } while (ogs_yaml_iter_type(&dnn_array) == YAML_SEQUENCE_NODE);
+                    } else
+                        ogs_warn("unknown key `%s` in upf/mbs/info/s_nssai", key);
+                }
+
+                if (!sst || served->num_of_slice >= OGS_MAX_NUM_OF_SLICE)
+                    continue;
+                served->slice[served->num_of_slice].s_nssai.sst = atoi(sst);
+                if (sd)
+                    served->slice[served->num_of_slice].s_nssai.sd = ogs_uint24_from_string_hexadecimal((char *)sd);
+                else
+                    served->slice[served->num_of_slice].s_nssai.sd.v = OGS_S_NSSAI_NO_SD_VALUE;
+                for (i = 0; i < num_of_dnn; i++)
+                    served->slice[served->num_of_slice].dnn[i] = ogs_strdup(dnn[i]);
+                served->slice[served->num_of_slice].num_of_dnn = num_of_dnn;
+                served->num_of_slice++;
+            } while (ogs_yaml_iter_type(&s_nssai_array) == YAML_SEQUENCE_NODE);
+
+        } else if (!strcmp(info_key, "mb_smf_serving_area")) {
+            ogs_yaml_iter_t area_array;
+
+            ogs_yaml_iter_recurse(info_iter, &area_array);
+            do {
+                const char *v = NULL;
+
+                if (ogs_yaml_iter_type(&area_array) == YAML_SEQUENCE_NODE && !ogs_yaml_iter_next(&area_array))
+                    break;
+                v = ogs_yaml_iter_value(&area_array);
+                if (!v)
+                    continue;
+                if (mb_upf->num_of_mb_smf_serving_area >= OGS_SBI_MAX_NUM_OF_MB_SMF_SERVING_AREA) {
+                    ogs_error("More than %d upf.mbs.info.mb_smf_serving_area in '%s'",
+                            OGS_SBI_MAX_NUM_OF_MB_SMF_SERVING_AREA, ogs_app()->file);
+                    return OGS_ERROR;
+                }
+                mb_upf->mb_smf_serving_area[mb_upf->num_of_mb_smf_serving_area++] = ogs_strdup(v);
+            } while (ogs_yaml_iter_type(&area_array) == YAML_SEQUENCE_NODE);
+
+        } else if (!strcmp(info_key, "tai")) {
+            ogs_yaml_iter_t tai_array, tai_iter;
+
+            ogs_yaml_iter_recurse(info_iter, &tai_array);
+            do {
+                const char *mcc = NULL, *mnc = NULL;
+                int i, num_of_tac = 0;
+                ogs_uint24_t start[OGS_MAX_NUM_OF_TAI], end[OGS_MAX_NUM_OF_TAI];
+
+                OGS_YAML_ARRAY_NEXT(&tai_array, &tai_iter);
+                while (ogs_yaml_iter_next(&tai_iter)) {
+                    const char *key = ogs_yaml_iter_key(&tai_iter);
+
+                    ogs_assert(key);
+                    if (!strcmp(key, "plmn_id")) {
+                        ogs_yaml_iter_t plmn_id_iter;
+
+                        ogs_yaml_iter_recurse(&tai_iter, &plmn_id_iter);
+                        while (ogs_yaml_iter_next(&plmn_id_iter)) {
+                            const char *plmn_id_key = ogs_yaml_iter_key(&plmn_id_iter);
+
+                            ogs_assert(plmn_id_key);
+                            if (!strcmp(plmn_id_key, "mcc"))
+                                mcc = ogs_yaml_iter_value(&plmn_id_iter);
+                            else if (!strcmp(plmn_id_key, "mnc"))
+                                mnc = ogs_yaml_iter_value(&plmn_id_iter);
+                        }
+                    } else if (!strcmp(key, "tac")) {
+                        ogs_yaml_iter_t tac_array;
+
+                        ogs_yaml_iter_recurse(&tai_iter, &tac_array);
+                        do {
+                            char *v = NULL, *low = NULL, *high = NULL;
+
+                            if (ogs_yaml_iter_type(&tac_array) == YAML_SEQUENCE_NODE && !ogs_yaml_iter_next(&tac_array))
+                                break;
+                            v = (char *)ogs_yaml_iter_value(&tac_array);
+                            if (!v || num_of_tac >= OGS_MAX_NUM_OF_TAI)
+                                continue;
+                            /* a TAC, or a range LOW-HIGH of TACs */
+                            low = strsep(&v, "-");
+                            high = v;
+                            if (!low || !*low)
+                                continue;
+                            start[num_of_tac].v = atoi(low);
+                            end[num_of_tac].v = (high && *high) ? atoi(high) : start[num_of_tac].v;
+                            if (end[num_of_tac].v < start[num_of_tac].v)
+                                ogs_error("Invalid TAI range: LOW:%s,HIGH:%s", low, high);
+                            else
+                                num_of_tac++;
+                        } while (ogs_yaml_iter_type(&tac_array) == YAML_SEQUENCE_NODE);
+                    } else
+                        ogs_warn("unknown key `%s` in upf/mbs/info/tai", key);
+                }
+
+                if (!mcc || !mnc || !num_of_tac) {
+                    ogs_warn("Ignore tai : mcc(%p), mnc(%p), num_of_tac(%d)", mcc, mnc, num_of_tac);
+                    continue;
+                }
+                for (i = 0; i < num_of_tac; i++) {
+                    if (start[i].v == end[i].v) {
+                        if (served->num_of_nr_tai >= OGS_MAX_NUM_OF_TAI)
+                            continue;
+                        ogs_plmn_id_build(&served->nr_tai[served->num_of_nr_tai].plmn_id, atoi(mcc), atoi(mnc),
+                                strlen(mnc));
+                        served->nr_tai[served->num_of_nr_tai].tac.v = start[i].v;
+                        served->num_of_nr_tai++;
+                    } else {
+                        /* the ranges of one PLMN are the entry of nr_tai_range of that PLMN */
+                        ogs_sbi_smf_info_t *ranges = served;
+                        int r = ranges->num_of_nr_tai_range;
+
+                        if (r == 0 || ranges->nr_tai_range[r - 1].num_of_tac_range >= OGS_MAX_NUM_OF_TAI ||
+                                ogs_plmn_id_mcc(&ranges->nr_tai_range[r - 1].plmn_id) != atoi(mcc)) {
+                            if (r >= OGS_MAX_NUM_OF_TAI)
+                                continue;
+                            ogs_plmn_id_build(&ranges->nr_tai_range[r].plmn_id, atoi(mcc), atoi(mnc), strlen(mnc));
+                            ranges->num_of_nr_tai_range = ++r;
+                        }
+                        ranges->nr_tai_range[r - 1].start[ranges->nr_tai_range[r - 1].num_of_tac_range].v = start[i].v;
+                        ranges->nr_tai_range[r - 1].end[ranges->nr_tai_range[r - 1].num_of_tac_range].v = end[i].v;
+                        ranges->nr_tai_range[r - 1].num_of_tac_range++;
+                    }
+                }
+            } while (ogs_yaml_iter_type(&tai_array) == YAML_SEQUENCE_NODE);
+
+        } else
+            ogs_warn("unknown key `%s` in upf/mbs/info", info_key);
+    }
+
     return OGS_OK;
 }
 
@@ -231,12 +461,94 @@ int upf_context_parse_config(void)
                     /* handle config in pfcp library */
                 } else if (!strcmp(upf_key, "metrics")) {
                     /* handle config in metrics library */
+                } else if (!strcmp(upf_key, "default")) {
+                    /* handle config in sbi library */
+                } else if (!strcmp(upf_key, "sbi")) {
+                    /* handle config in sbi library: the NRF the UPF registers at */
+                } else if (!strcmp(upf_key, "nrf")) {
+                    /* handle config in sbi library */
+                } else if (!strcmp(upf_key, "scp")) {
+                    /* handle config in sbi library */
+                } else if (!strcmp(upf_key, "service_name")) {
+                    /* handle config in sbi library */
+                } else if (!strcmp(upf_key, "discovery")) {
+                    /* handle config in sbi library */
+                } else if (!strcmp(upf_key, "oauth2")) {
+                    /* handle config in sbi library */
                 } else if (!strcmp(upf_key, "averaging_window")) {
                     const char *v = ogs_yaml_iter_value(&upf_iter);
                     if (v && atoi(v) > 0)
                         self.qer_averaging_window = atoi(v);
                     else
                         ogs_warn("upf.averaging_window must be a number of milliseconds greater than 0");
+                } else if (!strcmp(upf_key, "predefined_pdr")) {
+                    /*
+                     * The pre-defined PDRs that the SMF can activate: each has a name, an IP protocol and, for ICMP and ICMPv6, the
+                     * ICMP types:   predefined_pdr: [ { name: mld, ip_protocol: 58, icmp_type: [131, 132, 143] } ]
+                     */
+                    ogs_yaml_iter_t predefined_array, predefined_iter;
+
+                    ogs_yaml_iter_recurse(&upf_iter, &predefined_array);
+                    do {
+                        const char *name = NULL;
+                        int ip_protocol = -1, num_of_icmp_type = 0;
+                        uint8_t icmp_type[OGS_PFCP_MAX_NUM_OF_PREDEFINED_ICMP_TYPE];
+
+                        OGS_YAML_ARRAY_NEXT(&predefined_array, &predefined_iter);
+                        while (ogs_yaml_iter_next(&predefined_iter)) {
+                            const char *key = ogs_yaml_iter_key(&predefined_iter);
+
+                            ogs_assert(key);
+                            if (!strcmp(key, "name")) {
+                                name = ogs_yaml_iter_value(&predefined_iter);
+                            } else if (!strcmp(key, "ip_protocol")) {
+                                const char *v = ogs_yaml_iter_value(&predefined_iter);
+
+                                if (v)
+                                    ip_protocol = atoi(v);
+                            } else if (!strcmp(key, "icmp_type")) {
+                                ogs_yaml_iter_t type_array;
+
+                                ogs_yaml_iter_recurse(&predefined_iter, &type_array);
+                                do {
+                                    const char *v = NULL;
+
+                                    if (ogs_yaml_iter_type(&type_array) == YAML_SEQUENCE_NODE &&
+                                            !ogs_yaml_iter_next(&type_array))
+                                        break;
+                                    v = ogs_yaml_iter_value(&type_array);
+                                    if (!v)
+                                        continue;
+                                    if (num_of_icmp_type >= OGS_PFCP_MAX_NUM_OF_PREDEFINED_ICMP_TYPE) {
+                                        ogs_error("More than %d upf.predefined_pdr.icmp_type in '%s'",
+                                                OGS_PFCP_MAX_NUM_OF_PREDEFINED_ICMP_TYPE, ogs_app()->file);
+                                        return OGS_ERROR;
+                                    }
+                                    icmp_type[num_of_icmp_type++] = atoi(v);
+                                } while (ogs_yaml_iter_type(&type_array) == YAML_SEQUENCE_NODE);
+                            } else {
+                                ogs_warn("unknown key `%s` in upf/predefined_pdr section", key);
+                            }
+                        }
+                        if (!name || ip_protocol < 0 || ip_protocol > 255) {
+                            ogs_error("An upf.predefined_pdr in '%s' needs a name and an ip_protocol of 0 to 255", ogs_app()->file);
+                            return OGS_ERROR;
+                        }
+                        if (!ogs_pfcp_predefined_pdr_add(name, ip_protocol, icmp_type, num_of_icmp_type))
+                            return OGS_ERROR;
+                    } while (ogs_yaml_iter_type(&predefined_array) == YAML_SEQUENCE_NODE);
+                } else if (!strcmp(upf_key, "ip_multicast")) {
+                    /* the N6 signalling of the IP multicast routing: the policy of the UPF (src/upf/pim.c) */
+                    if (upf_pim_parse_config(&upf_iter) != OGS_OK)
+                        return OGS_ERROR;
+                } else if (!strcmp(upf_key, "nw_tt")) {
+                    /* the NW-TT of the TSN: the UMIC of the TSN AF (src/upf/nw-tt.c) */
+                    if (upf_nwtt_parse_config(&upf_iter) != OGS_OK)
+                        return OGS_ERROR;
+                } else if (!strcmp(upf_key, "tsn")) {
+                    /* the CN-TL function of the UPF: the End Station interfaces that the SMF/CUC configures (src/upf/tsn-tl.c) */
+                    if (upf_tsn_parse_config(&upf_iter) != OGS_OK)
+                        return OGS_ERROR;
                 } else if (!strcmp(upf_key, "mbs")) {
                     ogs_yaml_iter_t upf_mbs_iter;
                     ogs_yaml_iter_recurse(&upf_iter, &upf_mbs_iter);
@@ -524,6 +836,15 @@ int upf_context_parse_config(void)
                                     ogs_warn("unknown key `%s` in upf/mbs/gtpu_path section", upf_mbs_path_key);
                                 }
                             }
+                        } else if (!strcmp(upf_mbs_key, "info")) {
+                            ogs_yaml_iter_t info_array, info_iter;
+
+                            ogs_yaml_iter_recurse(&upf_mbs_iter, &info_array);
+                            do {
+                                OGS_YAML_ARRAY_NEXT(&info_array, &info_iter);
+                                if (parse_mb_upf_info(&info_iter) != OGS_OK)
+                                    return OGS_ERROR;
+                            } while (ogs_yaml_iter_type(&info_array) == YAML_SEQUENCE_NODE);
                         } else {
                             ogs_warn("unknown key `%s` in upf/mbs section", upf_mbs_key);
                         }
@@ -533,6 +854,20 @@ int upf_context_parse_config(void)
                 }
             }
         }
+    }
+
+    /*
+     * Default pre-defined PDRs, when none is configured: "igmp" matches the IGMP messages (IP protocol 2) and "mld" the MLD messages
+     * (IPv6 Next Header 58) that an UE sends: the reports (131, 143) and the MLDv1 Done (132).
+     * Assumption: TS 29.244 V19.6.0 clause 5.25 names the ICMP types 131 and 143; the type 132 is added so that a leave of MLDv1 is
+     * taken, the configuration can reduce the list to the two of the clause.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.19.
+     */
+    if (!ogs_list_first(&ogs_pfcp_self()->predefined_pdr_list)) {
+        static const uint8_t mld_type[] = { 131, 132, 143 };
+
+        ogs_pfcp_predefined_pdr_add("igmp", 2, NULL, 0);
+        ogs_pfcp_predefined_pdr_add("mld", 58, mld_type, sizeof(mld_type));
     }
 
     rv = upf_context_validation();
@@ -590,6 +925,9 @@ int upf_sess_remove(upf_sess_t *sess)
     ogs_assert(sess);
 
     upf_n19mb_sess_remove(sess);
+    /* The PDU session that is removed leaves the IP multicast groups it has joined.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.25.2. */
+    upf_ipmc_sess_remove(sess);
     upf_sess_urr_acc_remove_all(sess);
     upf_qos_monitoring_remove_all(sess);
 
@@ -1060,6 +1398,11 @@ void upf_sess_urr_acc_add(upf_sess_t *sess, ogs_pfcp_urr_t *urr, size_t size, bo
     upf_sess_urr_acc_t *urr_acc = NULL;
     uint64_t vol;
 
+    /* A URR whose measurement is stopped counts nothing.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.30. */
+    if (urr->inactive)
+        return;
+
     ogs_assert(urr->id > 0 && urr->id <= OGS_MAX_NUM_OF_URR);
     urr_acc = &sess->urr_acc[urr->id-1];
 
@@ -1477,6 +1820,86 @@ static void upf_mbs_sess_remove_all(void)
 
     ogs_list_for_each_safe(&self.upf_mbs_sess_list, next, upf_mbs_sess)
         upf_mbs_sess_remove(upf_mbs_sess);
+}
+
+/*
+ * The CP function changed the F-SEID of the session: the keys the session is found by follow. False, with the session as
+ * it was, when the F-SEID has no address or is the one of another session.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.1.
+ */
+bool upf_mbs_sess_set_smf_n4mb_f_seid(upf_mbs_sess_t *mbs_sess, ogs_pfcp_f_seid_t *f_seid)
+{
+    struct {
+        uint64_t seid;
+        ogs_ip_t ip;
+    } key;
+    upf_mbs_sess_t *other;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(f_seid);
+
+    memset(&key, 0, sizeof(key));
+    key.seid = f_seid->seid;
+    if (ogs_pfcp_f_seid_to_ip(f_seid, &key.ip) != OGS_OK)
+        return false;
+
+    other = ogs_hash_get(self.smf_n4_f_seid_hash, &key, sizeof(key));
+    if (other && other != mbs_sess)
+        return false;
+
+    ogs_hash_set(self.smf_n4_seid_hash, &mbs_sess->smf_n4mb_f_seid.seid,
+            sizeof(mbs_sess->smf_n4mb_f_seid.seid), NULL);
+    ogs_hash_set(self.smf_n4_f_seid_hash, &mbs_sess->smf_n4mb_f_seid,
+            sizeof(mbs_sess->smf_n4mb_f_seid), NULL);
+
+    memset(&mbs_sess->smf_n4mb_f_seid, 0, sizeof(mbs_sess->smf_n4mb_f_seid));
+    mbs_sess->smf_n4mb_f_seid.seid = key.seid;
+    mbs_sess->smf_n4mb_f_seid.ip = key.ip;
+
+    ogs_hash_set(self.smf_n4_f_seid_hash, &mbs_sess->smf_n4mb_f_seid,
+            sizeof(mbs_sess->smf_n4mb_f_seid), mbs_sess);
+    ogs_hash_set(self.smf_n4_seid_hash, &mbs_sess->smf_n4mb_f_seid.seid,
+            sizeof(mbs_sess->smf_n4mb_f_seid.seid), mbs_sess);
+
+    return true;
+}
+
+/*
+ * The (MB-)SMF that takes the PFCP session over gives its CP F-SEID: the keys the session is found by follow. False, with the session as it
+ * was, when the F-SEID has no address or is the one of another session.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.3.
+ */
+bool upf_sess_set_smf_n4_f_seid(upf_sess_t *sess, ogs_pfcp_f_seid_t *f_seid)
+{
+    struct {
+        uint64_t seid;
+        ogs_ip_t ip;
+    } key;
+    void *other;
+
+    ogs_assert(sess);
+    ogs_assert(f_seid);
+
+    memset(&key, 0, sizeof(key));
+    key.seid = f_seid->seid;
+    if (ogs_pfcp_f_seid_to_ip(f_seid, &key.ip) != OGS_OK)
+        return false;
+
+    other = ogs_hash_get(self.smf_n4_f_seid_hash, &key, sizeof(key));
+    if (other && other != sess)
+        return false;
+
+    ogs_hash_set(self.smf_n4_seid_hash, &sess->smf_n4_f_seid.seid, sizeof(sess->smf_n4_f_seid.seid), NULL);
+    ogs_hash_set(self.smf_n4_f_seid_hash, &sess->smf_n4_f_seid, sizeof(sess->smf_n4_f_seid), NULL);
+
+    memset(&sess->smf_n4_f_seid, 0, sizeof(sess->smf_n4_f_seid));
+    sess->smf_n4_f_seid.seid = key.seid;
+    sess->smf_n4_f_seid.ip = key.ip;
+
+    ogs_hash_set(self.smf_n4_f_seid_hash, &sess->smf_n4_f_seid, sizeof(sess->smf_n4_f_seid), sess);
+    ogs_hash_set(self.smf_n4_seid_hash, &sess->smf_n4_f_seid.seid, sizeof(sess->smf_n4_f_seid.seid), sess);
+
+    return true;
 }
 
 upf_mbs_sess_t *upf_mbs_sess_find_by_smf_n4mb_f_seid(ogs_pfcp_f_seid_t *f_seid)

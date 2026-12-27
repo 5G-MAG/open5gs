@@ -837,6 +837,144 @@ static void aoi_reports_apply(smf_sess_t *sess, smf_mbs_aoi_t *aoi, OpenAPI_list
     aoi_evaluate(sess, aoi);
 }
 
+/* The areas of \p aoi are those that the MBS session has now: the presence the UE had in an area that stays is kept; false when the session has no
+ * area any more (the areas of \p aoi are then as they were) */
+static bool aoi_areas_follow(smf_mbs_aoi_t *aoi, const smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_aoi_area_t *old = aoi->area;
+    int old_num = aoi->num_area, i, j;
+
+    aoi->area = NULL;
+    aoi->num_area = 0;
+    if ((!aoi->location_dependent && !part_has_area(mbs_sess)) || !aoi_areas_collect(aoi)) {
+        if (aoi->area)
+            ogs_free(aoi->area);
+        aoi->area = old;
+        aoi->num_area = old_num;
+        return false;
+    }
+
+    for (i = 0; i < aoi->num_area; i++) {
+        for (j = 0; j < old_num; j++) {
+            if (aoi->area[i].area_session_id == old[j].area_session_id)
+                aoi->area[i].presence = old[j].presence;
+        }
+    }
+    ogs_free(old);
+    return true;
+}
+
+/* The areas of \p aoi changed: the presence of the UE is taken from its location again, the subscription at the AMF is updated with the
+ * new areas, and the UE is judged against them */
+static void aoi_areas_changed(smf_sess_t *sess, smf_mbs_aoi_t *aoi)
+{
+    aoi_update_from_location(sess, aoi);
+    if (aoi->resource_uri && aoi->client) {
+        if (!smf_sbi_send_amf_event_update(sess, aoi))
+            ogs_warn("[%d] the Area Of Interest could not be updated at the AMF", (int)sess->psi);
+    } else if (aoi->pending) {
+        aoi->update_due = true;
+    }
+    aoi_evaluate(sess, aoi);
+}
+
+void smf_mbs_aoi_service_area_updated(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_sess_t *part = NULL;
+    ogs_pool_id_t *ids = NULL;
+    int count = 0, num = 0, i;
+
+    ogs_assert(mbs_sess);
+
+    if (!mbs_sess->tmgi)
+        return;
+
+    /* the PDU sessions that joined any part of the TMGI are named first: what follows can change the joins */
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, part) {
+        if (part->tmgi && smf_mbs_sess_has_tmgi(part, mbs_sess->tmgi))
+            count += ogs_list_count(&part->joined_sess_list);
+    }
+    if (!count)
+        return;
+    ids = ogs_calloc(count, sizeof(*ids));
+    ogs_assert(ids);
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, part) {
+        smf_mbs_join_t *join = NULL;
+
+        if (!part->tmgi || !smf_mbs_sess_has_tmgi(part, mbs_sess->tmgi))
+            continue;
+        ogs_list_for_each(&part->joined_sess_list, join)
+            ids[num++] = join->sess_id;
+    }
+
+    for (i = 0; i < num; i++) {
+        smf_sess_t *sess = smf_sess_find_by_id(ids[i]);
+        smf_mbs_aoi_t *aoi = sess ? smf_mbs_aoi_find(sess, mbs_sess->tmgi) : NULL;
+
+        if (!sess)
+            continue;
+
+        if (!aoi) {
+            /* the session had no area when the UE joined it */
+            smf_mbs_sess_t *joined = smf_mbs_sess_find_joined_by_tmgi(mbs_sess->tmgi, sess->id);
+
+            if (joined)
+                smf_mbs_aoi_joined(sess, joined);
+            continue;
+        }
+
+        if (!aoi_areas_follow(aoi, mbs_sess)) {
+            /* a session of no area is available everywhere: the UE is not outside it */
+            if (aoi->outside && aoi_ops && aoi_ops->outside_changed) {
+                smf_mbs_sess_t *joined = aoi_joined_session(sess, aoi);
+
+                if (joined)
+                    aoi_ops->outside_changed(sess, joined, false);
+            }
+            aoi_remove(sess, aoi);
+            continue;
+        }
+
+        aoi_areas_changed(sess, aoi);
+    }
+    ogs_free(ids);
+}
+
+void smf_mbs_aoi_update_answered(ogs_pool_id_t sess_id, uint32_t serial, ogs_sbi_message_t *recvmsg)
+{
+    smf_sess_t *sess = smf_sess_find_by_id(sess_id);
+    smf_mbs_aoi_t *aoi = sess ? aoi_find_by_serial(sess, serial) : NULL;
+
+    ogs_assert(recvmsg);
+
+    /* the PDU session left the MBS session, or is gone, while the update was out */
+    if (!aoi)
+        return;
+
+    if (recvmsg->res_status == OGS_SBI_HTTP_STATUS_NOT_FOUND) {
+        /* the AMF has no such subscription (SUBSCRIPTION_NOT_FOUND): it is created again with the areas the SMF has */
+        ogs_warn("[%d] the AMF has not the subscription of the Area Of Interest, it is created again", (int)sess->psi);
+        if (aoi->resource_uri) {
+            ogs_free(aoi->resource_uri);
+            aoi->resource_uri = NULL;
+        }
+        aoi->client = NULL;
+        aoi->pending = true;
+        if (!smf_sbi_send_amf_event_subscribe(sess, aoi)) {
+            aoi->pending = false;
+            ogs_warn("[%d] the Area Of Interest could not be subscribed at the AMF", (int)sess->psi);
+        }
+        return;
+    }
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK) {
+        ogs_warn("Namf_EventExposure_Subscribe of the Area Of Interest: the update of the subscription failed [%d]", recvmsg->res_status);
+        return;
+    }
+
+    if (recvmsg->AmfUpdatedEventSubscription)
+        aoi_reports_apply(sess, aoi, recvmsg->AmfUpdatedEventSubscription->report_list);
+}
+
 void smf_mbs_aoi_handle_response(smf_sess_t *sess, int state, ogs_sbi_message_t *recvmsg)
 {
     smf_mbs_aoi_t *aoi = NULL;
@@ -875,8 +1013,14 @@ void smf_mbs_aoi_handle_response(smf_sess_t *sess, int state, ogs_sbi_message_t 
     aoi->resource_uri = ogs_strdup(uri);
     ogs_assert(aoi->resource_uri);
     aoi->client = client_of_uri(uri);
-    if (created)
+    if (aoi->update_due) {
+        /* the areas changed while the Create was out: what the AMF reports is of the areas of the Create */
+        aoi->update_due = false;
+        if (!smf_sbi_send_amf_event_update(sess, aoi))
+            ogs_warn("[%d] the Area Of Interest could not be updated at the AMF", (int)sess->psi);
+    } else if (created) {
         aoi_reports_apply(sess, aoi, created->report_list);
+    }
 }
 
 void smf_mbs_aoi_handle_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)

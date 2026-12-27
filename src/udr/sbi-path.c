@@ -66,3 +66,84 @@ void udr_sbi_close(void)
     ogs_sbi_client_stop_all();
     ogs_sbi_server_stop_all();
 }
+
+static int client_notify_cb(int status, ogs_sbi_response_t *response, void *data)
+{
+    int rv;
+    ogs_sbi_message_t message;
+
+    if (status != OGS_OK) {
+        ogs_log_message(status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
+                "client_notify_cb() failed [%d]", status);
+        return OGS_ERROR;
+    }
+
+    ogs_assert(response);
+
+    rv = ogs_sbi_parse_response(&message, response);
+    if (rv != OGS_OK) {
+        ogs_error("cannot parse HTTP response");
+        ogs_sbi_message_free(&message);
+        ogs_sbi_response_free(response);
+        return OGS_ERROR;
+    }
+
+    if (message.res_status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
+        ogs_error("Notification of application data change failed [%d] %.300s", message.res_status,
+                response->http.content ? response->http.content : "");
+
+    ogs_sbi_message_free(&message);
+    ogs_sbi_response_free(response);
+    return OGS_OK;
+}
+
+bool udr_sbi_send_application_data_notify(const char *notification_uri, OpenAPI_application_data_change_notif_t *notif)
+{
+    bool rc;
+    OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
+    char *fqdn = NULL;
+    uint16_t fqdn_port = 0;
+    ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+    ogs_sbi_client_t *client = NULL;
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(notification_uri);
+    ogs_assert(notif);
+
+    rc = ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)notification_uri);
+    if (rc == false || scheme == OpenAPI_uri_scheme_NULL) {
+        ogs_error("Invalid notificationUri [%s]", notification_uri);
+        return false;
+    }
+
+    client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
+    if (!client)
+        client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
+    ogs_free(fqdn);
+    ogs_freeaddrinfo(addr);
+    ogs_freeaddrinfo(addr6);
+    if (!client) {
+        ogs_error("ogs_sbi_client_add() failed [%s]", notification_uri);
+        return false;
+    }
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.h.uri = (char *)notification_uri;
+    message.ApplicationDataChangeNotifList = OpenAPI_list_create();
+    ogs_assert(message.ApplicationDataChangeNotifList);
+    OpenAPI_list_add(message.ApplicationDataChangeNotifList, notif);
+
+    request = ogs_sbi_build_request(&message);
+    OpenAPI_list_free(message.ApplicationDataChangeNotifList);
+    if (!request) {
+        ogs_error("ogs_sbi_build_request() failed");
+        return false;
+    }
+
+    rc = ogs_sbi_send_request_to_client(client, client_notify_cb, request, NULL);
+    ogs_expect(rc == true);
+    ogs_sbi_request_free(request);
+    return rc;
+}

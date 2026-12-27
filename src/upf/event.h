@@ -47,6 +47,10 @@ typedef enum {
 
 } upf_event_e;
 
+/*
+ * The events of the SBI library are ogs_event_t: id and timer_id come first in both, so that an event of the
+ * SBI library can be dispatched here as an upf_event_t (see upf_sbi_handle_client_event()).
+ */
 typedef struct upf_event_s {
     int id;
     int timer_id;
@@ -68,6 +72,8 @@ typedef struct upf_event_s {
 } upf_event_t;
 
 OGS_STATIC_ASSERT(OGS_EVENT_SIZE >= sizeof(upf_event_t));
+OGS_STATIC_ASSERT(offsetof(upf_event_t, id) == offsetof(ogs_event_t, id));
+OGS_STATIC_ASSERT(offsetof(upf_event_t, timer_id) == offsetof(ogs_event_t, timer_id));
 
 void upf_event_init(void);
 void upf_event_term(void);

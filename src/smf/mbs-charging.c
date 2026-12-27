@@ -20,10 +20,39 @@
 #include "context.h"
 #include "mbs-charging.h"
 #include "mbs-chf.h"
+#include "mbs-pcc.h"
 
 static bool charging_on;
 static uint64_t charging_volume;
 static uint32_t charging_period;
+
+static OpenAPI_metering_method_e default_metering_method = OpenAPI_metering_method_DURATION_VOLUME;
+
+bool smf_mbs_charging_set_metering_method(const char *method)
+{
+    OpenAPI_metering_method_e m;
+
+    if (!method) {
+        default_metering_method = OpenAPI_metering_method_DURATION_VOLUME;
+        return true;
+    }
+    m = OpenAPI_metering_method_FromString((char *)method);
+    if (m == OpenAPI_metering_method_NULL)
+        return false;
+    default_metering_method = m;
+    return true;
+}
+
+OpenAPI_metering_method_e smf_mbs_charging_metering_method(const smf_mbs_sess_t *mbs_sess)
+{
+    OpenAPI_metering_method_e method = OpenAPI_metering_method_NULL;
+
+    /* Why: a method of the decision applies, else the one pre-configured at the MB-SMF.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.6.2.13. */
+    if (smf_mbs_pcc_charging(mbs_sess, NULL, &method) && method != OpenAPI_metering_method_NULL)
+        return method;
+    return default_metering_method;
+}
 
 static bool parse_positive(const char *text, uint64_t max, uint64_t *out)
 {

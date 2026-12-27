@@ -20,6 +20,7 @@
 #include "sbi-path.h"
 #include "nnrf-handler.h"
 #include "nbsf-handler.h"
+#include "nbsf-mbs-handler.h"
 
 void bsf_state_initial(ogs_fsm_t *s, bsf_event_t *e)
 {
@@ -136,6 +137,10 @@ void bsf_state_operational(ogs_fsm_t *s, bsf_event_t *e)
 
         case OpenAPI_service_name_nbsf_management:
             SWITCH(message.h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS)
+                bsf_nbsf_mbs_binding_handle(stream, &message);
+                break;
+
             CASE(OGS_SBI_RESOURCE_NAME_PCF_BINDINGS)
                 if (message.h.resource.component[1]) {
                     sess = bsf_sess_find_by_binding_id(

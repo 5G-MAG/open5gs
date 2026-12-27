@@ -19,6 +19,9 @@
 #include <inttypes.h>
 
 #include "namf-handler.h"
+#include "mbsr-recur.h"
+#include "namf-evts.h"
+#include "namf-mbs-set.h"
 #include "ngap-path.h"
 #include "sbi-path.h"
 
@@ -442,6 +445,16 @@ void amf_context_init(void)
     ogs_list_init(&self.ngap_list);
     ogs_list_init(&self.ngap_list6);
 
+    /* The MBSR authorization (amf.mbsr): no clause gives a value of these; the AMF tells the MBSR with the UE
+     * Configuration Update procedure, allows an MBSR-UE that is not authorized as MBSR to be registered, gives it 5GMM
+     * cause #11 (PLMN not allowed) when it does not, and waits 30 seconds for the NG-RAN node before it deregisters
+     * the MBSR. */
+    self.mbsr.update = AMF_MBSR_UPDATE_BY_CONFIGURATION_UPDATE;
+    self.mbsr.register_not_authorized = true;
+    self.mbsr.reject_cause = OGS_5GMM_CAUSE_PLMN_NOT_ALLOWED;
+    self.mbsr.deregistration_delay = 30;
+    self.mbsr.additional_uli = true;
+
     /* Allocate TWICE the pool to check if maximum number of gNBs is reached */
     ogs_pool_init(&amf_gnb_pool, ogs_global_conf()->max.peer*2);
     ogs_pool_init(&amf_ue_pool, ogs_global_conf()->max.ue);
@@ -486,8 +499,10 @@ void amf_context_final(void)
 {
     ogs_assert(context_initialized == 1);
 
+    amf_mbs_set_final();
     amf_gnb_remove_all();
     amf_ue_remove_all();
+    amf_evts_final();
     amf_mbs_context_remove_all();
     amf_mbs_multicast_gnb_context_remove_all();
     amf_mbs_comm_pending_remove_all();
@@ -633,6 +648,121 @@ static int amf_parse_mbs_numbers(ogs_yaml_iter_t *parent, const char *key, unsig
         values[(*num)++] = (uint32_t)n;
     } while (ogs_yaml_iter_type(&array) == YAML_SEQUENCE_NODE);
 
+    return OGS_OK;
+}
+
+/* amf.mbsr.area_code: a list of Area Codes, each with its `code` and the `tai` list of the TAIs it is interpreted into (a
+ * `plmn_id` with `mcc` and `mnc`, and the `tac` or a list of them) */
+static int mbsr_parse_area_codes(ogs_yaml_iter_t *parent)
+{
+    ogs_yaml_iter_t list_iter;
+
+    ogs_yaml_iter_recurse(parent, &list_iter);
+    while (ogs_yaml_iter_next(&list_iter)) {
+        ogs_yaml_iter_t area_iter;
+        int n = self.mbsr.num_of_area_code, i;
+        const char *code = NULL;
+
+        if (n >= AMF_MAX_NUM_OF_MBSR_AREA_CODE) {
+            ogs_error("Too many amf.mbsr.area_code in '%s': at most %d", ogs_app()->file, AMF_MAX_NUM_OF_MBSR_AREA_CODE);
+            return OGS_ERROR;
+        }
+        memset(&self.mbsr.area_code[n], 0, sizeof(self.mbsr.area_code[n]));
+
+        ogs_yaml_iter_recurse(&list_iter, &area_iter);
+        while (ogs_yaml_iter_next(&area_iter)) {
+            const char *key = ogs_yaml_iter_key(&area_iter);
+            ogs_assert(key);
+            if (!strcmp(key, "code")) {
+                code = ogs_yaml_iter_value(&area_iter);
+            } else if (!strcmp(key, "tai")) {
+                ogs_yaml_iter_t tai_list;
+
+                ogs_yaml_iter_recurse(&area_iter, &tai_list);
+                while (ogs_yaml_iter_next(&tai_list)) {
+                    ogs_yaml_iter_t tai_iter;
+                    const char *mcc = NULL, *mnc = NULL;
+                    unsigned long tacs[AMF_MAX_NUM_OF_MBSR_AREA_TAI];
+                    int num_of_tac = 0;
+
+                    ogs_yaml_iter_recurse(&tai_list, &tai_iter);
+                    while (ogs_yaml_iter_next(&tai_iter)) {
+                        const char *tai_key = ogs_yaml_iter_key(&tai_iter);
+                        ogs_assert(tai_key);
+                        if (!strcmp(tai_key, "plmn_id")) {
+                            ogs_yaml_iter_t plmn_iter;
+
+                            ogs_yaml_iter_recurse(&tai_iter, &plmn_iter);
+                            while (ogs_yaml_iter_next(&plmn_iter)) {
+                                const char *plmn_key = ogs_yaml_iter_key(&plmn_iter);
+                                ogs_assert(plmn_key);
+                                if (!strcmp(plmn_key, "mcc"))
+                                    mcc = ogs_yaml_iter_value(&plmn_iter);
+                                else if (!strcmp(plmn_key, "mnc"))
+                                    mnc = ogs_yaml_iter_value(&plmn_iter);
+                            }
+                        } else if (!strcmp(tai_key, "tac")) {
+                            ogs_yaml_iter_t tac_iter;
+
+                            ogs_yaml_iter_recurse(&tai_iter, &tac_iter);
+                            do {
+                                const char *v;
+                                char *end = NULL;
+
+                                if (ogs_yaml_iter_type(&tac_iter) == YAML_SEQUENCE_NODE &&
+                                        !ogs_yaml_iter_next(&tac_iter))
+                                    break;
+                                v = ogs_yaml_iter_value(&tac_iter);
+                                if (!v || !*v || num_of_tac >= AMF_MAX_NUM_OF_MBSR_AREA_TAI) {
+                                    ogs_error("Invalid amf.mbsr.area_code tac in '%s'", ogs_app()->file);
+                                    return OGS_ERROR;
+                                }
+                                tacs[num_of_tac] = strtoul(v, &end, 10);
+                                if (*end || tacs[num_of_tac] > 0xffffff) {
+                                    ogs_error("Invalid amf.mbsr.area_code tac `%s` in '%s': a number up to 16777215", v,
+                                            ogs_app()->file);
+                                    return OGS_ERROR;
+                                }
+                                num_of_tac++;
+                            } while (ogs_yaml_iter_type(&tac_iter) == YAML_SEQUENCE_NODE);
+                        }
+                    }
+                    if (!mcc || !mnc || !num_of_tac) {
+                        ogs_error("amf.mbsr.area_code `tai` of '%s' needs `plmn_id` (`mcc`, `mnc`) and `tac`",
+                                ogs_app()->file);
+                        return OGS_ERROR;
+                    }
+                    for (i = 0; i < num_of_tac; i++) {
+                        ogs_5gs_tai_t *tai;
+
+                        if (self.mbsr.area_code[n].num_of_tai >= AMF_MAX_NUM_OF_MBSR_AREA_TAI) {
+                            ogs_error("Too many TAIs in an amf.mbsr.area_code in '%s': at most %d", ogs_app()->file,
+                                    AMF_MAX_NUM_OF_MBSR_AREA_TAI);
+                            return OGS_ERROR;
+                        }
+                        tai = &self.mbsr.area_code[n].tai[self.mbsr.area_code[n].num_of_tai++];
+                        ogs_plmn_id_build(&tai->plmn_id, atoi(mcc), atoi(mnc), (uint8_t)strlen(mnc));
+                        tai->tac.v = (uint32_t)tacs[i];
+                    }
+                }
+            } else
+                ogs_warn("unknown key `%s`", key);
+        }
+
+        if (!code || !*code || strlen(code) > AMF_MAX_LEN_OF_MBSR_AREA_CODE || !self.mbsr.area_code[n].num_of_tai) {
+            ogs_error("amf.mbsr.area_code of '%s' needs a `code` of at most %d characters and a `tai` list",
+                    ogs_app()->file, AMF_MAX_LEN_OF_MBSR_AREA_CODE);
+            return OGS_ERROR;
+        }
+        for (i = 0; i < n; i++) {
+            if (!strcmp(self.mbsr.area_code[i].code, code)) {
+                ogs_error("amf.mbsr.area_code `%s` of '%s' is given twice", code, ogs_app()->file);
+                return OGS_ERROR;
+            }
+        }
+        snprintf(self.mbsr.area_code[n].code, sizeof(self.mbsr.area_code[n].code), "%s", code);
+        self.mbsr.num_of_area_code++;
+    }
     return OGS_OK;
 }
 
@@ -796,6 +926,46 @@ int amf_context_parse_config(void)
                             self.mbs_reestablish_after = (uint32_t)seconds;
                         } else
                             ogs_warn("unknown key `%s`", mbs_key);
+                    }
+                } else if (!strcmp(amf_key, "mbsr")) {
+                    ogs_yaml_iter_t mbsr_iter;
+                    ogs_yaml_iter_recurse(&amf_iter, &mbsr_iter);
+                    while (ogs_yaml_iter_next(&mbsr_iter)) {
+                        const char *mbsr_key = ogs_yaml_iter_key(&mbsr_iter);
+                        /* area_code is a list, the other keys have a value */
+                        const char *v = ogs_yaml_iter_has_value(&mbsr_iter) ? ogs_yaml_iter_value(&mbsr_iter) : NULL;
+                        ogs_assert(mbsr_key);
+                        if (!strcmp(mbsr_key, "update")) {
+                            if (v && !strcmp(v, "configuration_update"))
+                                self.mbsr.update = AMF_MBSR_UPDATE_BY_CONFIGURATION_UPDATE;
+                            else if (v && !strcmp(v, "deregistration"))
+                                self.mbsr.update = AMF_MBSR_UPDATE_BY_DEREGISTRATION;
+                            else {
+                                ogs_error("Invalid amf.mbsr.update `%s` in '%s': `configuration_update` or "
+                                        "`deregistration`", v ? v : "", ogs_app()->file);
+                                return OGS_ERROR;
+                            }
+                        } else if (!strcmp(mbsr_key, "register_not_authorized")) {
+                            self.mbsr.register_not_authorized = ogs_yaml_iter_bool(&mbsr_iter);
+                        } else if (!strcmp(mbsr_key, "reject_cause")) {
+                            if (v) self.mbsr.reject_cause = atoi(v);
+                        } else if (!strcmp(mbsr_key, "deregistration_delay")) {
+                            char *end = NULL;
+                            unsigned long seconds = (v && *v && *v != '-') ? strtoul(v, &end, 10) : 0;
+
+                            if (!v || !*v || *v == '-' || *end || seconds > 86400) {
+                                ogs_error("Invalid amf.mbsr.deregistration_delay `%s` in '%s': a number of seconds, "
+                                        "at most 86400", v ? v : "", ogs_app()->file);
+                                return OGS_ERROR;
+                            }
+                            self.mbsr.deregistration_delay = (int)seconds;
+                        } else if (!strcmp(mbsr_key, "area_code")) {
+                            if (mbsr_parse_area_codes(&mbsr_iter) != OGS_OK)
+                                return OGS_ERROR;
+                        } else if (!strcmp(mbsr_key, "additional_uli")) {
+                            self.mbsr.additional_uli = ogs_yaml_iter_bool(&mbsr_iter);
+                        } else
+                            ogs_warn("unknown key `%s`", mbsr_key);
                     }
                 } else if (!strcmp(amf_key, "ngap")) {
                     ogs_yaml_iter_t ngap_iter;
@@ -1646,6 +1816,8 @@ int amf_context_parse_config(void)
                     /* handle config in sbi library */
                 } else if (!strcmp(amf_key, "discovery")) {
                     /* handle config in sbi library */
+                } else if (!strcmp(amf_key, "oauth2")) {
+                    /* handle config in sbi library */
                 } else if (!strcmp(amf_key, "metrics")) {
                     /* handle config in metrics library */
                 } else
@@ -2237,6 +2409,15 @@ amf_ue_t *amf_ue_add(ran_ue_t *ran_ue)
         return NULL;
     }
     amf_ue->implicit_deregistration.pkbuf = NULL;
+    amf_ue->mbsr_deregistration.timer = ogs_timer_add(
+            ogs_app()->timer_mgr, amf_timer_mbsr_deregistration_expire,
+            OGS_UINT_TO_POINTER(amf_ue->id));
+    if (!amf_ue->mbsr_deregistration.timer) {
+        ogs_error("ogs_timer_add() failed");
+        ogs_pool_id_free(&amf_ue_pool, amf_ue);
+        return NULL;
+    }
+    amf_ue->mbsr_deregistration.pkbuf = NULL;
 
     /* SBI Type */
     amf_ue->sbi.type = OGS_SBI_OBJ_UE_TYPE;
@@ -2256,6 +2437,7 @@ amf_ue_t *amf_ue_add(ran_ue_t *ran_ue)
     memcpy(&amf_ue->nr_tai, &ran_ue->saved.nr_tai, sizeof(ogs_5gs_tai_t));
     memcpy(&amf_ue->nr_cgi, &ran_ue->saved.nr_cgi, sizeof(ogs_nr_cgi_t));
     amf_ue->nr_cgi_gnb_id_length = ran_ue->saved.nr_cgi_gnb_id_length;
+    amf_ue->additional_uli = ran_ue->saved.additional_uli;
 
     amf_ue->guami = &amf_self()->served_guami[0];
     amf_ue->nas.access_type = OGS_ACCESS_TYPE_3GPP;
@@ -2277,6 +2459,8 @@ void amf_ue_remove(amf_ue_t *amf_ue)
     int i;
 
     ogs_assert(amf_ue);
+
+    amf_evts_ue_removed(amf_ue);
 
     ogs_list_remove(&self.amf_ue_list, amf_ue);
 
@@ -2348,6 +2532,10 @@ void amf_ue_remove(amf_ue_t *amf_ue)
 
     /* Clear Transparent Container */
     OGS_ASN_CLEAR_DATA(&amf_ue->handover.container);
+    OGS_ASN_CLEAR_DATA(&amf_ue->handover.dummy_transfer);
+
+    if (amf_ue->mbsr.operation_allowed)
+        OpenAPI_mbsr_operation_allowed_free(amf_ue->mbsr.operation_allowed);
 
     /* Delete All Timers */
     CLEAR_AMF_UE_ALL_TIMERS(amf_ue);
@@ -2359,6 +2547,7 @@ void amf_ue_remove(amf_ue_t *amf_ue)
     ogs_timer_delete(amf_ue->t3570.timer);
     ogs_timer_delete(amf_ue->mobile_reachable.timer);
     ogs_timer_delete(amf_ue->implicit_deregistration.timer);
+    ogs_timer_delete(amf_ue->mbsr_deregistration.timer);
 
     /* Free SBI object memory */
     if (ogs_list_count(&amf_ue->sbi.xact_list))
@@ -3040,6 +3229,196 @@ void amf_ue_associate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue)
     ran_ue->amf_ue_id = amf_ue->id;
 }
 
+void amf_ue_set_mbsr_operation_allowed(
+        amf_ue_t *amf_ue, OpenAPI_mbsr_operation_allowed_t *mbsr_operation_allowed)
+{
+    ogs_assert(amf_ue);
+
+    amf_ue->mbsr.allowed = false;
+    amf_ue->mbsr.restricted = false;
+    if (amf_ue->mbsr.operation_allowed) {
+        OpenAPI_mbsr_operation_allowed_free(amf_ue->mbsr.operation_allowed);
+        amf_ue->mbsr.operation_allowed = NULL;
+    }
+    if (!mbsr_operation_allowed)
+        return;
+
+    /* the data are kept as they came, for the UE context transfer to give them to the new AMF */
+    amf_ue->mbsr.operation_allowed = OpenAPI_mbsr_operation_allowed_copy(NULL, mbsr_operation_allowed);
+
+    /* The subscriber is allowed when mbsrOperationAllowedInd is true, restricted by the location or time information when
+     * there is one. Basis: 3GPP TS 29.503 V19.7.0, clause 6.1.6.2.103. */
+    if (mbsr_operation_allowed->is_mbsr_operation_allowed_ind &&
+            mbsr_operation_allowed->mbsr_operation_allowed_ind) {
+        amf_ue->mbsr.allowed = true;
+        amf_ue->mbsr.restricted = mbsr_operation_allowed->mbsr_location_info ||
+                mbsr_operation_allowed->mbsr_time_info;
+    }
+}
+
+/* Whether the TA (plmn_id, tac) is one of the TAIs of mbsrLocation */
+static bool mbsr_tai_listed(OpenAPI_list_t *list, const ogs_plmn_id_t *plmn_id, uint32_t tac)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    OpenAPI_list_for_each(list, node) {
+        OpenAPI_tai_t *tai = node->data;
+        ogs_plmn_id_t listed;
+
+        /* a TAI of an SNPN (with a NID) is another TA */
+        if (!tai || !tai->tac || tai->nid || !tai->plmn_id || !ogs_sbi_parse_plmn_id(&listed, tai->plmn_id))
+            continue;
+        if (memcmp(&listed, plmn_id, OGS_PLMN_ID_LEN) == 0 && ogs_uint24_from_string_hexadecimal(tai->tac).v == tac)
+            return true;
+    }
+    return false;
+}
+
+bool amf_mbsr_area_code_has_tai(const char *code, const ogs_plmn_id_t *plmn_id, uint32_t tac)
+{
+    int i, j;
+
+    for (i = 0; i < self.mbsr.num_of_area_code; i++) {
+        if (strcmp(self.mbsr.area_code[i].code, code))
+            continue;
+        for (j = 0; j < self.mbsr.area_code[i].num_of_tai; j++)
+            if (memcmp(&self.mbsr.area_code[i].tai[j].plmn_id, plmn_id, OGS_PLMN_ID_LEN) == 0 &&
+                    self.mbsr.area_code[i].tai[j].tac.v == tac)
+                return true;
+    }
+    return false;
+}
+
+/* Whether the TA (plmn_id, tac) is one of the TAIs of the location information, given directly or through its Area Codes */
+static bool mbsr_location_has_tai(
+        OpenAPI_mbsr_location_info_t *info, const ogs_plmn_id_t *plmn_id, uint32_t tac)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    if (mbsr_tai_listed(info->mbsr_location, plmn_id, tac))
+        return true;
+    OpenAPI_list_for_each(info->mbsr_location_areas, node) {
+        if (node->data && amf_mbsr_area_code_has_tai(node->data, plmn_id, tac))
+            return true;
+    }
+    return false;
+}
+
+/* Whether every TA of the registration area that the UE is given at its current TA is one of the TAIs of the location
+ * information */
+static bool mbsr_registration_area_listed(amf_ue_t *amf_ue, OpenAPI_mbsr_location_info_t *info)
+{
+    int i, j, k;
+    ogs_5gs_tai0_list_t *list0;
+    ogs_5gs_tai1_list_t *list1;
+    ogs_5gs_tai2_list_t *list2;
+
+    i = amf_find_served_tai(&amf_ue->nr_tai);
+    if (i < 0)
+        return false;
+    list0 = &self.served_tai[i].list0;
+    list1 = &self.served_tai[i].list1;
+    list2 = &self.served_tai[i].list2;
+
+    for (j = 0; j < OGS_MAX_NUM_OF_TAI && list0->tai[j].num; j++)
+        for (k = 0; k < list0->tai[j].num && k < OGS_MAX_NUM_OF_TAI; k++)
+            if (!mbsr_location_has_tai(info, &list0->tai[j].plmn_id, list0->tai[j].tac[k].v))
+                return false;
+    for (j = 0; j < OGS_MAX_NUM_OF_TAI && list1->tai[j].num; j++)
+        for (k = 0; k < list1->tai[j].num; k++)
+            if (!mbsr_location_has_tai(info, &list1->tai[j].plmn_id, list1->tai[j].tac.v + k))
+                return false;
+    for (j = 0; j < list2->num && j < OGS_MAX_NUM_OF_TAI; j++)
+        if (!mbsr_location_has_tai(info, &list2->tai[j].plmn_id, list2->tai[j].tac.v))
+            return false;
+    return true;
+}
+
+/* Whether now is within the time window; a window without its start or its end is open at that end */
+static bool mbsr_time_window_holds(OpenAPI_valid_time_period_t *period, ogs_time_t now)
+{
+    ogs_time_t time;
+
+    if (!period || (!period->start_time && !period->end_time))
+        return false;
+    if (period->start_time && (!ogs_sbi_time_from_string(&time, period->start_time) || now < time))
+        return false;
+    if (period->end_time && (!ogs_sbi_time_from_string(&time, period->end_time) || now > time))
+        return false;
+    return true;
+}
+
+/* Whether the location and the time information of mbsrOperationAllowed hold now: a TAI of the location information
+ * (listed or through an Area Code) shall be every TA of the registration area, and a time window or a recurring time period
+ * shall contain now. */
+static bool mbsr_restriction_holds(amf_ue_t *amf_ue)
+{
+    OpenAPI_mbsr_operation_allowed_t *allowed = amf_ue->mbsr.operation_allowed;
+    OpenAPI_lnode_t *node = NULL;
+    bool in_period = false;
+    ogs_time_t now;
+
+    if (!allowed)
+        return false;
+    if (allowed->mbsr_location_info) {
+        if ((!allowed->mbsr_location_info->mbsr_location && !allowed->mbsr_location_info->mbsr_location_areas) ||
+                !mbsr_registration_area_listed(amf_ue, allowed->mbsr_location_info))
+            return false;
+    }
+    if (allowed->mbsr_time_info) {
+        now = ogs_time_now();
+        OpenAPI_list_for_each(allowed->mbsr_time_info->mbsr_time_window, node) {
+            if (mbsr_time_window_holds(node->data, now))
+                in_period = true;
+        }
+        OpenAPI_list_for_each(allowed->mbsr_time_info->mbsr_recur_time, node) {
+            if (amf_mbsr_recur_time_holds(node->data, now))
+                in_period = true;
+        }
+        if (!in_period)
+            return false;
+    }
+    return true;
+}
+
+/* What the subscription and the local policy give, whether or not the deregistration of the MBSR waits for the NG-RAN node */
+static int mbsr_policy_authorization(amf_ue_t *amf_ue)
+{
+    ogs_assert(amf_ue);
+
+    if (!amf_ue->mbsr.node)
+        return AMF_MBSR_NO_INFORMATION;
+
+    /* The operation is restricted to the location and the time provided, so it is authorized only where and when they hold.
+     * Basis: 3GPP TS 23.502 V19.10.0, clause 5.2.3.3.1. */
+    if (amf_ue->mbsr.allowed && (!amf_ue->mbsr.restricted || mbsr_restriction_holds(amf_ue)))
+        return AMF_MBSR_AUTHORIZED;
+    return AMF_MBSR_NOT_AUTHORIZED;
+}
+
+int amf_ue_mbsr_authorization(amf_ue_t *amf_ue)
+{
+    ogs_assert(amf_ue);
+
+    /* The MBSR whose Network-initiated Deregistration waits for the NG-RAN node is told to it as not authorized.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4. */
+    if (amf_ue->mbsr.node && amf_ue->mbsr.deregistering)
+        return AMF_MBSR_NOT_AUTHORIZED;
+
+    return mbsr_policy_authorization(amf_ue);
+}
+
+bool amf_ue_mbsr_registration_refused(amf_ue_t *amf_ue)
+{
+    ogs_assert(amf_ue);
+
+    /* The Registration of an MBSR-UE that the PLMN does not allow is rejected, instead of accepted with the MBSR
+     * authorization indication (not authorized).
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4. */
+    return mbsr_policy_authorization(amf_ue) == AMF_MBSR_NOT_AUTHORIZED &&
+            !amf_self()->mbsr.register_not_authorized;
+}
+
 void amf_ue_deassociate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue)
 {
     ogs_assert(amf_ue);
@@ -3050,6 +3429,9 @@ void amf_ue_deassociate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue)
     else
         ogs_error("Cannot deassociate amf_ue->ran_ue_id[%d] != ran_ue->id[%d]",
                 amf_ue->ran_ue_id, ran_ue->id);
+
+    /* The UE is CM-IDLE: its presence in an Area Of Interest may be determined differently */
+    amf_evts_ue_location_changed(amf_ue);
 }
 
 void source_ue_associate_target_ue(
@@ -3277,6 +3659,24 @@ bool amf_handover_request_transfer_needed(amf_ue_t *amf_ue)
             return true;
 
     return false;
+}
+
+bool amf_ue_mbsr_dummy_pdu_session(amf_ue_t *amf_ue, int count, NGAP_PDUSessionID_t psi)
+{
+    amf_sess_t *sess = NULL;
+
+    ogs_assert(amf_ue);
+
+    /* A mobile IAB-MT that has no PDU session hands over with a dummy PDU session, which no SMF knows.
+     * Basis: 3GPP TS 38.413 V19.4.0, clause 8.4.1.2. */
+    if (!amf_ue->mbsr.node || count != 1 || psi != OGS_NAS_PDU_SESSION_IDENTITY_UNASSIGNED)
+        return false;
+
+    ogs_list_for_each(&amf_ue->sess_list, sess)
+        if (SESSION_CONTEXT_IN_SMF(sess))
+            return false;
+
+    return true;
 }
 
 bool amf_paging_ongoing(amf_ue_t *amf_ue)
@@ -4038,8 +4438,14 @@ static amf_mbs_context_t *amf_mbs_context_add(void)
     amf_mbs_context->index = ogs_pool_index(&amf_mbs_context_pool, amf_mbs_context);
     ogs_assert(amf_mbs_context->index > 0 && amf_mbs_context->index <= ogs_global_conf()->max.mbs.mbs_sessions);
 
-    // Set mbsContextRef
-    amf_mbs_context->mbs_context_ref = ogs_msprintf("%d", amf_mbs_context->index);
+    // Set mbsContextRef. A copy of the context in another AMF of the AMF set keeps this reference, and the MB-SMF addresses
+    // the AMF that took over with it: the reference is made of the start of the NF instance ID of this AMF too, so that it
+    // is not the reference of a context of another AMF of the set.
+    // Basis: 3GPP TS 23.527 V19.5.0, clause 8.3.2.4.
+    if (ogs_sbi_self()->nf_instance && ogs_sbi_self()->nf_instance->id)
+        amf_mbs_context->mbs_context_ref = ogs_msprintf("%.8s-%d", ogs_sbi_self()->nf_instance->id, amf_mbs_context->index);
+    else
+        amf_mbs_context->mbs_context_ref = ogs_msprintf("%d", amf_mbs_context->index);
     ogs_assert(amf_mbs_context->mbs_context_ref);
 
     ogs_list_add(&self.amf_mbs_context_list, amf_mbs_context);
@@ -4054,7 +4460,12 @@ static amf_mbs_context_t *amf_mbs_context_add(void)
 // amf_mbs_context_t from the mbsContextRef path segment the DELETE request addresses, and remove it.
 void amf_mbs_context_remove(amf_mbs_context_t *amf_mbs_context)
 {
+    int i;
+
     ogs_assert(amf_mbs_context);
+
+    /* the AMFs of the AMF set that hold a copy of the context forget it */
+    amf_mbs_set_context_ended(amf_mbs_context);
 
     ogs_list_remove(&self.amf_mbs_context_list, amf_mbs_context);
 
@@ -4087,6 +4498,10 @@ void amf_mbs_context_remove(amf_mbs_context_t *amf_mbs_context)
     }
     if (amf_mbs_context->notify_uri)
         ogs_free(amf_mbs_context->notify_uri);
+    if (amf_mbs_context->owner_instance_id)
+        ogs_free(amf_mbs_context->owner_instance_id);
+    for (i = 0; i < amf_mbs_context->num_holders; i++)
+        ogs_free(amf_mbs_context->holder_instance_id[i]);
     if (amf_mbs_context->t_response)
         ogs_timer_delete(amf_mbs_context->t_response);
     if (amf_mbs_context->t_reestablish)
@@ -4151,35 +4566,6 @@ amf_mbs_context_t *amf_mbs_context_create(ogs_tmgi_t *tmgi)
     return amf_mbs_context;
 }
 
-// Locates the context a DELETE addresses by its mbsContextRef
-// (/namf-mbs-bc/v1/mbs-contexts/{mbsContextRef}, TS 29.518 cl.5.6.2.4), so it can be released.
-amf_mbs_context_t *amf_mbs_context_find_by_ref(const char *mbs_context_ref)
-{
-    amf_mbs_context_t *amf_mbs_context = NULL;
-
-    ogs_assert(mbs_context_ref);
-
-    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
-        if (amf_mbs_context->mbs_context_ref &&
-                strcmp(amf_mbs_context->mbs_context_ref, mbs_context_ref) == 0)
-            return amf_mbs_context;
-    }
-
-    return NULL;
-}
-
-amf_mbs_context_t *amf_mbs_context_find_by_index(uint32_t index)
-{
-    amf_mbs_context_t *amf_mbs_context = NULL;
-
-    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
-        if (amf_mbs_context->index == index)
-            return amf_mbs_context;
-    }
-
-    return NULL;
-}
-
 /* Whether two TMGIs name one MBS session: the MBS Service ID is six hexadecimal digits of either case (TS 29.571 Tmgi.mbsServiceId
  * pattern '^[A-Fa-f0-9]{6}$'), so "00001a" and "00001A" are the same one. */
 static bool amf_mbs_tmgi_same(const ogs_tmgi_t *a, const ogs_tmgi_t *b)
@@ -4222,24 +4608,6 @@ bool amf_mbs_context_set_nid(amf_mbs_context_t *amf_mbs_context, const char *nid
     return true;
 }
 
-// Finds the first context of a TMGI, whatever its NID. A TMGI may have several contexts, one for each Area Session ID of a location
-// dependent service and one for each NID; see amf_mbs_context_find_by_session() for the one a ContextCreate is for, and
-// amf_mbs_context_find_for_gnb() for the one a message of an NG-RAN node is for.
-amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
-{
-    amf_mbs_context_t *amf_mbs_context = NULL;
-
-    ogs_assert(tmgi);
-    ogs_assert(tmgi->mbs_service_id);
-
-    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
-        if (amf_mbs_tmgi_same(&amf_mbs_context->tmgi, tmgi))
-            return amf_mbs_context;
-    }
-
-    return NULL;
-}
-
 /* Whether the context serves the Area Session ID: it is one of the Area Session IDs of its service areas */
 static bool amf_mbs_context_serves_area_session(const amf_mbs_context_t *amf_mbs_context, uint16_t area_session_id)
 {
@@ -4277,7 +4645,9 @@ amf_mbs_context_t *amf_mbs_context_find_by_session(
     ogs_assert(tmgi->mbs_service_id);
 
     ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
-        if (!amf_mbs_session_id_same(&amf_mbs_context->tmgi, amf_mbs_context->nid, tmgi, nid))
+        /* a copy of the context of another AMF of the AMF set is no context of the requests that this AMF is given */
+        if (amf_mbs_context->standby ||
+                !amf_mbs_session_id_same(&amf_mbs_context->tmgi, amf_mbs_context->nid, tmgi, nid))
             continue;
         if (!amf_mbs_context->location_dependent || num_area_session_ids == 0)
             return amf_mbs_context;
@@ -4305,7 +4675,7 @@ bool amf_mbs_context_area_sessions_taken(const amf_mbs_context_t *amf_mbs_contex
     ogs_assert(items);
 
     ogs_list_for_each(&self.amf_mbs_context_list, other) {
-        if (other == amf_mbs_context ||
+        if (other == amf_mbs_context || other->standby ||
                 !amf_mbs_session_id_same(&other->tmgi, other->nid, &amf_mbs_context->tmgi, amf_mbs_context->nid))
             continue;
         ogs_list_for_each(items, item) {
@@ -4338,7 +4708,8 @@ amf_mbs_context_t *amf_mbs_context_find_for_gnb(const ogs_tmgi_t *tmgi, const ch
         amf_mbs_gnb_t *involved = NULL;
         int rank = 0;
 
-        if (!amf_mbs_session_id_same(&amf_mbs_context->tmgi, amf_mbs_context->nid, tmgi, nid))
+        if (amf_mbs_context->standby ||
+                !amf_mbs_session_id_same(&amf_mbs_context->tmgi, amf_mbs_context->nid, tmgi, nid))
             continue;
 
         involved = amf_mbs_context_find_involved_gnb(amf_mbs_context, gnb);
@@ -4355,6 +4726,53 @@ amf_mbs_context_t *amf_mbs_context_find_for_gnb(const ogs_tmgi_t *tmgi, const ch
     }
 
     return best;
+}
+
+// Locates the context a DELETE addresses by its mbsContextRef
+// (/namf-mbs-bc/v1/mbs-contexts/{mbsContextRef}, TS 29.518 cl.5.6.2.4), so it can be released.
+amf_mbs_context_t *amf_mbs_context_find_by_ref(const char *mbs_context_ref)
+{
+    amf_mbs_context_t *amf_mbs_context = NULL;
+
+    ogs_assert(mbs_context_ref);
+
+    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
+        if (amf_mbs_context->mbs_context_ref &&
+                strcmp(amf_mbs_context->mbs_context_ref, mbs_context_ref) == 0)
+            return amf_mbs_context;
+    }
+
+    return NULL;
+}
+
+amf_mbs_context_t *amf_mbs_context_find_by_index(uint32_t index)
+{
+    amf_mbs_context_t *amf_mbs_context = NULL;
+
+    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
+        if (amf_mbs_context->index == index)
+            return amf_mbs_context;
+    }
+
+    return NULL;
+}
+
+// Finds the first context of a TMGI, whatever its NID. A TMGI may have several contexts, one for each Area Session ID of a location
+// dependent service and one for each NID; see amf_mbs_context_find_by_session() for the one a ContextCreate is for, and
+// amf_mbs_context_find_for_gnb() for the one a message of an NG-RAN node is for.
+amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
+{
+    amf_mbs_context_t *amf_mbs_context = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(tmgi->mbs_service_id);
+
+    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
+        if (!amf_mbs_context->standby && amf_mbs_tmgi_same(&amf_mbs_context->tmgi, tmgi))
+            return amf_mbs_context;
+    }
+
+    return NULL;
 }
 
 /*

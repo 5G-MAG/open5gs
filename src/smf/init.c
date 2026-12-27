@@ -22,6 +22,7 @@
 #include "gtp-path.h"
 #include "pfcp-path.h"
 #include "sbi-path.h"
+#include "mbs-upf-nrf.h"
 #include "metrics.h"
 #include "ogs-metrics.h"
 #include "metrics/prometheus/json_pager.h"
@@ -90,6 +91,8 @@ int smf_initialize(void)
     rv = smf_sbi_open();
     if (rv != 0) return OGS_ERROR;
 
+    smf_mbs_upf_nrf_open();
+
     thread = ogs_thread_create(smf_main, NULL);
     if (!thread) return OGS_ERROR;
 
@@ -136,6 +139,7 @@ void smf_terminate(void)
 
     smf_gtp_close();
     smf_pfcp_close();
+    smf_mbs_upf_nrf_close();
     smf_sbi_close();
 
     ogs_metrics_context_close(ogs_metrics_self());

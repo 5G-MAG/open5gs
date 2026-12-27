@@ -144,6 +144,80 @@ bool ogs_pfcp_cp_handle_association_setup_response(
     return true;
 }
 
+/*
+ * The association keeps what the CP function says of the (MB-)SMF set it is in, to find the other associations of the set.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.3.
+ */
+static void store_smf_set_id(ogs_pfcp_node_t *node, const ogs_pfcp_tlv_smf_set_id_t *smf_set_id)
+{
+    memset(node->smf_set_id, 0, sizeof(node->smf_set_id));
+    if (smf_set_id->presence && smf_set_id->data &&
+            smf_set_id->len > 1 &&              /* a spare octet, then the FQDN */
+            smf_set_id->len - 1 < sizeof(node->smf_set_id)) {
+        if (ogs_fqdn_parse(node->smf_set_id,
+                (const char *)smf_set_id->data + 1, smf_set_id->len - 1) < 0)
+            memset(node->smf_set_id, 0, sizeof(node->smf_set_id));
+    }
+}
+
+static void store_cp_function_set(ogs_pfcp_node_t *node,
+        const ogs_pfcp_tlv_cp_function_features_t *features,
+        const ogs_pfcp_tlv_smf_set_id_t *smf_set_id)
+{
+    ogs_assert(node);
+
+    memset(&node->cp_function_features, 0, sizeof(node->cp_function_features));
+    if (features->presence)
+        node->cp_function_features.octet5 = features->u8;
+
+    store_smf_set_id(node, smf_set_id);
+}
+
+/*
+ * The association keeps the alternative PFCP entities of the (MB-)SMF: each Alternative SMF IP Address IE has an IPv4 and/or an IPv6 address
+ * and the PPE flag (a preferred entity) for both. The list that the CP function gives replaces the one it gave before.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 8.2.129.
+ */
+static void store_alternative_smf(ogs_pfcp_node_t *node,
+        const ogs_pfcp_tlv_alternative_smf_ip_address_t *ies, int num)
+{
+    int i;
+
+    ogs_assert(node);
+
+    node->num_of_alt_smf = 0;
+    for (i = 0; i < num; i++) {
+        const uint8_t *d = ies[i].data;
+        bool v6, v4, ppe;
+        int pos = 1;
+
+        if (!ies[i].presence || !d || ies[i].len < 1)
+            continue;
+        v6 = d[0] & 0x01;
+        v4 = d[0] & 0x02;
+        ppe = d[0] & 0x04;
+
+        if (v4 && ies[i].len >= pos + OGS_IPV4_LEN && node->num_of_alt_smf < OGS_PFCP_MAX_ALT_SMF) {
+            memset(&node->alt_smf[node->num_of_alt_smf], 0, sizeof(node->alt_smf[0]));
+            node->alt_smf[node->num_of_alt_smf].ip.ipv4 = 1;
+            node->alt_smf[node->num_of_alt_smf].ip.len = OGS_IPV4_LEN;
+            memcpy(&node->alt_smf[node->num_of_alt_smf].ip.addr, d + pos, OGS_IPV4_LEN);
+            node->alt_smf[node->num_of_alt_smf].ppe = ppe;
+            node->num_of_alt_smf++;
+        }
+        if (v4)
+            pos += OGS_IPV4_LEN;
+        if (v6 && ies[i].len >= pos + OGS_IPV6_LEN && node->num_of_alt_smf < OGS_PFCP_MAX_ALT_SMF) {
+            memset(&node->alt_smf[node->num_of_alt_smf], 0, sizeof(node->alt_smf[0]));
+            node->alt_smf[node->num_of_alt_smf].ip.ipv6 = 1;
+            node->alt_smf[node->num_of_alt_smf].ip.len = OGS_IPV6_LEN;
+            memcpy(node->alt_smf[node->num_of_alt_smf].ip.addr6, d + pos, OGS_IPV6_LEN);
+            node->alt_smf[node->num_of_alt_smf].ppe = ppe;
+            node->num_of_alt_smf++;
+        }
+    }
+}
+
 bool ogs_pfcp_up_handle_association_setup_request(
         ogs_pfcp_node_t *node, ogs_pfcp_xact_t *xact,
         ogs_pfcp_association_setup_request_t *req)
@@ -151,6 +225,9 @@ bool ogs_pfcp_up_handle_association_setup_request(
     ogs_assert(xact);
     ogs_pfcp_up_send_association_setup_response(
             xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+
+    store_cp_function_set(node, &req->cp_function_features, &req->smf_set_id);
+    store_alternative_smf(node, req->alternative_smf_ip_address, OGS_ARRAY_SIZE(req->alternative_smf_ip_address));
 
     if (req->cp_function_features.presence) {
         ogs_pfcp_self()->cp_function_features.octet5 =
@@ -167,12 +244,57 @@ bool ogs_pfcp_up_handle_association_setup_response(
     ogs_assert(xact);
     ogs_pfcp_xact_commit(xact);
 
+    store_cp_function_set(node, &rsp->cp_function_features, &rsp->smf_set_id);
+    store_alternative_smf(node, &rsp->alternative_smf_ip_address, 1);
+
     if (rsp->cp_function_features.presence) {
         ogs_pfcp_self()->cp_function_features.octet5 =
             rsp->cp_function_features.u8;
     }
 
     return true;
+}
+
+/*
+ * An SMF of a set moves its SMF Set ID, or gives its alternative PFCP entities, in a PFCP Association Update Request: the PFCP sessions it
+ * serves stay, and the new SMF Set ID is the one that the UP function uses from then on to reselect an SMF for them. What the request
+ * does not give is kept as it was.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.3.
+ */
+bool ogs_pfcp_up_handle_association_update_request(
+        ogs_pfcp_node_t *node, ogs_pfcp_xact_t *xact,
+        ogs_pfcp_association_update_request_t *req)
+{
+    int i;
+    bool has_alternatives = false;
+
+    ogs_assert(node);
+    ogs_assert(xact);
+
+    if (req->cp_function_features.presence)
+        node->cp_function_features.octet5 = req->cp_function_features.u8;
+
+    if (req->smf_set_id.presence)
+        store_smf_set_id(node, &req->smf_set_id);
+
+    for (i = 0; i < OGS_ARRAY_SIZE(req->alternative_smf_ip_address); i++)
+        if (req->alternative_smf_ip_address[i].presence)
+            has_alternatives = true;
+    if (has_alternatives)
+        store_alternative_smf(node, req->alternative_smf_ip_address, OGS_ARRAY_SIZE(req->alternative_smf_ip_address));
+
+    ogs_pfcp_up_send_association_update_response(xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    return true;
+}
+
+/* Whether the Outer Header Removal of the PDR has the GTP-U Extension Header Deletion field (octet 6) and it asks for the PDU Session Container.
+ * Why: the container of an incoming packet is not stored for the packet that goes on when the SMF asks for it to be deleted.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 8.2.64. */
+static bool pdr_deletes_pdu_session_container(const ogs_pfcp_pdr_t *pdr)
+{
+    return pdr->outer_header_removal_len >=
+                (int)(offsetof(ogs_pfcp_outer_header_removal_t, gtpu_extheader_deletion) + 1) &&
+           (pdr->outer_header_removal.gtpu_extheader_deletion & OGS_PFCP_PDU_SESSION_CONTAINER_TO_BE_DELETED);
 }
 
 bool ogs_pfcp_up_handle_pdr(
@@ -283,7 +405,8 @@ bool ogs_pfcp_up_handle_pdr(
             }
         } else if (pdr->src_if == OGS_PFCP_INTERFACE_ACCESS &&
                 far->dst_if == OGS_PFCP_INTERFACE_ACCESS &&
-                recvhdr->qos_flow_identifier) {
+                recvhdr->qos_flow_identifier &&
+                !pdr_deletes_pdu_session_container(pdr)) {
 /*
  * HR Indirect Forwarding (source gNB -> V-UPF -> target gNB)
  *
@@ -318,7 +441,7 @@ bool ogs_pfcp_up_handle_pdr(
 
         /* MBS data over N19mb keeps the QFI of its flow, unless a QER names the QFI of the associated flow, and its sequence number.
          * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
-        if (pdr->mbs.presence && recvhdr) {
+        if (pdr->mbs.presence && recvhdr && !pdr_deletes_pdu_session_container(pdr)) {
             if (!sendhdr.qos_flow_identifier && recvhdr->qos_flow_identifier) {
                 sendhdr.pdu_type =
                     OGS_GTP2_EXTENSION_HEADER_PDU_TYPE_DL_PDU_SESSION_INFORMATION;
@@ -328,6 +451,18 @@ bool ogs_pfcp_up_handle_pdr(
                 sendhdr.mbs_sequence_number_presence = true;
                 sendhdr.mbs_sequence_number = recvhdr->mbs_sequence_number;
             }
+        }
+
+        /* A data forwarding tunnel through the UPF carries the MBS QFI SN of the packet on unchanged, as the N19mb path does.
+         * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.3.5. */
+        if (pdr->src_if == OGS_PFCP_INTERFACE_ACCESS &&
+                far->dst_if == OGS_PFCP_INTERFACE_ACCESS &&
+                recvhdr && recvhdr->mbs_sequence_number_presence &&
+                sendhdr.qos_flow_identifier &&
+                !sendhdr.mbs_sequence_number_presence &&
+                !pdr_deletes_pdu_session_container(pdr)) {
+            sendhdr.mbs_sequence_number_presence = true;
+            sendhdr.mbs_sequence_number = recvhdr->mbs_sequence_number;
         }
 
         if (recvhdr) {
@@ -510,6 +645,191 @@ int ogs_pfcp_check_sdf_filters(const ogs_pfcp_tlv_pdi_t *pdi)
     return OGS_OK;
 }
 
+/*
+ * The IP Multicast Addressing Info IEs of a request are valid when each address and each source specific address of them decodes
+ * (the flags of the IE and its length agree).
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 8.2.137.
+ */
+static int check_ip_multicast_addressing_info(
+        const ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *info,
+        uint8_t *cause_value, uint16_t *offending_ie_value)
+{
+    int i, j;
+    ogs_pfcp_decoded_ip_multicast_address_t group;
+    ogs_pfcp_decoded_source_ip_address_t source;
+
+    for (i = 0; i < OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW; i++) {
+        if (!info[i].presence)
+            continue;
+
+        if (info[i].ip_multicast_address.presence &&
+            ogs_pfcp_parse_ip_multicast_address(
+                &group, &info[i].ip_multicast_address) < 0) {
+            *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+            *offending_ie_value = OGS_PFCP_IP_MULTICAST_ADDRESS_TYPE;
+            return OGS_ERROR;
+        }
+
+        for (j = 0; j < OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_SOURCE; j++) {
+            if (info[i].source_ip_address[j].presence &&
+                ogs_pfcp_parse_source_ip_address(
+                    &source, &info[i].source_ip_address[j]) < 0) {
+                *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+                *offending_ie_value = OGS_PFCP_SOURCE_IP_ADDRESS_TYPE;
+                return OGS_ERROR;
+            }
+        }
+    }
+
+    return OGS_OK;
+}
+
+/*
+ * The Activate Predefined Rules IEs of a Create PDR or an Update PDR IE name pre-defined PDRs that have to be configured in the UP
+ * function: a name that is not configured refuses the request.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.19.
+ */
+static int check_activate_predefined_rules(
+        const ogs_pfcp_tlv_activate_predefined_rules_t *ies, int num_of_ies,
+        uint8_t *cause_value, uint16_t *offending_ie_value)
+{
+    int i;
+
+    for (i = 0; i < num_of_ies; i++) {
+        char *name = NULL;
+        bool found;
+
+        if (!ies[i].presence)
+            continue;
+
+        name = ogs_strndup(ies[i].data, ies[i].len);
+        ogs_assert(name);
+        found = ogs_pfcp_predefined_pdr_find(name) != NULL;
+        if (!found)
+            ogs_error("The pre-defined PDR [%s] is not configured", name);
+        ogs_free(name);
+
+        if (!found) {
+            *cause_value = OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE;
+            *offending_ie_value = OGS_PFCP_ACTIVATE_PREDEFINED_RULES_TYPE;
+            return OGS_ERROR;
+        }
+    }
+
+    return OGS_OK;
+}
+
+/* The pre-defined PDRs that a PDR activates are the ones of the IEs of the request; a Create PDR IE has the whole list */
+static void store_activate_predefined_rules(ogs_pfcp_pdr_t *pdr,
+        const ogs_pfcp_tlv_activate_predefined_rules_t *ies, int num_of_ies)
+{
+    int i;
+
+    for (i = 0; i < num_of_ies; i++) {
+        char *name = NULL;
+
+        if (!ies[i].presence)
+            continue;
+
+        name = ogs_strndup(ies[i].data, ies[i].len);
+        ogs_assert(name);
+        if (!ogs_pfcp_pdr_activate_predefined_rules(pdr, name))
+            ogs_warn("PDR[%d] does not take the pre-defined PDR [%s]", pdr->id, name);
+        ogs_free(name);
+    }
+}
+
+/*
+ * The IP multicast address(es) of a request replace the ones the PDR had, no part of the earlier ones stays; each IE of the request
+ * is one flow of the PDR, with its source specific addresses. The addresses are kept in the slots of the structures of
+ * the types (an IPv6 address apart from an IPv4 address), as the encoders read them. The IEs are valid (check_ip_multicast_addressing_info()).
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.2.
+ */
+static void store_ip_multicast_addressing_info(ogs_pfcp_pdr_t *pdr,
+        const ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *info)
+{
+    int i, j;
+    bool replaced = false;
+
+    ogs_assert(pdr);
+    ogs_assert(info);
+
+    for (i = 0; i < OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW; i++) {
+        ogs_pfcp_ip_multicast_addressing_info_t *flow = NULL;
+
+        if (!info[i].presence)
+            continue;
+
+        if (!replaced) {
+            ogs_pfcp_pdr_clear_ip_multicast_addressing_info(pdr);
+            replaced = true;
+        }
+
+        flow = ogs_pfcp_pdr_add_ip_multicast_addressing_info(pdr);
+        if (!flow)
+            return;
+
+        if (info[i].ip_multicast_address.presence) {
+            ogs_pfcp_decoded_ip_multicast_address_t group;
+            ogs_pfcp_ip_multicast_address_t *address =
+                &flow->ip_multicast_address;
+
+            if (ogs_pfcp_parse_ip_multicast_address(
+                    &group, &info[i].ip_multicast_address) < 0)
+                continue;
+
+            address->a = group.any;
+            address->r = group.range;
+            if (group.start.ipv4) {
+                address->v4 = 1;
+                address->s_ipv4_addr = group.start.addr;
+            }
+            if (group.start.ipv6) {
+                address->v6 = 1;
+                memcpy(address->s_ipv6_addr, group.start.addr6, OGS_IPV6_LEN);
+            }
+            if (group.range && group.end.ipv4)
+                address->e_ipv4_addr = group.end.addr;
+            if (group.range && group.end.ipv6)
+                memcpy(address->e_ipv6_addr, group.end.addr6, OGS_IPV6_LEN);
+
+            flow->ip_multicast_address_len = info[i].ip_multicast_address.len;
+        }
+
+        for (j = 0; j < OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_SOURCE; j++) {
+            ogs_pfcp_decoded_source_ip_address_t source;
+            ogs_pfcp_source_ip_address_t *address = NULL;
+
+            if (!info[i].source_ip_address[j].presence)
+                continue;
+
+            if (ogs_pfcp_parse_source_ip_address(
+                    &source, &info[i].source_ip_address[j]) < 0)
+                continue;
+
+            address = &flow->source_ip_address[
+                        flow->num_of_source_ip_address].addr;
+            if (source.addr.ipv4) {
+                address->v4 = 1;
+                address->ipv4_addr = source.addr.addr;
+            }
+            if (source.addr.ipv6) {
+                address->v6 = 1;
+                memcpy(address->ipv6_addr, source.addr.addr6, OGS_IPV6_LEN);
+            }
+            if (source.has_mask_prefix_len) {
+                address->mpl = 1;
+                address->mask_prefix_len = source.mask_prefix_len;
+            }
+
+            flow->source_ip_address[
+                flow->num_of_source_ip_address].len =
+                    info[i].source_ip_address[j].len;
+            flow->num_of_source_ip_address++;
+        }
+    }
+}
+
 ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
         ogs_pfcp_tlv_create_pdr_t *message,
         ogs_pfcp_sereq_flags_t *sereq_flags,
@@ -556,6 +876,16 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
         return NULL;
     }
 
+    if (check_ip_multicast_addressing_info(
+            message->pdi.ip_multicast_addressing_info,
+            cause_value, offending_ie_value) != OGS_OK ||
+        check_ip_multicast_addressing_info(
+            message->ip_multicast_addressing_info,
+            cause_value, offending_ie_value) != OGS_OK) {
+        ogs_error("The IP Multicast Addressing Info of the PDR is not valid");
+        return NULL;
+    }
+
     if (message->pdi.local_f_teid.presence) {
         ogs_pfcp_f_teid_t f_teid;
 
@@ -596,6 +926,11 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
         }
     }
 
+    if (check_activate_predefined_rules(message->activate_predefined_rules,
+            OGS_ARRAY_SIZE(message->activate_predefined_rules),
+            cause_value, offending_ie_value) != OGS_OK)
+        return NULL;
+
     pdr = ogs_pfcp_pdr_find_or_add(sess, message->pdr_id.u16);
     if (!pdr) {
         ogs_error("ogs_pfcp_pdr_find_or_add() failed");
@@ -603,6 +938,12 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
         *offending_ie_value = OGS_PFCP_PDR_ID_TYPE;
         return NULL;
     }
+
+    while (pdr->num_of_predefined_rules)
+        ogs_pfcp_pdr_deactivate_predefined_rules(pdr, pdr->predefined_rules_name[0]);
+    store_activate_predefined_rules(pdr,
+            message->activate_predefined_rules,
+            OGS_ARRAY_SIZE(message->activate_predefined_rules));
 
     if (message->precedence.presence) {
         ogs_pfcp_pdr_reorder_by_precedence(pdr, message->precedence.u32);
@@ -614,6 +955,19 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
     if (message->pdi.source_interface_type.presence) {
         pdr->src_if_type_presence = true;
         pdr->src_if_type = message->pdi.source_interface_type.u8;
+    }
+
+    /* PRIUEAI bit 1, PRIN19I bit 2, PRIN6I bit 3, DCARONI bit 4 of the Packet Replication and Detection Carry-On Information */
+    memset(&pdr->carry_on, 0, sizeof(pdr->carry_on));
+    if (message->packet_replication_and_detection_carry_on_information.presence &&
+        message->packet_replication_and_detection_carry_on_information.len >= 1) {
+        uint8_t flags = *((uint8_t *)message->packet_replication_and_detection_carry_on_information.data);
+
+        pdr->carry_on.presence = true;
+        pdr->carry_on.priueai = flags & 0x01;
+        pdr->carry_on.prin19i = flags & 0x02;
+        pdr->carry_on.prin6i = flags & 0x04;
+        pdr->carry_on.dcaroni = flags & 0x08;
     }
 
     ogs_pfcp_rule_remove_all(pdr);
@@ -924,44 +1278,35 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
     }
 
     pdr->qer = NULL;
+    ogs_pfcp_pdr_clear_more_qers(pdr);
 
-    if (message->qer_id.presence) {
-        qer = ogs_pfcp_qer_find_or_add(sess, message->qer_id.u32);
+    /* The QER IDs are the list of the QERs of the PDR, as many as the IEs: no number is set, the session holds the QERs that they name.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2. */
+    for (i = 0; i < OGS_ARRAY_SIZE(message->qer_id); i++) {
+        if (!message->qer_id[i].presence)
+            continue;
+        qer = ogs_pfcp_qer_find_or_add(sess, message->qer_id[i].u32);
         if (!qer) {
             ogs_error("ogs_pfcp_qer_find_or_add() failed");
             *cause_value = OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE;
             *offending_ie_value = OGS_PFCP_QER_ID_TYPE;
             return NULL;
         }
-        ogs_pfcp_pdr_associate_qer(pdr, qer);
+        if (!pdr->qer)
+            ogs_pfcp_pdr_associate_qer(pdr, qer);
+        else
+            ogs_pfcp_pdr_associate_more_qer(pdr, qer);
     }
 
-    // IP Multicast Addressing Info in PDI IE
-    if (message->pdi.ip_multicast_addressing_info.presence) {
-        if (message->pdi.ip_multicast_addressing_info.ip_multicast_address.presence) {
-            pdr->ip_multicast_addressing_info.ip_multicast_address_len =
-            ogs_min(message->pdi.ip_multicast_addressing_info.ip_multicast_address.len,
-                    sizeof(pdr->ip_multicast_addressing_info.ip_multicast_address));
-
-            memcpy(&pdr->ip_multicast_addressing_info.ip_multicast_address,
-                message->pdi.ip_multicast_addressing_info.ip_multicast_address.data,
-                pdr->ip_multicast_addressing_info.ip_multicast_address_len);
-        }
-
-        if (message->pdi.ip_multicast_addressing_info.source_ip_address.presence) {
-            pdr->ip_multicast_addressing_info.source_ip_address_len =
-            ogs_min(message->pdi.ip_multicast_addressing_info.source_ip_address.len,
-                sizeof(pdr->ip_multicast_addressing_info.source_ip_address));
-
-            memcpy(&pdr->ip_multicast_addressing_info.source_ip_address,
-                message->pdi.ip_multicast_addressing_info.source_ip_address.data,
-                pdr->ip_multicast_addressing_info.source_ip_address_len);
-        }
-
-        pdr->ip_multicast_addressing_info_len =
-            pdr->ip_multicast_addressing_info.ip_multicast_address_len +
-            pdr->ip_multicast_addressing_info.source_ip_address_len;
-    }
+    /*
+     * IP Multicast Addressing Info: the IEs of the PDI are for a DL PDR, those of the Create PDR IE for an UL PDR that controls the IGMP
+     * and MLD traffic.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2.
+     */
+    store_ip_multicast_addressing_info(
+            pdr, message->pdi.ip_multicast_addressing_info);
+    store_ip_multicast_addressing_info(
+            pdr, message->ip_multicast_addressing_info);
 
     return pdr;
 }
@@ -1045,6 +1390,38 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
         *offending_ie_value = OGS_PFCP_PDR_ID_TYPE;
         return NULL;
     }
+
+    if (check_ip_multicast_addressing_info(
+            message->ip_multicast_addressing_info,
+            cause_value, offending_ie_value) != OGS_OK) {
+        ogs_error("The IP Multicast Addressing Info of the PDR is not valid");
+        return NULL;
+    }
+
+    if (check_activate_predefined_rules(message->activate_predefined_rules,
+            OGS_ARRAY_SIZE(message->activate_predefined_rules),
+            cause_value, offending_ie_value) != OGS_OK)
+        return NULL;
+
+    /*
+     * The CP function updates the use of the pre-defined PDRs that the PDR has by the Deactivate Predefined Rules and the Activate
+     * Predefined Rules IEs.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.19.
+     */
+    for (i = 0; i < OGS_ARRAY_SIZE(message->deactivate_predefined_rules); i++) {
+        char *name = NULL;
+
+        if (!message->deactivate_predefined_rules[i].presence)
+            continue;
+        name = ogs_strndup(message->deactivate_predefined_rules[i].data,
+                message->deactivate_predefined_rules[i].len);
+        ogs_assert(name);
+        ogs_pfcp_pdr_deactivate_predefined_rules(pdr, name);
+        ogs_free(name);
+    }
+    store_activate_predefined_rules(pdr,
+            message->activate_predefined_rules,
+            OGS_ARRAY_SIZE(message->activate_predefined_rules));
 
     if (message->pdi.presence) {
         if (message->pdi.source_interface.presence == 0) {
@@ -1235,6 +1612,9 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
         memcpy(&pdr->outer_header_removal, message->outer_header_removal.data,
                 pdr->outer_header_removal_len);
     }
+
+    store_ip_multicast_addressing_info(
+            pdr, message->ip_multicast_addressing_info);
 
     /* TS 29.244 table 7.5.4.2-1: URR IDs in the Update PDR replace the URRs of the PDR */
     if (message->urr_id[0].presence) {
@@ -2211,6 +2591,9 @@ ogs_pfcp_urr_t *ogs_pfcp_handle_create_urr(ogs_pfcp_sess_t *sess,
     if (message->measurement_information.presence &&
         message->measurement_information.len >= 1) {
         urr->meas_info.octet5 = *((unsigned char *)message->measurement_information.data);
+        /* a URR with ASPOC measures from the start unless CIAM and INAM are both set; INAM pauses any other URR.
+         * Basis: 3GPP TS 29.244 V19.6.0, clauses 5.30 and 8.2.68. */
+        urr->inactive = urr->meas_info.inam && (!urr->meas_info.aspoc || urr->meas_info.ciam);
     }
 
     return urr;
@@ -2324,6 +2707,10 @@ ogs_pfcp_urr_t *ogs_pfcp_handle_update_urr(ogs_pfcp_sess_t *sess,
     if (message->measurement_information.presence &&
         message->measurement_information.len >= 1) {
         urr->meas_info.octet5 = *((unsigned char *)message->measurement_information.data);
+        /* INAM of an ASPOC URR is read only with CIAM; the one of any other URR always is.
+         * Basis: 3GPP TS 29.244 V19.6.0, clauses 5.30 and 8.2.68. */
+        if (!urr->meas_info.aspoc || urr->meas_info.ciam)
+            urr->inactive = urr->meas_info.inam;
     }
 
     return urr;

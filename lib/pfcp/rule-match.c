@@ -640,3 +640,77 @@ ogs_pfcp_rule_t *ogs_pfcp_pdr_rule_find_by_packet(
 
     return NULL;
 }
+
+/* Whether the packet is one the pre-defined PDR matches: its IP protocol (the last IPv6 Next Header) and, when it has them, the ICMP type */
+static bool predefined_pdr_match(const ogs_pfcp_predefined_pdr_t *predefined, ogs_pkbuf_t *pkbuf)
+{
+    uint8_t proto = 0, ip_v;
+    uint16_t ip_hlen = 0;
+    size_t pkt_len = pkbuf->len;
+    int i;
+
+    if (pkt_len == 0)
+        return false;
+    ip_v = (*(uint8_t *)pkbuf->data) >> 4;
+
+    if (ip_v == 4) {
+        struct ip *ip_h = (struct ip *)pkbuf->data;
+        size_t ip_len;
+
+        if (pkt_len < sizeof(struct ip))
+            return false;
+        ip_hlen = ip_h->ip_hl * 4;
+        ip_len = be16toh(ip_h->ip_len);
+        if (ip_hlen < sizeof(struct ip) || ip_hlen > ip_len || ip_len > pkt_len)
+            return false;
+        /* a fragment that is not the first has no ICMP header */
+        if (be16toh(ip_h->ip_off) & IP_OFFMASK)
+            return false;
+        pkt_len = ip_len;
+        proto = ip_h->ip_p;
+    } else if (ip_v == 6) {
+        struct ip6_hdr *ip6_h = (struct ip6_hdr *)pkbuf->data;
+
+        if (pkt_len < sizeof(struct ip6_hdr))
+            return false;
+        if (OGS_OK != decode_ipv6_header(ip6_h, pkt_len, &proto, &ip_hlen, &pkt_len))
+            return false;
+    } else {
+        return false;
+    }
+
+    if (proto != predefined->ip_protocol)
+        return false;
+    if (predefined->num_of_icmp_type == 0)
+        return true;
+
+    if ((proto != IPPROTO_ICMP && proto != IPPROTO_ICMPV6) || (size_t)ip_hlen + 1 > pkt_len)
+        return false;
+    for (i = 0; i < predefined->num_of_icmp_type; i++) {
+        if (((uint8_t *)pkbuf->data)[ip_hlen] == predefined->icmp_type[i])
+            return true;
+    }
+    return false;
+}
+
+bool ogs_pfcp_pdr_packet_matches(ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *pkbuf)
+{
+    int i;
+
+    ogs_assert(pdr);
+    ogs_assert(pkbuf);
+
+    if (ogs_list_first(&pdr->rule_list) && ogs_pfcp_pdr_rule_find_by_packet(pdr, pkbuf) == NULL)
+        return false;
+
+    if (pdr->num_of_predefined_rules == 0)
+        return true;
+
+    for (i = 0; i < pdr->num_of_predefined_rules; i++) {
+        const ogs_pfcp_predefined_pdr_t *predefined = ogs_pfcp_predefined_pdr_find(pdr->predefined_rules_name[i]);
+
+        if (predefined && predefined_pdr_match(predefined, pkbuf))
+            return true;
+    }
+    return false;
+}

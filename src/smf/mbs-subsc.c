@@ -18,10 +18,13 @@
  */
 
 #include "context.h"
+#include "mbs-session-id.h"
 #include "mbs-subsc.h"
+#include "mbs-legs.h"
 #include "mbs-update.h"
 #include "nmbsmf-handler.h"
 #include "mbs-redirect.h"
+#include "mbs-http.h"
 #include "sbi-path.h"
 
 uint32_t smf_mbs_subsc_events_from_list(OpenAPI_list_t *event_list, bool *unsupported)
@@ -59,9 +62,48 @@ static OpenAPI_list_t *event_list_from_mask(uint32_t events)
     return list;
 }
 
+/* The NID of an SNPN is kept with every MBS session, whatever its identity: the one of the request, else this MB-SMF's.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6. */
+void smf_mbs_sess_assign_nid(smf_mbs_sess_t *mbs_sess, const char *requested_nid)
+{
+    const char *nid = requested_nid ? requested_nid : smf_own_nid();
+
+    ogs_assert(mbs_sess);
+    if (mbs_sess->mbs_session_id.nid) {
+        ogs_free(mbs_sess->mbs_session_id.nid);
+        mbs_sess->mbs_session_id.nid = NULL;
+    }
+    if (!nid)
+        return;
+    mbs_sess->mbs_session_id.nid = ogs_strdup(nid);
+    ogs_assert(mbs_sess->mbs_session_id.nid);
+}
+
+OpenAPI_mbs_session_id_t *smf_mbs_session_id_build(const smf_mbs_sess_t *mbs_sess)
+{
+    char *nid;
+
+    ogs_assert(mbs_sess);
+    nid = mbs_sess->mbs_session_id.nid ? ogs_strdup(mbs_sess->mbs_session_id.nid) : NULL;
+
+    /* The NID is used together with the TMGI, so a session identified by its SSM gives its TMGI with the NID.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.1. */
+    if (mbs_sess->mbs_session_id.is_ssm)
+        return OpenAPI_mbs_session_id_create(nid ? ogs_sbi_build_tmgi(mbs_sess->tmgi) : NULL,
+                ogs_sbi_build_ssm(mbs_sess->mbs_session_id.ssm), nid);
+    if (mbs_sess->mbs_session_id.is_tmgi)
+        return OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL, nid);
+    ogs_free(nid);
+    return NULL;
+}
+
 static OpenAPI_mbs_session_id_t *build_mbs_session_id(smf_mbs_sess_t *mbs_sess)
 {
-    return OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL,
+    /* The MBS session ID of a session that is identified by an SSM carries it, besides the TMGI.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6. */
+    return OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi),
+            mbs_sess->mbs_session_id.is_ssm && mbs_sess->mbs_session_id.ssm ?
+                    ogs_sbi_build_ssm(mbs_sess->mbs_session_id.ssm) : NULL,
             mbs_sess->mbs_session_id.nid ? ogs_strdup(mbs_sess->mbs_session_id.nid) : NULL);
 }
 
@@ -103,15 +145,51 @@ char *smf_mbs_subsc_uri(ogs_sbi_server_t *server, const smf_mbs_subsc_t *subsc)
     return ogs_sbi_server_uri(server, &header);
 }
 
-/* The MBS session a subscription request names: by TMGI, and for a location dependent session by its Area Session
- * ID. TS 29.532 V18.6.0 table 6.2.3.4.3.1-3, 404: "UNKNOWN_MBS_SESSION, if the indicated MBS session is not found
- * in the MB-SMF." and "UNKNOWN_MBS_SERVICE_AREA, if the requested MBS Area Session ID is not found for a location
- * dependent MBS session." */
+static bool ip_equal(const ogs_ip_t *a, const ogs_ip_t *b)
+{
+    if (a->ipv4 != b->ipv4 || a->ipv6 != b->ipv6)
+        return false;
+    if (a->ipv4 && a->addr != b->addr)
+        return false;
+    if (a->ipv6 && memcmp(a->addr6, b->addr6, OGS_IPV6_LEN) != 0)
+        return false;
+    return true;
+}
+
+/* The session identified by an SSM (not the one with that SSM for its ingress), found like the one of a TMGI: for a
+ * location dependent session the part with the Area Session ID */
+static smf_mbs_sess_t *find_by_ssm_and_area(const ogs_ssm_t *ssm_to_find, bool has_area_session_id,
+        uint16_t area_session_id)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
+        if (!mbs_sess->mbs_session_id.is_ssm || !mbs_sess->mbs_session_id.ssm)
+            continue;
+        if (!ip_equal(&mbs_sess->mbs_session_id.ssm->src_ip_addr, &ssm_to_find->src_ip_addr) ||
+                !ip_equal(&mbs_sess->mbs_session_id.ssm->dest_ip_addr, &ssm_to_find->dest_ip_addr))
+            continue;
+        if (has_area_session_id && mbs_sess->location_dependent &&
+                mbs_sess->area_session_id != area_session_id)
+            continue;
+        return mbs_sess;
+    }
+
+    return NULL;
+}
+
+/* The MBS session a subscription request names: by TMGI or by SSM, and for a location dependent session by its Area
+ * Session ID. TS 29.532 V18.6.0 table 6.2.3.4.3.1-3, 404: "UNKNOWN_MBS_SESSION, if the indicated MBS session is not
+ * found in the MB-SMF." and "UNKNOWN_MBS_SERVICE_AREA, if the requested MBS Area Session ID is not found for a
+ * location dependent MBS session." */
 static smf_mbs_sess_t *find_session(OpenAPI_mbs_session_subscription_t *request, const char **cause,
         const char **detail)
 {
     ogs_tmgi_t tmgi;
+    ogs_ssm_t ssm;
+    OpenAPI_ssm_t *request_ssm = request->mbs_session_id ? request->mbs_session_id->ssm : NULL;
     smf_mbs_sess_t *mbs_sess = NULL;
+    bool known = false;
 
     memset(&tmgi, 0, sizeof(tmgi));
     if (request->mbs_session_id && request->mbs_session_id->tmgi)
@@ -120,17 +198,30 @@ static smf_mbs_sess_t *find_session(OpenAPI_mbs_session_subscription_t *request,
     if (tmgi.mbs_service_id) {
         mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&tmgi,
                 request->is_area_session_id, (uint16_t)request->area_session_id);
-        if (!mbs_sess && request->is_area_session_id && smf_mbs_sess_find_by_tmgi(&tmgi)) {
-            *cause = "UNKNOWN_MBS_SERVICE_AREA";
-            *detail = "the Area Session ID is not that of a part of the MBS session";
-            return NULL;
-        }
+        known = mbs_sess || smf_mbs_sess_find_by_tmgi(&tmgi);
+    }
+
+    /* A subscription by the SSM alone finds the MBS session by it.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.1. */
+    if (!known && request_ssm && request_ssm->source_ip_addr && request_ssm->dest_ip_addr) {
+        memset(&ssm, 0, sizeof(ssm));
+        ogs_sbi_parse_ssm(&ssm, request_ssm);
+        mbs_sess = find_by_ssm_and_area(&ssm,
+                request->is_area_session_id, (uint16_t)request->area_session_id);
+        known = mbs_sess || find_by_ssm_and_area(&ssm, false, 0);
+    }
+
+    if (!mbs_sess && known && request->is_area_session_id) {
+        *cause = "UNKNOWN_MBS_SERVICE_AREA";
+        *detail = "the Area Session ID is not that of a part of the MBS session";
+        return NULL;
     }
     if (mbs_sess && mbs_sess->release_triggered)
         mbs_sess = NULL;
     if (!mbs_sess) {
         *cause = NMBSMF_MBSESSION_UNKNOWN_MBS_SESSION;
-        *detail = "the MBS session is not known (a subscription is made by the TMGI)";
+        *detail = "the MBS session is not known";
+        return NULL;
     }
 
     return mbs_sess;
@@ -156,17 +247,21 @@ bool smf_nmbsmf_handle_status_subscribe(ogs_sbi_stream_t *stream, ogs_sbi_messag
      * structure) shall contain: the MBS Session ID; Area Session ID, for a location dependent MBS session; the list
      * of MBS session events requested to be subscribed; the Notification URI". */
     if (!message->StatusSubscribeReqData || !message->StatusSubscribeReqData->subscription) {
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
-                "Requested MBS Session StatusSubscribe failed, no subscription", NMBSMF_MBSSESSION_MANDATORY_IE_MISSING);
+        smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
+                "Requested MBS Session StatusSubscribe failed, no subscription", NMBSMF_MBSSESSION_MANDATORY_IE_MISSING,
+                "/subscription");
         return false;
     }
     request = message->StatusSubscribeReqData->subscription;
 
     if (!request->notify_uri || !request->event_list || request->event_list->count == 0 ||
             !request->mbs_session_id) {
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
+        smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
                 "Requested MBS Session StatusSubscribe failed, [mbsSessionId], [eventList] and [notifyUri] are mandatory",
-                NMBSMF_MBSSESSION_MANDATORY_IE_MISSING);
+                NMBSMF_MBSSESSION_MANDATORY_IE_MISSING,
+                !request->mbs_session_id ? "/subscription/mbsSessionId" :
+                !request->event_list || request->event_list->count == 0 ? "/subscription/eventList" :
+                "/subscription/notifyUri");
         return false;
     }
 
@@ -196,9 +291,9 @@ bool smf_nmbsmf_handle_status_subscribe(ogs_sbi_stream_t *stream, ogs_sbi_messag
     /* TS 29.571 V19.8.0 table 5.9.4.7-1, areaSessionId: "It shall be present for a location dependent MBS session,
      * except for an MBS session subscription request that is sent within an MBS session creation request" */
     if (mbs_sess->location_dependent && !request->is_area_session_id) {
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
+        smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
                 "Requested MBS Session StatusSubscribe failed, [areaSessionId] is mandatory for a location dependent "
-                "MBS session", NMBSMF_MBSSESSION_MANDATORY_IE_MISSING);
+                "MBS session", NMBSMF_MBSSESSION_MANDATORY_IE_MISSING, "/subscription/areaSessionId");
         return false;
     }
 
@@ -448,41 +543,15 @@ bool smf_nmbsmf_handle_status_unsubscribe(
     return true;
 }
 
-static OpenAPI_list_t *build_ingress_tun_addr_list(smf_mbs_sess_t *mbs_sess)
+/* The list with the report of \p event_type for the subscription \p subsc, with the information of \p mbs_sess; NULL when the
+ * session has nothing to report for the event (the ingress tunnel address is not known). */
+static OpenAPI_mbs_session_event_report_list_t *build_event_report_list(const smf_mbs_subsc_t *subsc,
+        smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_session_event_type_e event_type,
+        OpenAPI_broadcast_delivery_status_e status)
 {
-    OpenAPI_list_t *list;
-    char buf[OGS_ADDRSTRLEN];
-    char *ipv4_str = NULL, *ipv6_str = NULL;
-
-    if (!mbs_sess->ingress_tun_addr)
-        return NULL;
-
-    list = OpenAPI_list_create();
-    if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET)
-        ipv4_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-    else if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET6)
-        ipv6_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-    OpenAPI_list_add(list, OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, OGS_PORT(mbs_sess->ingress_tun_addr)));
-
-    return list;
-}
-
-ogs_sbi_request_t *smf_mbs_subsc_build_status_notify(const smf_mbs_subsc_t *subsc, smf_mbs_sess_t *mbs_sess,
-        OpenAPI_mbs_session_event_type_e event_type, OpenAPI_broadcast_delivery_status_e status)
-{
-    ogs_sbi_message_t message;
-    ogs_sbi_request_t *request = NULL;
     OpenAPI_mbs_session_event_report_t *report = NULL;
-    OpenAPI_mbs_session_event_report_list_t *report_list = NULL;
-    OpenAPI_status_notify_req_data_t *StatusNotifyReqData = NULL;
     OpenAPI_list_t *reports = NULL;
     OpenAPI_ingress_tun_addr_info_t *ingress_info = NULL;
-
-    ogs_assert(subsc);
-    ogs_assert(mbs_sess);
-
-    if (!(subsc->events & SMF_MBS_EVENT(event_type)) || smf_mbs_subsc_is_expired(subsc) || !subsc->notify_uri)
-        return NULL;
 
     /* cl. 5.3.2.8.1 step 1: "The content of the POST request (StatusNotifyReqData data structure) shall contain:
      * Notification Correlation ID, if this information is available in the MBS session status subscription; the list
@@ -490,7 +559,7 @@ ogs_sbi_request_t *smf_mbs_subsc_build_status_notify(const smf_mbs_subsc_t *subs
      * delivery status (e.g. the MBS session has been STARTED or TERMINATED); When reporting a
      * INGRESS_TUNNEL_ADD_CHANGE event: new ingress tunnel address used over the N6mb/Nmb9 reference point." */
     if (event_type == OpenAPI_mbs_session_event_type_INGRESS_TUNNEL_ADD_CHANGE) {
-        OpenAPI_list_t *addrs = build_ingress_tun_addr_list(mbs_sess);
+        OpenAPI_list_t *addrs = smf_mbs_sess_build_ingress_tun_addr_list(mbs_sess);
 
         if (!addrs)
             return NULL;
@@ -501,8 +570,42 @@ ogs_sbi_request_t *smf_mbs_subsc_build_status_notify(const smf_mbs_subsc_t *subs
                 status : OpenAPI_broadcast_delivery_status_NULL);
     reports = OpenAPI_list_create();
     OpenAPI_list_add(reports, report);
-    report_list = OpenAPI_mbs_session_event_report_list_create(reports,
+    return OpenAPI_mbs_session_event_report_list_create(reports,
             subsc->notify_correlation_id ? ogs_strdup(subsc->notify_correlation_id) : NULL);
+}
+
+OpenAPI_mbs_session_event_report_list_t *smf_mbs_subsc_build_create_event_reports(const smf_mbs_subsc_t *subsc,
+        smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(subsc);
+    ogs_assert(mbs_sess);
+
+    /* The Create response reports the events of its subscription whose information exists then: the ingress tunnel address.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.2.1. */
+    if (!(subsc->events & SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_INGRESS_TUNNEL_ADD_CHANGE)) ||
+            smf_mbs_subsc_is_expired(subsc))
+        return NULL;
+    return build_event_report_list(subsc, mbs_sess, OpenAPI_mbs_session_event_type_INGRESS_TUNNEL_ADD_CHANGE,
+            OpenAPI_broadcast_delivery_status_NULL);
+}
+
+ogs_sbi_request_t *smf_mbs_subsc_build_status_notify(const smf_mbs_subsc_t *subsc, smf_mbs_sess_t *mbs_sess,
+        OpenAPI_mbs_session_event_type_e event_type, OpenAPI_broadcast_delivery_status_e status)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    OpenAPI_mbs_session_event_report_list_t *report_list = NULL;
+    OpenAPI_status_notify_req_data_t *StatusNotifyReqData = NULL;
+
+    ogs_assert(subsc);
+    ogs_assert(mbs_sess);
+
+    if (!(subsc->events & SMF_MBS_EVENT(event_type)) || smf_mbs_subsc_is_expired(subsc) || !subsc->notify_uri)
+        return NULL;
+
+    report_list = build_event_report_list(subsc, mbs_sess, event_type, status);
+    if (!report_list)
+        return NULL;
     StatusNotifyReqData = OpenAPI_status_notify_req_data_create(report_list);
 
     memset(&message, 0, sizeof(message));

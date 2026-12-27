@@ -21,6 +21,8 @@ libbsf_sources = files('''
 
     nnrf-handler.c
     nbsf-handler.c
+    nbsf-mbs-handler.c
+    mbs-binding.c
 
     sbi-path.c
     bsf-sm.c

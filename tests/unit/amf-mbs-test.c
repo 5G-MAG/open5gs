@@ -2337,7 +2337,7 @@ static void test_ngap_arm_several_areas(void)
             ogs_sbi_request_free(notify);
         }
         notify = amf_namf_build_mbs_broadcast_context_status_notify_area(&ctx, &infos, OpenAPI_operation_status_NULL, false,
-                NULL, OpenAPI_ngran_failure_indication_NG_RAN_REQUIRED_RELEASE, 1);
+                NULL, OpenAPI_ngran_failure_indication_NG_RAN_REQUIRED_RELEASE, NULL, 1);
         CHECK(notify != NULL);
         if (notify) {
             CHECK(strstr(body_of(notify), "\"areaSessionId\":300") != NULL);

@@ -111,6 +111,7 @@ void ogs_pfcp_context_final(void)
     ogs_hash_destroy(self.far_teid_hash);
 
     ogs_pfcp_llssm_remove_all();
+    ogs_pfcp_predefined_pdr_remove_all();
 
     ogs_pfcp_dev_remove_all();
     ogs_pfcp_subnet_remove_all();
@@ -760,6 +761,63 @@ int ogs_pfcp_context_parse_config(const char *local, const char *remote)
                                             YAML_SEQUENCE_NODE);
                                 }
                             }
+                        } else if (!strcmp(pfcp_key, "smf_set_id")) {
+                            const char *v = ogs_yaml_iter_value(&pfcp_iter);
+
+                            /* the SMF Set ID IE has the FQDN after one octet,
+                             * and the encoded name is one octet longer */
+                            if (!v || strlen(v) == 0 ||
+                                strlen(v) > OGS_MAX_FQDN_LEN - 3) {
+                                ogs_error("Invalid pfcp.smf_set_id");
+                                return OGS_ERROR;
+                            }
+                            ogs_cpystrn(self.smf_set_id, v,
+                                    sizeof(self.smf_set_id));
+                            /* the SMFs of a set have an association each */
+                            self.cp_function_features.mpas = 1;
+                        } else if (!strcmp(pfcp_key, "alternative_smf")) {
+                            /* a list of the alternative PFCP entities of this (MB-)SMF: address, and preferred (the PPE flag) */
+                            ogs_yaml_iter_t alt_array, alt_iter;
+
+                            ogs_yaml_iter_recurse(&pfcp_iter, &alt_array);
+                            do {
+                                const char *address = NULL;
+                                bool preferred = false;
+                                ogs_sockaddr_t *addr = NULL;
+
+                                OGS_YAML_ARRAY_NEXT(&alt_array, &alt_iter);
+                                while (ogs_yaml_iter_next(&alt_iter)) {
+                                    const char *k = ogs_yaml_iter_key(&alt_iter);
+
+                                    ogs_assert(k);
+                                    if (!strcmp(k, "address"))
+                                        address = ogs_yaml_iter_value(&alt_iter);
+                                    else if (!strcmp(k, "preferred"))
+                                        preferred = ogs_yaml_iter_bool(&alt_iter);
+                                    else
+                                        ogs_warn("unknown key `%s` in pfcp.alternative_smf", k);
+                                }
+                                if (!address ||
+                                        self.num_of_alternative_smf >= OGS_ARRAY_SIZE(self.alternative_smf) ||
+                                        ogs_getaddrinfo(&addr, AF_UNSPEC, address, 0, 0) != OGS_OK) {
+                                    ogs_error("Invalid pfcp.alternative_smf");
+                                    return OGS_ERROR;
+                                }
+                                memset(&self.alternative_smf[self.num_of_alternative_smf], 0, sizeof(self.alternative_smf[0]));
+                                if (addr->ogs_sa_family == AF_INET) {
+                                    self.alternative_smf[self.num_of_alternative_smf].ip.ipv4 = 1;
+                                    self.alternative_smf[self.num_of_alternative_smf].ip.len = OGS_IPV4_LEN;
+                                    self.alternative_smf[self.num_of_alternative_smf].ip.addr = addr->sin.sin_addr.s_addr;
+                                } else {
+                                    self.alternative_smf[self.num_of_alternative_smf].ip.ipv6 = 1;
+                                    self.alternative_smf[self.num_of_alternative_smf].ip.len = OGS_IPV6_LEN;
+                                    memcpy(self.alternative_smf[self.num_of_alternative_smf].ip.addr6,
+                                            &addr->sin6.sin6_addr, OGS_IPV6_LEN);
+                                }
+                                self.alternative_smf[self.num_of_alternative_smf].ppe = preferred;
+                                self.num_of_alternative_smf++;
+                                ogs_freeaddrinfo(addr);
+                            } while (ogs_yaml_iter_type(&alt_array) == YAML_SEQUENCE_NODE);
                         } else
                             ogs_warn("unknown key `%s`", pfcp_key);
                     }
@@ -1719,6 +1777,81 @@ void ogs_pfcp_pdr_associate_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer)
     pdr->qer = qer;
 }
 
+void ogs_pfcp_pdr_associate_more_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer)
+{
+    ogs_assert(pdr);
+    ogs_assert(qer);
+
+    if (ogs_pfcp_pdr_lists_qer(pdr, qer))
+        return;
+    ogs_assert(pdr->num_of_qer_more < OGS_ARRAY_SIZE(pdr->qer_more));
+    pdr->qer_more[pdr->num_of_qer_more++] = qer;
+}
+
+void ogs_pfcp_pdr_clear_more_qers(ogs_pfcp_pdr_t *pdr)
+{
+    ogs_assert(pdr);
+
+    memset(pdr->qer_more, 0, sizeof(pdr->qer_more));
+    pdr->num_of_qer_more = 0;
+}
+
+bool ogs_pfcp_pdr_lists_qer(const ogs_pfcp_pdr_t *pdr, const ogs_pfcp_qer_t *qer)
+{
+    int i;
+
+    ogs_assert(pdr);
+
+    if (!qer)
+        return false;
+    if (pdr->qer == qer)
+        return true;
+    for (i = 0; i < pdr->num_of_qer_more; i++)
+        if (pdr->qer_more[i] == qer)
+            return true;
+    return false;
+}
+
+ogs_pfcp_ip_multicast_addressing_info_t *ogs_pfcp_pdr_add_ip_multicast_addressing_info(ogs_pfcp_pdr_t *pdr)
+{
+    ogs_pfcp_ip_multicast_addressing_info_t *info = NULL;
+
+    ogs_assert(pdr);
+
+    if (!pdr->ip_multicast_addressing_info) {
+        pdr->ip_multicast_addressing_info = ogs_calloc(
+                OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW, sizeof(*info));
+        if (!pdr->ip_multicast_addressing_info) {
+            ogs_error("ogs_calloc() failed");
+            return NULL;
+        }
+    }
+
+    if (pdr->num_of_ip_multicast_addressing_info >=
+            OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW) {
+        ogs_error("PDR[%d] has all the IP Multicast Addressing Info it can hold",
+                pdr->id);
+        return NULL;
+    }
+
+    info = &pdr->ip_multicast_addressing_info[
+        pdr->num_of_ip_multicast_addressing_info++];
+    memset(info, 0, sizeof(*info));
+
+    return info;
+}
+
+void ogs_pfcp_pdr_clear_ip_multicast_addressing_info(ogs_pfcp_pdr_t *pdr)
+{
+    ogs_assert(pdr);
+
+    if (pdr->ip_multicast_addressing_info)
+        memset(pdr->ip_multicast_addressing_info, 0,
+                OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW *
+                sizeof(*pdr->ip_multicast_addressing_info));
+    pdr->num_of_ip_multicast_addressing_info = 0;
+}
+
 void ogs_pfcp_pdr_remove(ogs_pfcp_pdr_t *pdr)
 {
     int i;
@@ -1748,6 +1881,12 @@ void ogs_pfcp_pdr_remove(ogs_pfcp_pdr_t *pdr)
 
     if (pdr->dnn)
         ogs_free(pdr->dnn);
+
+    if (pdr->ip_multicast_addressing_info)
+        ogs_free(pdr->ip_multicast_addressing_info);
+
+    while (pdr->num_of_predefined_rules)
+        ogs_free(pdr->predefined_rules_name[--pdr->num_of_predefined_rules]);
 
     if (pdr->id_node)
         ogs_pool_free(&pdr->sess->pdr_id_pool, pdr->id_node);
@@ -2318,12 +2457,26 @@ ogs_pfcp_qer_t *ogs_pfcp_qer_find_or_add(
 void ogs_pfcp_qer_remove(ogs_pfcp_qer_t *qer)
 {
     ogs_pfcp_sess_t *sess = NULL;
+    ogs_pfcp_pdr_t *pdr = NULL;
 
     ogs_assert(qer);
     sess = qer->sess;
     ogs_assert(sess);
 
     ogs_list_remove(&sess->qer_list, qer);
+
+    /* a PDR that listed the QER after its first one is no longer associated with it */
+    ogs_list_for_each(&sess->pdr_list, pdr) {
+        int i;
+
+        for (i = 0; i < pdr->num_of_qer_more; i++) {
+            if (pdr->qer_more[i] != qer)
+                continue;
+            memmove(&pdr->qer_more[i], &pdr->qer_more[i + 1], (pdr->num_of_qer_more - i - 1) * sizeof(pdr->qer_more[0]));
+            pdr->qer_more[--pdr->num_of_qer_more] = NULL;
+            break;
+        }
+    }
 
     if (qer->id_node)
         ogs_pool_free(&qer->sess->qer_id_pool, qer->id_node);
@@ -2953,4 +3106,100 @@ void ogs_pfcp_llssm_remove_all(void)
 
     ogs_list_for_each_safe(&self.llssm_list, next_ll_ssm, ll_ssm)
         ogs_pfcp_llssm_remove(ll_ssm);
+}
+
+ogs_pfcp_predefined_pdr_t *ogs_pfcp_predefined_pdr_add(
+        const char *name, uint8_t ip_protocol, const uint8_t *icmp_type, int num_of_icmp_type)
+{
+    ogs_pfcp_predefined_pdr_t *predefined = NULL;
+
+    ogs_assert(name);
+    ogs_assert(num_of_icmp_type == 0 || icmp_type);
+
+    if (num_of_icmp_type > OGS_PFCP_MAX_NUM_OF_PREDEFINED_ICMP_TYPE) {
+        ogs_error("Pre-defined PDR[%s] has %d ICMP types, at most %d", name, num_of_icmp_type,
+                OGS_PFCP_MAX_NUM_OF_PREDEFINED_ICMP_TYPE);
+        return NULL;
+    }
+    if (ogs_pfcp_predefined_pdr_find(name)) {
+        ogs_error("Pre-defined PDR[%s] is configured twice", name);
+        return NULL;
+    }
+
+    predefined = ogs_calloc(1, sizeof(*predefined));
+    ogs_assert(predefined);
+    predefined->name = ogs_strdup(name);
+    ogs_assert(predefined->name);
+    predefined->ip_protocol = ip_protocol;
+    predefined->num_of_icmp_type = num_of_icmp_type;
+    if (num_of_icmp_type)
+        memcpy(predefined->icmp_type, icmp_type, num_of_icmp_type);
+
+    ogs_list_add(&self.predefined_pdr_list, predefined);
+
+    return predefined;
+}
+
+ogs_pfcp_predefined_pdr_t *ogs_pfcp_predefined_pdr_find(const char *name)
+{
+    ogs_pfcp_predefined_pdr_t *predefined = NULL;
+
+    ogs_assert(name);
+
+    ogs_list_for_each(&self.predefined_pdr_list, predefined) {
+        if (strcmp(predefined->name, name) == 0)
+            return predefined;
+    }
+
+    return NULL;
+}
+
+void ogs_pfcp_predefined_pdr_remove_all(void)
+{
+    ogs_pfcp_predefined_pdr_t *predefined = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&self.predefined_pdr_list, next, predefined) {
+        ogs_list_remove(&self.predefined_pdr_list, predefined);
+        ogs_free(predefined->name);
+        ogs_free(predefined);
+    }
+}
+
+bool ogs_pfcp_pdr_activate_predefined_rules(ogs_pfcp_pdr_t *pdr, const char *name)
+{
+    int i;
+
+    ogs_assert(pdr);
+    ogs_assert(name);
+
+    for (i = 0; i < pdr->num_of_predefined_rules; i++) {
+        if (strcmp(pdr->predefined_rules_name[i], name) == 0)
+            return false;
+    }
+    if (pdr->num_of_predefined_rules >= OGS_ARRAY_SIZE(pdr->predefined_rules_name))
+        return false;
+
+    pdr->predefined_rules_name[pdr->num_of_predefined_rules] = ogs_strdup(name);
+    ogs_assert(pdr->predefined_rules_name[pdr->num_of_predefined_rules]);
+    pdr->num_of_predefined_rules++;
+
+    return true;
+}
+
+void ogs_pfcp_pdr_deactivate_predefined_rules(ogs_pfcp_pdr_t *pdr, const char *name)
+{
+    int i;
+
+    ogs_assert(pdr);
+    ogs_assert(name);
+
+    for (i = 0; i < pdr->num_of_predefined_rules; i++) {
+        if (strcmp(pdr->predefined_rules_name[i], name) != 0)
+            continue;
+        ogs_free(pdr->predefined_rules_name[i]);
+        pdr->num_of_predefined_rules--;
+        for (; i < pdr->num_of_predefined_rules; i++)
+            pdr->predefined_rules_name[i] = pdr->predefined_rules_name[i + 1];
+        return;
+    }
 }

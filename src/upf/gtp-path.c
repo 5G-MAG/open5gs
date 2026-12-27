@@ -60,6 +60,7 @@
 #include "pfcp-path.h"
 #include "rule-match.h"
 #include "mbs-n19mb.h"
+#include "ip-multicast.h"
 
 #define UPF_GTP_HANDLED     1
 
@@ -68,6 +69,8 @@ const uint8_t proxy_mac_addr[] = { 0x0e, 0x00, 0x00, 0x00, 0x00, 0x01 };
 static ogs_pkbuf_pool_t *packet_pool = NULL;
 
 static void upf_gtp_handle_multicast(ogs_pkbuf_t *recvbuf);
+static ogs_pkbuf_t *n19mb_clone(const ogs_pkbuf_t *pkbuf);
+static void n19mb_forward(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *pkbuf, ogs_gtp2_header_desc_t *header_desc);
 
 static int check_framed_routes(upf_sess_t *sess, int family, uint32_t *addr)
 {
@@ -193,6 +196,32 @@ static bool far_buffers_pdr(const ogs_pfcp_pdr_t *pdr)
     return false;
 }
 
+/* Whether a QER of the list of the PDR after its first one keeps the downlink packet from passing: its gate is closed, or the packet is
+ * above its Maximum Bitrate (the Session-AMBR for the QER that all the PDRs of the non-GBR QoS flows refer to). The gates of all of them
+ * are looked at before the bit rates, so that a packet that a gate drops takes nothing from the bucket of another QER.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.5. */
+static bool listed_qers_block(const ogs_pfcp_pdr_t *pdr, uint32_t octets)
+{
+    int i;
+
+    for (i = 0; i < pdr->num_of_qer_more; i++)
+        if (pdr->qer_more[i]->gate_status.downlink == OGS_PFCP_GATE_CLOSE)
+            return true;
+    for (i = 0; i < pdr->num_of_qer_more; i++)
+        if (!ogs_pfcp_qer_rate_allow(pdr->qer_more[i], true, octets, ogs_get_monotonic_time(), upf_self()->qer_averaging_window))
+            return true;
+    return false;
+}
+
+/* A copy of the IP multicast packet of N6 is the downlink packet of the PFCP session for the DL PDR of the flow */
+static void ipmc_forward(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, void *data)
+{
+    ogs_pkbuf_t *copy = n19mb_clone(data);
+
+    if (copy)
+        n19mb_forward(sess, pdr, copy, NULL);
+}
+
 void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t *mbs_sess)
 {
     upf_sess_t *sess = NULL;
@@ -207,6 +236,12 @@ void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t 
     if (mbs_sess) {
         ogs_debug("MBS type sess");
         upf_mbs_note_activity(mbs_sess);    /* user plane activity of the session (TS 29.244 cl. 5.11.2) */
+    } else if (upf_ipmc_is_routed_multicast(recvbuf)) {
+        /* IPTV: the traffic of an IP multicast flow goes to each PFCP session that has joined it, by its DL PDR for the flow.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.25. */
+        upf_ipmc_foreach_target(recvbuf, ipmc_forward, recvbuf);
+        ogs_pkbuf_free(recvbuf);
+        return;
     } else {
         sess = upf_sess_find_by_ue_ip_address(recvbuf);
         if (sess == NULL) {
@@ -307,6 +342,14 @@ void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t 
         return;
     }
 
+    /* The other QERs of the list of the PDR (the one that the PDRs of the non-GBR flows share, the Session-AMBR) bound the packet as the
+     * first QER does */
+    if (!sess && listed_qers_block(pdr, recvbuf->len)) {
+        ogs_debug("MBS data discarded: the QER of the Session-AMBR gates or limits it");
+        ogs_pkbuf_free(recvbuf);
+        return;
+    }
+
     /* TS 29.244 clause 5.4.2 and 8.2.7: a closed downlink gate of the QER drops the packet */
     if (pdr->qer && pdr->qer->gate_status.downlink == OGS_PFCP_GATE_CLOSE) {
         ogs_debug("DL packet dropped, the gate of QER[%d] is closed", pdr->qer->id);
@@ -317,6 +360,12 @@ void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t 
     /* TS 29.244 clause 7.5.2.5: the maximum bit rate of the QER is enforced, a packet above it is dropped */
     if (sess && pdr->qer && !ogs_pfcp_qer_rate_allow(pdr->qer, true, recvbuf->len, ogs_get_monotonic_time(), upf_self()->qer_averaging_window)) {
         ogs_debug("DL packet dropped, QER[%d] is above its maximum bit rate", pdr->qer->id);
+        ogs_pkbuf_free(recvbuf);
+        return;
+    }
+
+    if (sess && listed_qers_block(pdr, recvbuf->len)) {
+        ogs_debug("DL packet dropped, a QER of the list of PDR[%d] gates or limits it", pdr->id);
         ogs_pkbuf_free(recvbuf);
         return;
     }
@@ -430,7 +479,8 @@ static ogs_pkbuf_t *n19mb_clone(const ogs_pkbuf_t *pkbuf)
     return copy;
 }
 
-/* The downlink packet of the PDR of a PFCP session, as it is for the packets that come from the TUN device */
+/* The downlink packet of the PDR of a PFCP session, as it is for the packets that come from the TUN device (the header description is
+ * the one of the N19mb packet, none for the IP multicast traffic of N6) */
 static void n19mb_forward(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *pkbuf, ogs_gtp2_header_desc_t *header_desc)
 {
     ogs_pfcp_user_plane_report_t report;
@@ -452,6 +502,12 @@ static void n19mb_forward(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *pk
         return;
     }
 
+    if (listed_qers_block(pdr, pkbuf->len)) {
+        ogs_debug("MBS data dropped, a QER of the list of PDR[%d] gates or limits it", pdr->id);
+        ogs_pkbuf_free(pkbuf);
+        return;
+    }
+
     /* The volume is measured for the PFCP session, which is the one the MBS data is sent to */
     for (i = 0; i < pdr->num_of_urr; i++)
         upf_sess_urr_acc_add(sess, pdr->urr[i], pkbuf->len, false);
@@ -469,10 +525,91 @@ static void n19mb_forward(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *pk
         if (pdr->qer && pdr->qer->qfi)
             report.downlink_data.qfi = pdr->qer->qfi;
         else
-            report.downlink_data.qfi = header_desc->qos_flow_identifier;
+            report.downlink_data.qfi = header_desc ? header_desc->qos_flow_identifier : 0;
 
         ogs_assert(OGS_OK == upf_pfcp_send_session_report_request(sess, &report));
     }
+}
+
+/* The destination address of the IP packet is a multicast or a broadcast address (the limited broadcast, and the multicast groups) */
+static bool packet_is_broadcast_or_multicast(const ogs_pkbuf_t *pkbuf)
+{
+    const struct ip *ip_h = (const struct ip *)pkbuf->data;
+
+    if (pkbuf->len < sizeof(struct ip))
+        return false;
+    if (ip_h->ip_v == 4)
+        return ip_h->ip_dst.s_addr == INADDR_BROADCAST || IN_MULTICAST(be32toh(ip_h->ip_dst.s_addr));
+    if (ip_h->ip_v == 6 && pkbuf->len >= sizeof(struct ip6_hdr))
+        return ((const struct ip6_hdr *)pkbuf->data)->ip6_dst.s6_addr[0] == 0xff;
+    return false;
+}
+
+/* The source address of the IP packet is an address of the PFCP session (its UE address, or a framed route) */
+static bool packet_source_is_known(upf_sess_t *sess, const ogs_pkbuf_t *pkbuf)
+{
+    const struct ip *ip_h = (const struct ip *)pkbuf->data;
+
+    if (pkbuf->len < sizeof(struct ip))
+        return false;
+    if (ip_h->ip_v == 4 && sess->ipv4) {
+        uint32_t src = ip_h->ip_src.s_addr;
+
+        return src == sess->ipv4->addr[0] || check_framed_routes(sess, AF_INET, &src);
+    }
+    if (ip_h->ip_v == 6 && sess->ipv6 && pkbuf->len >= sizeof(struct ip6_hdr)) {
+        uint32_t src[4];
+
+        memcpy(src, ((const struct ip6_hdr *)pkbuf->data)->ip6_src.s6_addr, sizeof(src));
+        return (src[0] == sess->ipv6->addr[0] && src[1] == sess->ipv6->addr[1]) || check_framed_routes(sess, AF_INET6, src);
+    }
+    return false;
+}
+
+/*
+ * The PDRs of all PFCP sessions at the internal interface, with the Network Instance of the group, detect the packet the first step sent here.
+ * Basis: 3GPP TS 29.244 V19.6.0, clauses 5.23.1 and 8.2.130; 3GPP TS 23.501 V19.9.0, clause 5.8.2.13.3.2.
+ */
+static void vn_internal_forward(upf_sess_t *src, ogs_pfcp_far_t *far, ogs_pkbuf_t *pkbuf)
+{
+    upf_sess_t *dst = NULL;
+    ogs_pfcp_pdr_t *pdr = NULL;
+    bool done = false;
+
+    /* a broadcast or multicast packet whose source address the UPF does not know is not forwarded */
+    if (packet_is_broadcast_or_multicast(pkbuf) && !packet_source_is_known(src, pkbuf)) {
+        ogs_error("[DROP] 5G VN group: the source address of a broadcast or multicast packet is not known [NI:%s]", far->dnn ? far->dnn : "");
+        ogs_pkbuf_free(pkbuf);
+        return;
+    }
+
+    ogs_list_for_each(&upf_self()->sess_list, dst) {
+        ogs_list_for_each(&dst->pfcp.pdr_list, pdr) {
+            ogs_pkbuf_t *copy = NULL;
+
+            if (pdr->src_if != OGS_PFCP_SRC_INTERFACE_5G_VN_INTERNAL)
+                continue;
+            if (!pdr->dnn || !far->dnn || ogs_strcasecmp(pdr->dnn, far->dnn) != 0)
+                continue;
+            if (!ogs_pfcp_pdr_packet_matches(pdr, pkbuf))
+                continue;
+
+            /* the first PDR of a PFCP session that matches detects the packet there; PRIUEAI: not for the PDU session it came from */
+            if (!(pdr->carry_on.presence && pdr->carry_on.priueai && dst == src)) {
+                copy = n19mb_clone(pkbuf);
+                if (copy)
+                    n19mb_forward(dst, pdr, copy, NULL);
+            }
+            /* DCARONI: the detection goes on with the PDRs of the other PFCP sessions; a unicast packet has one member to go to */
+            if (!(pdr->carry_on.presence && pdr->carry_on.dcaroni))
+                done = true;
+            break;
+        }
+        if (done)
+            break;
+    }
+
+    ogs_pkbuf_free(pkbuf);
 }
 
 /*
@@ -809,8 +946,7 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
                     continue;
 
                 /* Check if Rule List in PDR */
-                if (ogs_list_first(&pdr->rule_list) &&
-                    ogs_pfcp_pdr_rule_find_by_packet(pdr, pkbuf) == NULL)
+                if (!ogs_pfcp_pdr_packet_matches(pdr, pkbuf))
                     continue;
 
                 break;
@@ -1057,6 +1193,29 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
                 goto cleanup;
             }
 
+        }
+
+        /*
+         * IPTV: a PDR of the IGMP or MLD messages of the UE, whose FAR says IPMA or IPMD, is for the UPF to terminate the message and
+         * to accept or deny the request to join or leave the IP multicast group.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.25.
+         */
+        if (pdr->src_if == OGS_PFCP_INTERFACE_ACCESS &&
+            (far->apply_action & (OGS_PFCP_APPLY_ACTION_IPMA | OGS_PFCP_APPLY_ACTION_IPMD))) {
+            upf_ipmc_process_uplink(sess, pdr, pkbuf);
+            goto cleanup;
+        }
+
+        /*
+         * 5G VN group communication: the first step of the forwarding sends the packet to the internal interface, where the PDRs of the
+         * members detect it.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.23.1.
+         */
+        if (far->dst_if == OGS_PFCP_DST_INTERFACE_5G_VN_INTERNAL) {
+            for (i = 0; i < pdr->num_of_urr; i++)
+                upf_sess_urr_acc_add(sess, pdr->urr[i], pkbuf->len, true);
+            vn_internal_forward(sess, far, pkbuf);
+            return;
         }
 
         if (far->dst_if == OGS_PFCP_INTERFACE_CORE &&

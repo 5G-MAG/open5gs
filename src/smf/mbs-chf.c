@@ -18,6 +18,9 @@
  */
 
 #include "mbs-chf.h"
+#include "mbs-pcc.h"
+#include "mbs-charging.h"
+#include "mbs-http.h"
 #include "nmbsmf-handler.h"
 #include "sbi-path.h"
 #include "event.h"
@@ -450,12 +453,14 @@ static OpenAPI_mbs_session_id_t *build_mbs_session_id(const smf_mbs_sess_t *mbs_
 
 /* TS 32.279 V19.0.0 table 6.1.1.2-1, "NF Consumer Identification | M" with "NF Functionality | M": the MB-SMF; TS 32.291
  * V19.7.0 clause 6.1.6.2.1.4: "At least one of the nFName or nFIPv4Address or nFIPv6Address shall be present." The
- * NF Name is the NF instance ID of this MB-SMF. */
+ * NF Name is the NF instance ID of this MB-SMF (that of the SMF process when no MB-SMF instance is registered). */
 static OpenAPI_nf_identification_t *build_nf_consumer(void)
 {
-    ogs_sbi_nf_instance_t *self = ogs_sbi_self()->nf_instance;
+    ogs_sbi_nf_instance_t *self = smf_sbi_mbs_nf_instance();
     OpenAPI_plmn_id_t *plmn = NULL;
 
+    if (!self)
+        self = ogs_sbi_self()->nf_instance;
     ogs_assert(self);
     if (self->num_of_plmn_id > 0)
         plmn = ogs_sbi_build_plmn_id(&self->plmn_id[0]);
@@ -569,7 +574,8 @@ static OpenAPI_mbs_session_charging_information_t *build_mbs_info(smf_mbs_sess_t
      * Basis: 3GPP TS 32.279 V19.0.0, clause 5.1.3. */
     if (mbs_sess->mbs_service_area)
         area = ogs_sbi_build_mbs_service_area(mbs_sess->mbs_service_area);
-    /* Why: the service area lists the UPFs and the NG-RAN nodes that have established tunnels with the MB-UPF, not the MB-UPF itself.
+    /* Why: the service area lists the UPFs and the NG-RAN nodes that have established tunnels with the MB-UPF, not the MB-UPF itself;
+     * a broadcast MBS session has tunnels with NG-RAN nodes only (the N3mb DL tunnels), so it lists no UPF.
      * Basis: 3GPP TS 32.279 V19.0.0, clause 5.1.3. */
     upf_ids = build_upf_ids(mbs_sess);
     ran_ids = build_ran_node_ids(mbs_sess);
@@ -579,8 +585,13 @@ static OpenAPI_mbs_session_charging_information_t *build_mbs_info(smf_mbs_sess_t
             status, build_serving_nf(mbs_sess));
 }
 
-static OpenAPI_used_unit_container_t *build_container(const container_t *c, bool with_mbs)
+static OpenAPI_used_unit_container_t *build_container(const container_t *c, bool with_mbs,
+        OpenAPI_metering_method_e method)
 {
+    /* the counts that the method meters: the duration, the volume, or both; an event has neither */
+    bool metered_time = method == OpenAPI_metering_method_DURATION || method == OpenAPI_metering_method_DURATION_VOLUME;
+    bool metered_volume = method == OpenAPI_metering_method_VOLUME || method == OpenAPI_metering_method_DURATION_VOLUME;
+
     OpenAPI_list_t *triggers = OpenAPI_list_create();
     OpenAPI_mbs_container_information_t *info = NULL;
     OpenAPI_established_connection_info_t *est = NULL;
@@ -614,26 +625,32 @@ static OpenAPI_used_unit_container_t *build_container(const container_t *c, bool
     }
 
     return OpenAPI_used_unit_container_create(OpenAPI_quota_management_indicator_NULL, triggers,
-            ogs_sbi_gmtime_string(c->timestamp), true, (int)c->seconds, c->has_volume, (long)c->downlink_volume,
-            (int)c->seq, info);
+            ogs_sbi_gmtime_string(c->timestamp), metered_time, metered_time ? (int)c->seconds : 0,
+            metered_volume && c->has_volume, metered_volume ? (long)c->downlink_volume : 0, (int)c->seq, info);
 }
 
 /* The Used Unit Containers go into the Multiple Unit Usage of the rating group (TS 32.279 table 6.1.1.2-1: "Multiple Unit
  * Usage | OC", "Rating Group | M", "Used Unit Container | OC") */
-static OpenAPI_list_t *build_usage(struct smf_mbs_chf_s *chf, bool with_mbs)
+static OpenAPI_list_t *build_usage(struct smf_mbs_chf_s *chf, const smf_mbs_sess_t *mbs_sess, bool with_mbs)
 {
     OpenAPI_list_t *usage, *list;
+    OpenAPI_metering_method_e method = smf_mbs_charging_metering_method(mbs_sess);
     container_t *c;
+    uint32_t rating_group = 0;
 
     if (ogs_list_empty(&chf->inflight))
         return NULL;
+    /* Why: the rating group of the MBS charging data of the decision counts the usage, else the configured one.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.6.2.13. */
+    if (!smf_mbs_pcc_charging(mbs_sess, &rating_group, NULL) || !rating_group)
+        rating_group = conf.rating_group;
     list = OpenAPI_list_create();
     ogs_list_for_each(&chf->inflight, c)
-        OpenAPI_list_add(list, build_container(c, with_mbs));
+        OpenAPI_list_add(list, build_container(c, with_mbs, method));
     usage = OpenAPI_list_create();
     /* Why: the usage is that of the MB-UPF of the session, which is named when its NF instance ID is known.
      * Basis: 3GPP TS 32.279 V19.0.0, clause 6.1.1.2. */
-    OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create((int)conf.rating_group, NULL, list,
+    OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create((int)rating_group, NULL, list,
                 conf.mb_upf_id ? ogs_strdup(conf.mb_upf_id) : NULL));
     return usage;
 }
@@ -698,7 +715,7 @@ ogs_sbi_request_t *smf_nchf_convergedcharging_build(smf_mbs_sess_t *mbs_sess, vo
             ogs_sbi_gmtime_string(now), (int)chf->invocation_seq, false, 0,
             op == SMF_MBS_CHF_OP_CREATE ? build_notify_uri(mbs_sess) : NULL,
             op == SMF_MBS_CHF_OP_CREATE ? ogs_strdup(SMF_MBS_CHF_SUPP_FEAT_5MBS_CH) : NULL, NULL,
-            build_usage(chf, with_mbs), triggers, with_mbs ? build_mbs_info(mbs_sess, op, now) : NULL);
+            build_usage(chf, mbs_sess, with_mbs), triggers, with_mbs ? build_mbs_info(mbs_sess, op, now) : NULL);
     ogs_assert(req);
 
     memset(&message, 0, sizeof(message));
@@ -879,8 +896,8 @@ static void create_failed(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, in
          * request is rejected due to generic error condition in the NF." for an answer that refuses (no clause of TS 32.279
          * or TS 29.532 names an error of the Nmbsmf_MBSSession Create for a charging failure) */
         ogs_sbi_server_send_error(stream, status, NULL, status == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT ?
-                "Cannot reach the CHF" : "Internal Server Error", "MBS Session Create failed, the charging of the MBS "
-                "session was not accepted", cause);
+                "Cannot reach the CHF" : status == SMF_MBS_HTTP_STATUS_BAD_GATEWAY ? "Bad Gateway" : "Internal Server Error",
+                "MBS Session Create failed, the charging of the MBS session was not accepted", cause);
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -1061,6 +1078,17 @@ static void create_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
         return;
     }
 
+    {
+        int status = 0;
+        const char *cause = NULL, *title = NULL;
+
+        /* Why: the CHF answered the Initial with a 5xx or a 429, so the Create is rejected with a 502 and INBOUND_SERVER_ERROR.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 6.4.2.1. */
+        if (smf_mbs_http_inbound_server_error(recvmsg->res_status, &status, &cause, &title)) {
+            create_failed(mbs_sess, stream, status, cause, "error answer of the server side");
+            return;
+        }
+    }
     create_failed(mbs_sess, stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "SYSTEM_FAILURE", "error answer");
 }
 

@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "pfcp-path.h"
+#include "mbs-legs.h"
 #include "n4mb-handler.h"
 #include "mbs-chf.h"
 
@@ -259,6 +260,12 @@ void smf_pfcp_close(void)
 
     ogs_socknode_remove_all(&ogs_pfcp_self()->pfcp_list);
     ogs_socknode_remove_all(&ogs_pfcp_self()->pfcp_list6);
+}
+
+/* A PFCP peer added after the start (one discovered at the NRF) starts to associate as those of the configuration do. */
+void smf_pfcp_peer_start(ogs_pfcp_node_t *node)
+{
+    pfcp_node_fsm_init(node, true);
 }
 
 static void sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
@@ -728,6 +735,87 @@ int smf_5gc_pfcp_send_usage_monitoring_request(smf_sess_t *sess)
     return rv;
 }
 
+/*
+ * The new S-NSSAI of the PDU session goes to the UP function that was given the first one, in a Session Modification Request of its own.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.1.
+ */
+int smf_5gc_pfcp_send_s_nssai_update_request(smf_sess_t *sess)
+{
+    int rv;
+    ogs_pfcp_xact_t *xact = NULL;
+
+    ogs_assert(sess);
+
+    xact = ogs_pfcp_xact_local_create(
+            sess->pfcp_node, sess_5gc_timeout, OGS_UINT_TO_POINTER(sess->id));
+    if (!xact) {
+        ogs_error("ogs_pfcp_xact_local_create() failed");
+        return OGS_ERROR;
+    }
+
+    xact->local_seid = sess->smf_n4_seid;
+    xact->modify_flags = SMF_PFCP_MODIFY_S_NSSAI;
+
+    rv = smf_pfcp_send_modify_list(sess, smf_n4_build_s_nssai_update_request, xact, 0);
+    ogs_expect(rv == OGS_OK);
+
+    return rv;
+}
+
+/*
+ * The pause of the charging of the PDU session starts (SUMPC) or stops (RUMUC), as sess->charging_paused says now.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.1.
+ */
+int smf_5gc_pfcp_send_charging_pause_request(smf_sess_t *sess)
+{
+    int rv;
+    ogs_pfcp_xact_t *xact = NULL;
+
+    ogs_assert(sess);
+
+    xact = ogs_pfcp_xact_local_create(
+            sess->pfcp_node, sess_5gc_timeout, OGS_UINT_TO_POINTER(sess->id));
+    if (!xact) {
+        ogs_error("ogs_pfcp_xact_local_create() failed");
+        return OGS_ERROR;
+    }
+
+    xact->local_seid = sess->smf_n4_seid;
+    xact->modify_flags = SMF_PFCP_MODIFY_CHARGING_PAUSE;
+
+    rv = smf_pfcp_send_modify_list(sess, smf_n4_build_charging_pause_request, xact, 0);
+    ogs_expect(rv == OGS_OK);
+
+    return rv;
+}
+
+/*
+ * The Set Request of the SMF/CUC for the CN-TL, in a PFCP Session Modification Request of its own.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.26A.1.
+ */
+int smf_5gc_pfcp_send_tl_container_request(smf_sess_t *sess)
+{
+    int rv;
+    ogs_pfcp_xact_t *xact = NULL;
+
+    ogs_assert(sess);
+
+    xact = ogs_pfcp_xact_local_create(
+            sess->pfcp_node, sess_5gc_timeout, OGS_UINT_TO_POINTER(sess->id));
+    if (!xact) {
+        ogs_error("ogs_pfcp_xact_local_create() failed");
+        return OGS_ERROR;
+    }
+
+    xact->local_seid = sess->smf_n4_seid;
+    xact->modify_flags = SMF_PFCP_MODIFY_TL_CONTAINER;
+
+    rv = smf_pfcp_send_modify_list(sess, smf_n4_build_tl_container_request, xact, 0);
+    ogs_expect(rv == OGS_OK);
+
+    return rv;
+}
+
 /* The Session Reporting Rule for the QoS monitoring of one flow goes to the UPF in a Session Modification Request of its own */
 int smf_5gc_pfcp_send_qos_monitoring_request(smf_sess_t *sess, smf_bearer_t *qos_flow)
 {
@@ -832,6 +920,30 @@ int smf_5gc_pfcp_send_mbs_suspension_request(smf_sess_t *sess, smf_mbs_sess_t *m
 int smf_5gc_pfcp_send_mbs_transport_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
 {
     return send_mbs_request(sess, mbs_sess, OGS_PFCP_MODIFY_MBS_TRANSPORT, smf_n4_build_mbs_association_request);
+}
+
+/* The rules of the IPTV service of the session replace the ones the UPF has (clause 5.25 of TS 29.244 V19.6.0): one Session Modification Request */
+int smf_5gc_pfcp_send_iptv_request(smf_sess_t *sess)
+{
+    int rv;
+    ogs_pfcp_xact_t *xact = NULL;
+
+    ogs_assert(sess);
+
+    xact = ogs_pfcp_xact_local_create(
+            sess->pfcp_node, sess_5gc_timeout, OGS_UINT_TO_POINTER(sess->id));
+    if (!xact) {
+        ogs_error("ogs_pfcp_xact_local_create() failed");
+        return OGS_ERROR;
+    }
+
+    xact->local_seid = sess->smf_n4_seid;
+    xact->modify_flags = OGS_PFCP_MODIFY_IPTV;
+
+    rv = smf_pfcp_send_modify_list(sess, smf_n4_build_iptv_request, xact, 0);
+    ogs_expect(rv == OGS_OK);
+
+    return rv;
 }
 
 int smf_5gc_pfcp_send_one_qos_flow_modification_request(
@@ -1244,7 +1356,7 @@ int smf_pfcp_send_session_report_response(
     return rv;
 }
 
-static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
+static void mbs_sess_5gc_timeout_in_scope(ogs_pfcp_xact_t *xact, void *data)
 {
     ogs_pool_id_t mbs_sess_id = OGS_INVALID_POOL_ID;
     smf_mbs_sess_t *mbs_sess = NULL;
@@ -1337,6 +1449,10 @@ static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
 
         ogs_free(strerror);
 
+        /* the sessions at the other MB-UPFs of the session are to be deleted too */
+        if (!smf_mbs_sess_del_answered(mbs_sess))
+            break;
+
         // TODO (borieher): Check if it should be done here or no
         smf_mbs_chf_release_session(mbs_sess);
         break;
@@ -1346,6 +1462,26 @@ static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
     }
 }
 
+/* A timeout of a request of the N4mb session of a leg is handled with the leg swapped in (xact->local_seid is its SEID) */
+static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
+{
+    smf_mbs_leg_scope_t scope;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    ogs_pool_id_t mbs_sess_id = OGS_POINTER_TO_UINT(data);
+
+    ogs_assert(xact);
+
+    if (mbs_sess_id >= OGS_MIN_POOL_ID && mbs_sess_id <= OGS_MAX_POOL_ID)
+        mbs_sess = smf_mbs_sess_find_by_id(mbs_sess_id);
+    if (mbs_sess)
+        smf_mbs_leg_scope_begin(&scope, mbs_sess, xact->local_seid);
+
+    mbs_sess_5gc_timeout_in_scope(xact, data);
+
+    if (mbs_sess)
+        smf_mbs_leg_scope_end(&scope);
+}
+
 /*
  * BUG FIX: this send function did not exist before -- mbs_sess_5gc_timeout() above already had a
  * complete OGS_PFCP_SESSION_DELETION_REQUEST_TYPE branch (including the smf_mbs_sess_release() call on
@@ -1353,7 +1489,7 @@ static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
  * Mirrors smf_5gc_pfcp_n4mb_send_session_establishment_request() below and the non-MBS
  * smf_5gc_pfcp_send_session_deletion_request().
  */
-int smf_5gc_pfcp_n4mb_send_session_deletion_request(smf_mbs_sess_t *mbs_sess)
+static int n4mb_send_session_deletion_request(smf_mbs_sess_t *mbs_sess)
 {
     int rv;
     ogs_pkbuf_t *n4mbbuf = NULL;
@@ -1397,7 +1533,7 @@ int smf_5gc_pfcp_n4mb_send_session_deletion_request(smf_mbs_sess_t *mbs_sess)
 /* The N4mb Session Modification Request of the change of the QoS flows of an MBS session (see
  * smf_n4mb_build_session_modification_request()). The answer is handled by
  * smf_n4mb_handle_session_modification_response(). */
-int smf_5gc_pfcp_n4mb_send_session_modification_request(
+static int n4mb_send_session_modification_request(
         smf_mbs_sess_t *mbs_sess, const smf_n4mb_modification_t *mod)
 {
     int rv;
@@ -1446,7 +1582,7 @@ int smf_5gc_pfcp_n4mb_send_session_modification_request(
     return rv;
 }
 
-int smf_5gc_pfcp_n4mb_send_session_establishment_request(
+static int n4mb_send_session_establishment_request(
         smf_mbs_sess_t *mbs_sess, uint64_t flags, ogs_sbi_stream_t *stream)
 {
     int rv;
@@ -1501,4 +1637,116 @@ int smf_5gc_pfcp_n4mb_send_session_establishment_request(
     ogs_expect(rv == OGS_OK);
 
     return rv;
+}
+
+/*
+ * The N4mb requests to the MB-UPFs of a session (mbs-legs.h): the session's own and each leg's.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6.
+ */
+
+int smf_5gc_pfcp_n4mb_send_session_establishment_request(
+        smf_mbs_sess_t *mbs_sess, uint64_t flags, ogs_sbi_stream_t *stream)
+{
+    smf_mbs_leg_t *leg = NULL;
+    int rv;
+
+    ogs_assert(mbs_sess);
+
+    /* the restoration of a session at an MB-UPF is the business of that MB-UPF alone */
+    if (ogs_list_empty(&mbs_sess->leg_list) || mbs_sess->leg || mbs_sess->restoring || mbs_sess->relocating || !stream)
+        return n4mb_send_session_establishment_request(mbs_sess, flags, stream);
+
+    /* a Create of a session with MB-UPFs besides its own: every one is asked, and the consumer is answered when all have answered */
+    smf_mbs_sess_est_begin(mbs_sess, stream);
+    rv = n4mb_send_session_establishment_request(mbs_sess, flags, stream);
+    if (rv != OGS_OK) {
+        mbs_sess->est_pending = 0;
+        mbs_sess->est_stream_id = OGS_INVALID_POOL_ID;
+        return rv;
+    }
+
+    ogs_list_for_each(&mbs_sess->leg_list, leg) {
+        ogs_sbi_stream_t *waiting = NULL;
+
+        leg->ingress_tun_addr_req = mbs_sess->ingress_tun_addr_req;
+        smf_mbs_sess_leg_enter(mbs_sess, leg);
+        rv = n4mb_send_session_establishment_request(mbs_sess, flags, stream);
+        smf_mbs_sess_leg_leave(mbs_sess);
+        if (rv == OGS_OK)
+            continue;
+
+        /* no answer will come from this MB-UPF: the consumer is told, and the others are waited for */
+        ogs_error("The N4mb Session Establishment Request to the MB-UPF of a leg of mbsSessionRef[%s] could not be sent",
+                mbs_sess->mbs_session_ref);
+        waiting = smf_mbs_sess_est_take_stream(mbs_sess);
+        if (waiting)
+            ogs_assert(true == ogs_sbi_server_send_error(waiting, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL,
+                        "Unable to establish MBS session", "The request to an MB-UPF could not be sent", "SYSTEM_FAILURE"));
+        smf_mbs_sess_est_failed(mbs_sess);
+    }
+
+    return OGS_OK;
+}
+
+typedef struct n4mb_fan_s {
+    const smf_n4mb_modification_t *mod;
+    int rv;
+    int sent;
+} n4mb_fan_t;
+
+static void n4mb_modification_fn(smf_mbs_sess_t *mbs_sess, void *data)
+{
+    n4mb_fan_t *fan = data;
+    int rv = n4mb_send_session_modification_request(mbs_sess, fan->mod);
+
+    if (rv == OGS_OK)
+        fan->sent++;
+    else if (fan->rv == OGS_OK)
+        fan->rv = rv;
+}
+
+int smf_5gc_pfcp_n4mb_send_session_modification_request(
+        smf_mbs_sess_t *mbs_sess, const smf_n4mb_modification_t *mod)
+{
+    n4mb_fan_t fan;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(mod);
+
+    /* a change that is not of the whole session goes to the MB-UPF in hand: the takeover of a PFCP session, the N3mb DL tunnel of an
+     * NG-RAN node, and what is sent while a leg is swapped in (the answer of its MB-UPF) */
+    if (ogs_list_empty(&mbs_sess->leg_list) || mbs_sess->leg || mod->takeover || mod->tunnel)
+        return n4mb_send_session_modification_request(mbs_sess, mod);
+
+    /* the QoS flows and the Apply Action are the session's: every MB-UPF that holds it is given the change.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6. */
+    memset(&fan, 0, sizeof(fan));
+    fan.mod = mod;
+    fan.rv = OGS_OK;
+    smf_mbs_sess_n4mb_foreach(mbs_sess, true, n4mb_modification_fn, &fan);
+    return fan.rv;
+}
+
+static void n4mb_deletion_fn(smf_mbs_sess_t *mbs_sess, void *data)
+{
+    n4mb_fan_t *fan = data;
+
+    if (n4mb_send_session_deletion_request(mbs_sess) == OGS_OK)
+        fan->sent++;
+    else
+        fan->rv = OGS_ERROR;
+}
+
+int smf_5gc_pfcp_n4mb_send_session_deletion_request(smf_mbs_sess_t *mbs_sess)
+{
+    n4mb_fan_t fan;
+
+    ogs_assert(mbs_sess);
+
+    /* the session of every MB-UPF that holds one is deleted, and the session is released when the last answer is in */
+    memset(&fan, 0, sizeof(fan));
+    fan.rv = OGS_OK;
+    smf_mbs_sess_n4mb_foreach(mbs_sess, true, n4mb_deletion_fn, &fan);
+    mbs_sess->del_pending = fan.sent;
+    return fan.sent ? OGS_OK : OGS_ERROR;
 }

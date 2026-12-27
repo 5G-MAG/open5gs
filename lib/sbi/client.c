@@ -50,7 +50,9 @@ typedef struct connection_s {
     bool memory_overflow;
 
     char *location;
+    char *retry_after;
     char *producer_id;
+    char *www_authenticate;
 
     ogs_timer_t *timer;
     CURL *easy;
@@ -610,8 +612,12 @@ static void connection_free(connection_t *conn)
 
     if (conn->location)
         ogs_free(conn->location);
+    if (conn->retry_after)
+        ogs_free(conn->retry_after);
     if (conn->producer_id)
         ogs_free(conn->producer_id);
+    if (conn->www_authenticate)
+        ogs_free(conn->www_authenticate);
 
     if (conn->memory)
         ogs_free(conn->memory);
@@ -734,9 +740,16 @@ static void check_multi_info(ogs_sbi_client_t *client)
                 if (conn->location)
                     ogs_sbi_header_set(response->http.headers,
                             OGS_SBI_LOCATION, conn->location);
+                if (conn->retry_after)
+                    ogs_sbi_header_set(response->http.headers,
+                            OGS_SBI_RETRY_AFTER, conn->retry_after);
                 if (conn->producer_id)
                     ogs_sbi_header_set(response->http.headers,
                             OGS_SBI_CUSTOM_PRODUCER_ID, conn->producer_id);
+                if (conn->www_authenticate)
+                    ogs_sbi_header_set(response->http.headers,
+                            OGS_SBI_OAUTH2_WWW_AUTHENTICATE,
+                            conn->www_authenticate);
 
                 if (conn->memory_overflow == true)
                     level = OGS_LOG_ERROR;
@@ -785,7 +798,7 @@ bool ogs_sbi_client_send_request(
         ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
         ogs_sbi_request_t *request, void *data)
 {
-    connection_t *conn = NULL;
+    bool rc;
 
     ogs_assert(client);
     ogs_assert(request);
@@ -794,6 +807,40 @@ bool ogs_sbi_client_send_request(
         ogs_assert(request->h.method);
         ogs_assert(request->h.uri);
     }
+
+    /*
+     * An NF that has a key and a certificate for client credentials sends an assertion with a request to the NRF or to the
+     * API of a service (nothing changes without "oauth2.client_credentials_key").
+     * Basis: 3GPP TS 33.501 V19.7.0, clause 13.3.8.2.
+     */
+    if (ogs_sbi_oauth2_config()->client_credentials_key)
+        ogs_sbi_oauth2_cca_add_header(request,
+                ogs_sbi_oauth2_cca_audience(request), (int64_t)time(NULL));
+
+    /*
+     * An NF that is set to use access tokens obtains one before it sends a
+     * request to the API of a service (nothing changes without
+     * "oauth2.use_token").
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.3.
+     */
+    if (ogs_sbi_oauth2_config()->use_token &&
+            ogs_sbi_oauth2_consumer_send(
+                client, client_cb, request, data, &rc))
+        return rc;
+
+    return ogs_sbi_client_send_request_direct(
+            client, client_cb, request, data);
+}
+
+bool ogs_sbi_client_send_request_direct(
+        ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
+        ogs_sbi_request_t *request, void *data)
+{
+    connection_t *conn = NULL;
+
+    ogs_assert(client);
+    ogs_assert(request);
+    ogs_assert(request->h.uri);
     ogs_debug("[%s] %s", request->h.method, request->h.uri);
 
     conn = connection_add(client, client_cb, request, data);
@@ -813,6 +860,16 @@ bool ogs_sbi_client_send_via_scp_or_sepp(
 
     ogs_assert(request);
     ogs_assert(client);
+
+    /*
+     * The SCP or the SEPP that the request is sent to is its destination, and the request goes with the access
+     * scope (to an SCP) or with the PLMN that it comes from (to a SEPP).
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.1.
+     */
+    if (client == NF_INSTANCE_CLIENT(ogs_sbi_self()->sepp_instance))
+        ogs_sbi_request_set_next_hop(request, true, client->fqdn);
+    else if (client == NF_INSTANCE_CLIENT(ogs_sbi_self()->scp_instance))
+        ogs_sbi_request_set_next_hop(request, false, client->fqdn);
 
     if (request->h.uri) {
         /*
@@ -905,6 +962,22 @@ static size_t header_cb(void *ptr, size_t size, size_t nmemb, void *data)
             ogs_assert(conn->location);
             conn->location[len] = 0;
         }
+    } else if (ogs_strncasecmp(ptr, OGS_SBI_RETRY_AFTER,
+                strlen(OGS_SBI_RETRY_AFTER)) == 0) {
+    /*
+     * ptr : "Retry-After: 120\r\n": how long a consumer waits before it makes
+     * a new request after a 429 or a 503 (TS 29.500 clause 6.4.2.3)
+     */
+        int len = strlen(ptr) - strlen(OGS_SBI_RETRY_AFTER) - 2 - 2;
+        if (len > 0) {
+            if (conn->retry_after)
+                ogs_free(conn->retry_after);
+            conn->retry_after = ogs_memdup(
+                    (char *)ptr + strlen(OGS_SBI_RETRY_AFTER) + 2,
+                    len+1);
+            ogs_assert(conn->retry_after);
+            conn->retry_after[len] = 0;
+        }
     } else if (ogs_strncasecmp(ptr,
                 OGS_SBI_CUSTOM_PRODUCER_ID,
                 strlen(OGS_SBI_CUSTOM_PRODUCER_ID)) == 0) {
@@ -919,6 +992,23 @@ static size_t header_cb(void *ptr, size_t size, size_t nmemb, void *data)
                     len+1);
             ogs_assert(conn->producer_id);
             conn->producer_id[len] = 0;
+        }
+    } else if (ogs_strncasecmp(ptr, OGS_SBI_OAUTH2_WWW_AUTHENTICATE,
+                strlen(OGS_SBI_OAUTH2_WWW_AUTHENTICATE)) == 0) {
+    /*
+     * ptr : "WWW-Authenticate: Bearer realm=...\r\n": the challenge of a
+     * producer that rejected the access token (TS 29.500 clause 6.7.3), which
+     * tells the consumer not to use that token again
+     */
+        int len = strlen(ptr) - strlen(OGS_SBI_OAUTH2_WWW_AUTHENTICATE) - 2 - 2;
+        if (len > 0) {
+            if (conn->www_authenticate)
+                ogs_free(conn->www_authenticate);
+            conn->www_authenticate = ogs_memdup(
+                    (char *)ptr + strlen(OGS_SBI_OAUTH2_WWW_AUTHENTICATE) + 2,
+                    len+1);
+            ogs_assert(conn->www_authenticate);
+            conn->www_authenticate[len] = 0;
         }
     }
 

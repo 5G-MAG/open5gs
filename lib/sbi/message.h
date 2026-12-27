@@ -122,6 +122,10 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_CONTEXT_DATA          "context-data"
 #define OGS_SBI_RESOURCE_NAME_PROVISIONED_DATA      "provisioned-data"
 #define OGS_SBI_RESOURCE_NAME_POLICY_DATA           "policy-data"
+#define OGS_SBI_RESOURCE_NAME_APPLICATION_DATA      "application-data"
+#define OGS_SBI_RESOURCE_NAME_IPTV_CONFIG_DATA      "iptvConfigData"
+#define OGS_SBI_RESOURCE_NAME_SUBS_TO_NOTIFY        "subs-to-notify"
+#define OGS_SBI_RESOURCE_NAME_APPLICATION_DATA_NOTIFY "application-data-notify"
 #define OGS_SBI_RESOURCE_NAME_UES                   "ues"
 #define OGS_SBI_RESOURCE_NAME_AM_DATA               "am-data"
 
@@ -169,12 +173,15 @@ extern "C" {
                                                     "network-slice-information"
 
 #define OGS_SBI_RESOURCE_NAME_PCF_BINDINGS          "pcfBindings"
+#define OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS      "pcf-mbs-bindings"
 
 #define OGS_SBI_RESOURCE_NAME_EXCHANGE_CAPABILITY   "exchange-capability"
 
 #define OGS_SBI_RESOURCE_NAME_TMGI                  "tmgi"
 #define OGS_SBI_RESOURCE_NAME_MBS_SESSIONS          "mbs-sessions"
 #define OGS_SBI_RESOURCE_NAME_MBS_POLICIES          "mbs-policies"
+#define OGS_SBI_RESOURCE_NAME_MBS_SESSION_POL_DATA  "mbs-session-pol-data"
+#define OGS_SBI_RESOURCE_NAME_CONTEXTS              "contexts"
 #define OGS_SBI_RESOURCE_NAME_MBS_CONTEXTS          "mbs-contexts"
 /* Nmbsmf_MBSSession's own ContextUpdate (TS 29.532), POST /mbs-sessions/contexts/update -- component[1]
  * of the same OGS_SBI_RESOURCE_NAME_MBS_SESSIONS resource Create/Update/Delete already use. */
@@ -341,6 +348,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_USER_AGENT                          "User-Agent"
 #define OGS_SBI_CONTENT_TYPE                        "Content-Type"
 #define OGS_SBI_LOCATION                            "Location"
+#define OGS_SBI_RETRY_AFTER                         "Retry-After"
 #define OGS_SBI_ALLOW                               "Allow"
 #define OGS_SBI_EXPECT                              "Expect"
 #define OGS_SBI_APPLICATION_TYPE                    "application"
@@ -389,8 +397,28 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_REQUESTER_FEATURES
 #define OGS_SBI_CUSTOM_DISCOVERY_GUAMI  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_GUAMI
+#define OGS_SBI_CUSTOM_DISCOVERY_AMF_REGION_ID  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_AMF_REGION_ID
+#define OGS_SBI_CUSTOM_DISCOVERY_AMF_SET_ID  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_AMF_SET_ID
+#define OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_TAI  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PREFERRED_TAI
+#define OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_NF_INSTANCES  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PREFERRED_NF_INSTANCES
+#define OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_LOCALITY  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PREFERRED_LOCALITY
+#define OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_COLLOCATED_NF_TYPES  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PREFERRED_COLLOCATED_NF_TYPES
+#define OGS_SBI_CUSTOM_DISCOVERY_PGW_IND  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PGW_IND
+#define OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_PGW_IND  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PREFERRED_PGW_IND
 #define OGS_SBI_CUSTOM_DISCOVERY_HNRF_URI  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_HNRF_URI
+#define OGS_SBI_CUSTOM_DISCOVERY_TAI_LIST  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_TAI_LIST
+#define OGS_SBI_CUSTOM_DISCOVERY_SUPPORTED_FEATURES  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_SUPPORTED_FEATURES
 #define OGS_SBI_CUSTOM_DISCOVERY_MBS_SESSION_ID_LIST  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_MBS_SESSION_ID_LIST
 #define OGS_SBI_CUSTOM_DISCOVERY_AREA_SESSION_ID  \
@@ -409,6 +437,20 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_CUSTOM_3GPP_COMMON "Access-Scope"
 #define OGS_SBI_CUSTOM_ACCESS_TOKEN      \
     OGS_SBI_CUSTOM_3GPP_COMMON "Access-Token"
+#define OGS_SBI_CUSTOM_LCI               \
+    OGS_SBI_CUSTOM_3GPP_COMMON "Lci"
+#define OGS_SBI_CUSTOM_SOURCE_NF_CLIENT_CREDENTIALS \
+    OGS_SBI_CUSTOM_3GPP_COMMON "Source-NF-Client-Credentials"
+#define OGS_SBI_CUSTOM_MAX_FORWARD_HOPS  \
+    OGS_SBI_CUSTOM_3GPP_COMMON "Max-Forward-Hops"
+#define OGS_SBI_CUSTOM_ORIGINATING_NETWORK_ID \
+    OGS_SBI_CUSTOM_3GPP_COMMON "Originating-Network-Id"
+#define OGS_SBI_CUSTOM_TARGET_NF_GROUP_ID \
+    OGS_SBI_CUSTOM_3GPP_COMMON "Target-Nf-Group-Id"
+#define OGS_SBI_CUSTOM_NRF_URI_CALLBACK  \
+    OGS_SBI_CUSTOM_3GPP_COMMON "Nrf-Uri-Callback"
+#define OGS_SBI_CUSTOM_NF_PEER_INFO      \
+    OGS_SBI_CUSTOM_3GPP_COMMON "NF-Peer-Info"
 #define OGS_SBI_OPTIONAL_CUSTOM_SENDER_TIMESTAMP      \
     OGS_SBI_CUSTOM_3GPP_COMMON "Sender-Timestamp"
 #define OGS_SBI_OPTIONAL_CUSTOM_MAX_RSP_TIME      \
@@ -431,8 +473,18 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_SINGLE_NSSAI                  "single-nssai"
 #define OGS_SBI_PARAM_SNSSAI                        "snssai"
 #define OGS_SBI_PARAM_GUAMI                         "guami"
+#define OGS_SBI_PARAM_AMF_REGION_ID                 "amf-region-id"
+#define OGS_SBI_PARAM_AMF_SET_ID                    "amf-set-id"
+#define OGS_SBI_PARAM_PREFERRED_TAI                 "preferred-tai"
+#define OGS_SBI_PARAM_PREFERRED_NF_INSTANCES        "preferred-nf-instances"
+#define OGS_SBI_PARAM_PREFERRED_LOCALITY            "preferred-locality"
+#define OGS_SBI_PARAM_PREFERRED_COLLOCATED_NF_TYPES "preferred-collocated-nf-types"
+#define OGS_SBI_PARAM_PGW_IND                       "pgw-ind"
+#define OGS_SBI_PARAM_PREFERRED_PGW_IND             "preferred-pgw-ind"
 #define OGS_SBI_PARAM_SNSSAIS                       "snssais"
 #define OGS_SBI_PARAM_TAI                           "tai"
+#define OGS_SBI_PARAM_TAI_LIST                      "tai-list"
+#define OGS_SBI_PARAM_SUPPORTED_FEATURES            "supported-features"
 #define OGS_SBI_PARAM_REQUIRED_PFCP_FEATURES        "required-pfcp-features"
 #define OGS_SBI_PARAM_MBSMF_SERVING_AREA            "mbsmf-serving-area"
 #define OGS_SBI_PARAM_MBS_SESSION_ID_LIST           "mbs-session-id-list"
@@ -446,6 +498,13 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_IP_DOMAIN                     "ipDomain"
 #define OGS_SBI_PARAM_MAC_ADDR48                    "macAddr48"
 #define OGS_SBI_PARAM_SUPP_FEAT                     "supp-feat"
+#define OGS_SBI_PARAM_MBS_SESSION_ID                "mbs-session-id"
+#define OGS_SBI_PARAM_CONFIG_IDS                    "config-ids"
+#define OGS_SBI_PARAM_DNNS                          "dnns"
+#define OGS_SBI_PARAM_SNSSAIS                       "snssais"
+#define OGS_SBI_PARAM_SUPIS                         "supis"
+#define OGS_SBI_PARAM_INTER_GROUP_IDS               "inter-group-ids"
+#define OGS_SBI_PARAM_DATA_FILTER                   "data-filter"
 #define OGS_SBI_PARAM_BSF_SUPI                      "supi"
 #define OGS_SBI_PARAM_BSF_GPSI                      "gpsi"
 #define OGS_SBI_PARAM_HOME_PLMN_ID                  "home-plmn-id"
@@ -563,8 +622,34 @@ typedef struct ogs_sbi_discovery_option_s {
     bool tai_presence;
     ogs_5gs_tai_t tai;
 
+    /* the TAIs the NFs are to support all of (tai-list) */
+    int num_of_tai_list;
+    ogs_5gs_tai_t tai_list[OGS_MAX_NUM_OF_TAI];
+
     bool guami_presence;
     ogs_guami_t guami;
+
+    /* the AMF Region and the AMF Set (amf-region-id, amf-set-id): the AMFs of that region, of that set */
+    bool amf_region_id_presence;
+    uint8_t amf_region_id;
+    bool amf_set_id_presence;
+    uint16_t amf_set_id;
+
+    /* the NFs to prefer: those that can serve a TAI (preferred-tai), the NF instances (preferred-nf-instances: their IDs, as the
+     * query has them, separated by commas) and those at a location (preferred-locality) */
+    bool preferred_tai_presence;
+    ogs_5gs_tai_t preferred_tai;
+    char *preferred_nf_instances;
+    char *preferred_locality;
+    /* the collocated NF types the candidates should preferentially support (preferred-collocated-nf-types) */
+    int num_of_preferred_collocated_nf_types;
+    OpenAPI_collocated_nf_type_e preferred_collocated_nf_types[4];
+
+    /* a combined SMF/PGW-C (true) or a standalone SMF (false) is to be discovered (pgw-ind), or is preferred (preferred-pgw-ind) */
+    bool pgw_ind_presence;
+    bool pgw_ind;
+    bool preferred_pgw_ind_presence;
+    bool preferred_pgw_ind;
 
     int num_of_target_plmn_list;
     ogs_plmn_id_t target_plmn_list[OGS_MAX_NUM_OF_PLMN];
@@ -574,6 +659,9 @@ typedef struct ogs_sbi_discovery_option_s {
     char *hnrf_uri;
 
     uint64_t requester_features;
+
+    /* the features the target NF service is to support (supported-features): taken with a single service name only */
+    uint64_t supported_features;
 
     /* the PFCP features a UPF or MB-UPF has to support (hexadecimal, as supportedPfcpFeatures), and the serving area
      * of the MB-SMF an MB-UPF is to serve */
@@ -587,6 +675,25 @@ typedef struct ogs_sbi_discovery_option_s {
     uint16_t area_session_id;
 } ogs_sbi_discovery_option_t;
 
+/*
+ * The peers of an HTTP message, as the 3gpp-Sbi-NF-Peer-Info header gives them (TS 29.500 clause 5.2.3.2.21): the NF
+ * (service) instance IDs, or the SCP, SEPP or FQDN, of the source and of the destination. An empty string is a peer
+ * that is not given.
+ */
+#define OGS_SBI_PEER_INFO_LEN               256
+typedef struct ogs_sbi_peer_info_s {
+    char srcinst[OGS_SBI_PEER_INFO_LEN];
+    char srcservinst[OGS_SBI_PEER_INFO_LEN];
+    char srcscp[OGS_SBI_PEER_INFO_LEN];
+    char srcsepp[OGS_SBI_PEER_INFO_LEN];
+    char srcfqdn[OGS_SBI_PEER_INFO_LEN];
+    char dstinst[OGS_SBI_PEER_INFO_LEN];
+    char dstservinst[OGS_SBI_PEER_INFO_LEN];
+    char dstscp[OGS_SBI_PEER_INFO_LEN];
+    char dstsepp[OGS_SBI_PEER_INFO_LEN];
+    char dstfqdn[OGS_SBI_PEER_INFO_LEN];
+} ogs_sbi_peer_info_t;
+
 typedef struct ogs_sbi_message_s {
     ogs_sbi_header_t h;
 
@@ -597,10 +704,37 @@ typedef struct ogs_sbi_message_s {
         char *location;
         char *cache_control;
 
+        /*
+         * The mandatory HTTP custom headers of TS 29.500 Table 5.2.3.2.1-1 that an NF service consumer or producer
+         * sends or receives. Each is the value of the header as it goes on the wire: ogs_sbi_build_request() and
+         * ogs_sbi_build_response() send the ones that are set (the direction of each is in ogs_sbi_custom_headers[]
+         * of message.c), ogs_sbi_parse_request() and ogs_sbi_parse_response() give the ones that were received (a
+         * pointer into the headers of the message, not a copy).
+         */
         struct {
             char *callback;
             char *nrf_uri;
             char *target_nf_id;
+
+            /* the HTTP/2 message priority, 0 (the highest) to 31 */
+            bool message_priority_presence;
+            int message_priority;
+            char *routing_binding;
+            char *binding;
+            char *producer_id;
+            char *oci;
+            char *lci;
+            char *client_credentials;
+            char *source_nf_client_credentials;
+            char *max_forward_hops;
+            char *originating_network_id;
+            char *access_scope;
+            char *access_token;
+            char *target_nf_group_id;
+            char *nrf_uri_callback;
+
+            /* the peers of the message (3gpp-Sbi-NF-Peer-Info); empty fields are not sent */
+            ogs_sbi_peer_info_t peer_info;
         } custom;
     } http;
 
@@ -642,6 +776,17 @@ typedef struct ogs_sbi_message_s {
         char *supp_feat;
         char *bsf_supi;
         char *bsf_gpsi;
+        char *mbs_session_id;   /* Nbsf_Management query "mbs-session-id", the MbsSessionId as JSON (TS 29.521 table 5.3.9.3.2-1) */
+
+        /* Nudr_DataRepository query of the IPTV Configurations (TS 29.519 V19.9.0 table 6.2.11.3.1-1): the lists as
+         * the comma separated text of the query, snssais as the JSON array of Snssai */
+        char *config_ids;
+        char *dnns;
+        char *snssais;
+        char *supis;
+        char *inter_group_ids;
+        /* Nudr_DataRepository query of the application data subscriptions (TS 29.519 V19.9.0 table 6.2.13.3.2-1): the DataFilter as JSON */
+        char *data_filter;
 
         bool home_plmn_id_presence;
         ogs_plmn_id_t home_plmn_id;
@@ -720,6 +865,9 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_authorized_network_slice_info_t *AuthorizedNetworkSliceInfo;
     OpenAPI_pcf_binding_t *PcfBinding;
     OpenAPI_pcf_binding_patch_t *PcfBindingPatch;
+    OpenAPI_pcf_mbs_binding_t *PcfMbsBinding;
+    OpenAPI_pcf_mbs_binding_patch_t *PcfMbsBindingPatch;
+    OpenAPI_list_t *PcfMbsBindingList;      /* the array(PcfMbsBinding) of a GET answer, of OpenAPI_pcf_mbs_binding_t */
     OpenAPI_app_session_context_t *AppSessionContext;
     OpenAPI_app_session_context_update_data_patch_t
         *AppSessionContextUpdateDataPatch;
@@ -768,6 +916,16 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_mbs_policy_ctxt_data_t *MbsPolicyCtxtData;
     OpenAPI_mbs_policy_ctxt_data_update_t *MbsPolicyCtxtDataUpdate;
     OpenAPI_mbs_policy_data_t *MbsPolicyData;
+    OpenAPI_mbs_sess_pol_ctrl_data_t *MbsSessPolCtrlData;
+    OpenAPI_iptv_config_data_t *IptvConfigData;
+    OpenAPI_iptv_config_data_patch_t *IptvConfigDataPatch;
+    OpenAPI_list_t *IptvConfigDataList;     /* IptvConfigData, the answer to the query of the IPTV Configurations */
+    /* The subscriptions to notification of application data modification (TS 29.519 V19.9.0 clauses 6.2.13, 6.2.14 and 6.3.4) */
+    OpenAPI_application_data_subs_t *ApplicationDataSubs;
+    OpenAPI_list_t *ApplicationDataSubsList;            /* ApplicationDataSubs, the answer to the query of the subscriptions */
+    OpenAPI_list_t *ApplicationDataChangeNotifList;     /* ApplicationDataChangeNotif, the body of the notification */
+    OpenAPI_mbs_app_session_ctxt_t *MbsAppSessionCtxt;
+    OpenAPI_mbs_app_session_ctxt_patch_t *MbsAppSessionCtxtPatch;
     OpenAPI_charging_data_request_t *ChargingDataRequest;
     OpenAPI_charging_data_response_t *ChargingDataResponse;
     OpenAPI_charging_notify_request_t *ChargingNotifyRequest;
@@ -775,8 +933,9 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_amf_created_event_subscription_t *AmfCreatedEventSubscription;
     OpenAPI_amf_updated_event_subscription_t *AmfUpdatedEventSubscription;
     OpenAPI_amf_event_notification_t *AmfEventNotification;
-    /* The AcceptableMbsServInfo members (accMbsServInfo, accMaxMbsBw) of a problem details body of
-     * Npcf_MBSPolicyControl (TS 29.537 MbsExtProblemDetails), as the JSON object; NULL when it has none. */
+    /* The members that MbsExtProblemDetails adds to a problem details body, as one JSON object; NULL when it has none:
+     * accMbsServInfo and accMaxMbsBw (Npcf_MBSPolicyControl, TS 29.537) or pcfFqdn and pcfIpEndPoints
+     * (Nbsf_Management, TS 29.521). */
     cJSON *AcceptableMbsServInfo;
     OpenAPI_enable_group_reachability_req_data_t *EnableGroupReachabilityReqData;
     OpenAPI_enable_group_reachability_rsp_data_t *EnableGroupReachabilityRspData;
@@ -848,6 +1007,24 @@ ogs_sbi_response_t *ogs_sbi_build_response(
 int ogs_sbi_parse_response(
         ogs_sbi_message_t *message, ogs_sbi_response_t *response);
 
+/* The value of the 3gpp-Sbi-NF-Peer-Info header: parsed into \p info (false when it is not of the form of the clause),
+ * and built from it (the string is to be freed; NULL when no peer is given). */
+bool ogs_sbi_peer_info_parse(ogs_sbi_peer_info_t *info, const char *value);
+char *ogs_sbi_peer_info_build(const ogs_sbi_peer_info_t *info);
+
+/* The destination of a request, in its 3gpp-Sbi-NF-Peer-Info header: the NF instance \p nf_instance_id; or the FQDN
+ * \p fqdn when the instance is not known. An instance that the header already has is kept. */
+void ogs_sbi_request_set_peer_destination(
+        ogs_sbi_request_t *request, const char *nf_instance_id, const char *fqdn);
+/* The peers of the response to \p request in the 3gpp-Sbi-NF-Peer-Info header of the response: the source is this NF
+ * instance, the destination the source of the request (and the FQDN, SCP and SEPP of the request, swapped). */
+void ogs_sbi_response_set_peer_info(
+        ogs_sbi_response_t *response, ogs_sbi_request_t *request);
+/* The SCP or the SEPP that a request is sent to (its FQDN), as the destination of the request in its header, and
+ * the headers that go with it: 3gpp-Sbi-Access-Scope to an SCP, 3gpp-Sbi-Originating-Network-Id to a SEPP. */
+void ogs_sbi_request_set_next_hop(
+        ogs_sbi_request_t *request, bool sepp, const char *fqdn);
+
 #define ogs_sbi_header_set(ht, key, val) \
     ogs_hash_set(ht, ogs_strdup(key), strlen(key), ogs_strdup(val))
 #define ogs_sbi_header_get(ht, key) \
@@ -897,6 +1074,35 @@ char *ogs_sbi_discovery_option_build_guami(
 int ogs_sbi_discovery_option_parse_guami(
         ogs_sbi_discovery_option_t *discovery_option, char *guami);
 
+void ogs_sbi_discovery_option_set_preferred_tai(
+        ogs_sbi_discovery_option_t *discovery_option, ogs_5gs_tai_t *tai);
+char *ogs_sbi_discovery_option_build_preferred_tai(ogs_sbi_discovery_option_t *discovery_option);
+int ogs_sbi_discovery_option_parse_preferred_tai(ogs_sbi_discovery_option_t *discovery_option, char *tai);
+/* the NF instance IDs, separated by commas; the option keeps a copy of them */
+void ogs_sbi_discovery_option_set_preferred_nf_instances(ogs_sbi_discovery_option_t *discovery_option, const char *ids);
+bool ogs_sbi_discovery_option_is_preferred_nf_instance(ogs_sbi_discovery_option_t *discovery_option, const char *nf_instance_id);
+void ogs_sbi_discovery_option_set_preferred_locality(ogs_sbi_discovery_option_t *discovery_option, const char *locality);
+/* The collocated NF types, as the text of the query parameter (the names separated by commas): a text with a name that is not one is refused */
+int ogs_sbi_discovery_option_parse_preferred_collocated_nf_types(ogs_sbi_discovery_option_t *discovery_option, const char *text);
+void ogs_sbi_discovery_option_add_preferred_collocated_nf_type(
+        ogs_sbi_discovery_option_t *discovery_option, OpenAPI_collocated_nf_type_e type);
+char *ogs_sbi_discovery_option_build_preferred_collocated_nf_types(ogs_sbi_discovery_option_t *discovery_option);
+void ogs_sbi_discovery_option_set_pgw_ind(ogs_sbi_discovery_option_t *discovery_option, bool pgw_ind);
+void ogs_sbi_discovery_option_set_preferred_pgw_ind(ogs_sbi_discovery_option_t *discovery_option, bool preferred_pgw_ind);
+/* the value of a query parameter that is a boolean: "true" or "false" */
+int ogs_sbi_discovery_option_parse_boolean(const char *text, bool *value);
+
+void ogs_sbi_discovery_option_set_amf_region_id(
+        ogs_sbi_discovery_option_t *discovery_option, uint8_t amf_region_id);
+void ogs_sbi_discovery_option_set_amf_set_id(
+        ogs_sbi_discovery_option_t *discovery_option, uint16_t amf_set_id);
+/* The text of the AmfRegionId (two hexadecimal digits) and of the AmfSetId (three, of the 10 bits of the set) as the query has it,
+ * as a new string; and their parsing, which refuses a text that is not of that form */
+char *ogs_sbi_discovery_option_build_amf_region_id(ogs_sbi_discovery_option_t *discovery_option);
+char *ogs_sbi_discovery_option_build_amf_set_id(ogs_sbi_discovery_option_t *discovery_option);
+int ogs_sbi_discovery_option_parse_amf_region_id(ogs_sbi_discovery_option_t *discovery_option, const char *text);
+int ogs_sbi_discovery_option_parse_amf_set_id(ogs_sbi_discovery_option_t *discovery_option, const char *text);
+
 void ogs_sbi_discovery_option_set_required_pfcp_features(
         ogs_sbi_discovery_option_t *discovery_option, const char *features);
 void ogs_sbi_discovery_option_set_mbsmf_serving_area(
@@ -922,6 +1128,18 @@ int ogs_sbi_discovery_option_parse_area_session_id(
         ogs_sbi_discovery_option_t *discovery_option, char *area_session_id);
 int ogs_sbi_discovery_option_parse_tai(
         ogs_sbi_discovery_option_t *discovery_option, char *tai);
+
+/* The tai-list parameter: the JSON array of Tai, up to OGS_MAX_NUM_OF_TAI (the parse takes a percent-encoded value as well) */
+void ogs_sbi_discovery_option_add_tai_list(
+        ogs_sbi_discovery_option_t *discovery_option, ogs_5gs_tai_t *tai);
+char *ogs_sbi_discovery_option_build_tai_list(
+        ogs_sbi_discovery_option_t *discovery_option);
+int ogs_sbi_discovery_option_parse_tai_list(
+        ogs_sbi_discovery_option_t *discovery_option, char *tai_list);
+
+/* The supported-features parameter: the SupportedFeatures string, hexadecimal as the features are in an NF profile */
+int ogs_sbi_discovery_option_parse_supported_features(
+        ogs_sbi_discovery_option_t *discovery_option, char *features);
 
 void ogs_sbi_discovery_option_add_target_plmn_list(
         ogs_sbi_discovery_option_t *discovery_option,

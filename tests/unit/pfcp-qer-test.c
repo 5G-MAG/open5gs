@@ -177,6 +177,175 @@ static void pfcp_pdr_invalid_flow_description(abts_case *tc, void *data)
 }
 
 /*
+ * The MBS session whose data a downlink PDR receives over N19mb is named in its PDI by the MBS Session Identifier and, for a
+ * location dependent MBS service, the Area Session ID (TS 29.244 V19.6.0 clause 7.5.2.2: “When present, it shall contain the
+ * Area Session ID, which together with the MBS Session Identifier, uniquely identify the service area part of the content data
+ * of the MBS service.”); the PDR keeps both, the Area Session ID in host order.
+ */
+static void pfcp_pdr_mbs_session_identifier(abts_case *tc, void *data)
+{
+    static const uint8_t mbs_id[] = { 0x01, 0x00, 0x00, 0x2a, 0x00, 0xf1, 0x10 };
+    static const uint8_t area[] = { 0x01, 0x02 };
+    ogs_pfcp_tlv_create_pdr_t create;
+    ogs_pfcp_pdr_t *out = NULL;
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+
+    qer_indications_setup();
+    memset(&create, 0, sizeof(create));
+    create.presence = 1;
+    create.pdr_id.presence = 1;
+    create.pdr_id.u16 = 1;
+    create.far_id.presence = 1;
+    create.far_id.u32 = 1;
+    create.pdi.presence = 1;
+    create.pdi.source_interface.presence = 1;
+    create.pdi.source_interface.u8 = OGS_PFCP_INTERFACE_CORE;
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_NOTNULL(tc, out);
+    ABTS_TRUE(tc, !out->mbs.presence);
+
+    create.pdr_id.u16 = 2;
+    create.pdi.mbs_session_identifier.presence = 1;
+    create.pdi.mbs_session_identifier.data = (void *)mbs_id;
+    create.pdi.mbs_session_identifier.len = sizeof(mbs_id);
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_NOTNULL(tc, out);
+    ABTS_TRUE(tc, out->mbs.presence);
+    ABTS_INT_EQUAL(tc, sizeof(mbs_id), out->mbs.id_len);
+    ABTS_TRUE(tc, memcmp(out->mbs.id, mbs_id, sizeof(mbs_id)) == 0);
+    ABTS_TRUE(tc, !out->mbs.area_session_id_presence);
+
+    create.pdr_id.u16 = 3;
+    create.pdi.area_session_id.presence = 1;
+    create.pdi.area_session_id.data = (void *)area;
+    create.pdi.area_session_id.len = sizeof(area);
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_NOTNULL(tc, out);
+    ABTS_TRUE(tc, out->mbs.presence);
+    ABTS_TRUE(tc, out->mbs.area_session_id_presence);
+    ABTS_INT_EQUAL(tc, 0x0102, out->mbs.area_session_id);
+
+    qer_indications_teardown();
+}
+
+/*
+ * The SMF builds the PDI of a downlink PDR that receives the data of an MBS session with the MBS Session Identifier and, for a
+ * location dependent MBS service, the Area Session ID (TS 29.244 V19.6.0 clause 7.5.2.2: “When present, it shall contain the Area
+ * Session ID, which together with the MBS Session Identifier, uniquely identify the service area part of the content data of the MBS
+ * service.”), and the UPF reads the same session from it.
+ */
+static void pfcp_pdr_mbs_session_identifier_build(abts_case *tc, void *data)
+{
+    static const uint8_t mbs_id[] = { 0x01, 0x00, 0x00, 0x2a, 0x00, 0xf1, 0x10 };
+    ogs_pfcp_pdr_t *pdr = NULL, *out = NULL;
+    ogs_pfcp_far_t *far = NULL;
+    ogs_pfcp_tlv_create_pdr_t create;
+    uint8_t wire_id[sizeof(mbs_id)], wire_area[2];
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+
+    qer_indications_setup();
+    ogs_pfcp_pdrbuf_init();
+    pdr = ogs_pfcp_pdr_add(&sess);
+    far = ogs_pfcp_far_add(&sess);
+    ABTS_PTR_NOTNULL(tc, pdr);
+    ABTS_PTR_NOTNULL(tc, far);
+    if (!pdr || !far)
+        return;
+    ogs_pfcp_pdr_associate_far(pdr, far);
+    pdr->src_if = OGS_PFCP_INTERFACE_CORE;
+    pdr->mbs.presence = true;
+    pdr->mbs.id_len = sizeof(mbs_id);
+    memcpy(pdr->mbs.id, mbs_id, sizeof(mbs_id));
+    pdr->mbs.area_session_id_presence = true;
+    pdr->mbs.area_session_id = 0x0102;
+
+    memset(&create, 0, sizeof(create));
+    ogs_pfcp_build_create_pdr(&create, 0, pdr);
+    ABTS_INT_EQUAL(tc, 1, create.pdi.mbs_session_identifier.presence);
+    ABTS_INT_EQUAL(tc, (int)sizeof(mbs_id), create.pdi.mbs_session_identifier.len);
+    ABTS_INT_EQUAL(tc, 2, create.pdi.area_session_id.len);
+    ABTS_INT_EQUAL(tc, 0x01, ((uint8_t *)create.pdi.area_session_id.data)[0]);
+    ABTS_INT_EQUAL(tc, 0x02, ((uint8_t *)create.pdi.area_session_id.data)[1]);
+
+    /* the receiver reads what was built, from its own copy as the wire gives it: the PDR it finds by its ID has the MBS session again */
+    memcpy(wire_id, create.pdi.mbs_session_identifier.data, sizeof(wire_id));
+    create.pdi.mbs_session_identifier.data = wire_id;
+    memcpy(wire_area, create.pdi.area_session_id.data, sizeof(wire_area));
+    create.pdi.area_session_id.data = wire_area;
+    memset(&pdr->mbs, 0, sizeof(pdr->mbs));
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, pdr, out);
+    if (out) {
+        ABTS_TRUE(tc, out->mbs.presence);
+        ABTS_INT_EQUAL(tc, (int)sizeof(mbs_id), out->mbs.id_len);
+        ABTS_TRUE(tc, memcmp(out->mbs.id, mbs_id, sizeof(mbs_id)) == 0);
+        ABTS_INT_EQUAL(tc, 0x0102, out->mbs.area_session_id);
+    }
+
+    /* a PDR that receives no MBS session has no such IE */
+    pdr->mbs.presence = false;
+    pdr->mbs.area_session_id_presence = false;
+    memset(&create, 0, sizeof(create));
+    ogs_pfcp_build_create_pdr(&create, 0, pdr);
+    ABTS_INT_EQUAL(tc, 0, create.pdi.mbs_session_identifier.presence);
+    ABTS_INT_EQUAL(tc, 0, create.pdi.area_session_id.presence);
+
+    ogs_pfcp_pdrbuf_clear();
+    qer_indications_teardown();
+}
+
+/*
+ * An MBS Session Identifier that does not parse, or an Area Session ID that is not two octets long, is a semantically invalid
+ * value. TS 29.244 V19.6.0 clause 8.2.213: “The Area Session ID value shall be encoded as an Unsigned16 binary integer value.”
+ * TS 29.244 V19.6.0 clause 7.6.8: “the receiver of a PFCP signalling message Request including a mandatory or a verifiable
+ * conditional information element with a semantically invalid Value shall discard the request”; it is reported with the IE as
+ * the offending one.
+ */
+static void pfcp_pdr_mbs_session_identifier_invalid(abts_case *tc, void *data)
+{
+    static const uint8_t mbs_id[] = { 0x01, 0x00, 0x00, 0x2a, 0x00, 0xf1, 0x10 };
+    static const uint8_t short_id[] = { 0x01, 0x00, 0x00 };
+    static const uint8_t area[] = { 0x01, 0x02, 0x03 };
+    ogs_pfcp_tlv_create_pdr_t create;
+    ogs_pfcp_pdr_t *out = NULL;
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+
+    qer_indications_setup();
+    memset(&create, 0, sizeof(create));
+    create.presence = 1;
+    create.pdr_id.presence = 1;
+    create.pdr_id.u16 = 1;
+    create.far_id.presence = 1;
+    create.far_id.u32 = 1;
+    create.pdi.presence = 1;
+    create.pdi.source_interface.presence = 1;
+    create.pdi.source_interface.u8 = OGS_PFCP_INTERFACE_CORE;
+
+    create.pdi.mbs_session_identifier.presence = 1;
+    create.pdi.mbs_session_identifier.data = (void *)short_id;
+    create.pdi.mbs_session_identifier.len = sizeof(short_id);
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, NULL, out);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, cause);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_MBS_SESSION_IDENTIFIER_TYPE, offending);
+
+    create.pdi.mbs_session_identifier.data = (void *)mbs_id;
+    create.pdi.mbs_session_identifier.len = sizeof(mbs_id);
+    create.pdi.area_session_id.presence = 1;
+    create.pdi.area_session_id.data = (void *)area;
+    create.pdi.area_session_id.len = sizeof(area);
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, NULL, out);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, cause);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_AREA_SESSION_ID_TYPE, offending);
+
+    qer_indications_teardown();
+}
+
+/*
  * QoS flow identifier of an Update QER (TS 29.244 V19.6.0 table 7.5.4.5-1: "This IE shall be present if it needs to be
  * modified."): present, it is the new QFI of the QER; absent, the QFI stays.
  */
@@ -437,6 +606,190 @@ static void pfcp_qer_rate_allow(abts_case *tc, void *data)
     ABTS_TRUE(tc, bytes >= 1240000);
 }
 
+/* The PFCP message of a Create PDR or an Update PDR as the receiver gets it: encoded, then parsed again */
+static ogs_pfcp_message_t *qer_list_wire(ogs_pfcp_message_t *out, ogs_pkbuf_t **parsed_pkbuf)
+{
+    ogs_pkbuf_t *built, *with_header;
+    uint8_t hdr[8];
+
+    built = ogs_pfcp_build_msg(out);
+    if (!built)
+        return NULL;
+    hdr[0] = 0x20;
+    hdr[1] = out->h.type;
+    hdr[2] = (4 + built->len) >> 8;
+    hdr[3] = (4 + built->len) & 0xff;
+    hdr[4] = hdr[5] = 0;
+    hdr[6] = 1;
+    hdr[7] = 0;
+    with_header = ogs_pkbuf_alloc(NULL, OGS_MAX_SDU_LEN);
+    ogs_assert(with_header);
+    ogs_pkbuf_put_data(with_header, hdr, sizeof(hdr));
+    ogs_pkbuf_put_data(with_header, built->data, built->len);
+    ogs_pkbuf_free(built);
+    *parsed_pkbuf = with_header;
+    return ogs_pfcp_parse_msg(with_header);
+}
+
+/*
+ * A PDR is associated with a list of QERs: the QER of its own, the one that it shares with the PDRs of the other non-GBR QoS flows for the
+ * Session-AMBR, and any others. The clauses set no number to the list; the session holds the QERs that the PDR can name.
+ * TS 29.244 V19.6.0 clause 7.5.2.2: “When present, this IE shall contain the QER IDs to be associated to the PDR. Several IEs within the same IE type may be present to represent a list of QERs to be associated to the PDR.”
+ * TS 29.244 V19.6.0 clause 7.5.4.2: “When present, this IE shall contain the list of all the QER IDs to be associated to the PDR.”
+ */
+static void pfcp_pdr_several_qer_ids(abts_case *tc, void *data)
+{
+    ogs_pfcp_tlv_create_pdr_t create;
+    ogs_pfcp_pdr_t *pdr = NULL, *out = NULL;
+    ogs_pfcp_qer_t *own = NULL, *shared = NULL, *third = NULL, *fourth = NULL;
+    ogs_pfcp_far_t *far = NULL;
+    ogs_pfcp_message_t *message = NULL, *got = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+    int i;
+
+    qer_indications_setup();
+    ogs_pfcp_pdrbuf_init();
+    pdr = ogs_pfcp_pdr_add(&sess);
+    far = ogs_pfcp_far_add(&sess);
+    own = ogs_pfcp_qer_add(&sess);
+    shared = ogs_pfcp_qer_add(&sess);
+    third = ogs_pfcp_qer_add(&sess);
+    fourth = ogs_pfcp_qer_add(&sess);
+    ABTS_PTR_NOTNULL(tc, pdr);
+    ABTS_PTR_NOTNULL(tc, own);
+    ABTS_PTR_NOTNULL(tc, shared);
+    ABTS_PTR_NOTNULL(tc, third);
+    ABTS_PTR_NOTNULL(tc, fourth);
+    if (!pdr || !far || !own || !shared || !third || !fourth)
+        return;
+    pdr->src_if = OGS_PFCP_INTERFACE_CORE;
+    pdr->precedence = 1;
+    ogs_pfcp_pdr_associate_far(pdr, far);
+    ogs_pfcp_pdr_associate_qer(pdr, own);
+
+    /* a PDR with its own QER has the one ID, and with more QERs one ID for each, in the order of its list */
+    memset(&create, 0, sizeof(create));
+    ogs_pfcp_build_create_pdr(&create, 0, pdr);
+    ABTS_INT_EQUAL(tc, 1, create.qer_id[0].presence);
+    ABTS_INT_EQUAL(tc, own->id, create.qer_id[0].u32);
+    ABTS_INT_EQUAL(tc, 0, create.qer_id[1].presence);
+    ogs_pfcp_pdr_associate_more_qer(pdr, shared);
+    ogs_pfcp_pdr_associate_more_qer(pdr, third);
+    ogs_pfcp_pdr_associate_more_qer(pdr, fourth);
+    ogs_pfcp_pdr_associate_more_qer(pdr, third);    /* a QER that the list has is not listed twice */
+    ABTS_INT_EQUAL(tc, 3, pdr->num_of_qer_more);
+    ABTS_TRUE(tc, ogs_pfcp_pdr_lists_qer(pdr, own));
+    ABTS_TRUE(tc, ogs_pfcp_pdr_lists_qer(pdr, fourth));
+    memset(&create, 0, sizeof(create));
+    ogs_pfcp_build_create_pdr(&create, 0, pdr);
+    ABTS_INT_EQUAL(tc, own->id, create.qer_id[0].u32);
+    ABTS_INT_EQUAL(tc, shared->id, create.qer_id[1].u32);
+    ABTS_INT_EQUAL(tc, third->id, create.qer_id[2].u32);
+    ABTS_INT_EQUAL(tc, fourth->id, create.qer_id[3].u32);
+    for (i = 0; i < 4; i++)
+        ABTS_INT_EQUAL(tc, 1, create.qer_id[i].presence);
+    ABTS_INT_EQUAL(tc, 0, create.qer_id[4].presence);
+
+    /* on the wire all the IDs reach the receiver, in a Create PDR and in an Update PDR */
+    message = ogs_calloc(1, sizeof(*message));
+    ogs_assert(message);
+    ogs_pfcp_build_create_pdr(&message->pfcp_session_establishment_request.create_pdr[0], 0, pdr);
+    message->h.type = OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE;
+    got = qer_list_wire(message, &pkbuf);
+    ABTS_PTR_NOTNULL(tc, got);
+    if (got) {
+        ogs_pfcp_tlv_create_pdr_t *wire = &got->pfcp_session_establishment_request.create_pdr[0];
+
+        ABTS_INT_EQUAL(tc, own->id, wire->qer_id[0].u32);
+        ABTS_INT_EQUAL(tc, shared->id, wire->qer_id[1].u32);
+        ABTS_INT_EQUAL(tc, third->id, wire->qer_id[2].u32);
+        ABTS_INT_EQUAL(tc, fourth->id, wire->qer_id[3].u32);
+        for (i = 0; i < 4; i++)
+            ABTS_INT_EQUAL(tc, 1, wire->qer_id[i].presence);
+        ABTS_INT_EQUAL(tc, 0, wire->qer_id[4].presence);
+        ogs_pfcp_message_free(got);
+    }
+    ogs_pkbuf_free(pkbuf);
+    memset(message, 0, sizeof(*message));
+    message->pfcp_session_modification_request.update_pdr[0].presence = 1;
+    message->pfcp_session_modification_request.update_pdr[0].pdr_id.presence = 1;
+    message->pfcp_session_modification_request.update_pdr[0].pdr_id.u16 = pdr->id;
+    ABTS_INT_EQUAL(tc, 4, ogs_pfcp_build_pdr_qer_ids(message->pfcp_session_modification_request.update_pdr[0].qer_id,
+            OGS_ARRAY_SIZE(message->pfcp_session_modification_request.update_pdr[0].qer_id), pdr));
+    message->h.type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;
+    got = qer_list_wire(message, &pkbuf);
+    ABTS_PTR_NOTNULL(tc, got);
+    if (got) {
+        ogs_pfcp_tlv_update_pdr_t *wire = &got->pfcp_session_modification_request.update_pdr[0];
+
+        ABTS_INT_EQUAL(tc, own->id, wire->qer_id[0].u32);
+        ABTS_INT_EQUAL(tc, shared->id, wire->qer_id[1].u32);
+        ABTS_INT_EQUAL(tc, third->id, wire->qer_id[2].u32);
+        ABTS_INT_EQUAL(tc, fourth->id, wire->qer_id[3].u32);
+        for (i = 0; i < 4; i++)
+            ABTS_INT_EQUAL(tc, 1, wire->qer_id[i].presence);
+        ogs_pfcp_message_free(got);
+    }
+    ogs_pkbuf_free(pkbuf);
+    ogs_free(message);
+
+    /* the receiver associates the first ID as the QER of the PDR and keeps the others in order in its list */
+    memset(&create, 0, sizeof(create));
+    ogs_pfcp_build_create_pdr(&create, 0, pdr);
+    pdr->qer = NULL;
+    ogs_pfcp_pdr_clear_more_qers(pdr);
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, pdr, out);
+    ABTS_PTR_EQUAL(tc, own, pdr->qer);
+    ABTS_INT_EQUAL(tc, 3, pdr->num_of_qer_more);
+    ABTS_PTR_EQUAL(tc, shared, pdr->qer_more[0]);
+    ABTS_PTR_EQUAL(tc, third, pdr->qer_more[1]);
+    ABTS_PTR_EQUAL(tc, fourth, pdr->qer_more[2]);
+
+    /* a Create PDR of one ID leaves the PDR with its own QER only, an ID that is given twice is listed once */
+    create.qer_id[1].presence = 0;
+    create.qer_id[2].presence = 0;
+    create.qer_id[3].presence = 0;
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, pdr, out);
+    ABTS_PTR_EQUAL(tc, own, pdr->qer);
+    ABTS_INT_EQUAL(tc, 0, pdr->num_of_qer_more);
+    create.qer_id[1].presence = 1;
+    create.qer_id[1].u32 = shared->id;
+    create.qer_id[2].presence = 1;
+    create.qer_id[2].u32 = shared->id;
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, pdr, out);
+    ABTS_INT_EQUAL(tc, 1, pdr->num_of_qer_more);
+
+    /* a QER that the session has no room for is refused for want of resources: that is the capacity of the session, the list has no limit
+     * (the session is full when it holds OGS_MAX_NUM_OF_QER of them) */
+    while (ogs_list_count(&sess.qer_list) < OGS_MAX_NUM_OF_QER)
+        ABTS_PTR_NOTNULL(tc, ogs_pfcp_qer_add(&sess));
+    create.qer_id[2].u32 = OGS_MAX_NUM_OF_QER + 1;
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, NULL, out);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE, cause);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_QER_ID_TYPE, offending);
+
+    /* a QER that is removed is no longer in the list of a PDR, and the others keep their order */
+    ogs_pfcp_pdr_clear_more_qers(pdr);
+    ogs_pfcp_pdr_associate_more_qer(pdr, shared);
+    ogs_pfcp_pdr_associate_more_qer(pdr, third);
+    ogs_pfcp_pdr_associate_more_qer(pdr, fourth);
+    ogs_pfcp_qer_remove(shared);
+    ABTS_INT_EQUAL(tc, 2, pdr->num_of_qer_more);
+    ABTS_PTR_EQUAL(tc, third, pdr->qer_more[0]);
+    ABTS_PTR_EQUAL(tc, fourth, pdr->qer_more[1]);
+    ABTS_PTR_EQUAL(tc, NULL, pdr->qer_more[2]);
+    ABTS_PTR_EQUAL(tc, own, pdr->qer);
+
+    ogs_pfcp_pdrbuf_clear();
+    qer_indications_teardown();
+}
+
 abts_suite *test_pfcp_qer(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -445,10 +798,14 @@ abts_suite *test_pfcp_qer(abts_suite *suite)
     abts_run_test(suite, pfcp_qer_burst_update, NULL);
     abts_run_test(suite, pfcp_qer_update_qfi, NULL);
     abts_run_test(suite, pfcp_pdr_invalid_flow_description, NULL);
+    abts_run_test(suite, pfcp_pdr_mbs_session_identifier, NULL);
+    abts_run_test(suite, pfcp_pdr_mbs_session_identifier_build, NULL);
+    abts_run_test(suite, pfcp_pdr_mbs_session_identifier_invalid, NULL);
     abts_run_test(suite, pfcp_qer_mbs_qfi_sn_kept, NULL);
     abts_run_test(suite, pfcp_qer_rate_parse, NULL);
     abts_run_test(suite, pfcp_qer_bitrate_length, NULL);
     abts_run_test(suite, pfcp_qer_rate_allow, NULL);
+    abts_run_test(suite, pfcp_pdr_several_qer_ids, NULL);
 
     return suite;
 }

@@ -35,6 +35,23 @@ int ogs_sbi_server_handler(ogs_sbi_request_t *request, void *data)
     ogs_assert(request);
     ogs_assert(data);
 
+    /*
+     * A request that carries a Client Credentials Assertion is answered 403 by the NF itself when the assertion does not hold (or does
+     * not match the access token), before the request reaches the state machine.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.5.2.
+     */
+    if (ogs_sbi_oauth2_cca_reject(request, data))
+        return OGS_OK;
+
+    /*
+     * An NF that is set to require an access token answers a request that has none, or an invalid one, itself: 401 or 403 with
+     * the challenge, before the request reaches the state machine (nothing changes without "oauth2.require_token").
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.3.
+     */
+    if (ogs_sbi_oauth2_config()->require_token &&
+            ogs_sbi_oauth2_server_reject(request, data))
+        return OGS_OK;
+
     e = ogs_event_new(OGS_EVENT_SBI_SERVER);
     ogs_assert(e);
 
@@ -269,6 +286,55 @@ void ogs_sbi_set_discovery_mbs_headers(
     }
 }
 
+/*
+ * The tai-list of a discovery goes to the SCP in a header named after the parameter, percent-encoded as the tai is.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.7.
+ */
+static void set_discovery_tai_list_header(
+        ogs_sbi_request_t *request, ogs_sbi_discovery_option_t *discovery_option)
+{
+    char *v, *encoded;
+
+    if (!discovery_option || !discovery_option->num_of_tai_list)
+        return;
+
+    v = ogs_sbi_discovery_option_build_tai_list(discovery_option);
+    encoded = v ? ogs_sbi_url_encode(v) : NULL;
+
+    if (encoded)
+        ogs_sbi_header_set(request->http.headers,
+                OGS_SBI_CUSTOM_DISCOVERY_TAI_LIST, encoded);
+    else
+        ogs_error("build failed: tai-list(%d)",
+                discovery_option->num_of_tai_list);
+    if (encoded)
+        ogs_free(encoded);
+    if (v)
+        ogs_free(v);
+}
+
+/*
+ * The supported-features of a discovery go to the SCP in a header named after the parameter, as the parameter has them.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.7.
+ */
+static void set_discovery_supported_features_header(
+        ogs_sbi_request_t *request, ogs_sbi_discovery_option_t *discovery_option)
+{
+    char *v;
+
+    if (!discovery_option || !discovery_option->supported_features)
+        return;
+
+    v = ogs_uint64_to_string(discovery_option->supported_features);
+    if (v) {
+        ogs_sbi_header_set(request->http.headers,
+                OGS_SBI_CUSTOM_DISCOVERY_SUPPORTED_FEATURES, v);
+        ogs_free(v);
+    } else
+        ogs_error("ogs_uint64_to_string[0x%llx] failed",
+                (long long)discovery_option->supported_features);
+}
+
 int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
 {
     bool rc;
@@ -374,6 +440,15 @@ int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
             OGS_SBI_SETUP_NF_INSTANCE(
                     sbi_object->service_name_array[service_name], nf_instance);
     }
+
+    /*
+     * The NF instance that the request is sent to is its destination.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.21.
+     */
+    if (request->h.uri == NULL && nf_instance)
+        ogs_sbi_request_set_peer_destination(request, nf_instance->id, NULL);
+    else if (request->h.uri == NULL && discovery_option && discovery_option->target_nf_instance_id)
+        ogs_sbi_request_set_peer_destination(request, discovery_option->target_nf_instance_id, NULL);
 
     /* Target Client */
     if (request->h.uri == NULL) {
@@ -521,6 +596,59 @@ int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
                                 discovery_option->tai.tac.v);
             }
 
+            if (discovery_option && discovery_option->preferred_tai_presence) {
+                char *v = ogs_sbi_discovery_option_build_preferred_tai(discovery_option);
+                char *encoded = v ? ogs_sbi_url_encode(v) : NULL;
+
+                if (encoded)
+                    ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_TAI, encoded);
+                else
+                    ogs_error("build failed: preferred-tai");
+                if (encoded)
+                    ogs_free(encoded);
+                if (v)
+                    ogs_free(v);
+            }
+
+            if (discovery_option && discovery_option->preferred_nf_instances)
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_NF_INSTANCES,
+                        discovery_option->preferred_nf_instances);
+
+            if (discovery_option && discovery_option->preferred_locality)
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_LOCALITY,
+                        discovery_option->preferred_locality);
+
+            if (discovery_option && discovery_option->num_of_preferred_collocated_nf_types) {
+                char *v = ogs_sbi_discovery_option_build_preferred_collocated_nf_types(discovery_option);
+
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_COLLOCATED_NF_TYPES, v);
+                ogs_free(v);
+            }
+
+            if (discovery_option && discovery_option->pgw_ind_presence)
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PGW_IND,
+                        discovery_option->pgw_ind ? "true" : "false");
+
+            if (discovery_option && discovery_option->preferred_pgw_ind_presence)
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_PGW_IND,
+                        discovery_option->preferred_pgw_ind ? "true" : "false");
+
+            if (discovery_option && discovery_option->amf_region_id_presence) {
+                char *v = ogs_sbi_discovery_option_build_amf_region_id(discovery_option);
+
+                ogs_debug("amf-region-id [%s]", v);
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_AMF_REGION_ID, v);
+                ogs_free(v);
+            }
+
+            if (discovery_option && discovery_option->amf_set_id_presence) {
+                char *v = ogs_sbi_discovery_option_build_amf_set_id(discovery_option);
+
+                ogs_debug("amf-set-id [%s]", v);
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_AMF_SET_ID, v);
+                ogs_free(v);
+            }
+
             if (discovery_option && discovery_option->guami_presence) {
                 bool rc = false;
                 char *v = ogs_sbi_discovery_option_build_guami(discovery_option);
@@ -572,6 +700,8 @@ int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
             }
 
             ogs_sbi_set_discovery_mbs_headers(request, discovery_option);
+            set_discovery_tai_list_header(request, discovery_option);
+            set_discovery_supported_features_header(request, discovery_option);
 
             rc = ogs_sbi_client_send_via_scp_or_sepp(
                     scp_client, client_discover_cb, request,
@@ -672,6 +802,10 @@ bool ogs_sbi_send_request_to_nf_instance(
     ogs_assert(request);
 
     ogs_assert(nf_instance);
+
+    /* The NF instance is the destination of the request (TS 29.500 clause 5.2.3.2.21) */
+    if (request->h.uri == NULL)
+        ogs_sbi_request_set_peer_destination(request, nf_instance->id, NULL);
 
     if (request->h.uri == NULL) {
         client = ogs_sbi_client_find_by_service_name(nf_instance,
@@ -819,6 +953,9 @@ bool ogs_sbi_send_request_to_client(
     ogs_assert(client);
     ogs_assert(request);
 
+    /* The FQDN of the server is the destination of the request when its instance is not known (TS 29.500 clause 5.2.3.2.21) */
+    ogs_sbi_request_set_peer_destination(request, NULL, client->fqdn);
+
     scp_client = NF_INSTANCE_CLIENT(ogs_sbi_self()->scp_instance);
     sepp_client = NF_INSTANCE_CLIENT(ogs_sbi_self()->sepp_instance);
 
@@ -907,6 +1044,7 @@ bool ogs_sbi_send_request_to_nrf(
             return false;
         }
         /* Send directly to NRF */
+        ogs_sbi_request_set_peer_destination(request, NF_INSTANCE_ID(ogs_sbi_self()->nrf_instance), nrf_client->fqdn);
         rc = ogs_sbi_client_send_request(nrf_client, client_cb,
                                          request, data);
         ogs_expect(rc == true);
@@ -941,6 +1079,8 @@ bool ogs_sbi_send_request_to_nrf(
                                                      request, data);
             ogs_expect(rc == true);
         } else if (nrf_client) {
+            ogs_sbi_request_set_peer_destination(request,
+                    NF_INSTANCE_ID(ogs_sbi_self()->nrf_instance), nrf_client->fqdn);
             rc = ogs_sbi_client_send_request(nrf_client, client_cb,
                                              request, data);
             ogs_expect(rc == true);

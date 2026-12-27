@@ -24,6 +24,8 @@
 #include "nnrf-handler.h"
 #include "nmbsmf-handler.h"
 #include "namf-handler.h"
+#include "namf-evts.h"
+#include "namf-mbs-set.h"
 #include "namf-oam.h"
 #include "nsmf-handler.h"
 #include "nnssf-handler.h"
@@ -160,6 +162,14 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
             break;
         }
 
+        /* The copy of a context that an AMF of the AMF set keeps for this AMF (namf-mbs-set.c) is an implementation specific
+         * resource below the individual resource of a context. */
+        if (amf_mbs_set_is_replica_request(&sbi_message)) {
+            amf_namf_handle_mbs_broadcast_replica(stream, &sbi_message, sbi_request->http.content);
+            ogs_sbi_message_free(&sbi_message);
+            break;
+        }
+
         switch (service_name_id) {
         case OpenAPI_service_name_nnrf_nfm:
 
@@ -167,7 +177,12 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
             CASE(OGS_SBI_RESOURCE_NAME_NF_STATUS_NOTIFY)
                 SWITCH(sbi_message.h.method)
                 CASE(OGS_SBI_HTTP_METHOD_POST)
-                    ogs_nnrf_nfm_handle_nf_status_notify(stream, &sbi_message);
+                    {
+                        bool handled = ogs_nnrf_nfm_handle_nf_status_notify(stream, &sbi_message);
+
+                        /* an AMF of the AMF set is registered or gone */
+                        amf_mbs_set_nf_status_notified(sbi_message.NotificationData, handled);
+                    }
                     break;
 
                 DEFAULT
@@ -385,6 +400,42 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
                             OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
                             "Invalid resource name",
                             sbi_message.h.resource.component[1], NULL));
+                END
+                break;
+
+            DEFAULT
+                ogs_error("Invalid resource name [%s]",
+                        sbi_message.h.resource.component[0]);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                        "Invalid resource name",
+                        sbi_message.h.resource.component[0], NULL));
+            END
+            break;
+
+        case OpenAPI_service_name_namf_evts:
+            SWITCH(sbi_message.h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS)
+                SWITCH(sbi_message.h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    amf_namf_evts_handle_subscribe(stream, &sbi_message);
+                    break;
+
+                CASE(OGS_SBI_HTTP_METHOD_PATCH)
+                    amf_namf_evts_handle_modify(stream, &sbi_message);
+                    break;
+
+                CASE(OGS_SBI_HTTP_METHOD_DELETE)
+                    amf_namf_evts_handle_unsubscribe(stream, &sbi_message);
+                    break;
+
+                DEFAULT
+                    ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
+                            "Invalid HTTP method", sbi_message.h.method, NULL));
                 END
                 break;
 

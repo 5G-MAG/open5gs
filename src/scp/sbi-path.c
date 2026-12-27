@@ -18,6 +18,7 @@
  */
 
 #include "sbi-path.h"
+#include "redirect.h"
 
 static int request_handler(ogs_sbi_request_t *request, void *data);
 static int response_handler(
@@ -307,6 +308,33 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
                     return OGS_ERROR;
                 }
             }
+        } else if (!strcasecmp(key, OGS_SBI_CUSTOM_DISCOVERY_TAI_LIST)) {
+            if (val) {
+                if (ogs_sbi_discovery_option_parse_tai_list(
+                            discovery_option, val) != OGS_OK) {
+                    ogs_error("Invalid tai-list [%s]", val);
+                    scp_assoc_remove(assoc);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
+                            "Invalid tai-list", val, NULL));
+                    return OGS_ERROR;
+                }
+            }
+        } else if (!strcasecmp(key,
+                    OGS_SBI_CUSTOM_DISCOVERY_SUPPORTED_FEATURES)) {
+            if (val) {
+                if (ogs_sbi_discovery_option_parse_supported_features(
+                            discovery_option, val) != OGS_OK) {
+                    ogs_error("Invalid supported-features [%s]", val);
+                    scp_assoc_remove(assoc);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
+                            "Invalid supported-features", val, NULL));
+                    return OGS_ERROR;
+                }
+            }
         } else if (!strcasecmp(key,
                     OGS_SBI_CUSTOM_DISCOVERY_MBS_SESSION_ID_LIST)) {
             if (val) {
@@ -434,6 +462,20 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
         }
 
         discovery_presence = true;
+    }
+
+    /*
+     * Why: a service request that this SCP is set to redirect goes to the other SCP; the NF status notifications of the NRF,
+     * which are for this SCP, are not service requests.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.10.9.1.
+     */
+    if (scp_redirect_is_enabled() && (discovery_presence || headers.target_apiroot)) {
+        ogs_sbi_response_t *redirect_response = scp_redirect_response(request);
+
+        scp_assoc_remove(assoc);
+        ogs_assert(redirect_response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, redirect_response));
+        return OGS_OK;
     }
 
     /**************************************

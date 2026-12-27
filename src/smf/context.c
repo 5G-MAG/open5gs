@@ -20,6 +20,7 @@
 #include <ctype.h>
 #include <limits.h>
 
+#include "mbs-legs.h"
 #include "context.h"
 #include "gtp-path.h"
 #include "pfcp-path.h"
@@ -27,10 +28,12 @@
 #include "mbs-nrf.h"
 #include "mbs-n19mb.h"
 #include "mbs-security.h"
+#include "mbs-upf-nrf.h"
 #include "mbs-restore.h"
 #include "mbs-charging.h"
 #include "mbs-chf.h"
 #include "mbs-redirect.h"
+#include "mbs-http.h"
 #include "pdu-chf.h"
 #include "mbs-pcf.h"
 #include "mbs-ctxsubsc.h"
@@ -43,6 +46,7 @@
 #include "mbs-qosflow.h"
 #include "mbs-pcc.h"
 #include "mbs-update.h"
+#include "mbs-session-id.h"
 #include "mbs-join.h"
 #include "mbs-aoi.h"
 #include "mbs-nas.h"
@@ -209,6 +213,8 @@ void smf_context_final(void)
     smf_mbs_ngran_restoration_remove_all();
     smf_mbs_sess_remove_all();
     smf_tmgi_remove_all();
+    smf_iptv_config_final();
+    smf_vn_config_final();
 
     if (self.nid) {
         ogs_free(self.nid);
@@ -1092,6 +1098,16 @@ int smf_context_parse_config(void)
                                 smf_info->num_of_nr_tai = num_of_nr_tai;
                                 smf_info->num_of_nr_tai_range =
                                     num_of_nr_tai_range;
+                            } else if (!strcmp(info_key, "pgw_fqdn")) {
+                                /* The FQDN of the PGW-C of a combined SMF/PGW-C, registered as the pgwFqdn of the SmfInfo; a
+                                 * silent sentence: the specification does not say where the NF learns it. */
+                                const char *pgw_fqdn = ogs_yaml_iter_value(&info_iter);
+
+                                if (pgw_fqdn && *pgw_fqdn) {
+                                    if (smf_info->pgw_fqdn)
+                                        ogs_free(smf_info->pgw_fqdn);
+                                    smf_info->pgw_fqdn = ogs_strdup(pgw_fqdn);
+                                }
                             } else
                                 ogs_warn("unknown key `%s`", info_key);
                         }
@@ -1175,6 +1191,8 @@ int smf_context_parse_config(void)
                 } else if (!strcmp(smf_key, "service_name")) {
                     /* handle config in sbi library */
                 } else if (!strcmp(smf_key, "discovery")) {
+                    /* handle config in sbi library */
+                } else if (!strcmp(smf_key, "oauth2")) {
                     /* handle config in sbi library */
                 } else if (!strcmp(smf_key, "metrics")) {
                     /* handle config in metrics library */
@@ -1268,7 +1286,8 @@ int smf_context_parse_config(void)
                      * `enabled: true`; `failureAction` (reject or allow) is required with it, no clause names a
                      * default (rule 12). */
                     ogs_yaml_iter_t pcf_iter;
-                    const char *enabled = NULL, *failure_action = NULL;
+                    const char *enabled = NULL, *failure_action = NULL, *pcf_selection = NULL, *pcf_uri = NULL;
+                    const char *retrieve = NULL;
 
                     ogs_yaml_iter_recurse(&smf_iter, &pcf_iter);
                     while (ogs_yaml_iter_next(&pcf_iter)) {
@@ -1278,6 +1297,12 @@ int smf_context_parse_config(void)
                             enabled = ogs_yaml_iter_value(&pcf_iter);
                         } else if (!strcmp(pcf_key, "failureAction")) {
                             failure_action = ogs_yaml_iter_value(&pcf_iter);
+                        } else if (!strcmp(pcf_key, "selection")) {
+                            pcf_selection = ogs_yaml_iter_value(&pcf_iter);
+                        } else if (!strcmp(pcf_key, "uri")) {
+                            pcf_uri = ogs_yaml_iter_value(&pcf_iter);
+                        } else if (!strcmp(pcf_key, "retrieveAfterTimeout")) {
+                            retrieve = ogs_yaml_iter_value(&pcf_iter);
                         } else {
                             ogs_error("unknown key `smf.mbsPolicyControl.%s`", pcf_key);
                             return OGS_ERROR;
@@ -1289,12 +1314,31 @@ int smf_context_parse_config(void)
                                 enabled ? enabled : "", failure_action ? failure_action : "");
                         return OGS_ERROR;
                     }
+                    /* The PCF is discovered at the NRF unless `selection` says that its information is locally configured.
+                     * Basis: 3GPP TS 29.513 V19.7.0, clause 8.6.1. */
+                    if (pcf_selection && !smf_mbs_pcf_configure_local(pcf_selection, pcf_uri)) {
+                        ogs_error("`smf.mbsPolicyControl` [selection: %s, uri: %s] is not acceptable: selection is nrf or "
+                                "local, and local needs the apiRoot of the PCF as an http or https URI in uri",
+                                pcf_selection, pcf_uri ? pcf_uri : "");
+                        return OGS_ERROR;
+                    }
+                    if (!pcf_selection && pcf_uri) {
+                        ogs_error("`smf.mbsPolicyControl.uri` [%s] needs `selection` to name local", pcf_uri);
+                        return OGS_ERROR;
+                    }
+                    /* No clause says when an MB-SMF retrieves the policy: after an exchange that timed out, only on request.
+                     * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.3.3.1. */
+                    if (!smf_mbs_pcf_configure_retrieve(retrieve)) {
+                        ogs_error("`smf.mbsPolicyControl.retrieveAfterTimeout` [%s] is not acceptable: true or false",
+                                retrieve ? retrieve : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "mbsCharging")) {
                     /* TS 29.244 V18.10.0 cl. 5.34.2.5: MBS charging is optional ("the MB-SMF may request"). Off
                      * unless `enabled: true`; the volume threshold (octets) and the period (seconds) of the URR
                      * are the operator's and required with it: no clause names a value (rule 12). */
                     ogs_yaml_iter_t charging_iter;
-                    const char *enabled = NULL, *volume = NULL, *period = NULL;
+                    const char *enabled = NULL, *volume = NULL, *period = NULL, *metering = NULL;
                     /* TS 32.279 V19.0.0 clause 5.2.1.1: "Converged charging may be performed by the MB-SMF interacting with
                      * CHF using Nchf": smf.mbsCharging.chf holds what the text leaves to the operator (clause 5.1.5, the CHF
                      * selection; TS 32.290 V19.5.0 clause 5.5.1.1, the failure handling "may be locally configured"; the
@@ -1313,6 +1357,10 @@ int smf_context_parse_config(void)
                             volume = ogs_yaml_iter_value(&charging_iter);
                         } else if (!strcmp(charging_key, "period")) {
                             period = ogs_yaml_iter_value(&charging_iter);
+                        } else if (!strcmp(charging_key, "meteringMethod")) {
+                            /* Why: the metering method that applies when the decision names none.
+                             * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.6.2.13. */
+                            metering = ogs_yaml_iter_value(&charging_iter);
                         } else if (!strcmp(charging_key, "mbUpfId")) {
                             /* Why: a PFCP peer has no NF instance ID, which the charging data names the MB-UPF by.
                              * Basis: 3GPP TS 32.291 V19.7.0, clause 6.1.6.2.14.3. */
@@ -1394,6 +1442,11 @@ int smf_context_parse_config(void)
                     if (!smf_mbs_chf_set_mb_upf_id(mb_upf_id)) {
                         ogs_error("`smf.mbsCharging.mbUpfId` [%s] is not acceptable: it is the NF instance ID (a UUID) "
                                 "of the MB-UPF", mb_upf_id);
+                        return OGS_ERROR;
+                    }
+                    if (!smf_mbs_charging_set_metering_method(metering)) {
+                        ogs_error("`smf.mbsCharging.meteringMethod` [%s] is not acceptable: DURATION, VOLUME, "
+                                "DURATION_VOLUME or EVENT", metering);
                         return OGS_ERROR;
                     }
                     if (has_chf && (!enabled || strcmp(enabled, "true") ||
@@ -1482,6 +1535,28 @@ int smf_context_parse_config(void)
                     }
                     self.has_mbs_context_retry_delay = true;
                     self.mbs_context_retry_delay = (int)seconds;
+                } else if (!strcmp(smf_key, "tsnCuc")) {
+                    /* this SMF is a CUC (Centralized User Configuration) for the TSN in the transport network: TS 23.501 clause 5.28a and Annex M; default false */
+                    self.tsn_cuc = ogs_yaml_iter_bool(&smf_iter);
+                } else if (!strcmp(smf_key, "hrSbo")) {
+                    /* this SMF supports HR-SBO (TS 29.502 V19.8.0 clauses 6.1.6.2.72 and 6.1.6.2.73); default false */
+                    self.hr_sbo = ogs_yaml_iter_bool(&smf_iter);
+                } else if (!strcmp(smf_key, "hrSboAuthorize")) {
+                    /* the policy of an H-SMF that supports HR-SBO to authorize the breakout that a V-SMF requests: TS 29.502 gives the
+                     * H-SMF the decision and no rule for it; default false */
+                    self.hr_sbo_authorize = ogs_yaml_iter_bool(&smf_iter);
+                } else if (!strcmp(smf_key, "pauseOfCharging")) {
+                    /* TS 23.502 V19.9.0 clause 4.4.4 leaves the trigger of the SMF Pause of Charging to the operator's policy: the SMF
+                     * pauses when downlink data arrives for a PDU session that has no N3 tunnel, if this is true; default false. */
+                    self.pause_of_charging = ogs_yaml_iter_bool(&smf_iter);
+                } else if (!strcmp(smf_key, "iptv")) {
+                    /* the IPTV service of the PDU sessions of a 5G-RG (src/smf/iptv.c) */
+                    if (smf_iptv_parse_config(&smf_iter) != OGS_OK)
+                        return OGS_ERROR;
+                } else if (!strcmp(smf_key, "vn_group")) {
+                    /* the 5G VN groups, whose members are the PDU sessions of a DNN and an S-NSSAI (src/smf/vn-group.c) */
+                    if (smf_vn_parse_config(&smf_iter) != OGS_OK)
+                        return OGS_ERROR;
                 } else if (!strcmp(smf_key, "mbsOutsideAreaGraceTimer")) {
                     /* Per the operator's policy the SMF may remove a UE that is outside all MBS service areas of a multicast MBS session
                      * from it after a locally configured time; none is named for the time, so it is the operator's, in seconds, and the
@@ -1565,6 +1640,31 @@ int smf_context_parse_config(void)
                      * FAR set to drop packets." No clause names what decides it (rule 12): it is the operator's, and with none the PDRs
                      * are removed. */
                     smf_mbs_indiv_keep_configure(ogs_yaml_iter_bool(&smf_iter));
+                } else if (!strcmp(smf_key, "mbsUpfDiscovery")) {
+                    /* Off unless `enabled: true`; the period of the discovery (seconds) is the operator's and required with it.
+                     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.3. */
+                    ogs_yaml_iter_t discovery_iter;
+                    const char *enabled = NULL, *interval = NULL;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &discovery_iter);
+                    while (ogs_yaml_iter_next(&discovery_iter)) {
+                        const char *discovery_key = ogs_yaml_iter_key(&discovery_iter);
+                        ogs_assert(discovery_key);
+                        if (!strcmp(discovery_key, "enabled")) {
+                            enabled = ogs_yaml_iter_value(&discovery_iter);
+                        } else if (!strcmp(discovery_key, "interval")) {
+                            interval = ogs_yaml_iter_value(&discovery_iter);
+                        } else {
+                            ogs_error("unknown key `smf.mbsUpfDiscovery.%s`", discovery_key);
+                            return OGS_ERROR;
+                        }
+                    }
+                    if (!smf_mbs_upf_nrf_configure(enabled, interval)) {
+                        ogs_error("`smf.mbsUpfDiscovery` [enabled: %s, interval: %s] is not acceptable: enabled is true or "
+                                "false; with true, interval is a positive number of seconds",
+                                enabled ? enabled : "", interval ? interval : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "mbsRedirect")) {
                     /* Off unless `uri` is given: the other MB-SMF of this NF set that a request is redirected to.
                      * Basis: 3GPP TS 29.500 V19.7.1, clause 6.10.9.1. */
@@ -1594,6 +1694,114 @@ int smf_context_parse_config(void)
                                 uri ? uri : "", nf_instance_id ? nf_instance_id : "", status ? status : "", when ? when : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbsRateLimit")) {
+                    /* Off unless given: the most requests of the Nmbsmf APIs that this MB-SMF serves in a window, then 429.
+                     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+                    ogs_yaml_iter_t limit_iter;
+                    const char *requests = NULL, *seconds = NULL;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &limit_iter);
+                    while (ogs_yaml_iter_next(&limit_iter)) {
+                        const char *limit_key = ogs_yaml_iter_key(&limit_iter);
+                        ogs_assert(limit_key);
+                        if (!strcmp(limit_key, "requests")) {
+                            requests = ogs_yaml_iter_value(&limit_iter);
+                        } else if (!strcmp(limit_key, "seconds")) {
+                            seconds = ogs_yaml_iter_value(&limit_iter);
+                        } else {
+                            ogs_error("unknown key `smf.mbsRateLimit.%s`", limit_key);
+                            return OGS_ERROR;
+                        }
+                    }
+                    if (!requests || !smf_mbs_http_configure_rate_limit(atoi(requests), seconds ? atoi(seconds) : 1)) {
+                        ogs_error("`smf.mbsRateLimit` [requests: %s, seconds: %s] is not acceptable: requests is a positive number "
+                                "and seconds, 1 if absent, is a positive number", requests ? requests : "", seconds ? seconds : "");
+                        return OGS_ERROR;
+                    }
+                } else if (!strcmp(smf_key, "mbsOverload")) {
+                    /* Off unless given: more requests of the Nmbsmf APIs than this in a window and the MB-SMF answers 503.
+                     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.4.2.2. */
+                    ogs_yaml_iter_t overload_iter;
+                    const char *requests = NULL, *seconds = NULL;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &overload_iter);
+                    while (ogs_yaml_iter_next(&overload_iter)) {
+                        const char *overload_key = ogs_yaml_iter_key(&overload_iter);
+                        ogs_assert(overload_key);
+                        if (!strcmp(overload_key, "requests")) {
+                            requests = ogs_yaml_iter_value(&overload_iter);
+                        } else if (!strcmp(overload_key, "seconds")) {
+                            seconds = ogs_yaml_iter_value(&overload_iter);
+                        } else {
+                            ogs_error("unknown key `smf.mbsOverload.%s`", overload_key);
+                            return OGS_ERROR;
+                        }
+                    }
+                    if (!requests || !smf_mbs_http_configure_overload(atoi(requests), seconds ? atoi(seconds) : 1)) {
+                        ogs_error("`smf.mbsOverload` [requests: %s, seconds: %s] is not acceptable: requests is a positive number "
+                                "and seconds, 1 if absent, is a positive number", requests ? requests : "", seconds ? seconds : "");
+                        return OGS_ERROR;
+                    }
+                } else if (!strcmp(smf_key, "mbsSdfResPrio")) {
+                    /* None unless given: the ARP of each reservation priority (PRIO_1 to PRIO_16) that an MBS QoS flow without
+                     * reqMbsArp gets from mbsSdfResPrio. No clause says which ARP a reservation priority gets: the ARP "as defined
+                     * by application specific algorithm", so it is the operator's.
+                     * Basis: 3GPP TS 29.513 V19.7.0, clause 7.5.2. */
+                    ogs_yaml_iter_t prio_array, prio_iter;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &prio_array);
+                    do {
+                        const char *res_prio = NULL, *priority_level = NULL, *preempt_cap = NULL, *preempt_vuln = NULL;
+
+                        if (ogs_yaml_iter_type(&prio_array) == YAML_MAPPING_NODE) {
+                            memcpy(&prio_iter, &prio_array, sizeof(ogs_yaml_iter_t));
+                        } else if (ogs_yaml_iter_type(&prio_array) == YAML_SEQUENCE_NODE) {
+                            if (!ogs_yaml_iter_next(&prio_array))
+                                break;
+                            ogs_yaml_iter_recurse(&prio_array, &prio_iter);
+                        } else if (ogs_yaml_iter_type(&prio_array) == YAML_SCALAR_NODE) {
+                            break;
+                        } else
+                            ogs_assert_if_reached();
+
+                        while (ogs_yaml_iter_next(&prio_iter)) {
+                            const char *prio_key = ogs_yaml_iter_key(&prio_iter);
+                            ogs_assert(prio_key);
+                            if (!strcmp(prio_key, "resPrio")) {
+                                res_prio = ogs_yaml_iter_value(&prio_iter);
+                            } else if (!strcmp(prio_key, "priorityLevel")) {
+                                priority_level = ogs_yaml_iter_value(&prio_iter);
+                            } else if (!strcmp(prio_key, "preemptCap")) {
+                                preempt_cap = ogs_yaml_iter_value(&prio_iter);
+                            } else if (!strcmp(prio_key, "preemptVuln")) {
+                                preempt_vuln = ogs_yaml_iter_value(&prio_iter);
+                            } else {
+                                ogs_error("unknown key `smf.mbsSdfResPrio[].%s`", prio_key);
+                                return OGS_ERROR;
+                            }
+                        }
+                        if (!res_prio || !priority_level ||
+                                !smf_mbs_sdf_res_prio_configure(atoi(res_prio), atoi(priority_level), preempt_cap, preempt_vuln)) {
+                            ogs_error("`smf.mbsSdfResPrio[]` [resPrio: %s, priorityLevel: %s, preemptCap: %s, preemptVuln: %s] is not "
+                                    "acceptable: resPrio is 1 to 16 and given once, priorityLevel is 1 to 15, preemptCap is NOT_PREEMPT "
+                                    "or MAY_PREEMPT and preemptVuln is NOT_PREEMPTABLE or PREEMPTABLE", res_prio ? res_prio : "",
+                                    priority_level ? priority_level : "", preempt_cap ? preempt_cap : "",
+                                    preempt_vuln ? preempt_vuln : "");
+                            return OGS_ERROR;
+                        }
+                    } while (ogs_yaml_iter_type(&prio_array) == YAML_SEQUENCE_NODE);
+                } else if (!strcmp(smf_key, "mbsUnavailable")) {
+                    /* Nothing is out of service unless given: "nf", or the services nmbsmf-mbssession and nmbsmf-tmgi, separated by
+                     * commas or blanks. No clause says when an NF that still answers is unavailable, so it is the operator's call.
+                     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+                    const char *value = ogs_yaml_iter_value(&smf_iter);
+
+                    if (!smf_mbs_http_configure_unavailable(value)) {
+                        ogs_error("`smf.mbsUnavailable` [%s] is not acceptable: it names nf, or nmbsmf-mbssession and nmbsmf-tmgi, "
+                                "separated by commas or blanks", value ? value : "");
+                        return OGS_ERROR;
+                    }
+
                 } else if (!strcmp(smf_key, "mbsServiceArea")) {
                     /* TS 29.532 V18.6.0 cl.5.3.2.2.1/5.3.2.3.1 step 2b: this MB-SMF instance's own
                      * configured coverage, used by smf_mbs_service_area_reduce(). No clause,
@@ -2895,6 +3103,9 @@ void smf_sess_remove(smf_sess_t *sess)
 
     smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
     smf_mbs_aoi_sess_removed(sess);
+
+    smf_iptv_sess_final(sess);
+    smf_vn_remove(sess);
 
     for (i = 0; i < sess->policy.num_of_pcc_rule; i++)
         OGS_PCC_RULE_FREE(&sess->policy.pcc_rule[i]);
@@ -5583,6 +5794,7 @@ static smf_mbs_sess_t *smf_mbs_sess_add(void)
     ogs_list_init(&smf_mbs_sess->joined_sess_list);
     ogs_list_init(&smf_mbs_sess->shared_node_list);
     ogs_list_init(&smf_mbs_sess->n19mb_upf_list);
+    ogs_list_init(&smf_mbs_sess->leg_list);
 
     // Set mbsSessionRef
     smf_mbs_sess->mbs_session_ref = ogs_msprintf("%d", smf_mbs_sess->index);
@@ -5597,8 +5809,10 @@ static smf_mbs_sess_t *smf_mbs_sess_add(void)
 
     smf_mbs_sess->smf_n4mb_seid = *(smf_mbs_sess->smf_n4mb_seid_node);
 
-    ogs_hash_set(self.smf_n4_seid_hash, &smf_mbs_sess->smf_n4mb_seid,
-        sizeof(smf_mbs_sess->smf_n4mb_seid), smf_mbs_sess);
+    /* the key of the hash is kept in the session (and not the field, which a leg is swapped into: mbs-legs.h) */
+    smf_mbs_sess->smf_n4mb_seid_key = smf_mbs_sess->smf_n4mb_seid;
+    ogs_hash_set(self.smf_n4_seid_hash, &smf_mbs_sess->smf_n4mb_seid_key,
+        sizeof(smf_mbs_sess->smf_n4mb_seid_key), smf_mbs_sess);
 
     ogs_list_add(&self.smf_mbs_sess_list, smf_mbs_sess);
 
@@ -5611,6 +5825,9 @@ static smf_mbs_sess_t *smf_mbs_sess_add(void)
 static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
 {
     if (!smf_mbs_sess) return;
+
+    /* the MB-UPFs of the session besides its own, and the SEIDs of their N4mb sessions */
+    smf_mbs_sess_legs_final(smf_mbs_sess);
 
     /* The subscriptions of the session end with it; the subscribers to its multicast context are told once, with the
      * last part, if no release did.
@@ -5666,6 +5883,7 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
         ogs_free(smf_mbs_sess->termination_time);
 
     smf_mbs_pcf_sess_clear(smf_mbs_sess);
+    smf_mbs_pcc_free(smf_mbs_sess);
     smf_mbs_chf_sess_clear(smf_mbs_sess);
     smf_mbs_pcc_free(smf_mbs_sess);
 
@@ -5841,9 +6059,21 @@ static bool smf_mbs_service_areas_equal(const smf_mbs_sess_t *a, const smf_mbs_s
  * OVERLAPPING_MBS_SERVICE_AREA: "if the new MBS service area overlaps with the service area of any MBS session
  * with the same MBS session identifier." Looks at the sessions already indexed under the MBS session ID of
  * mbs_session (which is not indexed yet). */
+static bool smf_ip_equal(const ogs_ip_t *a, const ogs_ip_t *b)
+{
+    if (a->ipv4 != b->ipv4 || a->ipv6 != b->ipv6)
+        return false;
+    if (a->ipv4 && a->addr != b->addr)
+        return false;
+    if (a->ipv6 && memcmp(a->addr6, b->addr6, OGS_IPV6_LEN) != 0)
+        return false;
+    return true;
+}
+
 static smf_mbs_sess_create_result_e smf_mbs_sess_create_collision(smf_mbs_sess_t *mbs_session)
 {
     smf_mbs_sess_create_result_e result = SMF_MBS_SESS_CREATE_OK;
+    bool ssm_of_other_area = false;
     ogs_list_t *lists[2] = { NULL, NULL };
     uint8_t tmgi_key[SMF_MBS_TMGI_KEY_LEN];
     int i;
@@ -5877,8 +6107,17 @@ static smf_mbs_sess_create_result_e smf_mbs_sess_create_collision(smf_mbs_sess_t
             if ((!mbs_session->mbs_service_area && !mbs_session->ext_mbs_service_area) ||
                     smf_mbs_sess_service_areas_overlap(existing, mbs_session))
                 result = SMF_MBS_SESS_CREATE_OVERLAPPING_MBS_SERVICE_AREA;
+            /* Another area of the same MBS session has to have an SSM of its own for the multicast transport over N6mb.
+             * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.2.1. */
+            if (mbs_session->ssm && existing->ssm &&
+                    smf_ip_equal(&mbs_session->ssm->src_ip_addr, &existing->ssm->src_ip_addr) &&
+                    smf_ip_equal(&mbs_session->ssm->dest_ip_addr, &existing->ssm->dest_ip_addr))
+                ssm_of_other_area = true;
         }
     }
+
+    if (result == SMF_MBS_SESS_CREATE_OK && ssm_of_other_area)
+        result = SMF_MBS_SESS_CREATE_SSM_OF_OTHER_AREA;
 
     return result;
 }
@@ -6132,29 +6371,10 @@ OpenAPI_ext_mbs_session_t *smf_mbs_sess_build_representation(const smf_mbs_sess_
     ogs_assert(mbs_sess);
 
     tmgi = ogs_sbi_build_tmgi(mbs_sess->tmgi);
-    if (mbs_sess->mbs_session_id.is_tmgi)
-        mbs_session_id = OpenAPI_mbs_session_id_create(OpenAPI_tmgi_copy(NULL, tmgi), NULL,
-                mbs_sess->mbs_session_id.nid ? ogs_strdup(mbs_sess->mbs_session_id.nid) : NULL);
-    if (mbs_sess->mbs_session_id.is_ssm) {
-        if (mbs_session_id)
-            OpenAPI_mbs_session_id_free(mbs_session_id);
-        mbs_session_id = OpenAPI_mbs_session_id_create(
-                NULL, ogs_sbi_build_ssm(mbs_sess->mbs_session_id.ssm), NULL /* nid */);
-    }
+    mbs_session_id = smf_mbs_session_id_build(mbs_sess);
 
-    if (mbs_sess->ingress_tun_addr) {
-        char buf[OGS_ADDRSTRLEN];
-        char *ipv4_str = NULL;
-        char *ipv6_str = NULL;
-
-        if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET)
-            ipv4_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-        else if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET6)
-            ipv6_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-        ingress_tun_addr = OpenAPI_list_create();
-        OpenAPI_list_add(ingress_tun_addr,
-                OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, OGS_PORT(mbs_sess->ingress_tun_addr)));
-    }
+    /* the ingress tunnel address of each MB-UPF of the session */
+    ingress_tun_addr = smf_mbs_sess_build_ingress_tun_addr_list(mbs_sess);
 
     if (mbs_sess->tmgi)
         expiration_time = ogs_strdup(mbs_sess->tmgi->expiration_time);
@@ -6208,6 +6428,28 @@ smf_mbs_nr_red_cap_e smf_mbs_nr_red_cap_from_string(const char *value)
     return SMF_MBS_NR_RED_CAP_NONE;
 }
 
+uint64_t smf_mbs_sess_seid_new(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t **node, uint64_t *key)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(node);
+    ogs_assert(key);
+
+    ogs_pool_alloc(&smf_n4_seid_pool, node);
+    ogs_assert(*node);
+    *key = **node;
+    /* the hash keeps the key where it is: \p key is the memory it is read from for as long as the SEID is in the table */
+    ogs_hash_set(self.smf_n4_seid_hash, key, sizeof(*key), mbs_sess);
+    return *key;
+}
+
+void smf_mbs_sess_seid_free(ogs_pool_id_t *node, uint64_t seid)
+{
+    ogs_assert(node);
+
+    ogs_hash_set(self.smf_n4_seid_hash, &seid, sizeof(seid), NULL);
+    ogs_pool_free(&smf_n4_seid_pool, node);
+}
+
 smf_mbs_sess_t *smf_mbs_sess_find_by_seid(uint64_t seid)
 {
     smf_mbs_sess_t *mbs_sess = ogs_hash_get(self.smf_n4_seid_hash, &seid, sizeof(seid));
@@ -6259,10 +6501,86 @@ static bool compare_mbs_info(ogs_pfcp_node_t *node, smf_mbs_sess_t *mbs_sess)
     return node_serves_mbs_service_area(node, mbs_sess->mbs_service_area);
 }
 
-/* The associated node after \p current, going round the list of peers: one that serves the DNN of the session, else
- * (unless parameter.no_pfcp_rr_select) the next associated one; as selected_upf_node() does for PDU sessions. */
+/* Whether the node serves the DNN of the session (a session without a DNN is served by no node by it) */
+static bool mbs_upf_node_serves_dnn(const ogs_pfcp_node_t *node, const smf_mbs_sess_t *mbs_sess)
+{
+    int i;
+
+    for (i = 0; mbs_sess->dnn && i < node->num_of_dnn; i++)
+        if (ogs_strcasecmp(node->dnn[i], mbs_sess->dnn) == 0)
+            return true;
+    return false;
+}
+
+/* Whether the TAC is one that the node serves (smf.pfcp.client.upf[].tac) */
+static bool mbs_upf_node_serves_tai(const ogs_pfcp_node_t *node, const ogs_tai_t *tai)
+{
+    uint32_t tac;
+    int i;
+
+    if (!tai->tac)
+        return true;
+    tac = ogs_uint24_from_string_hexadecimal(tai->tac).v;
+    for (i = 0; i < node->num_of_tac; i++)
+        if (node->tac[i] == tac)
+            return true;
+    return false;
+}
+
+/* Whether every cell of the list is an NR cell that the node serves (smf.pfcp.client.upf[].nr_cell_id); false for an empty list */
+static bool mbs_upf_node_serves_cells(const ogs_pfcp_node_t *node, const ogs_ncgi_tai_t *ncgi_tai)
+{
+    ogs_ncgi_t *cell = NULL;
+    int i, cells = 0;
+
+    ogs_list_for_each((ogs_list_t *)&ncgi_tai->cell_list, cell) {
+        bool found = false;
+
+        cells++;
+        for (i = 0; cell->nr_cell_id && i < node->num_of_nr_cell_id; i++)
+            if (node->nr_cell_id[i] == strtoull(cell->nr_cell_id, NULL, 16))
+                found = true;
+        if (!found)
+            return false;
+    }
+    return cells > 0;
+}
+
+/*
+ * The service area criterion of the MB-UPF selection: a node that has no TAC and no NR cell in its configuration serves any area (as
+ * before), and one that has some serves the MBS service area when every TAI of it, the TAIs and those of the cells, has its TAC among them
+ * (or all the cells of a TAI that has not are among its NR cells).
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.3.
+ */
+static bool mbs_upf_node_serves_area(const ogs_pfcp_node_t *node, const smf_mbs_sess_t *mbs_sess)
+{
+    const ogs_mbs_service_area_t *area = mbs_sess->mbs_service_area;
+    ogs_tai_t *tai = NULL;
+    ogs_ncgi_tai_t *ncgi_tai = NULL;
+
+    if (!area || (node->num_of_tac == 0 && node->num_of_nr_cell_id == 0))
+        return true;
+    if (area->tai_list)
+        ogs_list_for_each(area->tai_list, tai)
+            if (!mbs_upf_node_serves_tai(node, tai))
+                return false;
+    if (area->ncgi_tai_list)
+        ogs_list_for_each(area->ncgi_tai_list, ncgi_tai)
+            if (!mbs_upf_node_serves_tai(node, &ncgi_tai->tai) && !mbs_upf_node_serves_cells(node, ncgi_tai))
+                return false;
+    return true;
+}
+
+/*
+ * The associated node after \p current, going round the list of peers, by the first pass that has one: a node that serves the DNN and the
+ * whole service area of the session; one that has TACs or NR cells in its configuration and serves the whole area; (unless
+ * parameter.no_pfcp_rr_select) one that serves the whole area, which a node without any of them does too; one that serves the DNN or a TAC
+ * or NR cell of the area (compare_mbs_info(), the criterion of the UPF of a PDU session); (unless parameter.no_pfcp_rr_select) the next
+ * associated one. A session without a service area has the DNN pass and the last one only.
+ */
 static ogs_pfcp_node_t *selected_mbs_upf_node(ogs_pfcp_node_t *current, smf_mbs_sess_t *mbs_sess)
 {
+    enum { PASS_DNN_AND_AREA, PASS_EXACT_AREA, PASS_AREA, PASS_INFO, PASS_ANY, PASS_LAST };
     ogs_pfcp_node_t *next, *node;
     int pass;
 
@@ -6270,17 +6588,24 @@ static ogs_pfcp_node_t *selected_mbs_upf_node(ogs_pfcp_node_t *current, smf_mbs_
     ogs_assert(mbs_sess);
 
     next = ogs_list_next(current);
-    for (pass = 0; pass < 2; pass++) {
-        bool by_dnn = (pass == 0);
-
-        if (!by_dnn && ogs_global_conf()->parameter.no_pfcp_rr_select != 0)
-            break;
+    for (pass = 0; pass < PASS_LAST; pass++) {
+        if ((pass == PASS_AREA || pass == PASS_ANY) && ogs_global_conf()->parameter.no_pfcp_rr_select != 0)
+            continue;
+        if ((pass == PASS_EXACT_AREA || pass == PASS_AREA) && !mbs_sess->mbs_service_area)
+            continue;
+#define MBS_UPF_NODE_FITS(n) (OGS_FSM_CHECK(&(n)->sm, smf_pfcp_state_associated) && \
+        (pass == PASS_ANY || \
+         (pass == PASS_INFO && compare_mbs_info(n, mbs_sess)) || \
+         (pass == PASS_AREA && mbs_upf_node_serves_area(n, mbs_sess)) || \
+         (pass == PASS_EXACT_AREA && ((n)->num_of_tac || (n)->num_of_nr_cell_id) && mbs_upf_node_serves_area(n, mbs_sess)) || \
+         (pass == PASS_DNN_AND_AREA && mbs_upf_node_serves_dnn(n, mbs_sess) && mbs_upf_node_serves_area(n, mbs_sess))))
         for (node = next; node; node = ogs_list_next(node))
-            if (OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) && (!by_dnn || compare_mbs_info(node, mbs_sess)))
+            if (MBS_UPF_NODE_FITS(node))
                 return node;
         for (node = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list); node != next; node = ogs_list_next(node))
-            if (OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) && (!by_dnn || compare_mbs_info(node, mbs_sess)))
+            if (MBS_UPF_NODE_FITS(node))
                 return node;
+#undef MBS_UPF_NODE_FITS
     }
 
     ogs_error("No UPFs are PFCP associated that are suited to RR");
@@ -6288,11 +6613,16 @@ static ogs_pfcp_node_t *selected_mbs_upf_node(ogs_pfcp_node_t *current, smf_mbs_
 }
 
 /*
- * TS 23.247 V18.8.0 clause 7.1.3: "The selection and reselection of the MB-UPF are performed by the MB-SMF by
+ * TS 23.247 V19.3.0 clause 7.1.3: "The selection and reselection of the MB-UPF are performed by the MB-SMF by
  * considering MB-UPF deployment. For the local Broadcast/Multicast MBS session and location dependent MBS session,
  * the service area is taken into consideration for MB-UPF selection." The selection is the one of the UPF for PDU
- * sessions (smf_sess_select_upf()): the DNN, the TACs and the NR cells of the UPF configuration, and the round robin
- * that advances the peer. A TAC or NR cell of the MBS service area counts as one of the session's location.
+ * sessions (smf_sess_select_upf()): the DNN, the TACs and the NR cells of the UPF configuration, and the round robin that advances the
+ * peer. A TAC or NR cell of the MBS service area counts as one of the session's location; a UPF that serves the whole service area is
+ * preferred (see selected_mbs_upf_node()). A UPF serves the whole area when every TAI of it (the TAIs, and those of the cells) has its TAC
+ * among those of the UPF configuration, or every cell of a TAI that has not is among its NR cells; a UPF with neither TACs nor NR cells
+ * serves any area. No clause says how an MBS service area maps onto that configuration, nor does TS 29.510 give an MB-UPF an area
+ * (MbUpfInfo), so the TACs and the NR cells of the node are taken, as for the UPF of a PDU session. A service area that no single MB-UPF
+ * serves is given to the node that the other criteria pick.
  */
 void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
 {
@@ -6311,16 +6641,207 @@ void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
     ogs_pfcp_self()->pfcp_node = selected_mbs_upf_node(ogs_pfcp_self()->pfcp_node, mbs_sess);
     ogs_assert(ogs_pfcp_self()->pfcp_node);
     OGS_SETUP_PFCP_NODE(mbs_sess, ogs_pfcp_self()->pfcp_node);
+
+    /*
+     * Why: a session has one MB-UPF here; when that one does not serve the whole MBS service area the operator is told which MB-UPFs would.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6.
+     */
+    if (mbs_sess->mbs_service_area && !mbs_upf_node_serves_area(ogs_pfcp_self()->pfcp_node, mbs_sess)) {
+        smf_mbs_upf_part_t parts[SMF_MBS_MAX_UPF_PARTS];
+        int num, uncovered = 0;
+
+        num = smf_mbs_sess_select_upf_cover(mbs_sess, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+        ogs_warn("MBS Session[%d]: the MB-UPF selected does not serve the whole MBS service area; %d MB-UPF(s) together serve it, "
+                "and %d of its tracking area(s) are served by none", mbs_sess->index, num, uncovered);
+        smf_mbs_upf_parts_free(parts, num);
+    }
+}
+
+/* A tracking area of the MBS service area and whether a node serves it: its TAC is one of the node's, or every cell of its cell list is one of
+ * the node's NR cells, or the node has neither (it serves any) */
+typedef struct cover_unit_s {
+    const ogs_tai_t *tai;
+    const ogs_ncgi_tai_t *cells;    /* NULL for a TAI of the list of TAIs */
+    int part;                       /* the part that has it, -1 for none yet */
+} cover_unit_t;
+
+static bool node_serves_unit(const ogs_pfcp_node_t *node, const cover_unit_t *unit)
+{
+    if (node->num_of_tac == 0 && node->num_of_nr_cell_id == 0)
+        return true;
+    return mbs_upf_node_serves_tai(node, unit->tai) || (unit->cells && mbs_upf_node_serves_cells(node, unit->cells));
+}
+
+int smf_mbs_sess_select_upf_cover(const smf_mbs_sess_t *mbs_sess, smf_mbs_upf_part_t *parts, int max, int *uncovered)
+{
+    const ogs_mbs_service_area_t *area = NULL;
+    cover_unit_t *units = NULL;
+    ogs_tai_t *tai = NULL;
+    ogs_ncgi_tai_t *ncgi_tai = NULL;
+    ogs_pfcp_node_t *node = NULL;
+    int num_units = 0, num_parts = 0, left, i;
+    bool dnn_nodes = false;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(parts);
+    ogs_assert(uncovered);
+
+    *uncovered = 0;
+    area = mbs_sess->mbs_service_area;
+    if (!area || max < 1)
+        return 0;
+    if (area->tai_list)
+        ogs_list_for_each(area->tai_list, tai)
+            num_units++;
+    if (area->ncgi_tai_list)
+        ogs_list_for_each(area->ncgi_tai_list, ncgi_tai)
+            num_units++;
+    if (num_units == 0)
+        return 0;
+
+    units = ogs_calloc(num_units, sizeof(*units));
+    ogs_assert(units);
+    i = 0;
+    if (area->tai_list)
+        ogs_list_for_each(area->tai_list, tai) {
+            units[i].tai = tai;
+            units[i++].part = -1;
+        }
+    if (area->ncgi_tai_list)
+        ogs_list_for_each(area->ncgi_tai_list, ncgi_tai) {
+            units[i].tai = &ncgi_tai->tai;
+            units[i].cells = ncgi_tai;
+            units[i++].part = -1;
+        }
+    left = num_units;
+
+    /* the nodes that serve the DNN of the session are the candidates, when there are some */
+    ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node)
+        if (OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) && mbs_upf_node_serves_dnn(node, mbs_sess))
+            dnn_nodes = true;
+
+    /*
+     * Why: an MB-UPF may serve a small part of the MBS service area, and the MB-SMF then takes others so that all of the area is served:
+     * the one that serves the most of the tracking areas that no part has yet, again and again; of two that serve as many, the one that has
+     * TACs or cells of the area in its configuration before the one that serves any.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6.
+     */
+    while (left > 0 && num_parts < max) {
+        ogs_pfcp_node_t *best = NULL;
+        int best_count = 0;
+        bool best_configured = false, seeded;
+
+        /* the MB-UPF that the session has is the first part, when it serves any of the area: it is the one the session was set up with */
+        node = mbs_sess->pfcp_node;
+        if (num_parts == 0 && node && OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) &&
+                (!dnn_nodes || mbs_upf_node_serves_dnn(node, mbs_sess))) {
+            for (i = 0; i < num_units; i++)
+                if (node_serves_unit(node, &units[i]))
+                    best_count++;
+            if (best_count > 0) {
+                best = node;
+                best_configured = node->num_of_tac || node->num_of_nr_cell_id;
+            }
+        }
+        seeded = best != NULL;
+
+        ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node) {
+            bool configured = node->num_of_tac || node->num_of_nr_cell_id;
+
+            if (seeded)
+                break;
+            bool taken = false;
+            int count = 0;
+
+            if (!OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) || (dnn_nodes && !mbs_upf_node_serves_dnn(node, mbs_sess)))
+                continue;
+            for (i = 0; i < num_parts; i++)
+                if (parts[i].node == node)
+                    taken = true;
+            if (taken)
+                continue;
+            for (i = 0; i < num_units; i++)
+                if (units[i].part < 0 && node_serves_unit(node, &units[i]))
+                    count++;
+            if (count > best_count || (count == best_count && count > 0 && configured && !best_configured)) {
+                best = node;
+                best_count = count;
+                best_configured = configured;
+            }
+        }
+        if (!best)
+            break;
+
+        memset(&parts[num_parts], 0, sizeof(parts[num_parts]));
+        parts[num_parts].node = best;
+        parts[num_parts].tai = ogs_calloc(best_count, sizeof(*parts[num_parts].tai));
+        ogs_assert(parts[num_parts].tai);
+        for (i = 0; i < num_units; i++) {
+            if (units[i].part < 0 && node_serves_unit(best, &units[i])) {
+                units[i].part = num_parts;
+                parts[num_parts].tai[parts[num_parts].num_unit++] = units[i].tai;
+                left--;
+            }
+        }
+        num_parts++;
+    }
+    *uncovered = left;
+    ogs_free(units);
+
+    return num_parts;
+}
+
+void smf_mbs_upf_parts_free(smf_mbs_upf_part_t *parts, int num)
+{
+    int i;
+
+    ogs_assert(parts);
+    for (i = 0; i < num; i++) {
+        if (parts[i].tai)
+            ogs_free(parts[i].tai);
+        memset(&parts[i], 0, sizeof(parts[i]));
+    }
+}
+
+void smf_mbs_qos_flows_set_session_ambr(ogs_list_t *flows, uint64_t ambr)
+{
+    smf_mbs_qos_flow_t *flow;
+    int num_non_gbr = 0;
+
+    ogs_list_for_each(flows, flow)
+        if (!flow->gbr)
+            num_non_gbr++;
+    ogs_list_for_each(flows, flow) {
+        if (flow->gbr)
+            continue;
+        flow->session_ambr = ambr;
+        flow->ambr_shared = ambr && num_non_gbr > 1;
+    }
+}
+
+int smf_mbs_qos_flows_num_qers(const ogs_list_t *flows)
+{
+    smf_mbs_qos_flow_t *flow;
+    int num = 0;
+    bool shared = false;
+
+    ogs_list_for_each((ogs_list_t *)flows, flow) {
+        num++;
+        if (flow->ambr_shared)
+            shared = true;
+    }
+    return num + (shared ? 1 : 0);
 }
 
 /* The bit rates the MB-UPF enforces on a flow: the MFBR and GFBR of a GBR flow, the MBS Session-AMBR of the only
- * non-GBR flow (TS 29.244 clause 7.5.2.5, Maximum Bitrate and Guaranteed Bitrate of the Create QER). Returns whether
- * they changed; a rate that is gone is reported in *mbr_removed and *gbr_removed (when given), the Update QER takes it
- * away with an IE of null length. */
+ * non-GBR flow (TS 29.244 clause 7.5.2.5, Maximum Bitrate and Guaranteed Bitrate of the Create QER); the QER of a
+ * non-GBR flow that shares the Session-AMBR with others has none, the shared QER has it. Returns whether they changed;
+ * a rate that is gone is reported in *mbr_removed and *gbr_removed (when given), the Update QER takes it away with an
+ * IE of null length. */
 static bool smf_mbs_qos_flow_set_qer_bit_rates(const smf_mbs_qos_flow_t *flow, ogs_pfcp_qer_t *qer,
         bool *mbr_removed, bool *gbr_removed)
 {
-    uint64_t mbr = flow->gbr ? flow->mfbr : flow->session_ambr;
+    uint64_t mbr = flow->gbr ? flow->mfbr : (flow->ambr_shared ? 0 : flow->session_ambr);
     uint64_t gbr = flow->gbr ? flow->gfbr : 0;
     bool changed = qer->mbr.downlink != mbr || qer->gbr.downlink != gbr;
 
@@ -6365,45 +6886,52 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
 
     // For the PDR in MBS
     if (mbs_sess->ssm) {
+        ogs_pfcp_ip_multicast_addressing_info_t *flow =
+            ogs_pfcp_pdr_add_ip_multicast_addressing_info(dl_pdr);
+        ogs_assert(flow);
+
         // TODO (borieher): Add support for IP ranges
         // SSM from the AF
         if (mbs_sess->ssm->dest_ip_addr.ipv4) {
-            dl_pdr->ip_multicast_addressing_info.ip_multicast_address.octet5 = 0;
-            dl_pdr->ip_multicast_addressing_info.ip_multicast_address.v4 = 1;
-            dl_pdr->ip_multicast_addressing_info.ip_multicast_address.s_ipv4_addr = mbs_sess->ssm->dest_ip_addr.addr;
-            dl_pdr->ip_multicast_addressing_info.ip_multicast_address_len =
-                sizeof(dl_pdr->ip_multicast_addressing_info.ip_multicast_address.octet5) +
-                sizeof(dl_pdr->ip_multicast_addressing_info.ip_multicast_address.s_ipv4_addr);
+            flow->ip_multicast_address.octet5 = 0;
+            flow->ip_multicast_address.v4 = 1;
+            flow->ip_multicast_address.s_ipv4_addr = mbs_sess->ssm->dest_ip_addr.addr;
+            flow->ip_multicast_address_len =
+                sizeof(flow->ip_multicast_address.octet5) +
+                sizeof(flow->ip_multicast_address.s_ipv4_addr);
         } else if (mbs_sess->ssm->dest_ip_addr.ipv6) {
-            dl_pdr->ip_multicast_addressing_info.ip_multicast_address.octet5 = 0;
-            dl_pdr->ip_multicast_addressing_info.ip_multicast_address.v6 = 1;
-            memcpy(dl_pdr->ip_multicast_addressing_info.ip_multicast_address.s_ipv6_addr,
+            flow->ip_multicast_address.octet5 = 0;
+            flow->ip_multicast_address.v6 = 1;
+            memcpy(flow->ip_multicast_address.s_ipv6_addr,
                 mbs_sess->ssm->dest_ip_addr.addr6, OGS_IPV6_LEN);
-            dl_pdr->ip_multicast_addressing_info.ip_multicast_address_len =
-                sizeof(dl_pdr->ip_multicast_addressing_info.ip_multicast_address.octet5) +
-                sizeof(dl_pdr->ip_multicast_addressing_info.ip_multicast_address.s_ipv6_addr);
+            flow->ip_multicast_address_len =
+                sizeof(flow->ip_multicast_address.octet5) +
+                sizeof(flow->ip_multicast_address.s_ipv6_addr);
         }
 
         // AF source IP address
         if (mbs_sess->ssm->src_ip_addr.ipv4) {
-            dl_pdr->ip_multicast_addressing_info.source_ip_address.octet5 = 0;
-            dl_pdr->ip_multicast_addressing_info.source_ip_address.v4 = 1;
-            dl_pdr->ip_multicast_addressing_info.source_ip_address.ipv4_addr = mbs_sess->ssm->src_ip_addr.addr;
-            dl_pdr->ip_multicast_addressing_info.source_ip_address_len =
-                sizeof(dl_pdr->ip_multicast_addressing_info.source_ip_address.octet5) +
-                sizeof(dl_pdr->ip_multicast_addressing_info.source_ip_address.ipv4_addr);
+            flow->source_ip_address[0].addr.octet5 = 0;
+            flow->source_ip_address[0].addr.v4 = 1;
+            flow->source_ip_address[0].addr.ipv4_addr = mbs_sess->ssm->src_ip_addr.addr;
+            flow->source_ip_address[0].len =
+                sizeof(flow->source_ip_address[0].addr.octet5) +
+                sizeof(flow->source_ip_address[0].addr.ipv4_addr);
+            flow->num_of_source_ip_address = 1;
         } else if(mbs_sess->ssm->src_ip_addr.ipv6) {
-            dl_pdr->ip_multicast_addressing_info.source_ip_address.octet5 = 0;
-            dl_pdr->ip_multicast_addressing_info.source_ip_address.v6 = 1;
-            memcpy(dl_pdr->ip_multicast_addressing_info.source_ip_address.ipv6_addr,
+            flow->source_ip_address[0].addr.octet5 = 0;
+            flow->source_ip_address[0].addr.v6 = 1;
+            memcpy(flow->source_ip_address[0].addr.ipv6_addr,
                 mbs_sess->ssm->src_ip_addr.addr6, OGS_IPV6_LEN);
-            dl_pdr->ip_multicast_addressing_info.source_ip_address_len =
-                sizeof(dl_pdr->ip_multicast_addressing_info.source_ip_address.octet5) +
-                sizeof(dl_pdr->ip_multicast_addressing_info.source_ip_address.ipv6_addr);
+            flow->source_ip_address[0].len =
+                sizeof(flow->source_ip_address[0].addr.octet5) +
+                sizeof(flow->source_ip_address[0].addr.ipv6_addr);
+            flow->num_of_source_ip_address = 1;
         }
 
-        dl_pdr->ip_multicast_addressing_info_len = dl_pdr->ip_multicast_addressing_info.ip_multicast_address_len +
-            dl_pdr->ip_multicast_addressing_info.source_ip_address_len;
+        /* a session of no SSM address has no IP Multicast Addressing Info */
+        if (!flow->ip_multicast_address_len && !flow->num_of_source_ip_address)
+            ogs_pfcp_pdr_clear_ip_multicast_addressing_info(dl_pdr);
     }
 
     /* FAR */
@@ -6443,6 +6971,102 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
 }
 
 
+static bool smf_mbs_qos_flow_same_media_component(const smf_mbs_qos_flow_t *a, const smf_mbs_qos_flow_t *b);
+
+static bool smf_mbs_flow_change_adds(const smf_mbs_flow_change_t *change, const ogs_pfcp_pdr_t *pdr)
+{
+    int i;
+
+    for (i = 0; i < change->num_added; i++)
+        if (change->added[i] == pdr)
+            return true;
+    return false;
+}
+
+/* Why: the Session-AMBR of two or more non-GBR flows is the maximum bit rate of one QER that the PDRs of all of them name
+ * (their own QER stays), so the MB-UPF enforces it for the flows together; this makes, changes and takes away that QER, and
+ * says in \p change (when given) what the MB-UPF has to be told. The flows are those the session will have, each with its
+ * PDR.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.5. */
+static void smf_mbs_sess_sync_shared_qer(smf_mbs_sess_t *mbs_sess, ogs_list_t *flows, smf_mbs_flow_change_t *change)
+{
+    smf_mbs_qos_flow_t *flow;
+    uint64_t ambr = 0;
+    int num_shared = 0;
+
+    ogs_list_for_each(flows, flow) {
+        if (flow->pdr && flow->ambr_shared) {
+            num_shared++;
+            ambr = flow->session_ambr;
+        }
+    }
+
+    if (num_shared) {
+        if (!mbs_sess->shared_qer) {
+            mbs_sess->shared_qer = ogs_pfcp_qer_add(&mbs_sess->pfcp);
+            ogs_assert(mbs_sess->shared_qer);   /* the flows fit the QERs of the session (smf_mbs_sess_flows_fit()) */
+            mbs_sess->shared_qer->mbr.downlink = ambr;
+            if (change)
+                change->shared_qer_created = true;
+        } else if (mbs_sess->shared_qer->mbr.downlink != ambr) {
+            mbs_sess->shared_qer->mbr.downlink = ambr;
+            if (change)
+                change->shared_qer_updated = true;
+        }
+    }
+
+    ogs_list_for_each(flows, flow) {
+        ogs_pfcp_qer_t *wanted = num_shared && flow->ambr_shared ? mbs_sess->shared_qer : NULL;
+
+        /* the list of the PDR is the QER of its flow and, when the flows share the Session-AMBR, that QER */
+        if (!flow->pdr)
+            continue;
+        if (wanted ? (flow->pdr->num_of_qer_more == 1 && flow->pdr->qer_more[0] == wanted) : flow->pdr->num_of_qer_more == 0)
+            continue;
+        ogs_pfcp_pdr_clear_more_qers(flow->pdr);
+        if (wanted)
+            ogs_pfcp_pdr_associate_more_qer(flow->pdr, wanted);
+        if (change && !smf_mbs_flow_change_adds(change, flow->pdr))
+            change->requalified[change->num_requalified++] = flow->pdr;
+    }
+
+    if (!num_shared && mbs_sess->shared_qer) {
+        if (change)
+            change->shared_qer_removed_id = mbs_sess->shared_qer->id;
+        ogs_pfcp_qer_remove(mbs_sess->shared_qer);
+        mbs_sess->shared_qer = NULL;
+    }
+}
+
+bool smf_mbs_sess_flows_fit(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, bool announced)
+{
+    smf_mbs_qos_flow_t *flow, *old;
+    int num_new = 0, num_old = 0, num_kept = 0;
+    int new_qers = smf_mbs_qos_flows_num_qers(new_flows);
+    int held, added;
+
+    ogs_list_for_each(new_flows, flow) {
+        num_new++;
+        ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old) {
+            if (smf_mbs_qos_flow_same_media_component(flow, old)) {
+                num_kept++;
+                break;
+            }
+        }
+    }
+    if (new_qers > OGS_MAX_NUM_OF_QER)
+        return false;
+    if (!announced)
+        return true;        /* the flows that are there go first, the new ones are alone in the session */
+
+    ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old)
+        num_old++;
+    /* the QERs of the flows that go and those that come are in the session together for one message */
+    held = num_old + (mbs_sess->shared_qer ? 1 : 0);
+    added = (num_new - num_kept) + ((new_qers > num_new && !mbs_sess->shared_qer) ? 1 : 0);
+    return held + added <= OGS_MAX_NUM_OF_QER;
+}
+
 bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_qos_flow_t *flow = NULL;
@@ -6450,13 +7074,17 @@ bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess)
 
     ogs_assert(mbs_sess);
 
-    if (ogs_list_count(&mbs_sess->mbs_qos_flow_list) > OGS_MAX_NUM_OF_QER) {
-        ogs_error("%d MBS QoS flows exceed the %d QERs of a PFCP session", ogs_list_count(&mbs_sess->mbs_qos_flow_list),
+    if (smf_mbs_qos_flows_num_qers(&mbs_sess->mbs_qos_flow_list) > OGS_MAX_NUM_OF_QER) {
+        ogs_error("%d MBS QoS flows need %d QERs, more than the %d QERs of a PFCP session",
+                ogs_list_count(&mbs_sess->mbs_qos_flow_list), smf_mbs_qos_flows_num_qers(&mbs_sess->mbs_qos_flow_list),
                 OGS_MAX_NUM_OF_QER);
         return false;
     }
 
     smf_mbs_sess_select_upf(mbs_sess);
+
+    /* the MB-UPFs that serve the rest of the MBS service area, when the one selected serves a part of it */
+    smf_mbs_sess_legs_setup(mbs_sess);
 
     // Check the selected UPF is associated with SMF
     ogs_assert(mbs_sess->pfcp_node);
@@ -6490,6 +7118,7 @@ bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess)
 
     ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, flow)
         flow->pdr = smf_mbs_sess_add_flow_forwarding(mbs_sess, flow, ordinal++);
+    smf_mbs_sess_sync_shared_qer(mbs_sess, &mbs_sess->mbs_qos_flow_list, NULL);
 
     return true;
 }
@@ -6562,7 +7191,6 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
     smf_mbs_qos_flow_t *flow = NULL, *next = NULL, *old = NULL;
     uint64_t used_qfi = 0;      /* bit q: QFI q is the QFI of a flow that stays or was added */
     uint32_t precedence = 0;
-    int num_kept = 0, num_new = 0, num_old = 0;
     ogs_pfcp_pdr_t *pdr = NULL;
 
     ogs_assert(mbs_sess);
@@ -6571,24 +7199,10 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
 
     memset(change, 0, sizeof(*change));
 
-    /* which flows stay: they decide how many rules the session has to hold at once */
-    ogs_list_for_each(new_flows, flow) {
-        num_new++;
-        ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old) {
-            if (smf_mbs_qos_flow_same_media_component(flow, old)) {
-                num_kept++;
-                break;
-            }
-        }
-    }
-    ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old)
-        num_old++;
-
     /* the rules of the flows that go and those that come are in the session together for one message */
-    if (num_new > OGS_MAX_NUM_OF_QER ||
-            num_old + (num_new - num_kept) > OGS_MAX_NUM_OF_QER) {
-        ogs_error("MBS QoS flows %d -> %d with %d kept need more than the %d QERs of a PFCP session",
-                num_old, num_new, num_kept, OGS_MAX_NUM_OF_QER);
+    if (!smf_mbs_sess_flows_fit(mbs_sess, new_flows, true)) {
+        ogs_error("MBS QoS flows (%d, now %d) need more than the %d QERs of a PFCP session",
+                ogs_list_count(new_flows), ogs_list_count(&mbs_sess->mbs_qos_flow_list), OGS_MAX_NUM_OF_QER);
         return false;
     }
 
@@ -6659,6 +7273,10 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
         change->added[change->num_added++] = pdr;
     }
 
+    /* The QER of the Session-AMBR is made before the QERs of the flows that go are freed, so that no identifier is in a
+     * message twice. */
+    smf_mbs_sess_sync_shared_qer(mbs_sess, new_flows, change);
+
     /* flows that go */
     ogs_list_for_each_safe(&mbs_sess->mbs_qos_flow_list, next, old) {
         bool stays = false;
@@ -6689,6 +7307,50 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
     }
 
     return true;
+}
+
+/* A copy of a flow that is not in a session yet (the key, the 5QI and the other parameters; no QFI and no PDR) */
+static smf_mbs_qos_flow_t *smf_mbs_qos_flow_dup(const smf_mbs_qos_flow_t *flow)
+{
+    smf_mbs_qos_flow_t *copy = ogs_calloc(1, sizeof(*copy));
+    int i;
+
+    ogs_assert(copy);
+    memcpy(copy, flow, sizeof(*copy));
+    memset(&copy->lnode, 0, sizeof(copy->lnode));
+    copy->qfi = 0;
+    copy->pdr = NULL;
+    copy->med_comp_num = flow->med_comp_num ? ogs_strdup(flow->med_comp_num) : NULL;
+    for (i = 0; i < flow->num_of_flow_desc; i++)
+        copy->flow_desc[i] = ogs_strdup(flow->flow_desc[i]);
+    return copy;
+}
+
+bool smf_mbs_sess_split_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, smf_mbs_flow_change_t *first)
+{
+    smf_mbs_qos_flow_t *flow, *old, *next;
+    ogs_list_t kept;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(new_flows);
+    ogs_assert(first);
+
+    ogs_list_init(&kept);
+    ogs_list_for_each(new_flows, flow) {
+        ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old) {
+            if (smf_mbs_qos_flow_same_media_component(flow, old)) {
+                ogs_list_add(&kept, smf_mbs_qos_flow_dup(flow));
+                break;
+            }
+        }
+    }
+    if (smf_mbs_sess_flows_fit(mbs_sess, &kept, true) && smf_mbs_sess_replace_flows(mbs_sess, &kept, first))
+        return true;
+    ogs_list_for_each_safe(&kept, next, flow) {
+        ogs_list_remove(&kept, flow);
+        smf_mbs_qos_flow_free(flow);
+    }
+    return false;
 }
 
 static int smf_mbs_sess_list_delete_hash_entry(void *rec, const void *key, int klen, const void *value)

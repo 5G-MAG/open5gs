@@ -21,6 +21,7 @@ libamf_sources = files('''
     context.c
     event.c
     timer.c
+    mbsr-recur.c
 
     nausf-build.c
     nausf-handler.c
@@ -44,6 +45,8 @@ libamf_sources = files('''
     nmbsmf-handler.c
 
     namf-build.c
+    namf-evts.c
+    namf-mbs-set.c
     namf-handler.c
     namf-oam.c
     sbi-path.c

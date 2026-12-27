@@ -46,6 +46,7 @@ libpfcp_sources = files('''
     context.h
     rule-match.h
     util.h
+    tl-container.h
 
     message.c
     types.c
@@ -57,6 +58,7 @@ libpfcp_sources = files('''
     context.c
     rule-match.c
     util.c
+    tl-container.c
 '''.split())
 
 libpfcp_inc = include_directories('.')

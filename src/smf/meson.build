@@ -49,6 +49,11 @@ libsmf_sources = files('''
     gy-handler.h
     pfcp-path.h
     n4-build.h
+    iptv.h
+    vn-group.h
+    charging-pause.h
+    hr-sbo.h
+    tsn-cuc.h
     n4-handler.h
     binding.h
     nnrf-handler.h
@@ -73,11 +78,15 @@ libsmf_sources = files('''
     pdu-info.h
     nmbsmf-handler.h
     mbs-nrf.h
+    mbs-upf-nrf.h
     mbs-update.h
     mbs-subsc.h
     mbs-ctxcons.h
     mbs-ctxsubsc.h
     mbs-redirect.h
+    mbs-features.h
+    mbs-http.h
+    mbs-legs.h
     mbs-n3mb.h
     mbs-n19mb.h
     mbs-indiv.h
@@ -123,6 +132,11 @@ libsmf_sources = files('''
     gy-handler.c
     pfcp-path.c
     n4-build.c
+    iptv.c
+    vn-group.c
+    charging-pause.c
+    hr-sbo.c
+    tsn-cuc.c
     n4-handler.c
     binding.c
     nnrf-handler.c
@@ -148,11 +162,15 @@ libsmf_sources = files('''
     ../../lib/metrics/prometheus/json_pager.c
     nmbsmf-handler.c
     mbs-nrf.c
+    mbs-upf-nrf.c
     mbs-update.c
     mbs-subsc.c
     mbs-ctxcons.c
     mbs-ctxsubsc.c
     mbs-redirect.c
+    mbs-features.c
+    mbs-http.c
+    mbs-legs.c
     mbs-n3mb.c
     mbs-n19mb.c
     mbs-indiv.c
@@ -168,6 +186,7 @@ libsmf_sources = files('''
     mbs-chf.c
     pdu-chf.c
     mbs-pcf.c
+    mbs-amf-area.c
     mbs-pcc.c
     n4mb-build.c
     n4mb-handler.c

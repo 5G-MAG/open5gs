@@ -27,9 +27,17 @@ smf:
 #  # creates, updates and deletes an MBS Policy Association at a PCF discovered through the NRF
 #  # (Npcf_MBSPolicyControl, TS 29.537). Off when absent. failureAction is what the MB-SMF does with an MBS session
 #  # the PCF answers MBS_POLICY_CONTEXT_DENIED ("may reject or allow"): reject or allow; it is required with enabled.
+#  # selection (optional): how the PCF is reached, nrf (discovery at the NRF, the default) or local (TS 29.513 clause 8.6.1, "PCF
+#  # information may also be locally configured in the MB-SMF"): the PCF whose apiRoot is `uri`, an http or https URI that local needs.
 #  mbsPolicyControl:
 #    enabled: true
 #    failureAction: reject
+#    selection: local
+#    uri: http://127.0.0.13:7777
+#    # retrieveAfterTimeout (optional): true makes the MB-SMF retrieve the Individual MBS Policy resource (TS 29.537 clause
+#    # 6.1.3.3.3.1, the GET) after an update or an error report that the PCF did not answer in time, and put the policy decision of
+#    # the answer in force; no clause says when an MB-SMF retrieves it. false is the default.
+#    retrieveAfterTimeout: true
 #  # Deactivation of a multicast MBS session on user plane inactivity (TS 29.244 clause 5.34.2.4): with a number of seconds,
 #  # the MB-SMF provisions the User Plane Inactivity Timer at the MB-UPF; on the inactivity report it deactivates the session
 #  # and has the MB-UPF report the next downlink data, which activates it again. Absent: the MB-SMF does not provision it and
@@ -65,6 +73,10 @@ smf:
 #    enabled: true
 #    volumeThreshold: 1000000000
 #    period: 3600
+#    # meteringMethod (optional): the metering method for an MBS session whose MBS charging data (TS 29.537 clause 6.1.6.2.13)
+#    # gives none: DURATION, VOLUME, DURATION_VOLUME (the default) or EVENT. The rating group of that data, when it gives one,
+#    # replaces the ratingGroup of `chf` below.
+#    meteringMethod: DURATION_VOLUME
 #    # mbUpfId (optional): the NF instance ID (a UUID) of the MB-UPF, which the charging data names it by (mBUPFID of the used
 #    # units, TS 32.291 clause 6.1.6.2.14.3). A PFCP peer has none, so without it the MB-UPF is not named.
 #    mbUpfId: 7c1e2f30-4a5b-4c6d-9e7f-8091a2b3c4d5
@@ -105,9 +117,54 @@ smf:
   pfcp:
     server:
       - address: 127.0.0.4
+#    # SMF set (TS 29.244 clause 5.22.3, MPAS): the (MB-)SMF is in the set this FQDN names, and gives it as its SMF Set ID, with the
+#    # MPAS feature, in the PFCP association messages. A (MB-)UPF then lets any (MB-)SMF of the set take over the PFCP sessions of
+#    # another. SSET (one association for the set) is not supported. Off when absent.
+#    smf_set_id: mbsmfset1.example.org
+#    # Alternative SMF IP Address (TS 29.244 clause 5.22.3): the other PFCP entities of this SMF, sent in the PFCP association messages
+#    # for the UPF to move the PFCP sessions to when this entity does not answer. preferred true sets the PPE flag: the UPF selects
+#    # that address first. preferred defaults to false. At most 8. Off when absent.
+#    alternative_smf:
+#      - address: 127.0.0.24
+#        preferred: true
     client:
       upf:
         - address: 127.0.0.7
+#  # SMF Pause of Charging (TS 23.502 clause 4.4.4, TS 29.244 clause 5.30): the operator's policy to pause the charging of a PDU
+#  # session when downlink data arrives for it and it has no N3 tunnel. The SMF then tells the UPF that has the NSPOC feature, with
+#  # the SUMPC flag, to stop the usage measurement of the URRs for charging, and with the RUMUC flag to resume it when the SMF
+#  # receives an UpdateSMContext request. Default false.
+#  pauseOfCharging: true
+#  # HR-SBO (TS 29.502 clauses 6.1.6.2.72 and 6.1.6.2.73): this SMF supports the Session Breakout for a Home Routed PDU session in the
+#  # VPLMN. As a V-SMF it asks the H-SMF to authorize the breakout when the AMF allows it, and tells the V-UPF acting as Local PSA, with
+#  # the HRSBOM flag, that the PDU session works in HR-SBO mode when the H-SMF authorized it. As an H-SMF it answers the request, with
+#  # hrSboAuthorize (default false) as its policy. hrSbo defaults to false.
+#  hrSbo: true
+#  hrSboAuthorize: true
+#  # TSN CUC (TS 23.501 clause 5.28a and Annex M): this SMF configures the TN streams of the UPF with the CN-TL function through
+#  # the TL-Container IE (TS 29.244 clause 5.26A.1, TS 29.585), as the CUC for the transport network. Default false.
+#  tsnCuc: true
+#  # 5G VN groups (TS 29.244 clauses 5.23.1 and 5.23.2, TS 23.501 clause 5.8.2.13), without N6-based forwarding: the PDU sessions
+#  # of the dnn (and of the s_nssai, when it is given) are the members of the group. The UDM and the UDR hold no 5G VN group data,
+#  # so the groups are given here. The SMF gives the UPF that has the GCOM feature, for each member, the PDRs and FARs that send the
+#  # traffic for the group (the address range of the dnn in smf.session, and the multicast and broadcast addresses) to the UPF
+#  # internal interface, and from it to the member. network_instance (default: the id) is the value that represents the group in
+#  # the Network Instance IE and keeps the groups apart. Off when absent.
+#  vn_group:
+#    - id: group1
+#      dnn: vn
+#      network_instance: vn.group1
+#      s_nssai:
+#        sst: 1
+#        sd: 000001
+#  # MB-UPF discovery (TS 23.247 clause 7.1.3, "may optionally utilize the NRF to discover MB-UPF instance(s)"): with
+#  # enabled, the MB-SMF asks the NRF (smf.sbi.client.nrf, which it needs) for the MB-UPFs every interval seconds, and adds
+#  # each one it has no PFCP peer for to its PFCP peers, with the DNNs of the MbUpfInfoList of its profile and the PFCP port
+#  # (8805) of the address of the profile. The MB-UPFs of smf.pfcp.client.upf stay. Off when absent. interval (seconds) is
+#  # required with enabled, there is no default.
+#  mbsUpfDiscovery:
+#    enabled: true
+#    interval: 30
 #  # Redirection (TS 29.500 clause 6.10.9.1): the MB-SMF answers a request of Nmbsmf_MBSSession or Nmbsmf_TMGI with 307 Temporary
 #  # Redirect (or 308 Permanent Redirect) to the other MB-SMF of its NF set that uri, the apiRoot, names; the Location header is
 #  # uri with the path and the query of the request. nf_instance_id (optional) is that MB-SMF's NF instance ID (8-4-4-4-12 hexadecimal digits), given in
@@ -119,6 +176,35 @@ smf:
 #    nf_instance_id: 3f1b2c3e-0000-4000-8000-000000000014
 #    status: 307
 #    when: unknownResource
+  # The most requests of the Nmbsmf_MBSSession and Nmbsmf_TMGI APIs that this MB-SMF serves in a window of `seconds` seconds (1 if
+  # absent); the next request gets 429 with the cause NF_SERVICE_CONGESTION_RISK and a Retry-After header field until the window ends
+  # (TS 29.500 clause 5.2.7.2). No limit when absent.
+#  mbsRateLimit:
+#    requests: 1000
+#    seconds: 1
+  # The MB-SMF is overloaded when more than `requests` requests of the two APIs arrive in a window of `seconds` seconds (1 if
+  # absent), counting the ones it refuses; until the window ends it answers 503 with the cause NF_SERVICE_CONGESTION and a
+  # Retry-After header field (TS 29.500 clause 6.4.2.2). How an NF finds out that it is overloaded is left to it; when
+  # absent the MB-SMF is never overloaded. With mbsRateLimit too, give a `requests` above that of mbsRateLimit: the requests
+  # in between get 429.
+#  mbsOverload:
+#    requests: 2000
+#    seconds: 1
+  # The NF, or the services of the Nmbsmf APIs, that this MB-SMF has out of service, for instance for maintenance or while it is drained:
+  # `nf`, or nmbsmf-mbssession and nmbsmf-tmgi, separated by commas or blanks. A request of the two APIs is then answered with 500 and the
+  # cause NF_FAILOVER (`nf`) or NF_SERVICE_FAILOVER (a service), so that the consumer selects another MB-SMF (TS 29.500 table 5.2.7.2-1).
+  # No clause says when an NF that still answers is unavailable, so it is yours to say. Nothing is out of service when absent.
+#  mbsUnavailable: nmbsmf-tmgi
+  # The ARP that an MBS QoS flow gets from the reservation priority of its media component (mbsSdfResPrio, PRIO_1 to PRIO_16), or from that of
+  # the MBS service information when the component has none, when its mbsQoSReq has no reqMbsArp (a reqMbsArp comes first). resPrio is 1 to 16,
+  # priorityLevel 1 to 15, preemptCap NOT_PREEMPT or MAY_PREEMPT, preemptVuln NOT_PREEMPTABLE or PREEMPTABLE. TS 29.513 clause 7.5.2 leaves
+  # the algorithm to the operator. A reservation priority with no entry keeps the ARP that the flow had, and an ARP in an MBS Policy Decision of
+  # the PCF (smf.mbsPolicyControl) comes before this. Up to 16 entries, none by default.
+#  mbsSdfResPrio:
+#    - resPrio: 12
+#      priorityLevel: 3
+#      preemptCap: MAY_PREEMPT
+#      preemptVuln: NOT_PREEMPTABLE
   gtpc:
     server:
       - address: 127.0.0.4
@@ -450,6 +536,10 @@ smf:
 #          tac: 1
 #        - address: 127.0.0.12
 #          tac: [3,5,8]
+#   The MB-SMF takes the TACs and the NR cell IDs of an UPF as those of the MBS service area that this MB-UPF serves: for an MBS
+#   session it prefers a UPF that serves every TAI of its MBS service area (the TAIs and those of the cells; a UPF with neither tac
+#   nor nr_cell_id serves any area), one that serves the DNN of the session first; then one that serves the DNN or a TAC or cell of the
+#   area; then any associated one.
 #
 #  o UPF selection by UE's DNN/APN (either single DNN/APN or multiple DNNs/APNs)
 #  pfcp:

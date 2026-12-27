@@ -259,6 +259,9 @@ uint8_t smf_5gc_n4_handle_session_establishment_response(
     ogs_assert(up_f_seid);
     sess->upf_n4_seid = be64toh(up_f_seid->seid);
 
+    /* the Get Response of the CN-TL to the Get Request of the SMF/CUC */
+    smf_tsn_cuc_handle_get_response(sess, &rsp->tl_container);
+
     return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 }
 
@@ -378,11 +381,50 @@ void smf_5gc_n4_handle_session_modification_response(
         return;
     }
 
+    /* The rules of the IPTV service were replaced: the old ones leave the session when the UPF accepted the request, the new ones when it did not */
+    if (flags & OGS_PFCP_MODIFY_IPTV) {
+        ogs_pfcp_xact_commit(xact);
+        if (!sess) {
+            ogs_error("No Context");
+            return;
+        }
+        if (rsp->cause.presence && rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+            ogs_warn("PFCP Cause [%d] : IPTV rules not accepted", rsp->cause.u8);
+            smf_iptv_rollback(sess);
+        } else {
+            smf_iptv_commit(sess);
+        }
+        return;
+    }
+
     /* The ECN marking for L4S of a QER: nothing to read in the answer */
     if (flags & OGS_PFCP_MODIFY_L4S) {
         ogs_pfcp_xact_commit(xact);
         if (rsp->cause.presence && rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
             ogs_warn("PFCP Cause [%d] : ECN marking for L4S not accepted", rsp->cause.u8);
+        return;
+    }
+
+    /* A Set Request of the SMF/CUC for the CN-TL: the TL-Container of the answer has the Set Response */
+    if (flags & SMF_PFCP_MODIFY_TL_CONTAINER) {
+        ogs_pfcp_xact_commit(xact);
+        smf_tsn_cuc_handle_set_response(sess, &rsp->tl_container);
+        return;
+    }
+
+    /* The pause of the charging: nothing to read in the answer */
+    if (flags & SMF_PFCP_MODIFY_CHARGING_PAUSE) {
+        ogs_pfcp_xact_commit(xact);
+        if (rsp->cause.presence && rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+            ogs_warn("PFCP Cause [%d] : the pause of charging not accepted", rsp->cause.u8);
+        return;
+    }
+
+    /* The S-NSSAI of the session: nothing to read in the answer */
+    if (flags & SMF_PFCP_MODIFY_S_NSSAI) {
+        ogs_pfcp_xact_commit(xact);
+        if (rsp->cause.presence && rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+            ogs_warn("PFCP Cause [%d] : S-NSSAI not accepted", rsp->cause.u8);
         return;
     }
 
@@ -1882,6 +1924,10 @@ uint8_t smf_n4_handle_session_report_request(
             break;
 #endif
         case OpenAPI_up_cnx_state_DEACTIVATED:
+            /* the downlink data for a PDU session that has no N3 tunnel triggers the pause of the charging, by the operator's policy.
+             * Basis: 3GPP TS 23.502 V19.9.0, clause 4.4.4. */
+            smf_charging_pause_start(sess);
+
             memset(&param, 0, sizeof(param));
             param.state = SMF_NETWORK_TRIGGERED_SERVICE_REQUEST;
             param.n2smbuf =
@@ -1925,6 +1971,9 @@ uint8_t smf_n4_handle_session_report_request(
             if (use_rep->urr_id.presence == 0)
                 continue;
             urr_id = use_rep->urr_id.u32;
+            /* the joins and the leaves of the 5G-RG (Usage Report Trigger IPMJL) go to the PCF; they are no usage of the Gy interface */
+            if (smf_iptv_report_join_leave(sess, use_rep))
+                continue;
             /* the report of a usage monitoring control instance of the PCF goes to the PCF, not to the Gy interface */
             if (um_usage_report(sess, urr_id, &use_rep->volume_measurement,
                         use_rep->duration_measurement.presence ?

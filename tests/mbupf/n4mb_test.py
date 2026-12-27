@@ -2218,6 +2218,82 @@ def t_sdf_filter_selects_the_flow():
         U.delete(s)
 
 
+def sdf_flow_pdr_qers(n, precedence, dport, qer_ids, te=b'\x01'):
+    """The Create PDR of a flow whose PDR is associated with a list of QERs (one QER ID IE for each)."""
+    pdi = [ie(T_SRC_IF, b'\x01'), ie(T_TE_ID, te), sdf('permit out 17 from 10.46.0.1 to 232.1.1.1 %d' % dport)]
+    return ie(T_CREATE_PDR, [ie(T_PDR_ID, struct.pack('>H', n)), ie(T_PRECEDENCE, struct.pack('>I', precedence)), ie(T_PDI, pdi),
+                             ie(T_FAR_ID, struct.pack('>I', n))] + [ie(T_QER_ID, struct.pack('>I', q)) for q in qer_ids])
+
+
+def shared_qer(qer_id, mbr_kbps):
+    """A Create QER with no QFI whose Maximum Bitrate is the Session-AMBR, for the PDRs of several flows to share."""
+    kbps = struct.pack('>Q', mbr_kbps)[3:]
+    return ie(T_CREATE_QER, [ie(T_QER_ID, struct.pack('>I', qer_id)), ie(T_GATE, b'\x00'), ie(T_MBR, kbps + kbps)])
+
+
+def tunnel_packets_passed(r, ports, payload):
+    """Sends one packet for each of the group ports into the session's ingress tunnel; the number that reached the N3mb group."""
+    lit = created_te(r)[T_LIT]
+    lst = N3mbListener(mc_group_of(r))
+    try:
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        for dport in ports:
+            sk.sendto(ip_packet(dport=dport, payload=payload), (socket.inet_ntoa(lit[3:7]), struct.unpack('>H', lit[1:3])[0]))
+        sk.close()
+        time.sleep(0.5)
+        return sum(1 for p in lst.packets() if b'mbs-data' in p)
+    finally:
+        lst.close()
+
+
+@test
+def t_shared_qer_is_one_maximum_bitrate_for_the_pdrs_that_name_it():
+    """TS 29.244 V19.6.0 cl. 7.5.2.2, QER ID: "Several IEs within the same IE type may be present to represent a list of QERs to
+    be associated to the PDR."; cl. 7.5.4.2: "this IE shall contain the list of all the QER IDs to be associated to the PDR."; cl.
+    7.5.2.5, Maximum Bitrate: "the Session-AMBR, for a QER that is referenced by all the PDRs of the non-GBR QoS flows of a PDU
+    session". Two flows with their own QER and one that they share, of 1 kbps (a burst of two packets of 1028 octets in the
+    averaging window): the packets of both flows together are limited, not each flow. The clauses give the list no upper number:
+    a PDR can name every QER that the session holds, and a QER in the third place of the list applies like the others."""
+    payload = b'mbs-data' + bytes(992)
+    r = U.establish([node_id(), fseid(0xf1a1), sdf_flow_pdr(1, 100, 5000), far(), qer(),
+                     ie(T_CREATE_TE, [ie(T_TE_ID, b'\x01'), lit_choose()]), n4mb_ctrl(flags=0x01)])
+    s = accepted(r, 'session with one flow')
+    try:
+        # the second flow comes with the QER that both share; the first one names it with an Update PDR that lists all its QERs
+        m = modify(s, sdf_flow_pdr_qers(2, 50, 6000, (2, 3)), far(far_id=2), qer(qer_id=2, qfi=2, indications=1), shared_qer(3, 1),
+                   update_pdr(1, qer_id=1, extra=(ie(T_QER_ID, struct.pack('>I', 3)),)))
+        assert m and cause(m) == CAUSE_ACCEPTED, '%s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        passed = tunnel_packets_passed(r, [5000] * 3 + [6000] * 3, payload)
+        assert passed == 2, '%d of 6 packets passed the QER that both flows share (2 expected, not 2 for each flow)' % passed
+
+        # a QER that nobody creates is refused
+        m = modify(s, update_pdr(1, qer_id=1, extra=(ie(T_QER_ID, struct.pack('>I', 9)),)))
+        assert m and cause(m) == CAUSE_MANDATORY_INCORRECT and offending(m) == T_QER_ID, \
+            'unknown shared QER: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        m = modify(s, qer(qer_id=4, gate=0x01, drop=(T_QFI,)),
+                   update_pdr(1, qer_id=1, extra=(ie(T_QER_ID, struct.pack('>I', 3)), ie(T_QER_ID, struct.pack('>I', 4)))))
+        assert m and cause(m) == CAUSE_ACCEPTED, 'a list of three QERs: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        passed = tunnel_packets_passed(r, [5000] * 3, payload)
+        assert passed == 0, '%d of 3 packets passed the third QER of the list, whose downlink gate is closed' % passed
+        # all the four QERs that a session holds can be the list of one PDR, and the list that is given replaces the one that it had
+        m = modify(s, update_pdr(1, qer_id=1, extra=tuple(ie(T_QER_ID, struct.pack('>I', q)) for q in (2, 3, 4))))
+        assert m and cause(m) == CAUSE_ACCEPTED, 'a list of four QERs: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        # the QER that the PDRs share, and the QER that only a list of three names, are not removed while they name them
+        for q in (3, 4):
+            m = modify(s, ie(T_REMOVE_QER, [ie(T_QER_ID, struct.pack('>I', q))]))
+            assert m and cause(m) == CAUSE_RULE_FAILURE and offending(m) == T_QER_ID, \
+                'removal of QER %d in use: %s/%s' % (q, cause(m) if m else None, offending(m) if m else None)
+
+        # with the lists of the QERs of both PDRs back to their own QER, the QERs can go and the flows are not limited
+        m = modify(s, update_pdr(1, qer_id=1), update_pdr(2, qer_id=2), ie(T_REMOVE_QER, [ie(T_QER_ID, struct.pack('>I', 3))]),
+                   ie(T_REMOVE_QER, [ie(T_QER_ID, struct.pack('>I', 4))]))
+        assert m and cause(m) == CAUSE_ACCEPTED, '%s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        passed = tunnel_packets_passed(r, [5000] * 3 + [6000] * 3, payload)
+        assert passed == 6, '%d of 6 packets passed without the shared QER' % passed
+    finally:
+        U.delete(s)
+
+
 @test
 def t_sdf_filter_that_cannot_be_compiled():
     """A flow description that is not valid is a semantically incorrect IE (cl. 7.6.8); the daemon must not stop."""
@@ -3111,11 +3187,14 @@ def t_mbs_multicast_parameters_need_destination_interface_and_outer_header_creat
 @test
 def t_far_node_failure_is_not_a_success_cause():
     """Rule creation/modification Failure (cl. 8.2.1): "if a received Rule failed to be stored and be applied in the UP function"."""
-    U.restart(max_peer=2)       # two GTP nodes in all: two unicast peers take them, the node of an allocated low layer SSM has none
+    # three GTP nodes in all (the UPF keeps three NF instances, itself, the NRF and the SCP, in a pool of the same size):
+    # three unicast peers take them, and the node of an allocated low layer SSM has none
+    U.restart(max_peer=3)
     try:
         cfar = ie(T_CREATE_FAR, [ie(T_FAR_ID, struct.pack('>I', 1)), ie(T_APPLY, struct.pack('>H', APPLY_MBSU)),
-                                 add_unicast(1, 0x1111, '127.0.0.41'), add_unicast(2, 0x2222, '127.0.0.42')])
-        s = accepted(U.establish(replace_ie(mc_request(0xfc01, b'\x02' + V4G, None, flags=0x00), T_CREATE_FAR, cfar)), 'two peers')
+                                 add_unicast(1, 0x1111, '127.0.0.41'), add_unicast(2, 0x2222, '127.0.0.42'),
+                                 add_unicast(3, 0x3333, '127.0.0.43')])
+        s = accepted(U.establish(replace_ie(mc_request(0xfc01, b'\x02' + V4G, None, flags=0x00), T_CREATE_FAR, cfar)), 'three peers')
         try:
             r = U.establish(good(0xfc02))
             assert U.alive()
@@ -3332,6 +3411,142 @@ def t_user_plane_inactivity_is_reported_once_and_follows_updates():
     U.delete(s)
     assert session_report(s, 3.5) is None, 'a report for a session that ended'
     assert U.alive()
+
+
+T_CP_FUNCTION_FEATURES, T_SMF_SET_ID = 89, 180
+CP_FUNCTION_MPAS = 0x20       # octet 5 bit 6 of the CP Function Features (clause 8.2.58)
+SET_ID = 'mbsmfset1.example.org'
+
+
+def fqdn(name):
+    return b''.join(bytes([len(label)]) + label.encode() for label in name.split('.'))
+
+
+def fseid_at(cp_seid, addr):
+    return ie(T_F_SEID, b'\x02' + struct.pack('>Q', cp_seid) + socket.inet_aton(addr))
+
+
+def node_id_at(addr):
+    return ie(T_NODE_ID, b'\x00' + socket.inet_aton(addr))
+
+
+def association_setup(addr, set_id=None, mpas=True):
+    """A PFCP Association Setup Request of an (MB-)SMF at addr, in an (MB-)SMF set when set_id is given (clauses 7.4.4.1.1 and 5.22.3)."""
+    body = node_id_at(addr) + ie(96, struct.pack('>I', 3900000000))
+    if mpas:
+        body += ie(T_CP_FUNCTION_FEATURES, bytes([CP_FUNCTION_MPAS]))
+    if set_id:
+        body += ie(T_SMF_SET_ID, b'\x00' + fqdn(set_id))
+    return body
+
+
+class Cp:
+    """Another (MB-)SMF: its own socket, and its own PFCP association with the UPF."""
+    def __init__(self, addr, set_id=None, mpas=True):
+        self.addr = addr
+        self.seq = 700
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind((addr, 8805))
+        self.sock.settimeout(2.0)
+        r = self.xchg(msg(5, self.nextseq(), association_setup(addr, set_id, mpas)))
+        assert r and cause({'ies': parse_ies(r[0][8:])}) == CAUSE_ACCEPTED, 'no association'
+
+    def nextseq(self):
+        self.seq += 1
+        return self.seq
+
+    def xchg(self, data):
+        self.sock.sendto(data, UPF)
+        out = []
+        try:
+            while True:
+                d, addr = self.sock.recvfrom(65535)
+                if d[1] == 1:       # Heartbeat Request
+                    self.sock.sendto(msg(2, int.from_bytes(d[4:7], 'big'), ie(96, struct.pack('>I', 3900000000))), addr)
+                    continue
+                out.append(d)
+                break
+        except socket.timeout:
+            pass
+        return out
+
+    def request(self, mtype, ies, seid=0):
+        r = self.xchg(msg(mtype, self.nextseq(), b''.join(ies), seid=seid))
+        if not r:
+            return None
+        d = r[0]
+        seid_r = struct.unpack('>Q', d[4:12])[0] if d[0] & 1 else None
+        return dict(type=d[1], seid=seid_r, ies=parse_ies(d[(12 if d[0] & 1 else 4) + 4:]))
+
+    def report(self, upf_seid_, timeout):
+        """Waits for a PFCP Session Report Request, answers it, returns (header SEID, IEs), or None."""
+        end = time.time() + timeout
+        self.sock.settimeout(0.3)
+        try:
+            while time.time() < end:
+                try:
+                    d, addr = self.sock.recvfrom(65535)
+                except socket.timeout:
+                    continue
+                if d[1] == 1:
+                    self.sock.sendto(msg(2, int.from_bytes(d[4:7], 'big'), ie(96, struct.pack('>I', 3900000000))), addr)
+                    continue
+                if d[1] != 56:
+                    continue
+                seid_h = struct.unpack('>Q', d[4:12])[0]
+                self.sock.sendto(msg(57, int.from_bytes(d[12:15], 'big'), ie(T_CAUSE, b'\x01'), seid=upf_seid_), addr)
+                return seid_h, parse_ies(d[16:])
+            return None
+        finally:
+            self.sock.settimeout(2.0)
+
+    def close(self):
+        self.sock.close()
+
+
+def set_association(set_id=None):
+    """The association of the first (MB-)SMF again, with its SMF Set ID (or without), as an Association Setup Request of an associated peer."""
+    r = U.xchg(msg(5, U.nextseq(), association_setup('127.0.0.77', set_id)))
+    assert r, 'no association response'
+
+
+@test
+def t_f4e4819d6d48_an_mb_smf_of_the_set_takes_over_the_session_with_its_node_id_and_cp_f_seid():
+    """TS 29.244 V19.6.0 clause 5.22.3: "Any SMF in the SMF set may issue requests to modify or delete the PFCP session. When the SMF
+    controlling a PFCP session changes, the SMF that takes over the control of the PFCP session shall provide its own Node ID and may
+    provide a new CP F-SEID." and "The UPF shall allow the PFCP session modification or deletion request to come from any other PFCP
+    association from the same SMF set." Clause 5.22.1 gives it to the MB-SMFs of an MB-SMF set and the MB-UPF."""
+    UPIR = b'\x08'
+    set_association(SET_ID)
+    r = U.establish(mc_request(0xd301, b'\x02' + V4G, None) + [ie(T_UP_INACT, struct.pack('>I', 8))])
+    s = accepted(r, 'session of the first MB-SMF')
+    cp2 = Cp('127.0.0.78', SET_ID)
+    cp3 = Cp('127.0.0.79')          # an MB-SMF in no set
+    try:
+        # an MB-SMF that is in no set of the session cannot take it over
+        m = cp3.request(MODIFICATION_REQUEST, [node_id_at('127.0.0.79'), fseid_at(0xd303, '127.0.0.79')], seid=s)
+        assert m and cause(m) == CAUSE_REJECTED and offending(m) == T_NODE_ID, 'a takeover of an MB-SMF in no set: %s' % m
+        # the CP F-SEID is sent to, so its address is the one of an association of the MB-SMF
+        m = cp2.request(MODIFICATION_REQUEST, [node_id_at('127.0.0.78'), fseid_at(0xd302, '127.0.0.99')], seid=s)
+        assert m and cause(m) == 72 and offending(m) == T_F_SEID, 'a CP F-SEID of no association: %s' % m
+        # the MB-SMF of the set takes over: the answer is addressed to its SEID
+        m = cp2.request(MODIFICATION_REQUEST, [node_id_at('127.0.0.78'), fseid_at(0xd302, '127.0.0.78')], seid=s)
+        assert m and cause(m) == CAUSE_ACCEPTED, 'takeover: %s' % m
+        assert m['seid'] == 0xd302, 'response header SEID 0x%x, the new CP F-SEID is 0xd302' % (m['seid'] or 0)
+        # what the UPF reports of the session now goes to the new MB-SMF, with its SEID
+        rep = cp2.report(s, 12)
+        assert rep is not None, 'no report to the MB-SMF that took over'
+        assert rep[0] == 0xd302, 'report with SEID 0x%x' % rep[0]
+        assert find({'ies': rep[1]}, T_REPORT_TYPE) == UPIR
+        assert session_report(s, 1) is None, 'a report to the first MB-SMF too'
+        # any association of the set may delete the session
+        d = U.delete(s)
+        assert d and cause(d) == CAUSE_ACCEPTED, 'deletion from another association of the set: %s' % d
+    finally:
+        cp2.close()
+        cp3.close()
+        set_association(None)
+        U.sock.settimeout(2.0)
 
 
 T_CREATE_URR_, T_REMOVE_URR_, T_QUERY_URR_, T_URR_ID_, T_MEAS_METHOD, T_REP_TRIGGERS, T_MEAS_PERIOD, T_VOL_THR, T_LINKED_URR = 6, 17, 77, 81, 62, 37, 64, 31, 82

@@ -161,6 +161,9 @@ bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
     }
     ogs_sbi_client_associate(nf_instance);
 
+    /* an AMF that registers serves its GUAMIs again */
+    ogs_sbi_nf_instance_clear_amf_failed(nf_instance);
+
     /* ---------------------------------------------------------- */
     /* Validate usable endpoint after association                 */
     /* ---------------------------------------------------------- */
@@ -297,7 +300,55 @@ bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
     return true;
 }
 
+static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+
+bool nrf_nnrf_profile_has_changed(OpenAPI_nf_status_e old_status, const char *old_recovery_time,
+        const ogs_sbi_nf_instance_t *nf_instance)
+{
+    ogs_assert(nf_instance);
+
+    if (nf_instance->nf_status != old_status)
+        return true;
+    if (old_recovery_time && nf_instance->recovery_time)
+        return strcmp(old_recovery_time, nf_instance->recovery_time) != 0;
+    return (old_recovery_time != NULL) != (nf_instance->recovery_time != NULL);
+}
+
+/*
+ * Why: the NRF notifies the NFs subscribed to the changes of a profile when the recovery time of the profile or its status changes,
+ * which tells them that an NF has restarted or has stopped being available.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2.
+ */
 bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    OpenAPI_nf_status_e old_status;
+    char *old_recovery_time = NULL;
+    bool rc, changed;
+
+    ogs_assert(nf_instance);
+
+    old_status = nf_instance->nf_status;
+    if (nf_instance->recovery_time)
+        old_recovery_time = ogs_strdup(nf_instance->recovery_time);
+
+    rc = handle_nf_update(nf_instance, stream, recvmsg);
+
+    changed = nrf_nnrf_profile_has_changed(old_status, old_recovery_time, nf_instance);
+    if (old_recovery_time)
+        ogs_free(old_recovery_time);
+
+    if (rc && changed)
+        ogs_assert(true ==
+            nrf_nnrf_nfm_send_nf_status_notify_all(
+                OpenAPI_notification_event_type_NF_PROFILE_CHANGED,
+                nf_instance));
+
+    return rc;
+}
+
+static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
     ogs_sbi_response_t *response = NULL;
@@ -368,6 +419,19 @@ bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
 
             SWITCH(patch_item->path)
             CASE(OGS_SBI_PATCH_PATH_NF_STATUS)
+                /* the status the NF says it has is the one of its profile */
+                if (patch_item->value && patch_item->value->json &&
+                        cJSON_IsString(patch_item->value->json)) {
+                    OpenAPI_nf_status_e nf_status =
+                        OpenAPI_nf_status_FromString(
+                            patch_item->value->json->valuestring);
+
+                    if (nf_status)
+                        nf_instance->nf_status = nf_status;
+                    else
+                        ogs_error("Unknown nfStatus [%s]",
+                                patch_item->value->json->valuestring);
+                }
                 break;
             CASE(OGS_SBI_PATCH_PATH_LOAD)
                 break;
@@ -1079,7 +1143,8 @@ bool nrf_nnrf_handle_nf_discover(
     OpenAPI_search_result_t *SearchResult = NULL;
     OpenAPI_nf_profile_t *NFProfile = NULL;
     OpenAPI_lnode_t *node = NULL;
-    int i;
+    int i, pass;
+    uint32_t required = 0;
 
     ogs_assert(stream);
     ogs_assert(recvmsg);
@@ -1135,6 +1200,17 @@ bool nrf_nnrf_handle_nf_discover(
                         ogs_plmn_id_hexdump(
                             &discovery_option->tai.plmn_id),
                         discovery_option->tai.tac.v);
+        }
+        if (discovery_option->num_of_tai_list) {
+            for (i = 0; i < discovery_option->num_of_tai_list; i++)
+                ogs_debug("[%d] tai-list[PLMN_ID:%06x,TAC:%d]", i,
+                        ogs_plmn_id_hexdump(
+                            &discovery_option->tai_list[i].plmn_id),
+                        discovery_option->tai_list[i].tac.v);
+        }
+        if (discovery_option->supported_features) {
+            ogs_debug("supported-features[0x%llx]",
+                (long long)discovery_option->supported_features);
         }
         if (discovery_option->guami_presence) {
             ogs_debug("guami[PLMN_ID:%06x,AMF_ID:%x]",
@@ -1227,7 +1303,15 @@ bool nrf_nnrf_handle_nf_discover(
     SearchResult->nf_instances = OpenAPI_list_create();
     ogs_assert(SearchResult->nf_instances);
 
+    /* the preferences of the query that the NFs returned have to meet: those that some NF meets, when some NF meets all of them */
+    required = discovery_option ?
+        ogs_sbi_discovery_required_preferences(
+                recvmsg->param.target_nf_type,
+                recvmsg->param.requester_nf_type, discovery_option) : 0;
+
     i = 0;
+    pass = 0;
+again:
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
         if (NF_INSTANCE_EXCLUDED_FROM_DISCOVERY(nf_instance))
             continue;
@@ -1243,11 +1327,23 @@ bool nrf_nnrf_handle_nf_discover(
                 nf_instance, recvmsg->param.requester_nf_type) == false)
             continue;
 
+        /* the second pass names the AMFs that act as a backup for the GUAMI (see below) */
         if (discovery_option &&
-            ogs_sbi_discovery_option_is_matched(
-                nf_instance,
-                recvmsg->param.requester_nf_type,
-                discovery_option) == false)
+            (pass == 0 ?
+                ogs_sbi_discovery_option_is_matched(
+                    nf_instance,
+                    recvmsg->param.requester_nf_type,
+                    discovery_option) :
+                ogs_sbi_discovery_option_is_backup_amf_matched(
+                    nf_instance,
+                    recvmsg->param.requester_nf_type,
+                    discovery_option)) == false)
+            continue;
+
+        /* the NFs that meet the preferences of the query, when some NF does */
+        if (pass == 0 && required &&
+                (required & ~ogs_sbi_discovery_option_preferences_met(
+                                nf_instance, discovery_option)) != 0)
             continue;
 
         if (recvmsg->param.limit && i >= recvmsg->param.limit)
@@ -1275,6 +1371,18 @@ bool nrf_nnrf_handle_nf_discover(
         OpenAPI_list_add(SearchResult->nf_instances, NFProfile);
 
         i++;
+    }
+
+    /*
+     * No AMF that serves the GUAMI is available (it failed, or it is removed as planned): the AMFs that act as a backup
+     * for it are returned.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+     */
+    if (pass == 0 && i == 0 && discovery_option &&
+            discovery_option->guami_presence &&
+            recvmsg->param.target_nf_type == OpenAPI_nf_type_AMF) {
+        pass = 1;
+        goto again;
     }
 
     if (recvmsg->param.limit) SearchResult->num_nf_inst_complete = i;

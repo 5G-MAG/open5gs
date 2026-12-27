@@ -161,3 +161,17 @@ bsf:
 #    client:
 #      nrf:
 #        - uri: https://nrf.localdomain
+
+################################################################################
+# MBS Session bindings
+################################################################################
+#  o An alternative BSF instance (TS 29.521 clauses 5.3.9.3.2 and 5.3.10.3.2): a query for an MBS Session that has no binding here and a
+#    deregistration of a binding that is not here are answered with a redirect to the same request at that instance. apiRoot is its HTTP
+#    or HTTPS URI, nfInstanceId (optional, a UUID) is sent as 3gpp-Sbi-Target-Nf-Id, redirect is temporary (307, the default) or
+#    permanent (308). Without it the query is answered with an empty array and the deregistration with 404. The consumers have to
+#    follow redirects (an SCP does it for them), as a PCF that asks whether a session is bound gets the redirect and no array.
+#  mbsBinding:
+#    alternative:
+#      apiRoot: https://bsf2.example.org:7777
+#      nfInstanceId: 54804518-4191-46b3-955c-ac631f953ed8
+#      redirect: temporary

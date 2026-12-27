@@ -73,6 +73,13 @@ ogs_pkbuf_t *upf_n4_build_session_establishment_response(uint8_t type,
     /* MBS Session N4 Information: the N19mb DL tunnel of the MBS sessions the PFCP session is associated with */
     upf_n19mb_sess_fill_info(sess, rsp->mbs_session_n4_information, OGS_ARRAY_SIZE(rsp->mbs_session_n4_information));
 
+    /* the TL-Container with the Get Response of the CN-TL */
+    if (sess->tl_response_len) {
+        rsp->tl_container.presence = 1;
+        rsp->tl_container.data = sess->tl_response;
+        rsp->tl_container.len = sess->tl_response_len;
+    }
+
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
@@ -123,6 +130,21 @@ ogs_pkbuf_t *upf_n4_build_session_modification_response(uint8_t type,
 
     /* MBS Session N4 Information: the N19mb DL tunnel of the MBS sessions the PFCP session is associated with, or no more with */
     upf_n19mb_sess_fill_info(sess, rsp->mbs_session_n4_information, OGS_ARRAY_SIZE(rsp->mbs_session_n4_information));
+
+    /* the TL-Container with the Set Response of the CN-TL */
+    if (sess->tl_response_len) {
+        rsp->tl_container.presence = 1;
+        rsp->tl_container.data = sess->tl_response;
+        rsp->tl_container.len = sess->tl_response_len;
+    }
+
+    /* the UMIC with the MANAGE USER PLANE NODE COMPLETE of the NW-TT */
+    if (sess->umic_response_len) {
+        rsp->tsc_management_information.presence = 1;
+        rsp->tsc_management_information.user_plane_node_management_information_container.presence = 1;
+        rsp->tsc_management_information.user_plane_node_management_information_container.data = sess->umic_response;
+        rsp->tsc_management_information.user_plane_node_management_information_container.len = sess->umic_response_len;
+    }
 
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);

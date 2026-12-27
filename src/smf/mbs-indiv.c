@@ -573,13 +573,11 @@ static bool stale_qers(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
     return false;
 }
 
-/*
- * The part of the SMF that charges the PDU session (smf_pdu_chf_delivery_observer(), src/smf/pdu-chf.c) is of the broadcast branch: a weak
- * reference, so that this branch is complete without it and the observer is in place when the two branches meet.
- */
-extern void smf_pdu_chf_delivery_observer(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool individual) __attribute__((weak));
-
-static smf_mbs_indiv_delivery_f delivery_observer = smf_pdu_chf_delivery_observer;
+/* The observer of the delivery method of the joins (smf_mbs_indiv_set_delivery_observer()): none unless it is set. The charging of the PDU
+ * session is told by smf_mbs_indiv_handle_response() when the UPF has taken or dropped the PDRs of the individual delivery, so that a method
+ * that the UPF did not take is not reported, and the move itself is not reported as well; smf_pdu_chf_delivery_observer() (src/smf/pdu-chf.c)
+ * is the observer for a caller that wants the move itself reported. */
+static smf_mbs_indiv_delivery_f delivery_observer;
 
 void smf_mbs_indiv_set_delivery_observer(smf_mbs_indiv_delivery_f observer)
 {

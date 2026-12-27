@@ -84,6 +84,8 @@ void nssf_terminate(void);
 
 int bsf_initialize(void);
 void bsf_terminate(void);
+int nef_initialize(void);
+void nef_terminate(void);
 
 int upf_initialize(void);
 void upf_terminate(void);

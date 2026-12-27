@@ -270,6 +270,9 @@ void smf_sbi_send_smpolicycontrol_qnc_report(
 void smf_sbi_send_smpolicycontrol_qos_monitoring_report(
         smf_sess_t *sess, smf_bearer_t *qos_flow,
         const ogs_pfcp_qos_monitoring_measurement_t *measurement);
+/* A 5G-RG has joined or left IP multicast groups (TS 29.512 V19.7.0 clause C.3.4.2); takes the list of OpenAPI_ip_multicast_address_info_t */
+void smf_sbi_send_smpolicycontrol_ip_multicast_report(
+        smf_sess_t *sess, bool join, OpenAPI_list_t *infos);
 void smf_sbi_send_smpolicycontrol_rule_report(
         smf_sess_t *sess, bool success, smf_bearer_t **qos_flow, int num_of_qos_flow);
 // NOTE (borieher): Temporary workaround
@@ -290,13 +293,24 @@ int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi
 int smf_sbi_send_to_local_chf_of_sess(smf_sess_t *sess, const char *uri, ogs_sbi_client_t **client,
         ogs_sbi_request_t *(*build)(smf_sess_t *sess, void *data), int state, void *data);
 
+/* The same for the service \p service_name of any NF whose apiRoot is \p uri (the PCF of TS 29.513 clause 8.6.1 that is locally
+ * configured in the MB-SMF): the transaction is of that service, so its answer is handled with those of the service. */
+int smf_sbi_send_to_local_nf(smf_mbs_sess_t *mbs_sess, OpenAPI_service_name_e service_name, const char *uri,
+        ogs_sbi_client_t **client, ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), int state,
+        void *data);
+
 /* Namf_MBSBroadcast ContextCreate towards an AMF of the MBS session: a new entry of amf_list (kept only while the
  * request is outstanding or answered with "201 Created"). */
 int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess);
 
+/* The TAI of the MBS service area that the AMF of a ContextCreate is discovered for: mbs_sess->create_tai while the Create is
+ * for one that no AMF of the session serves, the first TAI of the area otherwise. False when the area has none. */
+bool smf_sbi_mbs_create_tai(const smf_mbs_sess_t *mbs_sess, ogs_5gs_tai_t *tai);
+
 /* Namf_MBSBroadcast ContextRelease towards every AMF that has a context of the MBS session. Returns the number of
  * requests that could not be sent. */
 int smf_sbi_send_mbs_broadcast_context_delete_all(smf_mbs_sess_t *mbs_sess);
+int smf_sbi_send_mbs_broadcast_context_delete(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
 
 /* The Nudm_SDM_Unsubscribe of the MBS subscription data of a UE: a DELETE of \p resource_uri through \p client, which no
  * transaction and no PDU session is waiting for. Returns false if the request could not be sent. */
@@ -311,6 +325,9 @@ bool smf_sbi_send_mbs_context_status_notify(smf_mbs_ctx_subsc_t *subsc, ogs_sbi_
 bool smf_sbi_send_amf_event_subscribe(smf_sess_t *sess, smf_mbs_aoi_t *aoi);
 /* The Namf_EventExposure_Unsubscribe of the subscription at \p resource_uri, sent to the AMF through \p client */
 bool smf_sbi_send_amf_event_unsubscribe(ogs_sbi_client_t *client, const char *resource_uri);
+/* The PATCH of the subscription of the Area Of Interest \p aoi of the PDU session \p sess (the AMF created it: it has its URI and client) with
+ * the areas it has now; the answer goes to smf_mbs_aoi_update_answered(). Basis: 3GPP TS 29.518 V19.8.0, clause 5.3.2.2.3. */
+bool smf_sbi_send_amf_event_update(smf_sess_t *sess, smf_mbs_aoi_t *aoi);
 
 /* Namf_MBSBroadcast ContextUpdate towards every AMF that has a context of the MBS session: with the updated MBS
  * service area if service_area, and telling whether the N2 information changed. Returns the number of requests that
