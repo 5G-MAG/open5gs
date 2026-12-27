@@ -125,7 +125,7 @@ static bool authorized(const char *path, const char *authorization)
 #define SM_CONTEXTS "/nsmf-pdusession/v1/sm-contexts"
 
 /* The same with a token of these claims, which is signed with the key; exp is relative */
-static bool accepted(ogs_sbi_jwt_key_t *key, const char *json, int exp)
+static bool accepted_at(const char *path, ogs_sbi_jwt_key_t *key, const char *json, int exp)
 {
     cJSON *claims = cJSON_Parse(json), *header = cJSON_CreateObject();
     char *token, *authorization;
@@ -137,12 +137,17 @@ static bool accepted(ogs_sbi_jwt_key_t *key, const char *json, int exp)
     cJSON_AddStringToObject(header, "kid", key->kid);
     token = ogs_sbi_jwt_sign(key, header, claims);
     authorization = ogs_msprintf("bearer %s", token);
-    rc = authorized(SM_CONTEXTS, authorization);
+    rc = authorized(path, authorization);
     ogs_free(authorization);
     ogs_free(token);
     cJSON_Delete(header);
     cJSON_Delete(claims);
     return rc;
+}
+
+static bool accepted(ogs_sbi_jwt_key_t *key, const char *json, int exp)
+{
+    return accepted_at(SM_CONTEXTS, key, json, exp);
 }
 
 #define CLAIMS(iss, aud, scope, more) \
@@ -178,6 +183,15 @@ static void test_producer(void)
     CHECK(answer.status == 401 && strstr(answer.challenge, "error=\"invalid_token\"") && !answer.cause[0]);
     CHECK(!accepted(nrf_key, CLAIMS(NRF_ID, "\"SMF\"", "nsmf-pdusession", ",\"nbf\":253402300000"), 60));
     CHECK(answer.status == 401);
+
+    /* The management API of the AMF, by the name of the service and not by what the URI has */
+    CHECK(!authorized("/namf-oam/v1/plmns", NULL));
+    CHECK(answer.status == 401 && !strcmp(answer.challenge, "Bearer realm=\"http://127.0.0.1:7777/namf-oam/v1\""));
+    CHECK(!accepted_at("/namf-oam/v1/plmns", nrf_key, CLAIMS(NRF_ID, "\"SMF\"", "namf-comm nsmf-pdusession", ""), 60));
+    CHECK(answer.status == 403 && strstr(answer.challenge, "error=\"insufficient_scope\", scope=\"namf-oam\""));
+    CHECK(accepted_at("/namf-oam/v1/plmns", nrf_key, CLAIMS(NRF_ID, "\"SMF\"", "namf-oam", ""), 60));
+    CHECK(!accepted_at(SM_CONTEXTS "/namf-oam", nrf_key, CLAIMS(NRF_ID, "\"SMF\"", "namf-oam", ""), 60));
+    CHECK(authorized("/nsmf-callback/v1/namf-oam", NULL));
 
     /* Claims that are missing */
     CHECK(!accepted(nrf_key, CLAIMS(NRF_ID, "\"SMF\"", "nsmf-pdusession", ""), 0));

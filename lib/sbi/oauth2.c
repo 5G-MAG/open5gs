@@ -289,6 +289,27 @@ OpenAPI_service_name_e ogs_sbi_service_from_uri(const char *uri, char **version)
     return service;
 }
 
+bool ogs_sbi_uri_is_of_service(const char *uri, const char *service, char **version)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_header_t header;
+    bool rc = false;
+
+    ogs_assert(uri);
+    ogs_assert(service);
+
+    memset(&header, 0, sizeof(header));
+    header.uri = (char *)uri;
+    if (ogs_sbi_parse_header(&message, &header) == OGS_OK)
+        rc = !strcmp(message.h.service.name, service);
+    if (rc && version) {
+        *version = ogs_strdup(message.h.api.version);
+        ogs_assert(*version);
+    }
+    ogs_sbi_header_free(&header);
+    return rc;
+}
+
 OpenAPI_service_name_e ogs_sbi_oauth2_service_from_uri(const char *uri, char **version)
 {
     OpenAPI_service_name_e service = ogs_sbi_service_from_uri(uri, NULL);
@@ -314,12 +335,11 @@ typedef struct reject_s {
 } reject_t;
 
 static bool verify_token(const char *token, const ogs_sbi_request_t *request, const char *service, reject_t *reject);
-static void send_reject(ogs_sbi_stream_t *stream, OpenAPI_service_name_e service, const char *version, const reject_t *reject);
+static void send_reject(ogs_sbi_stream_t *stream, const char *service, const char *version, const reject_t *reject);
 
 bool ogs_sbi_oauth2_authorize(ogs_sbi_request_t *request, ogs_sbi_stream_t *stream)
 {
-    OpenAPI_service_name_e service = OpenAPI_service_name_NULL;
-    const char *authorization = NULL, *token = NULL, *interface = NULL;
+    const char *service = NULL, *authorization = NULL, *token = NULL, *interface = NULL;
     char *version = NULL;
     reject_t reject;
     bool rc = true;
@@ -333,8 +353,13 @@ bool ogs_sbi_oauth2_authorize(ogs_sbi_request_t *request, ogs_sbi_stream_t *stre
     interface = ogs_sbi_server_from_stream(stream)->interface;
     if (interface && !strcmp(interface, OGS_SBI_INTERFACE_NAME_NORTHBOUND))
         return true;
-    service = ogs_sbi_oauth2_service_from_uri(request->h.uri, &version);
-    if (!service)
+    /* [Implementation-defined] Jaime (UPV): the management API of the AMF is not a service of 3GPP, and it needs a token of its own scope as the
+     * services do: with that of a service, each consumer of the AMF could change the PLMNs that it serves. */
+    if (ogs_sbi_uri_is_of_service(request->h.uri, OGS_SBI_SERVICE_NAME_NAMF_OAM, &version))
+        service = OGS_SBI_SERVICE_NAME_NAMF_OAM;
+    else
+        service = OpenAPI_service_name_ToString(ogs_sbi_oauth2_service_from_uri(request->h.uri, &version));
+    if (!version)
         return true;
 
     memset(&reject, 0, sizeof(reject));
@@ -346,7 +371,7 @@ bool ogs_sbi_oauth2_authorize(ogs_sbi_request_t *request, ogs_sbi_stream_t *stre
     } else {
         token = ogs_sbi_oauth2_bearer(authorization);
         if (token) {
-            rc = verify_token(token, request, OpenAPI_service_name_ToString(service), &reject);
+            rc = verify_token(token, request, service, &reject);
         } else {
             rc = false;
             reject.status = OGS_SBI_HTTP_STATUS_UNAUTHORIZED;
@@ -612,7 +637,7 @@ static bool serves_plmn(const cJSON *plmn)
 /*
  * TS 29.500 V19.7.1 clause 6.7.3: “it shall return the HTTP "401 Unauthorized" status code together with the "WWW-Authenticate" header”
  */
-static void send_reject(ogs_sbi_stream_t *stream, OpenAPI_service_name_e service, const char *version, const reject_t *reject)
+static void send_reject(ogs_sbi_stream_t *stream, const char *service, const char *version, const reject_t *reject)
 {
     ogs_sbi_message_t message;
     ogs_sbi_response_t *response = NULL;
@@ -643,12 +668,12 @@ static void send_reject(ogs_sbi_stream_t *stream, OpenAPI_service_name_e service
     if (reject->status == OGS_SBI_HTTP_STATUS_UNAUTHORIZED || reject->error) {
         server = ogs_sbi_server_uri(ogs_sbi_server_from_stream(stream), NULL);
         ogs_assert(server);
-        challenge = ogs_msprintf("Bearer realm=\"%s/%s/%s\"", server, OpenAPI_service_name_ToString(service), version);
+        challenge = ogs_msprintf("Bearer realm=\"%s/%s/%s\"", server, service, version);
         ogs_assert(challenge);
         if (reject->error)
             challenge = ogs_mstrcatf(challenge, ", error=\"%s\"", reject->error);
         if (reject->error && !strcmp(reject->error, "insufficient_scope"))
-            challenge = ogs_mstrcatf(challenge, ", scope=\"%s\"", OpenAPI_service_name_ToString(service));
+            challenge = ogs_mstrcatf(challenge, ", scope=\"%s\"", service);
         ogs_assert(challenge);
         ogs_sbi_header_set(response->http.headers, OGS_SBI_WWW_AUTHENTICATE, challenge);
         ogs_free(challenge);

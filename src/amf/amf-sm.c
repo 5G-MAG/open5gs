@@ -112,7 +112,8 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
          * Special handling for NAMF_OAM custom API
          */
         if (sbi_request->h.uri &&
-            strstr(sbi_request->h.uri, OGS_SBI_SERVICE_NAME_NAMF_OAM) != NULL) {
+            ogs_sbi_uri_is_of_service(sbi_request->h.uri,
+                OGS_SBI_SERVICE_NAME_NAMF_OAM, NULL)) {
             rv = ogs_sbi_parse_header(&sbi_message, &sbi_request->h);
             if (rv != OGS_OK) {
                 ogs_error("cannot parse HTTP header");

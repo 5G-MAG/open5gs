@@ -71,6 +71,8 @@ int ogs_sbi_oauth2_yaml_strings(ogs_yaml_iter_t *parent, const char **value, int
 bool ogs_sbi_is_notification(const ogs_sbi_message_t *message);
 /* The NF service that the URI of a request is for; OpenAPI_service_name_NULL if there is none. version can be NULL, or is to be freed */
 OpenAPI_service_name_e ogs_sbi_service_from_uri(const char *uri, char **version);
+/* The URI of a request is for the service of this name, which may be one that 3GPP does not define. version as above */
+bool ogs_sbi_uri_is_of_service(const char *uri, const char *service, char **version);
 /* The same, only if the access to the service needs a token */
 OpenAPI_service_name_e ogs_sbi_oauth2_service_from_uri(const char *uri, char **version);
 
