@@ -35,6 +35,15 @@ int ogs_sbi_server_handler(ogs_sbi_request_t *request, void *data)
     ogs_assert(request);
     ogs_assert(data);
 
+    if (ogs_sbi_oauth2_config()->enabled) {
+        ogs_sbi_stream_t *stream =
+            ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
+
+        ogs_assert(stream);
+        if (!ogs_sbi_oauth2_authorize(request, stream))
+            return OGS_OK;
+    }
+
     e = ogs_event_new(OGS_EVENT_SBI_SERVER);
     ogs_assert(e);
 

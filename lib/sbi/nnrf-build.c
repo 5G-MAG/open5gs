@@ -762,6 +762,12 @@ static OpenAPI_nf_service_t *build_nf_service(
     else
         OpenAPI_list_free(AllowedNfTypeList);
 
+    /* TS 29.510 V19.8.0 table 6.1.6.2.3-1 */
+    if (ogs_sbi_oauth2_config()->enabled) {
+        NFService->is_oauth2_required = true;
+        NFService->oauth2_required = ogs_sbi_oauth2_config()->required;
+    }
+
     NFService->is_priority = true;
     NFService->priority = nf_service->priority;
     NFService->is_capacity = true;

@@ -70,6 +70,8 @@ void ogs_sbi_context_init(OpenAPI_nf_type_e nf_type)
     ogs_sbi_nf_instance_set_id(self.nf_instance, nf_instance_id);
     ogs_sbi_nf_instance_set_type(self.nf_instance, nf_type);
 
+    ogs_sbi_oauth2_init();
+
     /* Add NRF NF-Instance */
     if (nf_type != OpenAPI_nf_type_NRF) {
         self.nrf_instance = ogs_sbi_nf_instance_add();
@@ -98,6 +100,8 @@ void ogs_sbi_context_final(void)
     ogs_pool_final(&subscription_spec_pool);
 
     ogs_pool_final(&xact_pool);
+
+    ogs_sbi_oauth2_final();
 
     ogs_sbi_nf_instance_remove_all();
 
@@ -398,6 +402,13 @@ int ogs_sbi_context_parse_config(
                                         "config() failed");
                                 return rv;
                             }
+                        } else if (!strcmp(sbi_key, "oauth2")) {
+                            rv = ogs_sbi_oauth2_parse_config(&sbi_iter);
+                            if (rv != OGS_OK) {
+                                ogs_error("ogs_sbi_oauth2_parse_config() "
+                                        "failed");
+                                return rv;
+                            }
                         } else if (!strcmp(sbi_key, "client")) {
                             ogs_yaml_iter_t client_iter;
                             ogs_yaml_iter_recurse(&sbi_iter, &client_iter);
@@ -650,6 +661,9 @@ int ogs_sbi_context_parse_config(
     }
 
     rv = ogs_sbi_context_validation(local, nrf, scp);
+    if (rv != OGS_OK) return rv;
+
+    rv = ogs_sbi_oauth2_validate();
     if (rv != OGS_OK) return rv;
 
     return OGS_OK;

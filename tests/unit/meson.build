@@ -340,6 +340,13 @@ sbi_jwt_unit_exe = executable('sbi-jwt',
 
 test('sbi-jwt', sbi_jwt_unit_exe, is_parallel : false, suite: 'unit')
 
+sbi_oauth2_unit_exe = executable('sbi-oauth2',
+    sources : files('sbi-oauth2-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsbi_dep)
+
+test('sbi-oauth2', sbi_oauth2_unit_exe, is_parallel : false, suite: 'unit')
+
 bsf_mbs_unit_exe = executable('bsf-mbs',
     sources : files('bsf-mbs-test.c'),
     include_directories : include_directories('../../src/bsf'),

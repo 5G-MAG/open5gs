@@ -262,6 +262,8 @@ int nssf_context_parse_config(void)
                                             YAML_SEQUENCE_NODE);
                                 }
                             }
+                        } else if (!strcmp(sbi_key, "oauth2")) {
+                            /* handle config in sbi library */
                         } else
                             ogs_warn("unknown key `%s`", sbi_key);
                     }

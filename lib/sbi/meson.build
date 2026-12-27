@@ -32,6 +32,7 @@ libsbi_sources = files('''
     message.c
     json-body.c
     jwt.c
+    oauth2.c
 
     mhd-server.c
     nghttp2-server.c

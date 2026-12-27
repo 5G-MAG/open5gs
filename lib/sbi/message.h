@@ -23,6 +23,7 @@
 
 #ifndef OGS_SBI_MESSAGE_H
 #define OGS_SBI_MESSAGE_H
+#include <openssl/x509.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -836,6 +837,8 @@ typedef struct ogs_sbi_request_s {
 
     /* Set by the server: the request arrived over a TLS connection */
     bool tls;
+    /* Set by the server: the TLS certificate of the client, NULL if there is none */
+    X509 *peer_cert;
 } ogs_sbi_request_t;
 
 typedef struct ogs_sbi_response_s {

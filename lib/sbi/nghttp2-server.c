@@ -803,6 +803,9 @@ static ogs_sbi_stream_t *stream_add(
         return NULL;
     }
     stream->request->tls = sbi_sess->ssl != NULL;
+    if (sbi_sess->ssl)
+        stream->request->peer_cert =
+            SSL_get_peer_certificate(sbi_sess->ssl);
 
     stream->stream_id = stream_id;
     sbi_sess->last_stream_id = stream_id;
