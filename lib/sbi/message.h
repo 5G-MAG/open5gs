@@ -882,8 +882,8 @@ ogs_sbi_response_t *ogs_sbi_build_response(
 int ogs_sbi_parse_response(
         ogs_sbi_message_t *message, ogs_sbi_response_t *response);
 
-#define ogs_sbi_header_set(ht, key, val) \
-    ogs_hash_set(ht, ogs_strdup(key), strlen(key), ogs_strdup(val))
+/* The value takes the place of the one that the key has. NULL removes the key */
+void ogs_sbi_header_set(ogs_hash_t *ht, const char *key, const char *val);
 #define ogs_sbi_header_get(ht, key) \
     ogs_hash_get(ht, key, strlen(key))
 /* The resource of the NRF that gives the access tokens (TS 29.510 V19.8.0 clause 6.3.5.1.1), which has no API name nor version */

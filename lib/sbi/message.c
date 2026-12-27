@@ -1661,6 +1661,35 @@ const char *ogs_sbi_header_find(ogs_hash_t *ht, const char *key)
     return NULL;
 }
 
+void ogs_sbi_header_set(ogs_hash_t *ht, const char *key, const char *val)
+{
+    ogs_hash_index_t *hi = NULL;
+    char *old_key = NULL, *old_val = NULL, *new_key = NULL, *new_val = NULL;
+
+    ogs_assert(ht);
+    ogs_assert(key);
+
+    if (val) {
+        new_key = ogs_strdup(key);
+        new_val = ogs_strdup(val);
+        ogs_assert(new_key && new_val);
+    }
+    if (ogs_sbi_header_get(ht, key)) {
+        for (hi = ogs_hash_first(ht); hi; hi = ogs_hash_next(hi)) {
+            if (strcmp(ogs_hash_this_key(hi), key))
+                continue;
+            old_key = (char *)ogs_hash_this_key(hi);
+            old_val = ogs_hash_this_val(hi);
+        }
+        /* The table keeps the key of the first time: it has to go with it */
+        ogs_hash_set(ht, key, strlen(key), NULL);
+        ogs_free(old_key);
+        ogs_free(old_val);
+    }
+    if (val)
+        ogs_hash_set(ht, new_key, strlen(new_key), new_val);
+}
+
 void ogs_sbi_header_replace(ogs_hash_t *ht, const char *key, const char *val)
 {
     ogs_hash_index_t *hi = NULL;

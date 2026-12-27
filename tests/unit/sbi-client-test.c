@@ -309,6 +309,23 @@ static void test_queue_that_fails(void)
     content_type = NULL;
 }
 
+static void test_header_set(void)
+{
+    ogs_hash_t *headers = ogs_hash_make();
+    char key[] = "Name";
+    size_t blocks;
+
+    ogs_sbi_header_set(headers, key, "a");
+    blocks = talloc_total_blocks(__ogs_talloc_core);
+    ogs_sbi_header_set(headers, key, "b");
+    ogs_sbi_header_set(headers, key, ogs_sbi_header_get(headers, key));
+    CHECK(talloc_total_blocks(__ogs_talloc_core) == blocks);
+    CHECK(ogs_hash_count(headers) == 1 && !strcmp(ogs_sbi_header_get(headers, key), "b"));
+    ogs_sbi_header_set(headers, key, NULL);
+    CHECK(ogs_hash_count(headers) == 0 && talloc_total_blocks(__ogs_talloc_core) < blocks);
+    ogs_sbi_http_hash_free(headers);
+}
+
 static void test_content_type(void)
 {
     static const char *supported[] = {
@@ -352,6 +369,7 @@ int main(void)
     test_overload();
     test_content_type();
     test_silent_server();
+    test_header_set();
     test_queue_that_fails();
 
     ogs_sbi_server_stop_all();
