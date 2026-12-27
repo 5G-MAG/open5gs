@@ -1672,6 +1672,65 @@ static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const
     return params;
 }
 
+/* One Shared NG-U Multicast TNL Information of the LL SSM and the C-TEID of the session, TS 38.413 V19.4.0 clause 9.3.2.16 */
+static NGAP_SharedNGU_MulticastTNLInformation_t *shared_multicast_tnl_info(smf_mbs_sess_t *mbs_sess)
+{
+    NGAP_SharedNGU_MulticastTNLInformation_t *shared = CALLOC(1, sizeof(*shared));
+
+    ogs_assert(shared);
+    ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.dest_ip_addr, &shared->iP_MulticastAddress);
+    ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.src_ip_addr, &shared->iP_SourceAddress);
+    ogs_asn_uint32_to_OCTET_STRING(mbs_sess->c_teid, &shared->gTP_TEID);
+    return shared;
+}
+
+static bool has_ll_ssm(const smf_mbs_sess_t *mbs_sess)
+{
+    return mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6;
+}
+
+/* MBS Session TNL Information 5GC of TS 38.413 V19.4.0 clause 9.3.2.15: location independent, the Shared NG-U Multicast TNL
+ * Information; location dependent, a list of them by MBS Area Session ID (1..maxnoofMBSServiceAreaInformation items).
+ * An MBS session of this MB-SMF is one area session of a location dependent MBS service (it has its own Area Session ID and LL
+ * SSM): the list has the items of its own and of the other parts of the service with an LL SSM, its own first.
+ * NULL when no address is known. */
+static NGAP_MBS_SessionTNLInfo5GC_t *mbs_session_tnl_info_5gc(smf_mbs_sess_t *mbs_sess)
+{
+    NGAP_MBS_SessionTNLInfo5GC_t *info = NULL;
+    NGAP_MBS_SessionTNLInfo5GCList_t *list = NULL;
+    smf_mbs_sess_t *part = mbs_sess;
+
+    while (part) {
+        if (has_ll_ssm(part)) {
+            if (!info) {
+                info = CALLOC(1, sizeof(*info));
+                ogs_assert(info);
+            }
+            if (part->location_dependent) {
+                NGAP_MBS_SessionTNLInfo5GCItem_t *item = CALLOC(1, sizeof(*item));
+
+                ogs_assert(item);
+                if (!list) {
+                    list = CALLOC(1, sizeof(*list));
+                    ogs_assert(list);
+                    info->present = NGAP_MBS_SessionTNLInfo5GC_PR_locationdependent;
+                    info->choice.locationdependent = list;
+                }
+                item->mBS_AreaSessionID = part->area_session_id;
+                item->sharedNGU_MulticastTNLInformation = shared_multicast_tnl_info(part);
+                ASN_SEQUENCE_ADD(&list->list, item);
+            } else {
+                info->present = NGAP_MBS_SessionTNLInfo5GC_PR_locationindependent;
+                info->choice.locationindependent = shared_multicast_tnl_info(part);
+            }
+        }
+        if (list && list->list.count == NGAP_maxnoofMBSServiceAreaInformation)
+            break;
+        part = smf_mbs_sess_next_part(mbs_sess, part == mbs_sess ? NULL : part);
+    }
+    return info;
+}
+
 ogs_pkbuf_t *ngap_build_mbs_session_setup_or_modification_request_transfer(smf_mbs_sess_t *mbs_sess)
 {
     return ngap_build_mbs_session_modification_request_transfer(mbs_sess, false);
@@ -1691,11 +1750,6 @@ ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(smf_mbs_sess_t
     // MBS Session TNL Information 5GC
     NGAP_MBS_SessionTNLInfo5GC_t *mBS_SessionTNLInfo5GC = NULL;
 
-    NGAP_SharedNGU_MulticastTNLInformation_t *sharedNGU_MulticastTNLInformation = NULL;
-    NGAP_TransportLayerAddress_t *iP_MulticastAddress = NULL;
-	NGAP_TransportLayerAddress_t *iP_SourceAddress = NULL;
-    NGAP_GTP_TEID_t *gTP_TEID = NULL;
-
     // MBS QoS Flows To Be Setup or Modified List
     NGAP_MBS_QoSFlowsToBeSetupList_t *mBS_QoSFlowsToBeSetupList = NULL;
 
@@ -1711,7 +1765,10 @@ ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(smf_mbs_sess_t
 
     // The IE is optional (TS 38.413 V18.8.0 cl. 9.3.5.3, "MBS Session TNL Information 5GC | O"): it is left out when
     // the MB-UPF returned no low-layer SSM, so there is no multicast address to carry.
-    if (mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
+    /* TS 38.413 V19.4.0 clause 8.17.2.2: "the NG-RAN node shall replace the previously provided information by the newly
+     * received one": a node that broadcasts other parts of the session goes on with those that are listed. */
+    mBS_SessionTNLInfo5GC = mbs_session_tnl_info_5gc(mbs_sess);
+    if (mBS_SessionTNLInfo5GC) {
         // MBS Session TNL Information 5GC - 9.3.2.15 (O)
         ie = CALLOC(1, sizeof(NGAP_MBSSessionSetupOrModRequestTransferIEs_t));
         ogs_assert(ie);
@@ -1720,46 +1777,7 @@ ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(smf_mbs_sess_t
         ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionTNLInfo5GC;
         ie->criticality = NGAP_Criticality_reject;
         ie->value.present = NGAP_MBSSessionSetupOrModRequestTransferIEs__value_PR_MBS_SessionTNLInfo5GC;
-
-        mBS_SessionTNLInfo5GC = CALLOC(1, sizeof(*mBS_SessionTNLInfo5GC));
-        ogs_assert(mBS_SessionTNLInfo5GC);
         ie->value.choice.MBS_SessionTNLInfo5GC = mBS_SessionTNLInfo5GC;
-
-            /* TS 38.413 V18.10.0 clause 9.3.2.15: "location independent: Shared NG-U Multicast TNL Information";
-             * "location dependent: MBS Session TNL Information 5GC List ... MBS Session TNL Information 5GC Item
-             * (1..<maxnoofMBSServiceAreaInformation>): MBS Area Session ID, Shared NG-U Multicast TNL Information".
-             * An MBS session of this MB-SMF is one area session of a location dependent MBS service (it has its own
-             * Area Session ID and LL SSM), so its list has the one item. */
-        sharedNGU_MulticastTNLInformation = CALLOC(1, sizeof(NGAP_SharedNGU_MulticastTNLInformation_t));
-        ogs_assert(sharedNGU_MulticastTNLInformation);
-
-        if (mbs_sess->location_dependent) {
-            NGAP_MBS_SessionTNLInfo5GCList_t *list = CALLOC(1, sizeof(*list));
-            NGAP_MBS_SessionTNLInfo5GCItem_t *item = CALLOC(1, sizeof(*item));
-
-            ogs_assert(list);
-            ogs_assert(item);
-            item->mBS_AreaSessionID = mbs_sess->area_session_id;
-            item->sharedNGU_MulticastTNLInformation = sharedNGU_MulticastTNLInformation;
-            ASN_SEQUENCE_ADD(&list->list, item);
-            mBS_SessionTNLInfo5GC->present = NGAP_MBS_SessionTNLInfo5GC_PR_locationdependent;
-            mBS_SessionTNLInfo5GC->choice.locationdependent = list;
-        } else {
-            mBS_SessionTNLInfo5GC->present = NGAP_MBS_SessionTNLInfo5GC_PR_locationindependent;
-            mBS_SessionTNLInfo5GC->choice.locationindependent = sharedNGU_MulticastTNLInformation;
-        }
-
-        // Transport Layer Address - 9.3.2.4 (M)
-        iP_MulticastAddress = &sharedNGU_MulticastTNLInformation->iP_MulticastAddress;
-        ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.dest_ip_addr, iP_MulticastAddress);
-
-        // Transport Layer Address - 9.3.2.4 (M)
-        iP_SourceAddress = &sharedNGU_MulticastTNLInformation->iP_SourceAddress;
-        ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.src_ip_addr, iP_SourceAddress);
-
-        // GTP-TEID - 9.3.2.5 (M)
-        gTP_TEID = &sharedNGU_MulticastTNLInformation->gTP_TEID;
-        ogs_asn_uint32_to_OCTET_STRING(mbs_sess->c_teid, gTP_TEID);
     }
 
     // MBS QoS Flows To Be Setup List - 9.3.1.236 (M)

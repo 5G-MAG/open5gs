@@ -23992,6 +23992,250 @@ static void test_nid_of_the_mbs_session_that_has_ended(void)
     ogs_free(sess);
 }
 
+/* The MBS Session TNL Information NG-RAN of a node that gives a tunnel for each of the areas listed, by Area Session ID */
+static NGAP_MBS_SessionTNLInfoNGRAN_t *area_tunnels_of_node(const int *area_ids, const uint32_t *teids, int n)
+{
+    NGAP_MBS_SessionTNLInfoNGRAN_t *tnl = CALLOC(1, sizeof(*tnl));
+    NGAP_MBS_SessionTNLInfoNGRANList_t *list = CALLOC(1, sizeof(*list));
+    int i;
+
+    for (i = 0; i < n; i++) {
+        NGAP_MBS_SessionTNLInfoNGRANItem_t *item = CALLOC(1, sizeof(*item));
+        NGAP_UPTransportLayerInformation_t *up = CALLOC(1, sizeof(*up));
+        NGAP_GTPTunnel_t *gtp = CALLOC(1, sizeof(*gtp));
+        ogs_ip_t ip;
+        struct in_addr a4;
+
+        memset(&ip, 0, sizeof(ip));
+        inet_pton(AF_INET, "10.20.30.50", &a4);
+        ip.ipv4 = 1;
+        ip.addr = a4.s_addr;
+        ip.len = OGS_IPV4_LEN;
+        ogs_asn_ip_to_BIT_STRING(&ip, &gtp->transportLayerAddress);
+        ogs_asn_uint32_to_OCTET_STRING(teids[i], &gtp->gTP_TEID);
+        up->present = NGAP_UPTransportLayerInformation_PR_gTPTunnel;
+        up->choice.gTPTunnel = gtp;
+        item->mBS_AreaSessionID = area_ids[i];
+        item->sharedNGU_UnicastTNLInformation = up;
+        ASN_SEQUENCE_ADD(&list->list, item);
+    }
+    tnl->present = NGAP_MBS_SessionTNLInfoNGRAN_PR_locationdependent;
+    tnl->choice.locationdependent = list;
+    return tnl;
+}
+
+static ogs_pkbuf_t *encode_area_response_transfer(const int *area_ids, const uint32_t *teids, int n)
+{
+    NGAP_MBSSessionSetupOrModResponseTransfer_t transfer;
+
+    memset(&transfer, 0, sizeof(transfer));
+    transfer.mBS_SessionTNLInfoNGRAN = area_tunnels_of_node(area_ids, teids, n);
+    return ogs_asn_encode(&asn_DEF_NGAP_MBSSessionSetupOrModResponseTransfer, &transfer);
+}
+
+static ogs_pkbuf_t *encode_area_transport_request_transfer(ogs_tmgi_t *tmgi, const int *area_ids, const uint32_t *teids,
+        int n)
+{
+    NGAP_BroadcastTransportRequestTransfer_t transfer;
+
+    memset(&transfer, 0, sizeof(transfer));
+    transfer.mBS_SessionID = CALLOC(1, sizeof(*transfer.mBS_SessionID));
+    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &transfer.mBS_SessionID->tMGI);
+    transfer.mBS_SessionTNLInfoNGRAN = area_tunnels_of_node(area_ids, teids, n);
+    return ogs_asn_encode(&asn_DEF_NGAP_BroadcastTransportRequestTransfer, &transfer);
+}
+
+/* The Area Session IDs and TEIDs of the MBS Session TNL Information 5GC in the transfer that goes to the AMF, in the order they
+ * come. Returns how many; -1 when there is no list. */
+static int areas_with_transport_in_request(smf_mbs_sess_t *mbs_sess, int *ids, uint32_t *teids, int max)
+{
+    NGAP_MBSSessionSetupOrModRequestTransfer_t message;
+    ogs_pkbuf_t *pkbuf = ngap_build_mbs_session_modification_request_transfer(mbs_sess, false);
+    int i, j, count = -1;
+
+    CHECK(pkbuf != NULL);
+    if (!pkbuf)
+        return -1;
+    memset(&message, 0, sizeof(message));
+    if (ogs_asn_decode(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &message, sizeof(message), pkbuf) == OGS_OK) {
+        for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+            NGAP_MBSSessionSetupOrModRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+            NGAP_MBS_SessionTNLInfo5GC_t *info = NULL;
+
+            if (ie->id != NGAP_ProtocolIE_ID_id_MBS_SessionTNLInfo5GC)
+                continue;
+            info = ie->value.choice.MBS_SessionTNLInfo5GC;
+            if (info->present != NGAP_MBS_SessionTNLInfo5GC_PR_locationdependent)
+                continue;
+            count = info->choice.locationdependent->list.count;
+            for (j = 0; j < count && j < max; j++) {
+                NGAP_MBS_SessionTNLInfo5GCItem_t *item = info->choice.locationdependent->list.array[j];
+
+                ids[j] = item->mBS_AreaSessionID;
+                ogs_asn_OCTET_STRING_to_uint32(&item->sharedNGU_MulticastTNLInformation->gTP_TEID, &teids[j]);
+            }
+        }
+    }
+    ogs_asn_free(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &message);
+    ogs_pkbuf_free(pkbuf);
+    return count;
+}
+
+/* A broadcast session in two areas, the Area Session IDs 1 and 2: the MBS Session TNL Information 5GC that goes to the AMF lists
+ * the areas, its own first, and a tunnel that a node gives for the other area in its answer goes to that part.
+ *
+ * TS 38.413 V19.4.0 clause 8.17.2.2: “the NG-RAN node shall replace the previously provided information by the newly received one”
+ *
+ * TS 23.247 V19.3.0 clause 7.3.4: “The NG-RAN responds for service areas it handles with the Area Session ID(s) and DL tunnel endpoint(s) for the DL tunnel(s) from MB-SMF if unicast transport applies over N3mb between MB-UPF and NG-RAN.”
+ */
+static void test_tunnels_of_every_area_of_a_broadcast_session(void)
+{
+    static ogs_tmgi_t tmgi;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2] = { NULL, NULL };
+    smf_mbs_amf_t *amf[2];
+    smf_mbs_tunnel_changes_t ch, changes;
+    smf_mbs_transport_answer_t answers[SMF_MBS_MAX_TRANSPORT_ANSWERS];
+    ogs_sbi_message_t message;
+    OpenAPI_list_t *list;
+    OpenAPI_lnode_t *node;
+    OpenAPI_global_ran_node_id_t *ran;
+    ogs_pkbuf_t *rsp, *req;
+    smf_mbs_dl_tunnel_t *tunnel;
+    ogs_ip_t no_ssm;
+    cJSON *json;
+    OpenAPI_mbs_service_info_t *info;
+    smf_mbs_qos_flow_t *flow;
+    char *text_a, *text_b;
+    int ids[4], area_ids[2], i, n;
+    uint32_t teids[4], area_teids[2];
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)"C0DE09";
+    ogs_plmn_id_build(&tmgi.plmn_id, 1, 1, 2);
+    part[0] = create_session(&tmgi, false, true, "1", NULL, &result);
+    part[1] = create_session(&tmgi, false, true, "2", NULL, &result);
+    CHECK(part[0] && part[1] && part[0]->area_session_id == 1 && part[1]->area_session_id == 2);
+    if (!part[0] || !part[1]) {
+        if (part[0]) smf_mbs_sess_release(part[0]);
+        if (part[1]) smf_mbs_sess_release(part[1]);
+        return;
+    }
+    json = cJSON_Parse(serv_info_2_text);
+    info = OpenAPI_mbs_service_info_parseFromJSON(json);
+    cJSON_Delete(json);
+    for (i = 0; i < 2; i++) {
+        smf_mbs_qos_flows_from_service_info(info, &part[i]->mbs_qos_flow_list);
+        ogs_list_for_each(&part[i]->mbs_qos_flow_list, flow)
+            flow->qfi = 1;
+        part[i]->ll_ssm.src_ip_addr.ipv4 = 1;
+        part[i]->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+        part[i]->ll_ssm.src_ip_addr.addr = htobe32(0x0a000001);
+        part[i]->ll_ssm.dest_ip_addr.ipv4 = 1;
+        part[i]->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+        part[i]->ll_ssm.dest_ip_addr.addr = htobe32(0xe8000001 + i);
+        part[i]->c_teid = 0x101 + i;
+        amf[i] = smf_mbs_sess_amf_add(part[i]);
+        amf[i]->mbs_context_ref = ogs_strdup(i ? "2" : "1");
+        amf[i]->nf_instance_id = ogs_strdup("amf-1");
+    }
+    OpenAPI_mbs_service_info_free(info);
+
+    /* the request of either part lists both, its own first */
+    n = areas_with_transport_in_request(part[1], ids, teids, 4);
+    CHECK(n == 2 && ids[0] == 2 && teids[0] == 0x102 && ids[1] == 1 && teids[1] == 0x101);
+    n = areas_with_transport_in_request(part[0], ids, teids, 4);
+    CHECK(n == 2 && ids[0] == 1 && teids[0] == 0x101 && ids[1] == 2 && teids[1] == 0x102);
+
+    /* a part that is being released is not named, nor is one that has no LL SSM yet */
+    part[0]->release_triggered = true;
+    n = areas_with_transport_in_request(part[1], ids, teids, 4);
+    CHECK(n == 1 && ids[0] == 2 && teids[0] == 0x102);
+    part[0]->release_triggered = false;
+    no_ssm = part[0]->ll_ssm.dest_ip_addr;
+    memset(&part[0]->ll_ssm.dest_ip_addr, 0, sizeof(part[0]->ll_ssm.dest_ip_addr));
+    n = areas_with_transport_in_request(part[1], ids, teids, 4);
+    CHECK(n == 1 && ids[0] == 2);
+    part[0]->ll_ssm.dest_ip_addr = no_ssm;
+
+    /* the node answers with a tunnel for each area */
+    ran = OpenAPI_global_ran_node_id_parseFromJSON(cJSON_Parse(ran_a_text));
+    text_a = smf_mbs_ran_id_text(ran);
+    OpenAPI_global_ran_node_id_free(ran);
+    ran = OpenAPI_global_ran_node_id_parseFromJSON(cJSON_Parse(ran_b_text));
+    text_b = smf_mbs_ran_id_text(ran);
+    OpenAPI_global_ran_node_id_free(ran);
+
+    area_ids[0] = 1;
+    area_ids[1] = 2;
+    area_teids[0] = 0x21;
+    area_teids[1] = 0x22;
+    rsp = encode_area_response_transfer(area_ids, area_teids, 2);
+    CHECK(rsp != NULL);
+    memset(&message, 0, sizeof(message));
+    message.part[0].pkbuf = rsp;
+    message.part[0].content_id = (char *)"n2-a";
+    message.num_of_part = 1;
+    list = OpenAPI_list_create();
+    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_RSP, "n2-a", ran_a_text));
+    n = smf_mbs_sess_take_amf_answer(part[1], amf[1], OpenAPI_operation_status_NULL, list, &message, &ch);
+    CHECK(n >= 1);
+    tunnel = smf_mbs_sess_dl_tunnel_find(part[1], text_a);
+    CHECK(tunnel != NULL && tunnel->teid == 0x22);
+    tunnel = smf_mbs_sess_dl_tunnel_find(part[0], text_a);
+    CHECK(tunnel != NULL && tunnel->teid == 0x21);
+
+    /* the AMF of the other part is another one: the tunnel of that area is not taken for it */
+    ogs_free(amf[0]->nf_instance_id);
+    amf[0]->nf_instance_id = ogs_strdup("amf-2");
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+    list = OpenAPI_list_create();
+    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_RSP, "n2-a", ran_b_text));
+    n = smf_mbs_sess_take_amf_answer(part[1], amf[1], OpenAPI_operation_status_NULL, list, &message, &ch);
+    CHECK(n >= 1);
+    CHECK(smf_mbs_sess_dl_tunnel_find(part[1], text_b) != NULL && smf_mbs_sess_dl_tunnel_find(part[0], text_b) == NULL);
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+    ogs_pkbuf_free(rsp);
+
+    /* the node asks for a transport in the Broadcast Session Transport Request: the same */
+    ogs_free(amf[0]->nf_instance_id);
+    amf[0]->nf_instance_id = ogs_strdup("amf-1");
+    area_teids[0] = 0x31;
+    area_teids[1] = 0x32;
+    req = encode_area_transport_request_transfer(part[1]->tmgi, area_ids, area_teids, 2);
+    CHECK(req != NULL);
+    memset(&message, 0, sizeof(message));
+    message.part[0].pkbuf = req;
+    message.part[0].content_id = (char *)"n2-t";
+    message.num_of_part = 1;
+    list = OpenAPI_list_create();
+    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_BC_TRA_REQ, "n2-t", ran_b_text));
+    memset(answers, 0, sizeof(answers));
+    n = smf_mbs_sess_answer_transport_requests(part[1], amf[1], list, &message, &changes, answers,
+            SMF_MBS_MAX_TRANSPORT_ANSWERS);
+    CHECK(n == 1);
+    tunnel = smf_mbs_sess_dl_tunnel_find(part[1], text_b);
+    CHECK(tunnel != NULL && tunnel->teid == 0x32);
+    tunnel = smf_mbs_sess_dl_tunnel_find(part[0], text_b);
+    CHECK(tunnel != NULL && tunnel->teid == 0x31);
+    for (i = 0; i < n; i++)
+        if (answers[i].transfer)
+            ogs_pkbuf_free(answers[i].transfer);
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+    ogs_pkbuf_free(req);
+
+    ogs_free(text_a);
+    ogs_free(text_b);
+    smf_mbs_sess_release(part[0]);
+    smf_mbs_sess_release(part[1]);
+}
+
 /* TS 29.244 V19.6.0 clause 5.34.2.2: a flow that an Update adds is forwarded as those the session has: with the Apply Action of
  * their FARs and, with MBSU, to the DL tunnels known, which a Create FAR holds up to 8 of. The others follow, for the FAR of
  * the new flow alone. */
@@ -26093,6 +26337,7 @@ int main(void)
     test_nid_in_the_n2_information();
     test_nid_in_the_mbs_session_id_of_the_join_and_leave_of_a_pdu_session();
     test_nid_of_the_mbs_session_that_has_ended();
+    test_tunnels_of_every_area_of_a_broadcast_session();
     test_requests_that_the_state_of_the_pdu_session_does_not_take_are_answered();
     test_4fc67beaf008_5c79932cf5a6_56bb631d557b_e0c55ae6718d_13df8cc1b82d_c0567f25b731_54c8f40b3bea_7fa58eb3d015_deactivation_stops_forwarding();
     test_98d31e9d77ec_64d18c7eeda2_context_update_request();

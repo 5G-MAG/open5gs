@@ -1837,6 +1837,10 @@ bool smf_mbs_area_session_id_is_valid(int area_session_id);
 bool smf_mbs_sess_has_nid(const smf_mbs_sess_t *mbs_sess, const char *nid);
 /* Whether the MBS session (a part of a location dependent session too) has the TMGI \p tmgi */
 bool smf_mbs_sess_has_tmgi(smf_mbs_sess_t *mbs_sess, ogs_tmgi_t *tmgi);
+/* The next part of the location dependent MBS session \p mbs_sess after \p part (the first one when \p part is NULL): the
+ * other sessions of its TMGI and NID, one that is being released left out. NULL when there is no more, or when the
+ * session is not location dependent. */
+smf_mbs_sess_t *smf_mbs_sess_next_part(const smf_mbs_sess_t *mbs_sess, smf_mbs_sess_t *part);
 /* The part of a location dependent MBS session of \p tmgi whose MBS service area covers the TAI \p tai or the NR cell
  * \p cgi (TS 23.247 V19.3.0 clause 7.2.4.2.1); NULL when none does */
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const ogs_5gs_tai_t *tai,

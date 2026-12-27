@@ -104,6 +104,17 @@ static bool tunnel_of_tnl_info(NGAP_MBS_SessionTNLInfoNGRAN_t *tnl, bool has_are
     return ok;
 }
 
+static bool decode_response_transfer(ogs_pkbuf_t *pkbuf, NGAP_MBSSessionSetupOrModResponseTransfer_t *transfer)
+{
+    memset(transfer, 0, sizeof(*transfer));
+    if (ogs_asn_decode(&asn_DEF_NGAP_MBSSessionSetupOrModResponseTransfer, transfer, sizeof(*transfer), pkbuf) !=
+            OGS_OK) {
+        ogs_error("MBS Session Setup or Modification Response Transfer: cannot decode");
+        return false;
+    }
+    return true;
+}
+
 bool smf_mbs_n3mb_parse_response_transfer(ogs_pkbuf_t *pkbuf, bool has_area_session_id, uint16_t area_session_id,
         bool *has_tunnel, ogs_ip_t *addr, uint32_t *teid)
 {
@@ -116,12 +127,8 @@ bool smf_mbs_n3mb_parse_response_transfer(ogs_pkbuf_t *pkbuf, bool has_area_sess
     ogs_assert(teid);
 
     *has_tunnel = false;
-    memset(&transfer, 0, sizeof(transfer));
-    if (ogs_asn_decode(&asn_DEF_NGAP_MBSSessionSetupOrModResponseTransfer, &transfer, sizeof(transfer), pkbuf) !=
-            OGS_OK) {
-        ogs_error("MBS Session Setup or Modification Response Transfer: cannot decode");
+    if (!decode_response_transfer(pkbuf, &transfer))
         return false;
-    }
 
     ok = tunnel_of_tnl_info(transfer.mBS_SessionTNLInfoNGRAN, has_area_session_id, area_session_id, has_tunnel, addr,
             teid);
@@ -462,6 +469,40 @@ int smf_mbs_sess_release_shared_ngu_tunnel(smf_mbs_sess_t *mbs_sess, const char 
     return 1;
 }
 
+/* The items of the other parts of a location dependent session in the MBS Session TNL Information NG-RAN \p tnl that came in
+ * an answer to one of them, whose AMF is \p amf: a node sends those of all the areas that it broadcasts (TS 23.247 V19.3.0
+ * clause 7.3.4: “The NG-RAN responds for service areas it handles with the Area Session ID(s) and DL tunnel endpoint(s) for the DL
+ * tunnel(s) from MB-SMF if unicast transport applies over N3mb between MB-UPF and NG-RAN.”). Each tunnel goes to the part of its
+ * Area Session ID and to the MB-UPF of that part. */
+static void take_tunnels_of_other_parts(smf_mbs_sess_t *mbs_sess, const smf_mbs_amf_t *amf, const char *ran_id,
+        NGAP_MBS_SessionTNLInfoNGRAN_t *tnl)
+{
+    smf_mbs_sess_t *part = NULL;
+
+    if (!tnl || tnl->present != NGAP_MBS_SessionTNLInfoNGRAN_PR_locationdependent)
+        return;
+    while ((part = smf_mbs_sess_next_part(mbs_sess, part))) {
+        smf_mbs_tunnel_changes_t changes;
+        smf_mbs_amf_t *its_amf = NULL;
+        bool has_tunnel = false;
+        ogs_ip_t addr;
+        uint32_t teid = 0;
+
+        memset(&addr, 0, sizeof(addr));
+        if (!tunnel_of_tnl_info(tnl, true, part->area_session_id, &has_tunnel, &addr, &teid) || !has_tunnel)
+            continue;
+        ogs_list_for_each(&part->amf_list, its_amf)
+            if (amf && amf->nf_instance_id && its_amf->nf_instance_id &&
+                    strcmp(amf->nf_instance_id, its_amf->nf_instance_id) == 0)
+                break;
+        if (!its_amf)
+            continue;
+        memset(&changes, 0, sizeof(changes));
+        if (set_dl_tunnel(part, its_amf, ran_id, &addr, teid, &changes))
+            smf_mbs_sess_send_tunnel_changes(part, &changes);
+    }
+}
+
 int smf_mbs_sess_take_amf_answer(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf,
         OpenAPI_operation_status_e operation_status, OpenAPI_list_t *n2_mbs_sm_info_list, ogs_sbi_message_t *recvmsg,
         smf_mbs_tunnel_changes_t *tunnel_changes)
@@ -518,10 +559,16 @@ int smf_mbs_sess_take_amf_answer(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf,
             ogs_ip_t addr;
             uint32_t teid = 0;
 
+            NGAP_MBSSessionSetupOrModResponseTransfer_t transfer;
+
             if (!pkbuf) {
                 ogs_warn("MBS Session Setup or Modification Response Transfer of NG-RAN [%s] is not in the message",
                         ran_id);
                 break;
+            }
+            if (mbs_sess->location_dependent && decode_response_transfer(pkbuf, &transfer)) {
+                take_tunnels_of_other_parts(mbs_sess, amf, ran_id, transfer.mBS_SessionTNLInfoNGRAN);
+                ogs_asn_free(&asn_DEF_NGAP_MBSSessionSetupOrModResponseTransfer, &transfer);
             }
             if (!smf_mbs_n3mb_parse_response_transfer(pkbuf, mbs_sess->location_dependent, mbs_sess->area_session_id,
                         &has_tunnel, &addr, &teid))
@@ -716,6 +763,8 @@ int smf_mbs_sess_answer_transport_requests(smf_mbs_sess_t *mbs_sess, smf_mbs_amf
             else
                 ogs_debug("NG-RAN [%s] offers no N3mb unicast tunnel in its Broadcast Session Transport Request",
                         ran_id);
+            if (mbs_sess->location_dependent)
+                take_tunnels_of_other_parts(mbs_sess, amf, ran_id, transfer.mBS_SessionTNLInfoNGRAN);
             transport_answer_add(answers, &count, max_answers, info->ran_id,
                     ngap_build_broadcast_transport_response_transfer(mbs_sess->tmgi, mbs_sess->mbs_session_id.nid), false);
         } else {
