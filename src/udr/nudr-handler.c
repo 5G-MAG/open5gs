@@ -1134,6 +1134,8 @@ bool udr_nudr_dr_handle_subscription_provisioned(
                 SessionManagementSubscriptionData->single_nssai = singleNSSAI;
                 SessionManagementSubscriptionData->dnn_configurations =
                     dnnConfigurationList;
+                SessionManagementSubscriptionData->internal_group_ids =
+                    udr_internal_group_ids(supi);
                 OpenAPI_list_add(SessionManagementSubscriptionDataList,
                     SessionManagementSubscriptionData);
             } else {
@@ -1370,6 +1372,8 @@ bool udr_nudr_dr_handle_subscription_provisioned(
                 }
                 OpenAPI_list_free(dnnConfigurationList);
             }
+            OpenAPI_clear_and_free_string_list(
+                    SessionManagementSubscriptionData->internal_group_ids);
             ogs_free(SessionManagementSubscriptionData);
         }
         OpenAPI_list_free(SessionManagementSubscriptionDataList);

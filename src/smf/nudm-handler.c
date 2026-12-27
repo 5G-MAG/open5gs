@@ -75,6 +75,16 @@ bool smf_nudm_sdm_handle_get(smf_sess_t *sess, ogs_sbi_stream_t *stream,
         goto cleanup;
     }
 
+    OpenAPI_clear_and_free_string_list(sess->internal_group_ids);
+    sess->internal_group_ids = NULL;
+    OpenAPI_list_for_each(
+            SessionManagementSubscriptionData->internal_group_ids, node) {
+        if (!sess->internal_group_ids)
+            sess->internal_group_ids = OpenAPI_list_create();
+        ogs_assert(sess->internal_group_ids);
+        OpenAPI_list_add(sess->internal_group_ids, ogs_strdup(node->data));
+    }
+
     dnnConfigurationList =
         SessionManagementSubscriptionData->dnn_configurations;
     if (!dnnConfigurationList) {

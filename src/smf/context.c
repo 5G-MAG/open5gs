@@ -2788,6 +2788,8 @@ void smf_sess_remove(smf_sess_t *sess)
     if (sess->aaa_server_identifier.realm)
         ogs_free(sess->aaa_server_identifier.realm);
 
+    OpenAPI_clear_and_free_string_list(sess->internal_group_ids);
+
     smf_iptv_remove(sess);
     smf_bearer_remove_all(sess);
 

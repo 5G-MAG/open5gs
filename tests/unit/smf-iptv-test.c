@@ -808,6 +808,25 @@ static void test_joins_and_leaves(void)
     end(sess);
 }
 
+/* The groups of the subscription go to the PCF, that may have IPTV configurations for them */
+static void test_groups(void)
+{
+    smf_sess_t *sess = pdu_session(OGS_PDU_SESSION_TYPE_IPV4);
+    ogs_sbi_request_t *request;
+    cJSON *body;
+
+    sess->internal_group_ids = OpenAPI_list_create();
+    OpenAPI_list_add(sess->internal_group_ids, ogs_strdup("00000001-001-01-0a"));
+    request = smf_npcf_smpolicycontrol_build_create(sess, NULL);
+    ogs_assert(request);
+    body = cJSON_Parse(request->http.content);
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(body, "interGrpIds")) == 1);
+    CHECK(strstr(request->http.content, "\"00000001-001-01-0a\"") != NULL);
+    cJSON_Delete(body);
+    ogs_sbi_request_free(request);
+    end(sess);
+}
+
 /* Without smf.iptv nothing is offered, and a rule with Multicast Access Control is as any other */
 static void test_disabled(void)
 {
@@ -846,6 +865,7 @@ int main(void)
     test_channel_of_an_mbs_session();
     test_restoration_of_the_upf();
     test_joins_and_leaves();
+    test_groups();
     test_disabled();
 
     printf("smf-iptv: %d checks, %d failures\n", checks, failures);
