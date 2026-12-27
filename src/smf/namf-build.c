@@ -430,7 +430,6 @@ static ogs_sbi_request_t *build_mbs_broadcast_context_create_request(smf_mbs_ses
         snssai = smf_mbs_sess_build_snssai(mbs_sess);
     } else {
         self_s_nssai = smf_mbs_default_s_nssai();
-        ogs_assert(self_s_nssai);
         snssai = OpenAPI_snssai_create(self_s_nssai->sst,
                 self_s_nssai->sd.v != OGS_S_NSSAI_NO_SD_VALUE ?
                     ogs_s_nssai_sd_to_string(self_s_nssai->sd) : NULL);

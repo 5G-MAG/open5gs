@@ -507,8 +507,7 @@ static void test_a1a2a6ce3af6_dnn_snssai(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
-/* TS 29.518 V18.14.0 table 6.5.6.2.2-1, NOTE 2: the pre-configured default S-NSSAI is the first slice of smf.info,
- * and there is none when the configuration lists no slice. */
+/* The default S-NSSAI is the first slice of smf.info, and SST 1 when the configuration lists no slice. */
 static void test_default_s_nssai(void)
 {
     ogs_sbi_nf_info_t *nf_info = NULL;
@@ -525,7 +524,7 @@ static void test_default_s_nssai(void)
         if (n < 8) saved[n++] = nf_info->smf.num_of_slice;
         nf_info->smf.num_of_slice = 0;
     }
-    CHECK(smf_mbs_default_s_nssai() == NULL);
+    CHECK(smf_mbs_default_s_nssai()->sst == 1 && smf_mbs_default_s_nssai()->sd.v == OGS_S_NSSAI_NO_SD_VALUE);
     n = 0;
     ogs_list_for_each(&ogs_sbi_self()->nf_instance->nf_info_list, nf_info) {
         if (n < 8) nf_info->smf.num_of_slice = saved[n++];

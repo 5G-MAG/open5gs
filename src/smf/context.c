@@ -5503,9 +5503,12 @@ const char *smf_own_nid(void)
     return self.nid;
 }
 
-/* Default S-NSSAI of an MBS session (TS 29.518 table 6.5.6.2.2-1 NOTE 2): first slice of smf.info, or NULL */
+/* TS 29.518 V19.8.0 table 6.5.6.2.2-1: “If an MB-SMF does not receive the S-NSSAI from the NEF/MBSF, the MB-SMF shall include a pre-configured default SNSSAI.”
+ * [Implementation-defined] Jaime (UPV): it is the first slice of smf.info, else SST 1 (eMBB) without SD, the slice of the
+ * configuration files that come with the core. */
 const ogs_s_nssai_t *smf_mbs_default_s_nssai(void)
 {
+    static const ogs_s_nssai_t embb = { .sst = 1, .sd.v = OGS_S_NSSAI_NO_SD_VALUE };
     ogs_sbi_nf_instance_t *nf_instance = NULL;
     ogs_sbi_nf_info_t *nf_info = NULL;
 
@@ -5517,7 +5520,7 @@ const ogs_s_nssai_t *smf_mbs_default_s_nssai(void)
             return &nf_info->smf.slice[0].s_nssai;
     }
 
-    return NULL;
+    return &embb;
 }
 
 /* TS 23.003 V18.8.0 clause 30.2, item 3: "The MNC identifies the PLMN which the MB-SMF belongs to". That
