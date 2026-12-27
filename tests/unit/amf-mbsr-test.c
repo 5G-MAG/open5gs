@@ -662,6 +662,19 @@ static bool command_sent(amf_ue_t *amf_ue, amf_gnb_t *gnb, mbsr_state_e told)
 
 /* TS 23.501 V19.9.0 clause 5.35A.4: "When the MBSR authorization state changes for a registered MBSR node (either
  * authorized, or not authorized), the AMF of the MBSR (IAB-UE) updates the MBSR (IAB-UE) and the NG-RAN accordingly." */
+/* These are the RAT restrictions of the UE, in this order; there are two if the third is 0 */
+static bool rat_restrictions(const amf_ue_t *amf_ue, long first, long second, long third)
+{
+    const long expected[] = { first, second, third };
+    OpenAPI_lnode_t *node = NULL;
+    int n = 0;
+
+    OpenAPI_list_for_each(amf_ue->rat_restrictions, node)
+        if (n >= 3 || (long)node->data != expected[n++])
+            return false;
+    return n == (third ? 3 : 2);
+}
+
 static void test_change_is_told_with_a_command(amf_gnb_t *gnb)
 {
     /* the TAI list of TACs 1 and 2, and that of TAC 1 */
@@ -709,6 +722,18 @@ static void test_change_is_told_with_a_command(amf_gnb_t *gnb)
             OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(amf_ue->ue_ambr.uplink == 3000 && amf_ue->ue_ambr.downlink == 1500000);
     ogs_pkbuf_free(sent_to_gnb(gnb));
+
+    /* one of the RAT restrictions of the UE, none of which is the RAT that it uses */
+    CHECK(subscription_changes(REPLACE("/ratRestrictions", "[\"EUTRA\",\"WLAN\"]")) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(subscription_changes("{\"op\":\"ADD\",\"path\":\"/ratRestrictions/1\",\"newValue\":\"NBIOT\"}") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(rat_restrictions(amf_ue, OpenAPI_rat_type_EUTRA, OpenAPI_rat_type_NBIOT, OpenAPI_rat_type_WLAN));
+    CHECK(subscription_changes(REPLACE("/ratRestrictions/2", "\"WIRELINE\"")) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(rat_restrictions(amf_ue, OpenAPI_rat_type_EUTRA, OpenAPI_rat_type_NBIOT, OpenAPI_rat_type_WIRELINE));
+    CHECK(subscription_changes("{\"op\":\"REMOVE\",\"path\":\"/ratRestrictions/0\"}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(rat_restrictions(amf_ue, OpenAPI_rat_type_NBIOT, OpenAPI_rat_type_WIRELINE, 0));
+    CHECK(subscription_changes("{\"op\":\"REMOVE\",\"path\":\"/ratRestrictions/2\"}") == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(rat_restrictions(amf_ue, OpenAPI_rat_type_NBIOT, OpenAPI_rat_type_WIRELINE, 0));
 
     /* what cannot be applied */
     CHECK(subscription_changes(REPLACE(MBSR "/mbsrLocationInfo/mbsrLocation/0", "{}")) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
