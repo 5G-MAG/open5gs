@@ -32,6 +32,7 @@
 
 #include "ipfw/ogs-ipfw.h"
 
+#include "group-router.h"
 #include "timer.h"
 #include "upf-sm.h"
 #include "metrics.h"
@@ -46,6 +47,13 @@ extern int __upf_log_domain;
 #define OGS_LOG_DOMAIN __upf_log_domain
 
 struct upf_route_trie_node;
+
+typedef struct upf_iptv_config_s {
+    bool        enabled;                /* upf.iptv.enabled */
+    upf_group_router_config_t router;
+    /* The name of the predefined rule that matches MLD (TS 29.244 V19.6.0 clause 5.25) */
+    char        mld_rule[OGS_MAX_DNN_LEN+1];
+} upf_iptv_config_t;
 
 /* The N3mb multicast reaches an NG-RAN node one router away by default */
 #define UPF_N3MB_DEFAULT_TTL 2
@@ -94,6 +102,8 @@ typedef struct upf_context_s {
     uint32_t mbs_path_echo_interval;    /* seconds between Echo Requests on a path, 0: no Echo Request */
     uint32_t mbs_path_t3_response;      /* T3-RESPONSE in seconds */
     uint32_t mbs_path_n3_requests;      /* N3-REQUESTS */
+
+    upf_iptv_config_t iptv;             /* IP multicast over the PDU sessions (upf.iptv) */
 } upf_context_t;
 
 /* trie mapping from IP framed routes to session. */
@@ -173,6 +183,8 @@ typedef struct upf_sess_s {
         bool            have_result;
         ogs_pfcp_qos_monitoring_measurement_t result;
     } qosmon[UPF_MAX_NUM_OF_QOSMON];
+
+    struct upf_iptv_s *iptv;             /* IP multicast over the PDU session (iptv.c), NULL without rules for it */
 } upf_sess_t;
 
 // TODO (borieher): Continue implementing this

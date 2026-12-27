@@ -55,6 +55,7 @@
 #include "arp-nd.h"
 #include "event.h"
 #include "gtp-path.h"
+#include "iptv.h"
 #include "qos-monitoring.h"
 #include "l4s.h"
 #include "pdu-set.h"
@@ -167,6 +168,10 @@ static void _gtpv1_tun_recv_common_cb(
 
     mbs_sess = upf_mbs_sess_find_by_ssm(recvbuf);
 
+    /* IP multicast over the PDU sessions; the data may be of an MBS session of the MB-UPF too */
+    if (upf_iptv_deliver(recvbuf) && !mbs_sess)
+        goto cleanup;
+
     upf_gtpv1_receive_buffer_for_mbs_sess(recvbuf, mbs_sess);
 
     return;
@@ -245,7 +250,7 @@ void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t 
         ogs_assert(far);
 
         /* Check if PDR is Downlink, for the packets that come over N6 */
-        if (pdr->src_if != OGS_PFCP_INTERFACE_CORE || pdr->mbs.presence)
+        if (pdr->src_if != OGS_PFCP_INTERFACE_CORE || pdr->mbs.presence || pdr->num_of_ip_multicast)
             continue;
 
         /* Save the Fallback PDR : Lowest precedence downlink PDR */
@@ -625,6 +630,9 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
             pfcp_sess = (ogs_pfcp_sess_t *)pfcp_object;
             ogs_assert(pfcp_sess);
 
+            if (upf_iptv_receive_uplink(UPF_SESS(pfcp_sess), &header_desc, pkbuf))
+                goto cleanup;
+
             ogs_list_for_each(&pfcp_sess->pdr_list, pdr) {
 
                 /*
@@ -651,6 +659,11 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
 
                 /* Check if QFI */
                 if (pdr->qfi && pdr->qfi != header_desc.qos_flow_identifier)
+                    continue;
+
+                /* that of IGMP or MLD, which a predefined rule may match */
+                if (pdr->far && (pdr->far->apply_action &
+                        (OGS_PFCP_APPLY_ACTION_IPMA|OGS_PFCP_APPLY_ACTION_IPMD)))
                     continue;
 
                 /* Check if Rule List in PDR */
@@ -960,7 +973,7 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
                     ogs_assert(dl_far);
 
                     /* Check if PDR is Downlink */
-                    if (dl_pdr->src_if != OGS_PFCP_INTERFACE_CORE || dl_pdr->mbs.presence)
+                    if (dl_pdr->src_if != OGS_PFCP_INTERFACE_CORE || dl_pdr->mbs.presence || dl_pdr->num_of_ip_multicast)
                         continue;
 
                     /* Save the Fallback PDR : Lowest presedence downlink PDR */
@@ -1269,6 +1282,74 @@ ogs_pkbuf_t *upf_gtp_recv(ogs_socket_t fd)
     }
     ogs_pkbuf_trim(pkbuf, size);
     return pkbuf;
+}
+
+bool upf_gtp_is_source_of(upf_sess_t *sess, int family, const void *addr)
+{
+    uint32_t addr6[4];
+
+    ogs_assert(sess);
+    ogs_assert(addr);
+
+    memcpy(addr6, addr, family == AF_INET ? OGS_IPV4_LEN : OGS_IPV6_LEN);
+    if (family == AF_INET) {
+        if (sess->ipv4 && addr6[0] == sess->ipv4->addr[0])
+            return true;
+    } else if (sess->ipv6) {
+        /* the interface identifier of a link-local address, the prefix of another one */
+        if (IN6_IS_ADDR_LINKLOCAL((struct in6_addr *)addr6)) {
+            if (!memcmp(&addr6[2], &sess->ipv6->addr[2], 8))
+                return true;
+        } else if (!memcmp(addr6, sess->ipv6->addr, OGS_IPV6_DEFAULT_PREFIX_LEN >> 3)) {
+            return true;
+        }
+    }
+    return check_framed_routes(sess, family, addr6);
+}
+
+void upf_gtp_send_downlink(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_gtp2_header_desc_t *header_desc, ogs_pkbuf_t *pkbuf)
+{
+    ogs_pfcp_user_plane_report_t report;
+
+    ogs_assert(sess);
+    ogs_assert(pdr);
+    ogs_assert(pkbuf);
+
+    ogs_assert(true == ogs_pfcp_up_handle_pdr(pdr, OGS_GTPU_MSGTYPE_GPDU, 0, header_desc, pkbuf, &report));
+    if (report.type.downlink_data_report) {
+        report.downlink_data.pdr_id = pdr->id;
+        if (pdr->qer && pdr->qer->qfi)
+            report.downlink_data.qfi = pdr->qer->qfi;
+        ogs_assert(OGS_OK == upf_pfcp_send_session_report_request(sess, &report));
+    }
+}
+
+void upf_gtp_deliver_copy(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_gtp2_header_desc_t *header_desc, const ogs_pkbuf_t *pkbuf)
+{
+    ogs_pkbuf_t *sendbuf = NULL;
+    int i;
+
+    ogs_assert(sess);
+    ogs_assert(pdr);
+    ogs_assert(pdr->far);
+    ogs_assert(pkbuf);
+
+    if (!(pdr->far->apply_action & (OGS_PFCP_APPLY_ACTION_FORW | OGS_PFCP_APPLY_ACTION_BUFF)))
+        return;
+    if (pdr->qer && (pdr->qer->gate_status.downlink == OGS_PFCP_GATE_CLOSE ||
+                !ogs_pfcp_qer_rate_allow(pdr->qer, true, pkbuf->len, ogs_get_monotonic_time(),
+                    upf_self()->qer_averaging_window)))
+        return;
+
+    /* each copy gets the GTP-U header of its PDU session, and may stay in the buffer of the FAR */
+    sendbuf = upf_gtp_duplicate(pkbuf);
+    if (!sendbuf) {
+        ogs_error("No buffer for the multicast data of a PDU session");
+        return;
+    }
+    for (i = 0; i < pdr->num_of_urr; i++)
+        upf_sess_urr_acc_add(sess, pdr->urr[i], sendbuf->len, false);
+    upf_gtp_send_downlink(sess, pdr, header_desc, sendbuf);
 }
 
 ogs_pkbuf_t *upf_gtp_duplicate(const ogs_pkbuf_t *pkbuf)

@@ -79,6 +79,24 @@ upf:
 #      output_interface: ogstun
 #      activate: true
 
+# IP multicast over the PDU sessions, for IPTV (TS 23.316 clause 7.7.1 and TS 29.244 clause 5.25): the UPF ends IGMP and MLD, lets
+# the UE join the groups that the SMF allows and replicates the data of N6 to the PDU sessions that joined. It is off by default.
+# - with multicast_router above, the UPF also joins the groups in the input interface; without it, the data has to come to ogstun.
+# - mld_rule is the name of the predefined rule that matches MLD, the same as in the SMF.
+# - robustness, query_interval (seconds), query_response_interval and last_member_query_interval (milliseconds) are the
+#   variables of IGMPv3 and MLDv2 (RFC 9776 clause 8 and RFC 3810 clause 9).
+# - max_groups and max_sources (of a group) limit what each PDU session can join.
+
+#    iptv:
+#      enabled: true
+#      mld_rule: mld
+#      robustness: 2
+#      query_interval: 125
+#      query_response_interval: 10000
+#      last_member_query_interval: 1000
+#      max_groups: 32
+#      max_sources: 32
+
 ################################################################################
 # PFCP Server
 ################################################################################

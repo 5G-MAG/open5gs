@@ -66,6 +66,7 @@ libupf_sources = files('''
     n19mb.h
     igmp-mld.h
     group-router.h
+    iptv.h
     mbs-charging.h
 
     rule-match.c
@@ -91,6 +92,7 @@ libupf_sources = files('''
     n19mb.c
     igmp-mld.c
     group-router.c
+    iptv.c
     mbs-charging.c
 '''.split())
 

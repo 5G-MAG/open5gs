@@ -606,38 +606,6 @@ static ogs_pfcp_pdr_t *pdr_of_packet(upf_sess_t *sess, const ogs_pfcp_mbs_ref_t 
     return NULL;
 }
 
-static void deliver_to(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_gtp2_header_desc_t *header_desc, ogs_pkbuf_t *pkbuf)
-{
-    ogs_pfcp_user_plane_report_t report;
-    ogs_pkbuf_t *sendbuf = NULL;
-    int i;
-
-    ogs_assert(pdr->far);
-    if (!(pdr->far->apply_action & (OGS_PFCP_APPLY_ACTION_FORW | OGS_PFCP_APPLY_ACTION_BUFF)))
-        return;
-    if (pdr->qer && (pdr->qer->gate_status.downlink == OGS_PFCP_GATE_CLOSE ||
-                !ogs_pfcp_qer_rate_allow(pdr->qer, true, pkbuf->len, ogs_get_monotonic_time(),
-                    upf_self()->qer_averaging_window)))
-        return;
-
-    /* each copy gets the GTP-U header of its PDU session, and may stay in the buffer of the FAR */
-    sendbuf = upf_gtp_duplicate(pkbuf);
-    if (!sendbuf) {
-        ogs_error("No buffer for the MBS data of a PDU session");
-        return;
-    }
-    for (i = 0; i < pdr->num_of_urr; i++)
-        upf_sess_urr_acc_add(sess, pdr->urr[i], sendbuf->len, false);
-
-    ogs_assert(true == ogs_pfcp_up_handle_pdr(pdr, OGS_GTPU_MSGTYPE_GPDU, 0, header_desc, sendbuf, &report));
-    if (report.type.downlink_data_report) {
-        report.downlink_data.pdr_id = pdr->id;
-        if (pdr->qer && pdr->qer->qfi)
-            report.downlink_data.qfi = pdr->qer->qfi;
-        ogs_assert(OGS_OK == upf_pfcp_send_session_report_request(sess, &report));
-    }
-}
-
 void upf_n19mb_deliver(upf_n19mb_t *n19mb, ogs_gtp2_header_desc_t *header_desc, ogs_pkbuf_t *pkbuf)
 {
     n19mb_sess_t *node = NULL;
@@ -651,7 +619,7 @@ void upf_n19mb_deliver(upf_n19mb_t *n19mb, ogs_gtp2_header_desc_t *header_desc, 
         ogs_pfcp_pdr_t *pdr = sess ? pdr_of_packet(sess, &n19mb->ref, header_desc->qos_flow_identifier) : NULL;
 
         if (pdr)
-            deliver_to(sess, pdr, header_desc, pkbuf);
+            upf_gtp_deliver_copy(sess, pdr, header_desc, pkbuf);
     }
     ogs_pkbuf_free(pkbuf);
 }

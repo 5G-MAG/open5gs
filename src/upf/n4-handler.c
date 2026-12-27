@@ -21,6 +21,7 @@
 #include "pfcp-path.h"
 #include "gtp-path.h"
 #include "n19mb.h"
+#include "iptv.h"
 #include "qos-monitoring.h"
 #include "n4-handler.h"
 
@@ -65,6 +66,7 @@ void upf_n4_handle_session_establishment_request(
     int num_of_created_pdr = 0;
     uint8_t cause_value = 0;
     uint16_t offending_ie_value = 0;
+    uint16_t failed_pdr_id = 0;
     int i;
 
     ogs_pfcp_sereq_flags_t sereq_flags;
@@ -86,6 +88,16 @@ void upf_n4_handle_session_establishment_request(
                 OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE,
                 OGS_PFCP_CAUSE_MANDATORY_IE_MISSING, 0);
         upf_metrics_inst_by_cause_add(OGS_PFCP_CAUSE_MANDATORY_IE_MISSING,
+                UPF_METR_CTR_SM_N4SESSIONESTABFAIL, 1);
+        return;
+    }
+
+    failed_pdr_id = upf_iptv_find_unknown_rule(req->create_pdr);
+    if (failed_pdr_id) {
+        ogs_pfcp_send_error_message_failed_pdr(xact, sess->smf_n4_f_seid.seid,
+                OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE,
+                OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, failed_pdr_id);
+        upf_metrics_inst_by_cause_add(OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE,
                 UPF_METR_CTR_SM_N4SESSIONESTABFAIL, 1);
         return;
     }
@@ -260,6 +272,7 @@ void upf_n4_handle_session_establishment_request(
             upf_pfcp_send_session_establishment_response(
                 xact, sess, created_pdr, num_of_created_pdr, &mbs_answer));
 
+    upf_iptv_update(sess);
     return;
 
 cleanup:
@@ -267,6 +280,7 @@ cleanup:
             UPF_METR_CTR_SM_N4SESSIONESTABFAIL, 1);
     ogs_pfcp_sess_clear(&sess->pfcp);
     upf_n19mb_update(sess, NULL);
+    upf_iptv_update(sess);
     ogs_pfcp_send_error_message(xact, sess ? sess->smf_n4_f_seid.seid : 0,
             OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE,
             cause_value, offending_ie_value);
@@ -304,6 +318,7 @@ void upf_n4_handle_session_modification_request(
     int num_of_created_pdr = 0;
     uint8_t cause_value = 0;
     uint16_t offending_ie_value = 0;
+    uint16_t failed_pdr_id = 0;
     int i;
     ogs_pfcp_user_plane_report_t usage;
     ogs_pfcp_urr_t *queried = NULL;
@@ -323,6 +338,14 @@ void upf_n4_handle_session_modification_request(
         ogs_pfcp_send_error_message(xact, 0,
                 OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE,
                 OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND, 0);
+        return;
+    }
+
+    failed_pdr_id = upf_iptv_find_unknown_rule(req->create_pdr);
+    if (failed_pdr_id) {
+        ogs_pfcp_send_error_message_failed_pdr(xact, sess->smf_n4_f_seid.seid,
+                OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE,
+                OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, failed_pdr_id);
         return;
     }
 
@@ -546,11 +569,14 @@ void upf_n4_handle_session_modification_request(
         ogs_assert(OGS_OK ==
             upf_pfcp_send_session_modification_response(
                 xact, sess, created_pdr, num_of_created_pdr, &usage, &mbs_answer));
+
+    upf_iptv_update(sess);
     return;
 
 cleanup:
     ogs_pfcp_sess_clear(&sess->pfcp);
     upf_n19mb_update(sess, NULL);
+    upf_iptv_update(sess);
     ogs_pfcp_send_error_message(xact, sess ? sess->smf_n4_f_seid.seid : 0,
             OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE,
             cause_value, offending_ie_value);

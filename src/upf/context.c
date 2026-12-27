@@ -23,6 +23,7 @@
 #include "mbs-charging.h"
 #include "pfcp-path.h"
 #include "n19mb.h"
+#include "iptv.h"
 #include "qos-monitoring.h"
 #include "multicastrouter/multicastrouter.h"
 
@@ -78,6 +79,7 @@ void upf_context_init(void)
     ogs_pfcp_self()->up_function_features_len = 10;
 
     upf_n19mb_init();
+    upf_iptv_init();
 
     ogs_list_init(&self.sess_list);
     ogs_pool_init(&upf_sess_pool, ogs_app()->pool.sess);
@@ -127,6 +129,7 @@ void upf_context_final(void)
     upf_sess_remove_all();
     upf_mbs_sess_remove_all();
     upf_n19mb_final();
+    upf_iptv_final();
 
     ogs_assert(self.upf_n4_seid_hash);
     ogs_hash_destroy(self.upf_n4_seid_hash);
@@ -240,6 +243,10 @@ int upf_context_parse_config(void)
                         self.qer_averaging_window = atoi(v);
                     else
                         ogs_warn("upf.averaging_window must be a number of milliseconds greater than 0");
+                } else if (!strcmp(upf_key, "iptv")) {
+                    if (upf_iptv_parse_config(&upf_iter) != OGS_OK)
+                        return OGS_ERROR;
+                    ogs_pfcp_self()->up_function_features.iptv = self.iptv.enabled;
                 } else if (!strcmp(upf_key, "mbs")) {
                     ogs_yaml_iter_t upf_mbs_iter;
                     ogs_yaml_iter_recurse(&upf_iter, &upf_mbs_iter);
@@ -591,6 +598,7 @@ int upf_sess_remove(upf_sess_t *sess)
 
     ogs_list_remove(&self.sess_list, sess);
     upf_n19mb_release(sess, NULL);
+    upf_iptv_release(sess);
     ogs_pfcp_sess_clear(&sess->pfcp);
 
     ogs_hash_set(self.upf_n4_seid_hash, &sess->upf_n4_seid,

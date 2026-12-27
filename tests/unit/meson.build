@@ -343,6 +343,20 @@ upf_group_router_unit_exe = executable('upf-group-router',
 
 test('upf-group-router', upf_group_router_unit_exe, is_parallel : false, suite: 'unit')
 
+upf_iptv_unit_exe = executable('upf-iptv',
+    sources : files('upf-iptv-test.c'),
+    include_directories : include_directories('../../src/upf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_pfcp_xact_update_tx',
+                 '-Wl,--wrap=ogs_pfcp_xact_commit',
+                 '-Wl,--wrap=ogs_pfcp_send_error_message_failed_pdr',
+                 '-Wl,--wrap=upf_pfcp_send_session_report_request',
+                 '-Wl,--wrap=multicastrouter_join',
+                 '-Wl,--wrap=multicastrouter_leave'],
+    dependencies : libupf_dep)
+
+test('upf-iptv', upf_iptv_unit_exe, is_parallel : false, suite: 'unit')
+
 multicastrouter_unit_exe = executable('multicastrouter',
     sources : files('multicastrouter-test.c'),
     c_args : testunit_core_cc_flags,

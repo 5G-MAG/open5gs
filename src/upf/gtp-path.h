@@ -22,6 +22,7 @@
 
 #include "ogs-tun.h"
 #include "ogs-gtp.h"
+#include "ogs-pfcp.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,6 +43,16 @@ ogs_pkbuf_t *upf_gtp_duplicate(const ogs_pkbuf_t *pkbuf);
 
 typedef struct ogs_pkbuf_s ogs_pkbuf_t;
 typedef struct upf_mbs_sess_s upf_mbs_sess_t;
+
+struct upf_sess_s;
+
+/* \p addr is that of the UE of \p sess, one of the link of it, or of its framed routes */
+bool upf_gtp_is_source_of(struct upf_sess_s *sess, int family, const void *addr);
+/* Sends \p pkbuf, which is taken, as the data of the downlink PDR \p pdr, without its QER and URRs */
+void upf_gtp_send_downlink(struct upf_sess_s *sess, ogs_pfcp_pdr_t *pdr, ogs_gtp2_header_desc_t *header_desc, ogs_pkbuf_t *pkbuf);
+/* Sends a copy of a packet that goes to several PDU sessions, with the QER and URRs of the PDR. \p header_desc is that of the
+ * tunnel it came by, NULL for a packet of N6. */
+void upf_gtp_deliver_copy(struct upf_sess_s *sess, ogs_pfcp_pdr_t *pdr, ogs_gtp2_header_desc_t *header_desc, const ogs_pkbuf_t *pkbuf);
 
 void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t *mbs_sess);
 
