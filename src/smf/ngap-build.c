@@ -351,6 +351,7 @@ static void l4s_modify_item_ext(NGAP_QosFlowAddOrModifyRequestItem_t *item, smf_
 }
 
 static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const smf_mbs_qos_flow_t *qos_flow);
+static NGAP_MBS_SessionID_t *mbs_session_id_to_ASN(const ogs_tmgi_t *tmgi, const char *nid);
 
 /* The Associated Unicast QoS Flow Identifier of a QoS flow of an MBS session (TS 38.413 V19.4.0 clause 9.3.1.211) */
 static void associated_qos_flow_setup_add(NGAP_MBSSessionSetupRequestItem_t *item, const smf_mbs_assoc_flow_t *flow)
@@ -524,6 +525,14 @@ static bool has_mbs_assistance_info(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
     (struct NGAP_ProtocolExtensionContainer *)__container; \
 })
 
+/* The MBS Session ID of an entry of the Requested MBS container, with the NID of the MBS session */
+static NGAP_MBS_SessionID_t *mbs_session_id_of(const smf_mbs_nas_session_info_t *info)
+{
+    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_tmgi((ogs_tmgi_t *)&info->tmgi);
+
+    return mbs_session_id_to_ASN(&info->tmgi, mbs_sess ? mbs_sess->mbs_session_id.nid : NULL);
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.8: "When the service request procedure is executed, the SMF provides the MBS session
  * information indicating that the UE joined the MBS session to the NG-RAN within N2 SM container for the associated PDU
  * Session." The MBS Session Setup Request List (TS 38.413 V19.4.0 clause 9.3.1.211) names the MBS sessions that the PDU
@@ -562,9 +571,7 @@ static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_
         ogs_assert(item);
         ASN_SEQUENCE_ADD(&list->list, item);
 
-        item->mBS_SessionID = CALLOC(1, sizeof(*item->mBS_SessionID));
-        ogs_assert(item->mBS_SessionID);
-        ogs_ngap_5gs_tmgi_to_ASN(mbs_sess->tmgi, &item->mBS_SessionID->tMGI);
+        item->mBS_SessionID = mbs_session_id_to_ASN(mbs_sess->tmgi, mbs_sess->mbs_session_id.nid);
 
         /* MBS Area Session ID (O, TS 38.413 V19.4.0 clause 9.3.1.211) of the part of a location dependent session */
         if (mbs_sess->location_dependent) {
@@ -951,12 +958,7 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
             ogs_assert(MBSSessionSetuporModifyRequestItem);
             ASN_SEQUENCE_ADD(&MBSSessionSetuporModifyRequestList->list, MBSSessionSetuporModifyRequestItem);
 
-            /* MBS Session ID (M), clause 9.3.1.206, TMGI form only, as the Broadcast transfers above */
-            MBSSessionSetuporModifyRequestItem->mBS_SessionID =
-                CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestItem->mBS_SessionID));
-            ogs_assert(MBSSessionSetuporModifyRequestItem->mBS_SessionID);
-            ogs_ngap_5gs_tmgi_to_ASN(&mbs_nas_session_info->tmgi,
-                    &MBSSessionSetuporModifyRequestItem->mBS_SessionID->tMGI);
+            MBSSessionSetuporModifyRequestItem->mBS_SessionID = mbs_session_id_of(mbs_nas_session_info);
 
             if (mbs_nas_session_info->has_area_session_id) {
                 MBSSessionSetuporModifyRequestItem->mBS_AreaSessionID =
@@ -1028,13 +1030,7 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
             ASN_SEQUENCE_ADD(&MBSSessionToReleaseList->list,
                     MBSSessionToReleaseItem);
 
-            /* MBS Session ID (M) -- 9.3.1.206, TMGI form only, same encoding
-             * call as the JOIN item above. */
-            MBSSessionToReleaseItem->mBS_SessionID =
-                CALLOC(1, sizeof(*MBSSessionToReleaseItem->mBS_SessionID));
-            ogs_assert(MBSSessionToReleaseItem->mBS_SessionID);
-            ogs_ngap_5gs_tmgi_to_ASN(&mbs_nas_session_info->tmgi,
-                    &MBSSessionToReleaseItem->mBS_SessionID->tMGI);
+            MBSSessionToReleaseItem->mBS_SessionID = mbs_session_id_of(mbs_nas_session_info);
 
             MBSSessionToReleaseItem->cause = CALLOC(1, sizeof(*MBSSessionToReleaseItem->cause));
             ogs_assert(MBSSessionToReleaseItem->cause);

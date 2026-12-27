@@ -544,6 +544,7 @@ typedef struct n2_content_s {
     qfi_set_t added, mapping, released, released_mbs;
     int mbs_sessions, released_mbs_sessions;
     int assistance_info;    /* the MBS sessions with the MBS Assistance Information */
+    int with_nid;           /* MBS sessions, set up or released, with the NID */
 } n2_content_t;
 
 static void take_qos(qfi_set_t *set, long qfi, NGAP_QosFlowLevelQosParameters_t *qos)
@@ -569,6 +570,15 @@ static void take_released(qfi_set_t *set, NGAP_QosFlowListWithCause_t *list)
         set->qfi[set->num++] = list->list.array[i]->qosFlowIdentifier;
 }
 
+#define NID "0123456789A"
+
+static bool has_nid(const NGAP_MBS_SessionID_t *id)
+{
+    static const uint8_t nid[] = { 0x01, 0x23, 0x45, 0x67, 0x89, 0xa0 };
+
+    return id->nID && id->nID->size == sizeof(nid) && id->nID->bits_unused == 4 && !memcmp(id->nID->buf, nid, sizeof(nid));
+}
+
 static n2_content_t read_n2_modify(ogs_pkbuf_t *pkbuf)
 {
     NGAP_PDUSessionResourceModifyRequestTransfer_t message;
@@ -590,7 +600,11 @@ static n2_content_t read_n2_modify(ogs_pkbuf_t *pkbuf)
         } else if (ie->id == NGAP_ProtocolIE_ID_id_QosFlowToReleaseList) {
             take_released(&content.released, ie->value.choice.QosFlowListWithCause);
         } else if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionToReleaseList) {
-            content.released_mbs_sessions = ie->value.choice.MBSSessionToReleaseList->list.count;
+            NGAP_MBSSessionToReleaseList_t *list = ie->value.choice.MBSSessionToReleaseList;
+
+            content.released_mbs_sessions = list->list.count;
+            for (j = 0; j < list->list.count; j++)
+                content.with_nid += has_nid(list->list.array[j]->mBS_SessionID);
         } else if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList) {
             NGAP_MBSSessionSetuporModifyRequestList_t *list = ie->value.choice.MBSSessionSetuporModifyRequestList;
 
@@ -600,6 +614,7 @@ static n2_content_t read_n2_modify(ogs_pkbuf_t *pkbuf)
                 NGAP_ProtocolExtensionContainer_14713P218_t *extensions =
                     (NGAP_ProtocolExtensionContainer_14713P218_t *)item->iE_Extensions;
 
+                content.with_nid += has_nid(item->mBS_SessionID);
                 if (extensions && extensions->list.count == 1 &&
                         extensions->list.array[0]->id == NGAP_ProtocolIE_ID_id_MBS_AssistanceInformation &&
                         *extensions->list.array[0]->extensionValue.choice.MBS_AssistanceInformation ==
@@ -648,6 +663,7 @@ static n2_content_t read_n2_setup(ogs_pkbuf_t *pkbuf)
                 NGAP_ProtocolExtensionContainer_14713P217_t *extensions =
                     (NGAP_ProtocolExtensionContainer_14713P217_t *)list->list.array[j]->iE_Extensions;
 
+                content.with_nid += has_nid(list->list.array[j]->mBS_SessionID);
                 if (extensions && extensions->list.count == 1 &&
                         extensions->list.array[0]->id == NGAP_ProtocolIE_ID_id_MBS_AssistanceInformation)
                     content.assistance_info++;
@@ -1440,6 +1456,36 @@ static void test_new_low_layer_ssm_after_a_relocation(void)
 
     remove_pdu_session(sess[0]);
     remove_pdu_session(sess[1]);
+    end();
+}
+
+/* TS 38.413 V19.4.0 clause 9.3.1.206: the MBS Session ID has the NID of an MBS session of an SNPN */
+static void test_nid_of_the_mbs_session(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    ogs_pkbuf_t *setup = NULL;
+    n2_content_t n2;
+
+    mbs_sess->mbs_session_id.nid = ogs_strdup(NID);
+    requested(sess, JOIN, SERVICE_ID);
+    n2 = read_n2_modify(answer.n2);
+    CHECK(n2.mbs_sessions == 1 && n2.with_nid == 1);
+    setup = ngap_build_pdu_session_resource_setup_request_transfer(sess);
+    CHECK(read_n2_setup(setup).with_nid == 1);
+    if (setup)
+        ogs_pkbuf_free(setup);
+    requested(sess, LEAVE, SERVICE_ID);
+    n2 = read_n2_modify(answer.n2);
+    CHECK(n2.released_mbs_sessions == 1 && n2.with_nid == 1);
+
+    ogs_free(mbs_sess->mbs_session_id.nid);
+    mbs_sess->mbs_session_id.nid = NULL;
+    requested(sess, JOIN, SERVICE_ID);
+    n2 = read_n2_modify(answer.n2);
+    CHECK(n2.mbs_sessions == 1 && n2.with_nid == 0);
+
+    remove_pdu_session(sess);
     end();
 }
 
@@ -3419,6 +3465,7 @@ int main(void)
     test_two_mbs_sessions();
     test_multicast_transport_over_n19mb();
     test_new_low_layer_ssm_after_a_relocation();
+    test_nid_of_the_mbs_session();
     test_rules_refused_by_the_upf();
     test_error_indication_on_the_n19mb_tunnel();
     test_another_n19mb_tunnel_of_the_same_upf();
