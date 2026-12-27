@@ -461,7 +461,10 @@ components:
         mbsChgId:
           type: string
         mbsRatingGrp:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/RatingGroup'
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 4294967295
         meteringMethod:
           $ref: 'TS29512_Npcf_SMPolicyControl.yaml#/components/schemas/MeteringMethod'
       required:

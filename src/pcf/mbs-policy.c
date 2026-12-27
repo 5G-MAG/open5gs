@@ -1929,11 +1929,11 @@ int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent)
                 if (!strcmp(chg_key, "ratingGroup")) {
                     long group = value ? atol(value) : -1;
 
-                    if (!value || group < 0 || group > 2147483647L) {
+                    if (!value || group < 0 || group > 4294967295L) {
                         ogs_error("`pcf.mbsPolicy.charging.ratingGroup` [%s] is not a rating group", value ? value : "");
                         return OGS_ERROR;
                     }
-                    config->charging_rating_group = (int)group;
+                    config->charging_rating_group = group;
                     config->charging = true;
                 } else if (!strcmp(chg_key, "meteringMethod")) {
                     OpenAPI_metering_method_e method = value ? OpenAPI_metering_method_FromString((char *)value) : 0;

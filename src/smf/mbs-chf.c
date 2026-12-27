@@ -669,7 +669,7 @@ static OpenAPI_list_t *build_usage(struct smf_mbs_chf_s *chf, const smf_mbs_sess
     usage = OpenAPI_list_create();
     /* Why: the usage is that of the MB-UPF of the session, which is named when its NF instance ID is known.
      * Basis: 3GPP TS 32.279 V19.0.0, clause 6.1.1.2. */
-    OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create((int)rating_group, NULL, list,
+    OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create(rating_group, NULL, list,
                 conf.mb_upf_id ? ogs_strdup(conf.mb_upf_id) : NULL));
     return usage;
 }

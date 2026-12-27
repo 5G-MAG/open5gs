@@ -112,7 +112,7 @@ typedef struct pcf_mbs_config_s {
     bool     bsf_binding;               /* the PCF binds the MBS sessions it serves at the BSF (pcf.mbsPolicy.bsfBinding) */
     bool     udr_policy_data;           /* the PCF retrieves the MBS Session policy control data from the UDR (pcf.mbsPolicy.udrPolicyData) */
     bool     charging;                  /* the PCF provisions an MBS Charging Data when 5MBS2 is negotiated (pcf.mbsPolicy.charging) */
-    int      charging_rating_group;     /* mbsRatingGrp of it */
+    long     charging_rating_group;     /* mbsRatingGrp of it: a Uint32 */
     OpenAPI_metering_method_e charging_metering;  /* meteringMethod of it; NULL = left to the MB-SMF */
     uint32_t pcrts;                     /* the MBS Policy Control Request Triggers that the PCF subscribes explicitly (pcf.mbsPolicy.triggers):
                                          * bit n is the MbsPcrt of value n; 0 = none, the consumer's pre-configured ones apply */

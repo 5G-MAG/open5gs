@@ -237,6 +237,35 @@ static void test_charging_data_provisioned_b471a9b3287b(void)
     config->charging_metering = 0;
 }
 
+/* A rating group is a Uint32: the PCF gives the upper half of its values as they are.
+ * TS 29.571 V19.8.0 clause 5.8.2: “Identifier of a Rating Group” */
+static void test_rating_group_above_2147483647(void)
+{
+    pcf_mbs_config_t *config = pcf_mbs_config();
+    pcf_mbs_answer_t answer;
+    char *id;
+
+    config->charging = true;
+    config->charging_rating_group = 4294967295L;
+    config->charging_metering = OpenAPI_metering_method_VOLUME;
+    id = create("{\"mbsSessionId\":" SSM ",\"suppFeat\":\"3\"," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    CHECK(answer.data && answer.data->mbs_policies && answer.data->mbs_policies->mbs_charging_data &&
+            answer.data->mbs_policies->mbs_charging_data->count == 1);
+    if (answer.data && answer.data->mbs_policies && answer.data->mbs_policies->mbs_charging_data &&
+            answer.data->mbs_policies->mbs_charging_data->count == 1) {
+        OpenAPI_map_t *kv = answer.data->mbs_policies->mbs_charging_data->first->data;
+        OpenAPI_mbs_charging_data_t *chg = kv->value;
+
+        CHECK(chg && chg->is_mbs_rating_grp && chg->mbs_rating_grp == 4294967295L);
+    }
+    pcf_mbs_answer_clear(&answer);
+    remove_policy(id);
+    config->charging_rating_group = 0;
+    config->charging_metering = 0;
+    config->charging = false;
+}
+
 int main(void)
 {
     char dir[] = "/tmp/pcf-mbs-charging-test-XXXXXX";
@@ -262,6 +291,7 @@ int main(void)
     ogs_sbi_message_init(32, 32);
 
     test_charging_data_provisioned_b471a9b3287b();
+    test_rating_group_above_2147483647();
 
     ogs_sbi_message_final();
     pcf_mbs_policy_final();

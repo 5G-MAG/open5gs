@@ -1788,6 +1788,53 @@ static void test_b617669286cc_the_decision_gives_the_rating_group_and_the_meteri
     smf_mbs_chf_set_sender(NULL);
 }
 
+/* A rating group is a Uint32, so the upper half of its values is taken from the decision and given to the CHF as it is.
+ * TS 29.571 V19.8.0 clause 5.8.2: “Identifier of a Rating Group” */
+static void test_rating_group_above_2147483647_goes_to_the_chf(void)
+{
+    smf_mbs_sess_t *mbs_sess;
+    smf_mbs_pcc_result_t result;
+    cJSON *usage = NULL, *container;
+    OpenAPI_metering_method_e method;
+    uint32_t rating_group = 0;
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "4294967295", "TERMINATE"));
+    CHECK(smf_mbs_charging_set_metering_method(NULL));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"refMbsQosDec\":[\"qos-1\"],"
+                "\"refMbsChgData\":[\"chg-1\"]}},"
+                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":9}},"
+                "\"mbsChargingData\":{\"chg-1\":{\"mbsChgId\":\"chg-1\",\"mbsRatingGrp\":4294967295,"
+                "\"meteringMethod\":\"VOLUME\"}}}", &result));
+    smf_mbs_pcc_result_clear(&result);
+    CHECK(smf_mbs_pcc_charging(mbs_sess, &rating_group, &method) && rating_group == 4294967295U);
+    chf_test_open(mbs_sess);
+    container = chf_test_container_after_usage(mbs_sess, &usage);
+    CHECK(container != NULL);
+    CHECK(usage && cJSON_GetObjectItemCaseSensitive(usage, "ratingGroup") &&
+            (uint64_t)cJSON_GetObjectItemCaseSensitive(usage, "ratingGroup")->valuedouble == 4294967295ULL);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* the configured rating group takes the same values */
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    chf_test_open(mbs_sess);
+    container = chf_test_container_after_usage(mbs_sess, &usage);
+    CHECK(container != NULL);
+    CHECK(usage && cJSON_GetObjectItemCaseSensitive(usage, "ratingGroup") &&
+            (uint64_t)cJSON_GetObjectItemCaseSensitive(usage, "ratingGroup")->valuedouble == 4294967295ULL);
+    smf_mbs_sess_release(mbs_sess);
+    CHECK(!smf_mbs_chf_configure("nrf", NULL, "4294967296", "TERMINATE"));
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+}
+
 /* Case 0c7a829bf046: the reports that wait for the PCF go in one request, the Update of the Association, and the answer to it
  * is the 200 of the Update.
  * TS 29.537 V19.4.0 clause 5.2.4.1: “In order to do so, the NF service consumer (MB-SMF) shall trigger the MBS Policy Association Update procedure defined in clause 5.2.2.3.2 and include within the "mbsErrorReport" attribute of the MbsPolicyCtxtDataUpdate data structure the necessary information on the failure(s) that occurred within one or more MBS Report instance(s), each one of them encoded using the MbsReport data structure that shall include:” */
@@ -2194,6 +2241,7 @@ int main(void)
     test_349aee201a6f_e3d51cf39a5b_the_qos_decision_overrides_the_values_of_the_5qi();
     test_85587a880cd0_a_dynamic_5qi_has_a_dynamic_descriptor();
     test_b617669286cc_the_decision_gives_the_rating_group_and_the_metering_method();
+    test_rating_group_above_2147483647_goes_to_the_chf();
     test_0c7a829bf046_the_reports_that_wait_go_in_one_request();
     test_c1aab1425090_a_qos_reference_is_resolved_by_the_decision_or_invalid();
     test_47eaa1086ac3_the_charging_information_names_the_serving_amf();

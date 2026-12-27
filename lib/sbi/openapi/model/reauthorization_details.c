@@ -8,7 +8,7 @@ OpenAPI_reauthorization_details_t *OpenAPI_reauthorization_details_create(
     bool is_service_id,
     int service_id,
     bool is_rating_group,
-    int rating_group,
+    long rating_group,
     OpenAPI_quota_management_indicator_e quota_management_indicator
 )
 {

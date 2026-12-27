@@ -22,14 +22,14 @@ extern "C" {
 struct OpenAPI_mbs_charging_data_s {
     char *mbs_chg_id;
     bool is_mbs_rating_grp;
-    int mbs_rating_grp;
+    long mbs_rating_grp;
     OpenAPI_metering_method_e metering_method;
 };
 
 OpenAPI_mbs_charging_data_t *OpenAPI_mbs_charging_data_create(
     char *mbs_chg_id,
     bool is_mbs_rating_grp,
-    int mbs_rating_grp,
+    long mbs_rating_grp,
     OpenAPI_metering_method_e metering_method
 );
 void OpenAPI_mbs_charging_data_free(OpenAPI_mbs_charging_data_t *mbs_charging_data);

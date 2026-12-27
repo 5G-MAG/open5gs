@@ -5,7 +5,7 @@
 #include "multiple_unit_usage.h"
 
 OpenAPI_multiple_unit_usage_t *OpenAPI_multiple_unit_usage_create(
-    int rating_group,
+    long rating_group,
     OpenAPI_requested_unit_t *requested_unit,
     OpenAPI_list_t *used_unit_container,
     char *m_bupfid

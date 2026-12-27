@@ -6,7 +6,7 @@
 
 OpenAPI_multiple_unit_information_t *OpenAPI_multiple_unit_information_create(
     OpenAPI_result_code_e result_code,
-    int rating_group,
+    long rating_group,
     OpenAPI_granted_unit_t *granted_unit,
     OpenAPI_list_t *triggers,
     bool is_validity_time,

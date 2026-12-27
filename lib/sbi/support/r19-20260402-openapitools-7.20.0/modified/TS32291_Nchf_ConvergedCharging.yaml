@@ -378,7 +378,10 @@ components:
       type: object
       properties:
         ratingGroup:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/RatingGroup'
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 4294967295
         requestedUnit:
           $ref: '#/components/schemas/RequestedUnit'
         usedUnitContainer:
@@ -424,7 +427,10 @@ components:
         resultCode:
           $ref: '#/components/schemas/ResultCode'
         ratingGroup:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/RatingGroup'
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 4294967295
         grantedUnit:
           $ref: '#/components/schemas/GrantedUnit'
         triggers:
@@ -549,7 +555,10 @@ components:
         serviceId:
           $ref: 'TS29571_CommonData.yaml#/components/schemas/ServiceId'
         ratingGroup:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/RatingGroup'
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 4294967295
         quotaManagementIndicator:
           $ref: '#/components/schemas/QuotaManagementIndicator'
     ServingNetworkFunctionID:
