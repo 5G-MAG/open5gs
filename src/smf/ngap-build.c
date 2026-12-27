@@ -1564,34 +1564,54 @@ ogs_pkbuf_t *ngap_build_mbs_session_setup_or_modification_request_transfer(smf_m
 /* maxnoofMBSServiceAreaInformation of TS 38.413 V19.4.0 clause 9.3.2.15 and clause 9.3.1.208 */
 #define MAX_NUM_OF_NGAP_MBS_AREAS 256
 
+static bool has_ll_ssm(const smf_mbs_sess_t *mbs_sess)
+{
+    return mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6;
+}
+
 /* MBS Session TNL Information 5GC, TS 38.413 V19.4.0 clause 9.3.2.15: location independent, the Shared NG-U Multicast TNL
  * Information; location dependent, a list of them by MBS Area Session ID. An MBS session of this MB-SMF is one area session of
- * a location dependent MBS service (it has its own Area Session ID and LL SSM), so its list has the one item. */
-static NGAP_MBS_SessionTNLInfo5GC_t *mbs_session_tnl_info_5gc(smf_mbs_sess_t *mbs_sess)
+ * a location dependent MBS service (it has its own Area Session ID and LL SSM): \p all_parts adds the items of the others.
+ * NULL when no address is known. */
+static NGAP_MBS_SessionTNLInfo5GC_t *mbs_session_tnl_info_5gc(smf_mbs_sess_t *mbs_sess, bool all_parts)
 {
-    NGAP_MBS_SessionTNLInfo5GC_t *info = CALLOC(1, sizeof(*info));
-    NGAP_SharedNGU_MulticastTNLInformation_t *shared = CALLOC(1, sizeof(*shared));
+    NGAP_MBS_SessionTNLInfo5GC_t *info = NULL;
+    NGAP_SharedNGU_MulticastTNLInformation_t *shared = NULL;
+    NGAP_MBS_SessionTNLInfo5GCList_t *list = NULL;
+    smf_mbs_sess_t *part = mbs_sess;
 
-    ogs_assert(info);
-    ogs_assert(shared);
-    ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.dest_ip_addr, &shared->iP_MulticastAddress);
-    ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.src_ip_addr, &shared->iP_SourceAddress);
-    ogs_asn_uint32_to_OCTET_STRING(mbs_sess->c_teid, &shared->gTP_TEID);
+    while (part) {
+        if (has_ll_ssm(part)) {
+            shared = CALLOC(1, sizeof(*shared));
+            ogs_assert(shared);
+            ogs_asn_ip_to_BIT_STRING(&part->ll_ssm.dest_ip_addr, &shared->iP_MulticastAddress);
+            ogs_asn_ip_to_BIT_STRING(&part->ll_ssm.src_ip_addr, &shared->iP_SourceAddress);
+            ogs_asn_uint32_to_OCTET_STRING(part->c_teid, &shared->gTP_TEID);
+            if (!info) {
+                info = CALLOC(1, sizeof(*info));
+                ogs_assert(info);
+            }
+            if (part->location_dependent) {
+                NGAP_MBS_SessionTNLInfo5GCItem_t *item = CALLOC(1, sizeof(*item));
 
-    if (mbs_sess->location_dependent) {
-        NGAP_MBS_SessionTNLInfo5GCList_t *list = CALLOC(1, sizeof(*list));
-        NGAP_MBS_SessionTNLInfo5GCItem_t *item = CALLOC(1, sizeof(*item));
-
-        ogs_assert(list);
-        ogs_assert(item);
-        item->mBS_AreaSessionID = mbs_sess->area_session_id;
-        item->sharedNGU_MulticastTNLInformation = shared;
-        ASN_SEQUENCE_ADD(&list->list, item);
-        info->present = NGAP_MBS_SessionTNLInfo5GC_PR_locationdependent;
-        info->choice.locationdependent = list;
-    } else {
-        info->present = NGAP_MBS_SessionTNLInfo5GC_PR_locationindependent;
-        info->choice.locationindependent = shared;
+                ogs_assert(item);
+                if (!list) {
+                    list = CALLOC(1, sizeof(*list));
+                    ogs_assert(list);
+                    info->present = NGAP_MBS_SessionTNLInfo5GC_PR_locationdependent;
+                    info->choice.locationdependent = list;
+                }
+                item->mBS_AreaSessionID = part->area_session_id;
+                item->sharedNGU_MulticastTNLInformation = shared;
+                ASN_SEQUENCE_ADD(&list->list, item);
+            } else {
+                info->present = NGAP_MBS_SessionTNLInfo5GC_PR_locationindependent;
+                info->choice.locationindependent = shared;
+            }
+        }
+        if (!all_parts || (list && list->list.count == MAX_NUM_OF_NGAP_MBS_AREAS))
+            break;
+        part = smf_mbs_sess_next_part(mbs_sess, part == mbs_sess ? NULL : part);
     }
     return info;
 }
@@ -1611,6 +1631,7 @@ ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(smf_mbs_sess_t
     NGAP_MBS_QoSFlowsToBeSetupList_t *mBS_QoSFlowsToBeSetupList = NULL;
 
     NGAP_MBS_QoSFlowsToBeSetupItem_t *mBS_QoSFlowsToBeSetupItem = NULL;
+    NGAP_MBS_SessionTNLInfo5GC_t *tnl_info = NULL;
 
     ogs_assert(mbs_sess);
 
@@ -1622,7 +1643,10 @@ ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(smf_mbs_sess_t
 
     // The IE is optional (TS 38.413 V18.8.0 cl. 9.3.5.3, "MBS Session TNL Information 5GC | O"): it is left out when
     // the MB-UPF returned no low-layer SSM, so there is no multicast address to carry.
-    if (mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
+    /* TS 38.413 V19.4.0 clause 8.17.2.2: “the NG-RAN node shall replace the previously provided information by the newly received
+     * one”: a node that broadcasts other parts of the session goes on with those that are listed */
+    tnl_info = mbs_session_tnl_info_5gc(mbs_sess, true);
+    if (tnl_info) {
         // MBS Session TNL Information 5GC - 9.3.2.15 (O)
         ie = CALLOC(1, sizeof(NGAP_MBSSessionSetupOrModRequestTransferIEs_t));
         ogs_assert(ie);
@@ -1632,7 +1656,7 @@ ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(smf_mbs_sess_t
         ie->criticality = NGAP_Criticality_reject;
         ie->value.present = NGAP_MBSSessionSetupOrModRequestTransferIEs__value_PR_MBS_SessionTNLInfo5GC;
 
-        ie->value.choice.MBS_SessionTNLInfo5GC = mbs_session_tnl_info_5gc(mbs_sess);
+        ie->value.choice.MBS_SessionTNLInfo5GC = tnl_info;
     }
 
     // MBS QoS Flows To Be Setup List - 9.3.1.236 (M)
@@ -2002,6 +2026,7 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
 {
     NGAP_MulticastSessionUpdateRequestTransfer_t message;
     NGAP_MulticastSessionUpdateRequestTransferIEs_t *ie = NULL;
+    NGAP_MBS_SessionTNLInfo5GC_t *tnl_info = NULL;
 
     ogs_assert(mbs_sess);
     ogs_assert(mbs_sess->tmgi);
@@ -2022,14 +2047,14 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
     if (flows)
         update_request_transfer_add_flows(&message, mbs_sess, flows);
 
-    if (tunnel) {
+    if (tunnel && (tnl_info = mbs_session_tnl_info_5gc(mbs_sess, false))) {
         ie = CALLOC(1, sizeof(*ie));
         ogs_assert(ie);
         ASN_SEQUENCE_ADD(message.protocolIEs, ie);
         ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionTNLInfo5GC;
         ie->criticality = NGAP_Criticality_reject;
         ie->value.present = NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_SessionTNLInfo5GC;
-        ie->value.choice.MBS_SessionTNLInfo5GC = mbs_session_tnl_info_5gc(mbs_sess);
+        ie->value.choice.MBS_SessionTNLInfo5GC = tnl_info;
     }
     if (n3mb_path_failure) {
         ie = CALLOC(1, sizeof(*ie));
