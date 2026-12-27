@@ -35,6 +35,7 @@
 #include "mbs-subsc.h"
 #include "mbs-ctxsubsc.h"
 #include "mbs-n3mb.h"
+#include "mbs-legs.h"
 #include "mbs-n19mb.h"
 #include "mbs-indiv.h"
 #include "mbs-security.h"
@@ -2446,6 +2447,7 @@ static bool context_update_of_smf(ogs_sbi_stream_t *stream, ogs_sbi_message_t *m
     ogs_sbi_response_t *response = NULL;
     OpenAPI_nmbsmf_context_update_rsp_data_t *rsp_data = NULL;
     OpenAPI_ssm_t *ll_ssm = NULL;
+    smf_mbs_leg_t *leg = NULL;
     ogs_ip_t addr;
     uint32_t teid = 0;
     const char *detail = NULL;
@@ -2497,7 +2499,16 @@ static bool context_update_of_smf(ogs_sbi_stream_t *stream, ogs_sbi_message_t *m
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
         return true;
     }
+
+    /* The multicast transport is that of the MB-UPF that serves the tracking areas of the SMF, when a leg of the session does.
+     * Why: an MB-UPF may serve a part of the MBS service area only, and what it allocated (the low layer SSM, the common TEID) is of no
+     * use to an NF that its data does not reach.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 6.2.3. */
+    leg = smf_mbs_sess_leg_enter_for_consumer(mbs_sess, request->nfc_instance_id);
+
     if (!mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
+        if (leg)
+            smf_mbs_sess_leg_leave(mbs_sess);
         ogs_warn("ContextUpdate of an SMF: no DL tunnel in the request, and no multicast transport address established yet");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE, message, "Service Unavailable",
                 "Requested ContextUpdate failed, no [dlTunnelInfo] in the request and no multicast transport address "
@@ -2509,6 +2520,8 @@ static bool context_update_of_smf(ogs_sbi_stream_t *stream, ogs_sbi_message_t *m
     ogs_assert(ll_ssm);
     rsp_data = OpenAPI_nmbsmf_context_update_rsp_data_create(ll_ssm, true, mbs_sess->c_teid, NULL);
     ogs_assert(rsp_data);
+    if (leg)
+        smf_mbs_sess_leg_leave(mbs_sess);
     memset(&sendmsg, 0, sizeof(sendmsg));
     sendmsg.NmbsmfContextUpdateRspData = rsp_data;
     response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
@@ -2554,6 +2567,8 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     OpenAPI_ref_to_binary_data_t *ngap_data = NULL;
     OpenAPI_nmbsmf_n2_mbs_sm_info_t *n2_mbs_sm_info = NULL;
     smf_mbs_tunnel_changes_t tunnel_changes;
+    smf_mbs_leg_t *leg = NULL;
+    uint32_t c_teid = 0;
     bool unicast = false;
 
     ogs_assert(stream);
@@ -2635,7 +2650,17 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         return true;
     }
 
+    /* The multicast transport, and the tunnel of the transfer that the AMF relays to its NG-RAN node, are those of the MB-UPF that serves
+     * the tracking areas of the AMF, when a leg of the session does.
+     * Why: an MB-UPF may serve a part of the MBS service area only, and what it allocated (the low layer SSM, the common TEID) is of no
+     * use to an NG-RAN node that its data does not reach.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 6.2.3. */
+    leg = smf_mbs_sess_leg_enter_for_consumer(mbs_sess, ContextUpdateReqData->nfc_instance_id);
+    c_teid = mbs_sess->c_teid;
+
     if (!unicast && !mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
+        if (leg)
+            smf_mbs_sess_leg_leave(mbs_sess);
         // The session exists but this MB-SMF never received a populated LL-SSM from MB-UPF for it (e.g.
         // MB-UPF's own PFCP establishment for this session is still pending, or failed silently upstream
         // of this handler) -- honestly reported, not fabricated.
@@ -2666,6 +2691,8 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     // own comments for what it contains and what it deliberately omits.
     sendmsg.part[sendmsg.num_of_part].pkbuf =
             ngap_build_distribution_setup_response_transfer(mbs_sess, unicast);
+    if (leg)
+        smf_mbs_sess_leg_leave(mbs_sess);
     if (!sendmsg.part[sendmsg.num_of_part].pkbuf) {
         if (LlSsm)
             OpenAPI_ssm_free(LlSsm);
@@ -2686,7 +2713,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     ogs_assert(n2_mbs_sm_info);
 
     ContextUpdateRspData = OpenAPI_nmbsmf_context_update_rsp_data_create(
-            LlSsm, !unicast /* is_c_teid */, unicast ? 0 : mbs_sess->c_teid, n2_mbs_sm_info);
+            LlSsm, !unicast /* is_c_teid */, unicast ? 0 : c_teid, n2_mbs_sm_info);
     ogs_assert(ContextUpdateRspData);
 
     sendmsg.NmbsmfContextUpdateRspData = ContextUpdateRspData;

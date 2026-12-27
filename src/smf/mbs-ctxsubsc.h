@@ -51,6 +51,10 @@ char *smf_mbs_ctx_subsc_uri(ogs_sbi_server_t *server, const smf_mbs_ctx_subsc_t 
 /* The MbsContextInfo of the multicast MBS session of \p mbs_sess (table 6.2.6.2.16-1) */
 OpenAPI_mbs_context_info_t *smf_mbs_ctx_info_build(smf_mbs_sess_t *mbs_sess);
 
+/* The same for a consumer: the multicast transport in it (the low layer SSM and the common TEID) is that of the MB-UPF that serves the
+ * tracking areas of the NF whose NF instance ID is \p nf_instance_id, and the session's own when no leg does (smf_mbs_sess_leg_of_consumer()). */
+OpenAPI_mbs_context_info_t *smf_mbs_ctx_info_build_for(smf_mbs_sess_t *mbs_sess, const char *nf_instance_id);
+
 /* What the MBS QoS flows of a session were, to tell what an Update changed */
 #define SMF_MBS_CTX_MAX_QOS_FLOWS 64
 typedef struct smf_mbs_ctx_qos_snapshot_s {
@@ -85,6 +89,11 @@ void smf_mbs_ctx_qos_snapshot(smf_mbs_sess_t *mbs_sess, smf_mbs_ctx_qos_snapshot
  * flows were before the change (NULL: all the flows are reported as to add). NULL when there is nothing to report. */
 OpenAPI_context_status_event_report_t *smf_mbs_ctx_event_report_build(smf_mbs_sess_t *mbs_sess,
         OpenAPI_context_status_event_type_e event_type, const smf_mbs_ctx_qos_snapshot_t *before);
+
+/* The same for a consumer: a change of the multicast transport reports that of the MB-UPF that serves the tracking areas of the NF whose
+ * NF instance ID is \p nf_instance_id (smf_mbs_sess_leg_of_consumer()). */
+OpenAPI_context_status_event_report_t *smf_mbs_ctx_event_report_build_for(smf_mbs_sess_t *mbs_sess,
+        OpenAPI_context_status_event_type_e event_type, const smf_mbs_ctx_qos_snapshot_t *before, const char *nf_instance_id);
 
 /* The request of a ContextStatusNotify to the subscriber of subsc, with the report taken (NULL, with the report freed,
  * if the event is not subscribed or the subscription expired) */

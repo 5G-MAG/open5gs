@@ -26,6 +26,7 @@
 #include "mbs-redirect.h"
 #include "mbs-activity.h"
 #include "sbi-path.h"
+#include "mbs-legs.h"
 
 uint32_t smf_mbs_ctx_subsc_events_from_list(OpenAPI_list_t *event_list, uint32_t *one_time, uint32_t *immediate,
         bool *unsupported)
@@ -184,6 +185,23 @@ OpenAPI_mbs_context_info_t *smf_mbs_ctx_info_build(smf_mbs_sess_t *mbs_sess)
             false,
             mbs_sess->location_dependent ? NULL : build_service_area(mbs_sess),
             mbs_sess->location_dependent ? build_service_area_info_list(mbs_sess) : NULL);
+}
+
+OpenAPI_mbs_context_info_t *smf_mbs_ctx_info_build_for(smf_mbs_sess_t *mbs_sess, const char *nf_instance_id)
+{
+    OpenAPI_mbs_context_info_t *info = NULL;
+    smf_mbs_leg_t *leg = NULL;
+
+    ogs_assert(mbs_sess);
+
+    /* Why: an MB-UPF may serve a part of the MBS service area only, and what it allocated (the low layer SSM, the common TEID) is of no
+     * use to an NF that its data does not reach.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 6.2.3. */
+    leg = smf_mbs_sess_leg_enter_for_consumer(mbs_sess, nf_instance_id);
+    info = smf_mbs_ctx_info_build(mbs_sess);
+    if (leg)
+        smf_mbs_sess_leg_leave(mbs_sess);
+    return info;
 }
 
 void smf_mbs_ctx_qos_snapshot(smf_mbs_sess_t *mbs_sess, smf_mbs_ctx_qos_snapshot_t *snapshot)
@@ -439,6 +457,23 @@ ogs_sbi_request_t *smf_mbs_ctx_subsc_build_notify(smf_mbs_ctx_subsc_t *subsc,
     return request;
 }
 
+OpenAPI_context_status_event_report_t *smf_mbs_ctx_event_report_build_for(smf_mbs_sess_t *mbs_sess,
+        OpenAPI_context_status_event_type_e event_type, const smf_mbs_ctx_qos_snapshot_t *before, const char *nf_instance_id)
+{
+    OpenAPI_context_status_event_report_t *report = NULL;
+    smf_mbs_leg_t *leg = NULL;
+
+    ogs_assert(mbs_sess);
+
+    /* only the multicast transport is of one MB-UPF; the other events are of the session */
+    if (event_type == OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE)
+        leg = smf_mbs_sess_leg_enter_for_consumer(mbs_sess, nf_instance_id);
+    report = smf_mbs_ctx_event_report_build(mbs_sess, event_type, before);
+    if (leg)
+        smf_mbs_sess_leg_leave(mbs_sess);
+    return report;
+}
+
 static void subscription_ended(smf_mbs_ctx_subsc_t *subsc);
 
 void smf_mbs_ctx_report_event(smf_mbs_sess_t *mbs_sess, OpenAPI_context_status_event_type_e event_type,
@@ -467,7 +502,7 @@ void smf_mbs_ctx_report_event(smf_mbs_sess_t *mbs_sess, OpenAPI_context_status_e
         }
         if (!(subsc->events & SMF_MBS_CTX_EVENT(event_type)))
             continue;
-        report = smf_mbs_ctx_event_report_build(mbs_sess, event_type, before);
+        report = smf_mbs_ctx_event_report_build_for(mbs_sess, event_type, before, subsc->nf_instance_id);
         if (!report)
             continue;
         request = smf_mbs_ctx_subsc_build_notify(subsc, report);
@@ -696,7 +731,7 @@ bool smf_nmbsmf_handle_context_status_subscribe(ogs_sbi_stream_t *stream, ogs_sb
     sendmsg.http.location = uri;
     /* the subscription as asked for is what the response represents (events that stay one-time reported are listed) */
     RspData = OpenAPI_context_status_subscribe_rsp_data_create(smf_mbs_ctx_subsc_build(subsc), reports,
-            smf_mbs_ctx_info_build(mbs_sess));
+            smf_mbs_ctx_info_build_for(mbs_sess, request->nfc_instance_id));
     sendmsg.ContextStatusSubscribeRspData = RspData;
 
     response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_CREATED);
