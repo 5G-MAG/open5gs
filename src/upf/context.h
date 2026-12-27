@@ -162,6 +162,9 @@ typedef struct upf_sess_s {
     bool            tn_stream_used[UPF_TSN_MAX_STREAM];
     uint8_t         tl_response[512];
     int             tl_response_len;
+    /* The NW-TT (src/upf/nw-tt.c): the MANAGE USER PLANE NODE COMPLETE of the UMIC of the last Session Modification Request */
+    uint8_t         umic_response[512];
+    int             umic_response_len;
 
     /* Accounting: */
     upf_sess_urr_acc_t urr_acc[OGS_MAX_NUM_OF_URR]; /* FIXME: This probably needs to be mved to a hashtable or alike */

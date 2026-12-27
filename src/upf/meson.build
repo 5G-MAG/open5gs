@@ -68,6 +68,8 @@ libupf_sources = files('''
     ip-multicast.h
     smf-set.h
     pim.h
+    nw-tt.h
+    nw-tt.c
     pim.c
     tsn-tl.h
     sbi-path.h

@@ -24,6 +24,7 @@
 #include "mbs-n19mb.h"
 #include "smf-set.h"
 #include "tsn-tl.h"
+#include "nw-tt.h"
 #include "n4-handler.h"
 
 /* Create SRR and Update SRR: start or change the QoS monitoring of a QoS flow (TS 29.244 V19.6.0 clause 5.39.2) */
@@ -430,6 +431,9 @@ void upf_n4_handle_session_modification_request(
 
     /* the Set Request of the SMF/CUC for a TN stream of the CN-TL. Basis: 3GPP TS 29.244 V19.6.0, clause 5.26A.1. */
     upf_tsn_handle_container(sess, &req->tl_container);
+
+    /* the UMIC of the TSN AF for the NW-TT, in the TSC Management Information IE. Basis: 3GPP TS 29.244 V19.6.0, clause 5.26.3.1. */
+    upf_nwtt_handle_container(sess, &req->tsc_management_information);
 
     if (req->remove_srr.presence && req->remove_srr.srr_id.len >= 1) {
         uint8_t srr_id = ((uint8_t *)req->remove_srr.srr_id.data)[0];

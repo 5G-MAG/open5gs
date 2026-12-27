@@ -138,6 +138,14 @@ ogs_pkbuf_t *upf_n4_build_session_modification_response(uint8_t type,
         rsp->tl_container.len = sess->tl_response_len;
     }
 
+    /* the UMIC with the MANAGE USER PLANE NODE COMPLETE of the NW-TT */
+    if (sess->umic_response_len) {
+        rsp->tsc_management_information.presence = 1;
+        rsp->tsc_management_information.user_plane_node_management_information_container.presence = 1;
+        rsp->tsc_management_information.user_plane_node_management_information_container.data = sess->umic_response;
+        rsp->tsc_management_information.user_plane_node_management_information_container.len = sess->umic_response_len;
+    }
+
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);

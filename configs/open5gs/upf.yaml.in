@@ -130,6 +130,13 @@ upf:
 #      rp: 192.0.2.3
 #      join_prune_interval: 60
 #
+#  o NW-TT of the TSN (TS 23.501 clause 5.28.3 and Annex K, TS 24.539 clause 6.3): the UPF takes the user plane node management
+#    information of the TSN AF that the SMF relays in the UMIC. ptp.transport_types lists the transport types of the PTP instances
+#    that the NW-TT supports (udp_ipv4, udp_ipv6, ethernet); absent: the three. Off when absent.
+#  nw_tt:
+#    ptp:
+#      transport_types: [ethernet, udp_ipv4]
+#
 #  o CN-TL function of the TSN (TS 23.501 Annex M, TS 29.585): the End Station interfaces that the SMF configures through
 #    the TL-Container IE. vlan_tag_capable (default false): the interfaces add and remove the C-TAG of the network.
 #    buffer_ms: the buffer capability of a Talker, not given when absent. Off when absent.

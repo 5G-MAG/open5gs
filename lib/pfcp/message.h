@@ -2495,7 +2495,7 @@ typedef struct ogs_pfcp_session_modification_response_s {
     ogs_pfcp_tlv_failed_rule_id_t failed_rule_id;
     ogs_pfcp_tlv_additional_usage_reports_information_t additional_usage_reports_information;
     ogs_pfcp_tlv_created_traffic_endpoint_t created_updated_traffic_endpoint;
-    ogs_pfcp_tlv_tsc_management_information_ie_within_pfcp_session_modification_request_t tsc_management_information;
+    ogs_pfcp_tlv_tsc_management_information_ie_within_pfcp_session_modification_response_t tsc_management_information;
     ogs_pfcp_tlv_atsss_control_parameters_t atsss_control_parameters;
     ogs_pfcp_tlv_updated_pdr_t updated_pdr;
     ogs_pfcp_tlv_packet_rate_status_report_t packet_rate_status_report;
@@ -2534,7 +2534,7 @@ typedef struct ogs_pfcp_session_report_request_s {
     ogs_pfcp_tlv_f_seid_t old_cp_f_seid;
     ogs_pfcp_tlv_smf_change_reason_t smf_change_reason;
     ogs_pfcp_tlv_packet_rate_status_report_t packet_rate_status_report;
-    ogs_pfcp_tlv_tsc_management_information_ie_within_pfcp_session_modification_request_t tsc_management_information;
+    ogs_pfcp_tlv_tsc_management_information_ie_within_pfcp_session_report_request_t tsc_management_information;
     ogs_pfcp_tlv_session_report_t session_report;
     ogs_pfcp_tlv_cause_t cause;
 } ogs_pfcp_session_report_request_t;
