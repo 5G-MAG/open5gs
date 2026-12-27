@@ -37,6 +37,8 @@ typedef enum {
     UPF_EVT_N4_MESSAGE,
     UPF_EVT_N4_TIMER,
     UPF_EVT_N4_NO_HEARTBEAT,
+    UPF_EVT_N4_ASSOCIATE,         /* pfcp_node: the PFCP entity of an SMF set with the SSET feature is associated (src/upf/smf-set.c) */
+    UPF_EVT_N4_DISASSOCIATE,      /* pfcp_node: the association of an SMF set with the SSET feature is released by one of the SMFs of the set */
     UPF_EVT_GTPU_PATH_TIMER,      /* timer_id, path_id */
     UPF_EVT_GTPU_ECHO_RESPONSE,   /* peer_ip, sequence_number */
     UPF_EVT_MBS_TIMER,            /* timer_id, seid */

@@ -1140,16 +1140,28 @@ int ogs_pfcp_node_merge(ogs_pfcp_node_t *node,
 
                 tmp_list = ogs_pfcp_node_id_to_addrinfo(&node->node_id);
                 if (!tmp_list) {
-                    ogs_error("DNS resolution failed for FQDN [%s]",
+                    if (!from) {
+                        ogs_error("DNS resolution failed for FQDN [%s]",
+                                  node->node_id.fqdn);
+                        return OGS_ERROR;
+                    }
+                    /*
+                     * The FQDN of the Node ID does not resolve, for example
+                     * the FQDN of an SMF set: the address that the message
+                     * came from is the address of the peer, and the name is
+                     * resolved again after the refresh interval.
+                     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.2.
+                     */
+                    ogs_warn("DNS resolution failed for FQDN [%s]",
                               node->node_id.fqdn);
-                    return OGS_ERROR;
+                    node->last_dns_refresh = now;
+                } else {
+                    ogs_freeaddrinfo(node->addr_list);
+                    node->addr_list = tmp_list;
+                    node->last_dns_refresh = now;
+                    node->current_addr = NULL;
+                    tmp_list = NULL;
                 }
-
-                ogs_freeaddrinfo(node->addr_list);
-                node->addr_list = tmp_list;
-                node->last_dns_refresh = now;
-                node->current_addr = NULL;
-                tmp_list = NULL;
             }
         }
         /* If IPv4/IPv6, convert immediately. */

@@ -20,6 +20,7 @@
 #include "context.h"
 
 #include "pfcp-path.h"
+#include "smf-set.h"
 #include "n4-build.h"
 #include "n4mb-build.h"
 
@@ -56,6 +57,56 @@ static void pfcp_node_fsm_fini(ogs_pfcp_node_t *node)
         ogs_timer_delete(node->t_association);
 }
 
+static void sset_event(int id, ogs_pfcp_node_t *node)
+{
+    upf_event_t *e = upf_event_new(id);
+
+    ogs_assert(e);
+    e->pfcp_node = node;
+    if (ogs_queue_push(ogs_app()->queue, e) != OGS_OK) {
+        ogs_error("ogs_queue_push() failed");
+        upf_event_free(e);
+    }
+}
+
+/*
+ * Each SMF of an SMF set with one PFCP association is a PFCP entity: a node with its address, in the associated state as the association is.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.2.
+ */
+ogs_pfcp_node_t *upf_pfcp_sset_entity(ogs_pfcp_node_t *parent, const ogs_sockaddr_t *addr)
+{
+    ogs_pfcp_node_t *node = NULL;
+    ogs_sockaddr_t single;
+
+    ogs_assert(parent);
+    ogs_assert(addr);
+
+    node = upf_smf_set_entity_find(parent, addr);
+    if (!node) {
+        node = ogs_pfcp_node_new(NULL);
+        if (!node)
+            return NULL;
+        memcpy(&single, addr, sizeof(single));
+        single.next = NULL;
+        if (ogs_pfcp_node_merge(node, NULL, &single) != OGS_OK) {
+            ogs_pfcp_node_free(node);
+            return NULL;
+        }
+        node->sset_parent = parent;
+        ogs_list_add(&ogs_pfcp_self()->pfcp_peer_list, node);
+        pfcp_node_fsm_init(node, false);
+    }
+    if (!OGS_FSM_CHECK(&node->sm, upf_pfcp_state_associated))
+        sset_event(UPF_EVT_N4_ASSOCIATE, node);
+    return node;
+}
+
+void upf_pfcp_sset_disassociate(ogs_pfcp_node_t *parent)
+{
+    ogs_assert(parent);
+    sset_event(UPF_EVT_N4_DISASSOCIATE, parent);
+}
+
 static void pfcp_recv_cb(short when, ogs_socket_t fd, void *data)
 {
     int rv;
@@ -63,7 +114,7 @@ static void pfcp_recv_cb(short when, ogs_socket_t fd, void *data)
     upf_event_t *e = NULL;
     ogs_pkbuf_t *pkbuf = NULL;
     ogs_sockaddr_t from;
-    ogs_pfcp_node_t *node = NULL;
+    ogs_pfcp_node_t *node = NULL, *parent = NULL;
     ogs_pfcp_message_t *message = NULL;
 
     ogs_pfcp_status_e pfcp_status;;
@@ -154,6 +205,15 @@ static void pfcp_recv_cb(short when, ogs_socket_t fd, void *data)
 
             pfcp_node_fsm_init(node, false);
 
+        } else if ((parent = upf_smf_set_sset_parent_of(&from)) != NULL) {
+            /* a request of an SMF of an SMF set with one PFCP association, from an address that is not the one of the association
+             * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.2. */
+            node = upf_pfcp_sset_entity(parent, &from);
+            if (!node) {
+                ogs_error("No memory: upf_pfcp_sset_entity() failed");
+                goto cleanup;
+            }
+            ogs_expect(OGS_OK == ogs_pfcp_node_merge(node, NULL, &from));
         } else {
             ogs_error("Cannot find PFCP-Node: type [%d] node_id %s from %s",
                     message->h.type,
@@ -164,11 +224,21 @@ static void pfcp_recv_cb(short when, ogs_socket_t fd, void *data)
             goto cleanup;
         }
     } else {
+        /* every SMF of an SMF set with one PFCP association has its own PFCP entity (the association itself serves the association messages) */
+        if (!node->sset_parent && upf_smf_set_is_sset(node) &&
+                message->h.type != OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE &&
+                message->h.type != OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE) {
+            node = upf_pfcp_sset_entity(node, &from);
+            if (!node) {
+                ogs_error("No memory: upf_pfcp_sset_entity() failed");
+                goto cleanup;
+            }
+        }
         ogs_debug("Found PFCP-Node: addr_list %s",
                 ogs_sockaddr_to_string_static(node->addr_list));
         ogs_expect(OGS_OK == ogs_pfcp_node_merge(
                     node,
-                    pfcp_status == OGS_PFCP_STATUS_SUCCESS ?  &node_id : NULL,
+                    pfcp_status == OGS_PFCP_STATUS_SUCCESS && !node->sset_parent ?  &node_id : NULL,
                     &from));
         ogs_debug("Merged PFCP-Node: addr_list %s",
                 ogs_sockaddr_to_string_static(node->addr_list));

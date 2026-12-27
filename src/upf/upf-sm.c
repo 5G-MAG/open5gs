@@ -98,6 +98,8 @@ void upf_state_operational(ogs_fsm_t *s, upf_event_t *e)
         break;
     case UPF_EVT_N4_TIMER:
     case UPF_EVT_N4_NO_HEARTBEAT:
+    case UPF_EVT_N4_ASSOCIATE:
+    case UPF_EVT_N4_DISASSOCIATE:
         node = e->pfcp_node;
         ogs_assert(node);
         ogs_assert(OGS_FSM_STATE(&node->sm));

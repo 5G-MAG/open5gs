@@ -92,6 +92,12 @@ void upf_pfcp_state_will_associate(ogs_fsm_t *s, upf_event_t *e)
         }
         break;
 
+    case UPF_EVT_N4_ASSOCIATE:
+        /* the PFCP entity of an SMF of the set is associated through the association of the set (clause 5.22.2) */
+        OGS_FSM_TRAN(s, upf_pfcp_state_associated);
+        break;
+    case UPF_EVT_N4_DISASSOCIATE:
+        break;
     case UPF_EVT_N4_TIMER:
         switch(e->timer_id) {
         case UPF_TIMER_ASSOCIATION:
@@ -128,7 +134,8 @@ void upf_pfcp_state_will_associate(ogs_fsm_t *s, upf_event_t *e)
                     &message->pfcp_heartbeat_response));
             break;
         case OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE:
-            ogs_pfcp_up_handle_association_setup_request(node, xact,
+            ogs_pfcp_up_handle_association_setup_request(
+                    upf_smf_set_root(node), xact,
                     &message->pfcp_association_setup_request);
             OGS_FSM_TRAN(s, upf_pfcp_state_associated);
             break;
@@ -268,7 +275,8 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
         case OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE:
             ogs_warn("PFCP[REQ] has already been associated %s",
                     ogs_sockaddr_to_string_static(node->addr_list));
-            ogs_pfcp_up_handle_association_setup_request(node, xact,
+            ogs_pfcp_up_handle_association_setup_request(
+                    upf_smf_set_root(node), xact,
                     &message->pfcp_association_setup_request);
             break;
         case OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE:
@@ -278,15 +286,21 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
                     &message->pfcp_association_setup_response);
             break;
         case OGS_PFCP_ASSOCIATION_UPDATE_REQUEST_TYPE:
-            ogs_pfcp_up_handle_association_update_request(node, xact,
+            /* any SMF of an SMF set with one association may update it (the node of the association holds it)
+             * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.2. */
+            ogs_pfcp_up_handle_association_update_request(
+                    upf_smf_set_root(node), xact,
                     &message->pfcp_association_update_request);
             break;
         case OGS_PFCP_ASSOCIATION_RELEASE_REQUEST_TYPE:
             /* the UP function always accepts it: the PFCP sessions go to another (MB-)SMF of the set or are deleted, and the association ends.
              * Basis: 3GPP TS 29.244 V19.6.0, clause 6.2.8.3. */
             ogs_pfcp_up_send_association_release_response(xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
-            upf_smf_set_association_released(node);
-            OGS_FSM_TRAN(s, upf_pfcp_state_will_associate);
+            upf_smf_set_association_released(upf_smf_set_root(node));
+            if (upf_smf_set_root(node) != node)
+                upf_pfcp_sset_disassociate(upf_smf_set_root(node));    /* the SMF of the set is not the one that has the association */
+            else
+                OGS_FSM_TRAN(s, upf_pfcp_state_will_associate);
             break;
         case OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE:
             // TODO (borieher): Find a better way to differentiate the messages
@@ -341,8 +355,15 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
         case OGS_PFCP_SESSION_REPORT_RESPONSE_TYPE:
             if (mbs_sess) {
                 /* the answer to a report of an MBS session */
+                void *move = upf_smf_set_move_of(xact);
+                uint8_t cause_value = message->pfcp_session_report_response.cause.presence ?
+                    message->pfcp_session_report_response.cause.u8 : OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
+
                 ogs_assert(xact);
                 ogs_pfcp_xact_commit(xact);
+                /* the request that moves the session goes on to the entity that the SMF redirects it to */
+                if (upf_smf_set_move_answered(move, cause_value, &message->pfcp_session_report_response, node))
+                    break;
                 if (!message->pfcp_session_report_response.cause.presence ||
                         message->pfcp_session_report_response.cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
                     ogs_error("PFCP Session Report Response (MBS session): cause %d, not accepted",
@@ -392,6 +413,11 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
         ogs_warn("No Heartbeat from SMF %s",
                 ogs_sockaddr_to_string_static(node->addr_list));
         upf_smf_set_node_lost(node);
+        OGS_FSM_TRAN(s, upf_pfcp_state_will_associate);
+        break;
+    case UPF_EVT_N4_ASSOCIATE:
+        break;
+    case UPF_EVT_N4_DISASSOCIATE:
         OGS_FSM_TRAN(s, upf_pfcp_state_will_associate);
         break;
     default:

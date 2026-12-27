@@ -21,6 +21,7 @@
 #include "context.h"
 #include "tsn-tl.h"
 #include "nw-tt.h"
+#include "smf-set.h"
 #include "pim.h"
 #include "path-management.h"
 #include "mbs-charging.h"
@@ -540,6 +541,10 @@ int upf_context_parse_config(void)
                 } else if (!strcmp(upf_key, "ip_multicast")) {
                     /* the N6 signalling of the IP multicast routing: the policy of the UPF (src/upf/pim.c) */
                     if (upf_pim_parse_config(&upf_iter) != OGS_OK)
+                        return OGS_ERROR;
+                } else if (!strcmp(upf_key, "smf_set")) {
+                    /* the SMF sets: the features of the UP function that the UPF advertises (src/upf/smf-set.c) */
+                    if (upf_smf_set_parse_config(&upf_iter) != OGS_OK)
                         return OGS_ERROR;
                 } else if (!strcmp(upf_key, "nw_tt")) {
                     /* the NW-TT of the TSN: the UMIC of the TSN AF (src/upf/nw-tt.c) */

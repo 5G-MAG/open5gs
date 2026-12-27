@@ -149,6 +149,9 @@ typedef struct ogs_pfcp_node_s {
         bool        ppe;                        /* Preferred PFCP Entity */
     } alt_smf[OGS_PFCP_MAX_ALT_SMF];
     int             num_of_alt_smf;
+
+    /* A PFCP entity of the SMF set of an association with the SSET feature (TS 29.244 clause 5.22.2): the association it belongs to; NULL for every other node */
+    struct ogs_pfcp_node_s *sset_parent;
 } ogs_pfcp_node_t;
 
 typedef enum {

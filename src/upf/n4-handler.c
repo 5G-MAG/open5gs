@@ -321,6 +321,14 @@ void upf_n4_handle_session_modification_request(
         return;
     }
 
+    /* the SMF of the SMF set that gives its CP F-SEID controls the session from now on */
+    if (!upf_smf_set_session_modified(sess, xact->node, &req->cp_f_seid, &cause_value, &offending_ie_value)) {
+        ogs_pfcp_send_error_message(xact, sess->smf_n4_f_seid.seid,
+                OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE,
+                cause_value, offending_ie_value);
+        return;
+    }
+
     for (i = 0; i < OGS_MAX_NUM_OF_PDR; i++) {
         created_pdr[i] = ogs_pfcp_handle_create_pdr(&sess->pfcp,
                 &req->create_pdr[i], NULL, &cause_value, &offending_ie_value);
@@ -600,6 +608,8 @@ void upf_n4_handle_session_report_response(
         ogs_pfcp_session_report_response_t *rsp)
 {
     uint8_t cause_value = 0;
+    void *move = upf_smf_set_move_of(xact);
+    ogs_pfcp_node_t *answering = xact->node;
 
     ogs_assert(xact);
     ogs_assert(rsp);
@@ -625,6 +635,10 @@ void upf_n4_handle_session_report_response(
         cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
     }
 
+    /* the request that moves the session goes on to the entity that the SMF redirects it to */
+    if (upf_smf_set_move_answered(move, cause_value, rsp, answering))
+        return;
+
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
         ogs_error("Cause request not accepted[%d]", cause_value);
         return;
@@ -633,6 +647,6 @@ void upf_n4_handle_session_report_response(
     }
 
     /* the (MB-)SMF that took the PFCP session over from another one of its set gives the CP F-SEID it assigned: the session is controlled by it */
-    upf_smf_set_session_taken_over(sess, xact->node, rsp);
+    upf_smf_set_session_taken_over(sess, answering, rsp);
 
 }

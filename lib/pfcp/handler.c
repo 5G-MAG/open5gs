@@ -171,6 +171,15 @@ static void store_cp_function_set(ogs_pfcp_node_t *node,
         node->cp_function_features.octet5 = features->u8;
 
     store_smf_set_id(node, smf_set_id);
+
+    /* the Node ID of an association with the SSET feature is the FQDN that represents the SMF set
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.2. */
+    if (node->cp_function_features.sset && !node->smf_set_id[0] &&
+            node->node_id.type == OGS_PFCP_NODE_ID_FQDN) {
+        if (ogs_fqdn_parse(node->smf_set_id, node->node_id.fqdn,
+                strlen(node->node_id.fqdn)) < 0)
+            memset(node->smf_set_id, 0, sizeof(node->smf_set_id));
+    }
 }
 
 /*

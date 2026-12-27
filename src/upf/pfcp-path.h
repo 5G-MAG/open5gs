@@ -29,6 +29,14 @@ extern "C" {
 int upf_pfcp_open(void);
 void upf_pfcp_close(void);
 
+/*
+ * The PFCP entity of the SMF at \p addr in the SMF set of the association \p parent (the SSET feature, TS 29.244 clause 5.22.2): the node that
+ * the requests of that SMF come through and the answers and the reports to it go to. Created when there is none, and associated.
+ */
+ogs_pfcp_node_t *upf_pfcp_sset_entity(ogs_pfcp_node_t *parent, const ogs_sockaddr_t *addr);
+/* The association \p parent is released by an SMF of the set: it is no longer associated */
+void upf_pfcp_sset_disassociate(ogs_pfcp_node_t *parent);
+
 int upf_pfcp_send_session_establishment_response(
         ogs_pfcp_xact_t *xact, upf_sess_t *sess,
         ogs_pfcp_pdr_t *created_pdr[], int num_of_created_pdr);

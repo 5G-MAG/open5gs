@@ -31,6 +31,7 @@
 
 #include "context.h"
 #include "path-management.h"
+#include "smf-set.h"
 #include "mbs-report.h"
 #include "mbs-charging.h"
 #include "gtp-path.h"
@@ -1879,12 +1880,10 @@ static int _update_far_unicast(ogs_pfcp_far_t *far, ogs_pfcp_tlv_update_far_t *u
     return OGS_OK;
 }
 
-/* The (MB-)SMFs of a set are the PFCP associations that gave the same SMF Set ID with the MPAS feature. */
+/* The (MB-)SMFs of a set: the PFCP associations with the same SMF Set ID and the MPAS feature, and the SMFs of an association with the SSET feature. */
 static bool _same_smf_set(const ogs_pfcp_node_t *a, const ogs_pfcp_node_t *b)
 {
-    return a->smf_set_id[0] && a->cp_function_features.mpas &&
-        b->smf_set_id[0] && b->cp_function_features.mpas &&
-        strcasecmp(a->smf_set_id, b->smf_set_id) == 0;
+    return upf_smf_set_same(a, b);
 }
 
 static bool _node_has_ip(const ogs_pfcp_node_t *node, const ogs_ip_t *ip)

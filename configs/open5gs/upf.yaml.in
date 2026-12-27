@@ -136,6 +136,13 @@ upf:
 #    no PIM message to a PDU session. Default false, because the clause says "may".
 #    pdu_session_pim: true
 #
+#  o SMF sets (TS 29.244 clause 5.22): the UPF serves an SMF set whose SMFs each have an association (MPAS) and one with a single
+#    association whose Node ID is the FQDN of the set (SSET), when the SMFs say so in the CP Function Features. A UPF with SSET or MPAS
+#    shall support the allocation of the UE IP address in the UP function (clause 5.21.1), which this UPF does not: it advertises neither
+#    feature in the UP Function Features unless advertise lists them (sset, mpas).
+#  smf_set:
+#    advertise: [sset, mpas]
+#
 #  o NW-TT of the TSN (TS 23.501 clause 5.28.3 and Annex K, TS 24.539 clause 6.3): the UPF takes the user plane node management
 #    information of the TSN AF that the SMF relays in the UMIC. ptp.transport_types lists the transport types of the PTP instances
 #    that the NW-TT supports (udp_ipv4, udp_ipv6, ethernet); absent: the three. Off when absent.
