@@ -205,6 +205,13 @@ static cJSON *gpsis_of(const cJSON *subscriber)
     return gpsis;
 }
 
+/* The groups that have one of the GPSIs, NULL if the database fails */
+static cJSON *groups_with(const cJSON *gpsis)
+{
+    return cJSON_GetArraySize(gpsis) ? documents_find(OGS_DBI_MBS_GROUPS, query_member_in("data.multicastGroupMemb", gpsis)) :
+        cJSON_CreateArray();
+}
+
 static bool has_string(const cJSON *array, const char *value)
 {
     const cJSON *item = NULL;
@@ -290,24 +297,22 @@ static void add_provisioned_sessions(cJSON *allowed, cJSON *assisted, const cJSO
 static cJSON *mbs_subscription_data(const cJSON *subscriber)
 {
     bool is_allowed = cJSON_IsTrue(ogs_sbi_json_get(subscriber, OGS_MBS_ALLOWED_STRING));
-    cJSON *data, *gpsis = gpsis_of(subscriber), *groups = NULL;
+    cJSON *data, *gpsis = gpsis_of(subscriber), *groups;
     cJSON *allowed = cJSON_CreateArray(), *assisted = cJSON_CreateArray();
     const cJSON *group = NULL;
 
     ogs_assert(allowed && assisted);
     add_subscribed_sessions(allowed, subscriber);
     add_provisioned_sessions(allowed, assisted, subscriber, gpsis);
-    if (cJSON_GetArraySize(gpsis)) {
-        groups = documents_find(OGS_DBI_MBS_GROUPS, query_member_in("data.multicastGroupMemb", gpsis));
-        if (!groups) {
-            cJSON_Delete(gpsis);
-            cJSON_Delete(allowed);
-            cJSON_Delete(assisted);
-            return NULL;
-        }
-        cJSON_ArrayForEach(group, groups)
-            add_provisioned_sessions(allowed, assisted, group, gpsis);
+    groups = groups_with(gpsis);
+    if (!groups) {
+        cJSON_Delete(gpsis);
+        cJSON_Delete(allowed);
+        cJSON_Delete(assisted);
+        return NULL;
     }
+    cJSON_ArrayForEach(group, groups)
+        add_provisioned_sessions(allowed, assisted, group, gpsis);
     cJSON_Delete(groups);
     cJSON_Delete(gpsis);
 
@@ -345,6 +350,60 @@ cJSON *udr_mbs_subscription_data(const char *ue_id)
         data = cJSON_Parse(text);
         cJSON_free(text);
     }
+    return data;
+}
+
+/* === Identities and groups of a UE === */
+
+OpenAPI_list_t *udr_internal_group_ids(const char *ue_id)
+{
+    target_t target;
+    cJSON *gpsis, *groups;
+    const cJSON *group = NULL;
+    OpenAPI_list_t *ids = NULL;
+
+    ogs_assert(ue_id);
+    if (!target_find(&target, ue_id))
+        return NULL;
+    gpsis = gpsis_of(target.doc);
+    groups = groups_with(gpsis);
+    cJSON_ArrayForEach(group, groups) {
+        const char *id = ogs_sbi_json_get_string(ogs_sbi_json_get(group, "data"), "internalGroupIdentifier");
+
+        if (!id)
+            continue;
+        if (!ids)
+            ids = OpenAPI_list_create();
+        ogs_assert(ids);
+        OpenAPI_list_add(ids, ogs_strdup(id));
+    }
+    cJSON_Delete(groups);
+    cJSON_Delete(gpsis);
+    target_final(&target);
+    return ids;
+}
+
+/* The SUPI of a subscriber as an array */
+static cJSON *supis_of(const cJSON *subscriber)
+{
+    cJSON *supis = cJSON_CreateArray();
+
+    ogs_assert(supis);
+    add_gpsi(supis, OGS_ID_SUPI_TYPE_IMSI, ogs_sbi_json_get(subscriber, OGS_ID_SUPI_TYPE_IMSI));
+    return supis;
+}
+
+/* TS 29.505 V19.6.0 table 5.4.2.7-1: the SUPI of a GPSI, or the GPSIs of a SUPI */
+static cJSON *identity_data(const cJSON *subscriber, const char *id)
+{
+    bool is_supi = !strncmp(id, OGS_ID_SUPI_TYPE_IMSI "-", strlen(OGS_ID_SUPI_TYPE_IMSI "-"));
+    cJSON *data = cJSON_CreateObject(), *list = is_supi ? gpsis_of(subscriber) : supis_of(subscriber);
+
+    ogs_assert(data);
+    if (cJSON_GetArraySize(list))
+        cJSON_AddItemToObject(data, is_supi ? "gpsiList" : "supiList", list);
+    else
+        cJSON_Delete(list);
     return data;
 }
 
@@ -554,7 +613,7 @@ static void send_not_found(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg,
     send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_NOT_FOUND, ogs_sbi_is_ext_group_id(id) ? "GROUP_IDENTIFIER_NOT_FOUND" : "USER_NOT_FOUND", id);
 }
 
-/* .../{ueId}/5mbs-data, pp-data and pp-profile-data: TS 29.505 V19.6.0 clauses 5.2.46, 5.2.14 and 5.2.14A */
+/* .../{ueId}/5mbs-data, pp-data, pp-profile-data and identity-data: TS 29.505 V19.6.0 clauses 5.2.46, 5.2.14, 5.2.14A and 5.2.23 */
 static void ue_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, ogs_sbi_request_t *request)
 {
     const char *id = recvmsg->h.resource.component[1], *resource = recvmsg->h.resource.component[2];
@@ -580,6 +639,14 @@ static void ue_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, ogs_
             send_json(stream, OGS_SBI_HTTP_STATUS_OK, body);
         else
             send_database_failure(stream, recvmsg);
+        cJSON_Delete(body);
+    } else if (!strcmp(resource, OGS_SBI_RESOURCE_NAME_IDENTITY_DATA)) {
+        /*
+         * [Not implemented] Jaime (UPV): the PATCH and the identities of a UE for each AF, that the UDM makes, and the AFs that may read them:
+         * the UDM makes none, and the subscribers of the database have none.
+         */
+        body = identity_data(target.doc, id);
+        send_json(stream, OGS_SBI_HTTP_STATUS_OK, body);
         cJSON_Delete(body);
     } else if (is_method(recvmsg, OGS_SBI_HTTP_METHOD_PATCH)) {
         pp_data_patch(stream, recvmsg, request, &target);
@@ -780,6 +847,79 @@ static void send_groups(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, cJ
     cJSON_Delete(groups);
 }
 
+/* The UeIds of the members of a group; NULL if the database fails */
+static cJSON *group_members(const cJSON *group)
+{
+    cJSON *members = cJSON_CreateArray(), *member;
+    const cJSON *gpsi = NULL;
+    target_t target;
+
+    ogs_assert(members);
+    cJSON_ArrayForEach(gpsi, ogs_sbi_json_get(group, "multicastGroupMemb")) {
+        if (!target_find(&target, gpsi->valuestring)) {
+            cJSON_Delete(members);
+            return NULL;
+        }
+        /* it can be that the member is not a subscriber any more */
+        if (target.doc && ogs_sbi_json_get_string(target.doc, OGS_ID_SUPI_TYPE_IMSI)) {
+            cJSON *supis = supis_of(target.doc);
+
+            member = cJSON_CreateObject();
+            ogs_assert(member);
+            cJSON_AddStringToObject(member, "supi", cJSON_GetArrayItem(supis, 0)->valuestring);
+            cJSON_AddItemToObject(member, "gpsiList", gpsis_of(target.doc));
+            cJSON_AddItemToArray(members, member);
+            cJSON_Delete(supis);
+        }
+        target_final(&target);
+    }
+    return members;
+}
+
+/*
+ * TS 29.505 V19.6.0 clause 5.2.33. The parameter is ext-group-id, as in the OpenAPI file and in the text of the clause; the name in the
+ * table, ext-groud-id, is a misprint.
+ */
+static void group_identifiers_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, ogs_sbi_request_t *request)
+{
+    const char *external = ogs_sbi_header_get(request->http.params, "ext-group-id");
+    const char *internal = ogs_sbi_header_get(request->http.params, "int-group-id");
+    const char *with_members = ogs_sbi_header_get(request->http.params, "ue-id-ind");
+    cJSON *documents, *body, *members = NULL;
+    const cJSON *document;
+
+    if (!check_get(stream, recvmsg))
+        return;
+    if (!external == !internal) {
+        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_QUERY_PARAM_MISSING", "Either ext-group-id or int-group-id is needed");
+        return;
+    }
+    documents = documents_find(OGS_DBI_MBS_GROUPS, external ? query_member("_id", external) : query_member("data.internalGroupIdentifier", internal));
+    document = cJSON_GetArrayItem(documents, 0);
+    if (document && with_members && !strcmp(with_members, "true"))
+        members = group_members(ogs_sbi_json_get(document, "data"));
+    if (!documents || (document && with_members && !strcmp(with_members, "true") && !members)) {
+        send_database_failure(stream, recvmsg);
+    } else if (!document) {
+        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_NOT_FOUND, "GROUP_IDENTIFIER_NOT_FOUND", external ? external : internal);
+    } else {
+        body = cJSON_CreateObject();
+        ogs_assert(body);
+        if (external)
+            cJSON_AddItemToObject(body, "intGroupId", cJSON_Duplicate(ogs_sbi_json_get(ogs_sbi_json_get(document, "data"), "internalGroupIdentifier"), 1));
+        else
+            cJSON_AddItemToObject(body, "extGroupId", cJSON_Duplicate(ogs_sbi_json_get(document, "_id"), 1));
+        if (cJSON_GetArraySize(members)) {
+            cJSON_AddItemToObject(body, "ueIdList", members);
+            members = NULL;
+        }
+        send_json(stream, OGS_SBI_HTTP_STATUS_OK, body);
+        cJSON_Delete(body);
+    }
+    cJSON_Delete(members);
+    cJSON_Delete(documents);
+}
+
 /* Pp5gMbsGroupProfileData; without allowedMbsInfos every AF may manage the groups */
 static void send_group_profiles(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, ogs_sbi_request_t *request)
 {
@@ -889,7 +1029,8 @@ static void session_policy_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *r
 bool udr_mbs_data_is_resource(const ogs_sbi_message_t *recvmsg)
 {
     static const char *const ue_resources[] = {
-        OGS_SBI_RESOURCE_NAME_5MBS_DATA, OGS_SBI_RESOURCE_NAME_PP_DATA, OGS_SBI_RESOURCE_NAME_PP_PROFILE_DATA
+        OGS_SBI_RESOURCE_NAME_5MBS_DATA, OGS_SBI_RESOURCE_NAME_PP_DATA, OGS_SBI_RESOURCE_NAME_PP_PROFILE_DATA,
+        OGS_SBI_RESOURCE_NAME_IDENTITY_DATA
     };
     const char *const *component;
     int i;
@@ -903,7 +1044,8 @@ bool udr_mbs_data_is_resource(const ogs_sbi_message_t *recvmsg)
     if (strcmp(component[0], OGS_SBI_RESOURCE_NAME_SUBSCRIPTION_DATA) || !component[2])
         return false;
     if (!strcmp(component[1], OGS_SBI_RESOURCE_NAME_GROUP_DATA))
-        return !strcmp(component[2], OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP);
+        return !strcmp(component[2], OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP) ||
+            !strcmp(component[2], OGS_SBI_RESOURCE_NAME_GROUP_IDENTIFIERS);
     for (i = 0; i < (int)OGS_ARRAY_SIZE(ue_resources); i++)
         if (!strcmp(component[2], ue_resources[i]))
             return true;
@@ -918,6 +1060,8 @@ void udr_mbs_data_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, o
 
     if (!strcmp(recvmsg->h.resource.component[0], OGS_SBI_RESOURCE_NAME_POLICY_DATA))
         session_policy_handle(stream, recvmsg);
+    else if (!strcmp(recvmsg->h.resource.component[2], OGS_SBI_RESOURCE_NAME_GROUP_IDENTIFIERS))
+        group_identifiers_handle(stream, recvmsg, request);
     else if (!strcmp(recvmsg->h.resource.component[1], OGS_SBI_RESOURCE_NAME_GROUP_DATA))
         groups_handle(stream, recvmsg, request);
     else

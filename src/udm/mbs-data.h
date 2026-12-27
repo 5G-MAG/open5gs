@@ -33,6 +33,13 @@ int udm_mbs_parse_config(ogs_yaml_iter_t *parent);
 /* The Nudm_ParameterProvision service, for the MBS data (TS 29.503 clause 5.6): the request is answered, now or when the UDR answers */
 void udm_mbs_provision_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, ogs_sbi_request_t *request);
 
+/*
+ * The resources of the Nudm_SDM service that translate the identities of a UE and of a group (TS 29.503 clauses 5.2.2.2.10 and 5.2.2.2.14): the
+ * request is answered when the UDR answers
+ */
+bool udm_identity_is_resource(const ogs_sbi_message_t *recvmsg);
+void udm_identity_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, ogs_sbi_request_t *request);
+
 /* The MBS subscription data of a UE that the UDR gave to answer a consumer */
 void udm_mbs_data_read(udm_ue_t *udm_ue, OpenAPI_mbs_subscription_data_t *MbsSubscriptionData);
 /* A consumer subscribed to the changes of the data of a UE: the subscription is for the MBS subscription data if it has its URI */

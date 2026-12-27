@@ -24,6 +24,7 @@
 
 #include "sbi-peer.h"
 #include "udr-database.h"
+#include "mbs-data.h"
 
 #define CONFIG \
     "logger:\n" \
@@ -43,6 +44,7 @@
 #define UE "nudr-dr/v1/subscription-data/imsi-001010000000001"
 #define UE2 "nudr-dr/v1/subscription-data/msisdn-34600000002"
 #define GROUPS "nudr-dr/v1/subscription-data/group-data/mbs-group-membership"
+#define IDENTIFIERS "nudr-dr/v1/subscription-data/group-data/group-identifiers"
 #define GROUP_A "extgroupid-a@example.com"
 #define GROUP_B "extgroupid-b@example.com"
 #define PLMN "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}"
@@ -242,6 +244,49 @@ static void test_groups(void)
     check_error(404, "GROUP_IDENTIFIER_NOT_FOUND");
 }
 
+/* The identities of a UE and of a group (TS 29.505 V19.6.0 clauses 5.2.23 and 5.2.33), and the groups of a UE */
+static void test_identities(void)
+{
+    OpenAPI_list_t *ids;
+
+    database_set(subscribers);
+    request("GET", UE "/identity-data", NULL);
+    CHECK(answer.status == 200 && is_json(answer.body, "", "{\"gpsiList\":[\"msisdn-34600000001\",\"extid-one@example.com\"]}"));
+    request("GET", UE2 "/identity-data", NULL);
+    CHECK(answer.status == 200 && is_json(answer.body, "", "{\"supiList\":[\"imsi-001010000000002\"]}"));
+    request("GET", "nudr-dr/v1/subscription-data/msisdn-9/identity-data", NULL);
+    check_error(404, "USER_NOT_FOUND");
+    request("PATCH", UE "/identity-data", "[]");
+    CHECK(answer.status == 405);
+
+    request("PUT", GROUPS "/" GROUP_A, "{" MEMBERS_A ",\"internalGroupIdentifier\":\"" INTERNAL_A "\"}");
+    request("PUT", GROUPS "/" GROUP_B, "{\"multicastGroupMemb\":[\"msisdn-34600000001\",\"msisdn-9\"],\"internalGroupIdentifier\":\"" INTERNAL_B "\"}");
+    request_with_query("GET", IDENTIFIERS, "ext-group-id=" GROUP_A, NULL, NULL);
+    CHECK(answer.status == 200 && is_json(answer.body, "", "{\"intGroupId\":\"" INTERNAL_A "\"}"));
+    request_with_query("GET", IDENTIFIERS, "int-group-id=" INTERNAL_B "&ue-id-ind=true", NULL, NULL);
+    CHECK(answer.status == 200 && is_json(answer.body, "", "{\"extGroupId\":\"" GROUP_B "\",\"ueIdList\":[{\"supi\":\"imsi-001010000000001\","
+            "\"gpsiList\":[\"msisdn-34600000001\",\"extid-one@example.com\"]}]}"));
+    request_with_query("GET", IDENTIFIERS, "ext-group-id=extgroupid-x@example.com", NULL, NULL);
+    check_error(404, "GROUP_IDENTIFIER_NOT_FOUND");
+    request("GET", IDENTIFIERS, NULL);
+    check_error(400, "MANDATORY_QUERY_PARAM_MISSING");
+    request_with_query("GET", IDENTIFIERS, "ext-group-id=" GROUP_A "&int-group-id=" INTERNAL_A, NULL, NULL);
+    check_error(400, "MANDATORY_QUERY_PARAM_MISSING");
+
+    ids = udr_internal_group_ids("imsi-001010000000001");
+    CHECK(ids && ids->count == 2);
+    if (ids)
+        CHECK(!strcmp(ids->first->data, INTERNAL_A) && !strcmp(ids->last->data, INTERNAL_B));
+    OpenAPI_clear_and_free_string_list(ids);
+    CHECK(!udr_internal_group_ids("imsi-001010000000003"));
+    CHECK(!udr_internal_group_ids("imsi-9"));
+    database_down = true;
+    CHECK(!udr_internal_group_ids("imsi-001010000000001"));
+    request_with_query("GET", IDENTIFIERS, "ext-group-id=" GROUP_A, NULL, NULL);
+    CHECK(answer.status == 500);
+    database_down = false;
+}
+
 static void allowed_sessions(const char *ue, const char *expected)
 {
     request("GET", ue, NULL);
@@ -350,6 +395,7 @@ int main(void)
     test_provisioned_parameters_of_a_ue();
     test_rejected_parameters();
     test_groups();
+    test_identities();
     test_provisioned_parameters_of_a_group();
     test_who_may_provision();
     test_session_policy_data();

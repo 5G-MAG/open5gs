@@ -28,6 +28,7 @@ typedef enum {
     AUTHORIZE = 1,  /* the UDR is asked who may provision the UE or the group */
     EXECUTE,        /* the UDR is asked to do what the consumer wants */
     READ,           /* the MBS subscription data of a UE that has subscribers is read again */
+    TRANSLATE,      /* the UDR is asked for the other identities of a UE or of a group */
 } step_e;
 
 /* A dialogue with the UDR, that ends when the answer comes, when there is no UDR, or when the timer expires */
@@ -41,7 +42,9 @@ typedef struct mbs_request_s {
     /* what a consumer of the Nudm_ParameterProvision asks */
     ogs_pool_id_t stream_id;
     char *method;
-    bool is_group;          /* mbs-group-membership, otherwise pp-data */
+    bool is_group;          /* mbs-group-membership or group-identifiers, otherwise pp-data or id-translation-result */
+    bool is_internal;       /* the group to translate has its Internal Group ID */
+    bool with_members;      /* the consumer asks for the UEs of the group to translate */
     char *target;           /* the UE or the external group */
     char *af_id;            /* who provisions, if it is given */
     char *mtc_provider;
@@ -203,6 +206,10 @@ static ogs_sbi_request_t *build_nudr(void *context, void *data)
         ogs_assert(udm_ue);
         message.h.resource.component[1] = udm_ue->supi;
         message.h.resource.component[2] = (char *)OGS_SBI_RESOURCE_NAME_5MBS_DATA;
+    } else if (req->step == TRANSLATE) {
+        message.h.resource.component[1] = req->is_group ? (char *)OGS_SBI_RESOURCE_NAME_GROUP_DATA : req->target;
+        message.h.resource.component[2] =
+            (char *)(req->is_group ? OGS_SBI_RESOURCE_NAME_GROUP_IDENTIFIERS : OGS_SBI_RESOURCE_NAME_IDENTITY_DATA);
     } else {
         message.h.resource.component[1] = req->target;
         message.h.resource.component[2] =
@@ -215,6 +222,11 @@ static ogs_sbi_request_t *build_nudr(void *context, void *data)
 
     if (is_group_profile)
         ogs_sbi_header_set(request->http.params, "ext-group-ids", req->target);
+    if (req->step == TRANSLATE && req->is_group) {
+        ogs_sbi_header_set(request->http.params, req->is_internal ? "int-group-id" : "ext-group-id", req->target);
+        if (req->with_members)
+            ogs_sbi_header_set(request->http.params, "ue-id-ind", "true");
+    }
     if (req->step == EXECUTE && req->body) {
         text = cJSON_PrintUnformatted(req->body);
         ogs_assert(text);
@@ -802,6 +814,124 @@ void udm_mbs_provision_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvm
     provision_send(req, req->af_id || req->mtc_provider ? AUTHORIZE : EXECUTE);
 }
 
+/* === Identities of the UEs and of the groups === */
+
+bool udm_identity_is_resource(const ogs_sbi_message_t *recvmsg)
+{
+    const char *const *component;
+
+    ogs_assert(recvmsg);
+    component = (const char *const *)recvmsg->h.resource.component;
+    if (!component[0] || !component[1])
+        return false;
+    return !strcmp(component[1], OGS_SBI_RESOURCE_NAME_ID_TRANSLATION_RESULT) ||
+        (!strcmp(component[0], OGS_SBI_RESOURCE_NAME_GROUP_DATA) && !strcmp(component[1], OGS_SBI_RESOURCE_NAME_GROUP_IDENTIFIERS));
+}
+
+/* The answer and the end of the request; the body is deleted */
+static void translate_end(mbs_request_t *req, int status, const char *cause, cJSON *body)
+{
+    ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(req->stream_id);
+
+    if (body) {
+        if (stream)
+            ogs_assert(true == ogs_sbi_server_send_json(stream, status, OGS_SBI_CONTENT_JSON_TYPE, NULL, body));
+        cJSON_Delete(body);
+    } else {
+        ogs_warn("[%s] The identity is not translated [%d:%s]", req->target, status, cause ? cause : "");
+        if (stream)
+            ogs_assert(true == ogs_sbi_server_send_error(stream, status, NULL, "The identity is not translated", req->target, cause));
+    }
+    request_free(req);
+}
+
+/* TS 29.503 V19.7.0 table 6.1.6.2.18-1: from an IdentityData; NULL if there is no SUPI */
+static cJSON *translation_result(const char *target, const cJSON *data)
+{
+    bool is_supi = !strncmp(target, OGS_ID_SUPI_TYPE_IMSI "-", strlen(OGS_ID_SUPI_TYPE_IMSI "-"));
+    const cJSON *supi = cJSON_GetArrayItem(ogs_sbi_json_get(data, "supiList"), 0);
+    const cJSON *gpsi = cJSON_GetArrayItem(ogs_sbi_json_get(data, "gpsiList"), 0);
+    cJSON *result;
+
+    if (is_supi ? !cJSON_IsString(gpsi) : !cJSON_IsString(supi))
+        return NULL;
+    result = cJSON_CreateObject();
+    ogs_assert(result);
+    cJSON_AddStringToObject(result, "supi", is_supi ? target : supi->valuestring);
+    if (is_supi)
+        cJSON_AddStringToObject(result, "gpsi", gpsi->valuestring);
+    return result;
+}
+
+static void translate_done(mbs_request_t *req, int status, const char *content)
+{
+    cJSON *data = content ? cJSON_Parse(content) : NULL, *body = NULL;
+    const cJSON *allowed = ogs_sbi_json_get(data, "allowedAfIds"), *item = NULL;
+    bool is_allowed = !allowed || !req->af_id;
+
+    cJSON_ArrayForEach(item, allowed)
+        is_allowed = is_allowed || (cJSON_IsString(item) && !strcmp(item->valuestring, req->af_id));
+
+    if (status == 0) {
+        translate_end(req, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL, NULL);
+    } else if (status == OGS_SBI_HTTP_STATUS_NOT_FOUND) {
+        translate_end(req, status, req->is_group ? "GROUP_IDENTIFIER_NOT_FOUND" : "USER_NOT_FOUND", NULL);
+    } else if (status != OGS_SBI_HTTP_STATUS_OK || !cJSON_IsObject(data)) {
+        translate_end(req, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "SYSTEM_FAILURE", NULL);
+    } else if (!is_allowed) {
+        translate_end(req, OGS_SBI_HTTP_STATUS_FORBIDDEN, "AF_NOT_ALLOWED", NULL);
+    } else {
+        if (req->is_group) {
+            /* the GroupIdentifiers of the UDR has one attribute more */
+            cJSON_DeleteItemFromObjectCaseSensitive(data, "allowedAfIds");
+            body = cJSON_Duplicate(data, 1);
+        } else {
+            body = translation_result(req->target, data);
+        }
+        translate_end(req, body ? OGS_SBI_HTTP_STATUS_OK : OGS_SBI_HTTP_STATUS_NOT_FOUND, "DATA_NOT_FOUND", body);
+    }
+    cJSON_Delete(data);
+}
+
+/*
+ * [Not implemented] Jaime (UPV): the GPSI for an application port or for an MTC provider, and the type of GPSI that is wanted: a consumer that
+ * asks for the GPSI of a SUPI gets the first one.
+ */
+void udm_identity_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, ogs_sbi_request_t *request)
+{
+    const char *external, *internal, *with_members;
+    bool is_group;
+    mbs_request_t *req;
+
+    ogs_assert(stream);
+    ogs_assert(recvmsg);
+    ogs_assert(request);
+
+    if (strcmp(recvmsg->h.method, OGS_SBI_HTTP_METHOD_GET)) {
+        ogs_assert(true == ogs_sbi_server_send_method_not_allowed(stream, recvmsg, "GET"));
+        return;
+    }
+    is_group = strcmp(recvmsg->h.resource.component[1], OGS_SBI_RESOURCE_NAME_ID_TRANSLATION_RESULT) != 0;
+    external = ogs_sbi_header_get(request->http.params, "ext-group-id");
+    internal = ogs_sbi_header_get(request->http.params, "int-group-id");
+    with_members = ogs_sbi_header_get(request->http.params, "ue-id-ind");
+    if (is_group && !external == !internal) {
+        ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                    "Either ext-group-id or int-group-id is needed", NULL, "MANDATORY_QUERY_PARAM_MISSING"));
+        return;
+    }
+    req = request_add(TRANSLATE);
+    req->stream_id = ogs_sbi_id_from_stream(stream);
+    req->is_group = is_group;
+    req->is_internal = internal != NULL;
+    req->with_members = with_members && !strcmp(with_members, "true");
+    req->target = ogs_strdup(!is_group ? recvmsg->h.resource.component[0] : external ? external : internal);
+    ogs_assert(req->target);
+    req->af_id = query_dup(request, "af-id");
+    if (!request_send(req))
+        translate_done(req, 0, NULL);
+}
+
 /* === Events === */
 
 static void request_done(ogs_pool_id_t id, int status, const char *content)
@@ -816,6 +946,8 @@ static void request_done(ogs_pool_id_t id, int status, const char *content)
     ogs_sbi_xact_remove_all(&req->sbi);
     if (req->step == READ)
         read_done(req, status, content);
+    else if (req->step == TRANSLATE)
+        translate_done(req, status, content);
     else
         provision_handle_udr(req, status, content);
 }

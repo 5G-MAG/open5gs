@@ -49,6 +49,7 @@
 #define GPSI "msisdn-34600000001"
 #define GROUP "extgroupid-a@example.com"
 #define PP "nudm-pp/v1/"
+#define NUDM_SDM "nudm-sdm/v2/"
 #define MEMBERSHIP PP "mbs-group-membership/" GROUP
 #define UDR "/nudr-dr/v1/subscription-data/"
 #define TMGI(__id) "{\"tmgi\":{\"mbsServiceId\":\"" __id "\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}"
@@ -259,6 +260,48 @@ static void test_groups(void)
     check_error(404, "GROUP_IDENTIFIER_NOT_FOUND");
 }
 
+/* The translation of the identities of a UE and of a group (TS 29.503 V19.7.0 clauses 5.2.2.2.10 and 5.2.2.2.14) */
+static void test_identities(void)
+{
+    request("GET", NUDM_SDM GPSI "/id-translation-result", NULL);
+    CHECK(answer.status == 0 && asks("GET", GPSI "/identity-data"));
+    answer_asked(200, NULL, "{\"supiList\":[\"" SUPI "\"]}");
+    CHECK(answer.status == 200 && is_json(answer.body, "", "{\"supi\":\"" SUPI "\"}"));
+    request("GET", NUDM_SDM SUPI "/id-translation-result", NULL);
+    answer_asked(200, NULL, "{\"gpsiList\":[\"" GPSI "\",\"msisdn-2\"]}");
+    CHECK(answer.status == 200 && is_json(answer.body, "", "{\"supi\":\"" SUPI "\",\"gpsi\":\"" GPSI "\"}"));
+    request("GET", NUDM_SDM SUPI "/id-translation-result", NULL);
+    answer_asked(200, NULL, "{}");
+    check_error(404, "DATA_NOT_FOUND");
+    request("GET", NUDM_SDM GPSI "/id-translation-result", NULL);
+    answer_asked(404, NULL, PROBLEM("USER_NOT_FOUND"));
+    check_error(404, "USER_NOT_FOUND");
+    request_with_query("GET", NUDM_SDM GPSI "/id-translation-result", "af-id=af1", NULL, NULL);
+    answer_asked(200, NULL, "{\"supiList\":[\"" SUPI "\"],\"allowedAfIds\":[\"af2\"]}");
+    check_error(403, "AF_NOT_ALLOWED");
+    request_with_query("GET", NUDM_SDM GPSI "/id-translation-result", "af-id=af2", NULL, NULL);
+    answer_asked(200, NULL, "{\"supiList\":[\"" SUPI "\"],\"allowedAfIds\":[\"af2\"]}");
+    CHECK(answer.status == 200);
+
+    request_with_query("GET", NUDM_SDM "group-data/group-identifiers", "ext-group-id=" GROUP, NULL, NULL);
+    CHECK(asks("GET", "group-data/group-identifiers") && !strcmp(asked[0].query, "ext-group-id=" GROUP "&"));
+    answer_asked(200, NULL, "{\"intGroupId\":\"0000000a-001-01-0a\",\"allowedAfIds\":[\"af2\"]}");
+    CHECK(answer.status == 200 && is_json(answer.body, "", "{\"intGroupId\":\"0000000a-001-01-0a\"}"));
+    request_with_query("GET", NUDM_SDM "group-data/group-identifiers", "int-group-id=0000000a-001-01-0a&ue-id-ind=true", NULL, NULL);
+    CHECK(strstr(asked[0].query, "int-group-id=0000000a-001-01-0a&") && strstr(asked[0].query, "ue-id-ind=true&"));
+    answer_asked(404, NULL, PROBLEM("GROUP_IDENTIFIER_NOT_FOUND"));
+    check_error(404, "GROUP_IDENTIFIER_NOT_FOUND");
+    request("GET", NUDM_SDM "group-data/group-identifiers", NULL);
+    check_error(400, "MANDATORY_QUERY_PARAM_MISSING");
+    request("DELETE", NUDM_SDM GPSI "/id-translation-result", NULL);
+    CHECK(answer.status == 405 && num_of_asked == 0);
+
+    peer_unreachable = true;
+    request("GET", NUDM_SDM GPSI "/id-translation-result", NULL);
+    CHECK(answer.status == 504);
+    peer_unreachable = false;
+}
+
 static void test_no_udr(void)
 {
     peer_unreachable = true;
@@ -454,6 +497,7 @@ int main(void)
     test_other_parameters();
     test_who_provisions();
     test_groups();
+    test_identities();
     test_no_udr();
     test_notification();
     test_subscription_without_data();

@@ -2695,7 +2695,9 @@ static int parse_json(ogs_sbi_message_t *message,
                 CASE(OGS_SBI_RESOURCE_NAME_PP_DATA)
                 CASE(OGS_SBI_RESOURCE_NAME_PP_PROFILE_DATA)
                 CASE(OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP)
-                    /* TS 29.505 clauses 5.2.14, 5.2.14A and 5.2.54 to 5.2.57: the bodies are read as JSON by the UDR and the UDM */
+                CASE(OGS_SBI_RESOURCE_NAME_IDENTITY_DATA)
+                CASE(OGS_SBI_RESOURCE_NAME_GROUP_IDENTIFIERS)
+                    /* TS 29.505 clauses 5.2.14, 5.2.14A, 5.2.23, 5.2.33 and 5.2.54 to 5.2.57: the bodies are read as JSON by the UDR and the UDM */
                     break;
 
                 DEFAULT

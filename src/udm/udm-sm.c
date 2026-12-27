@@ -153,6 +153,12 @@ void udm_state_operational(ogs_fsm_t *s, udm_event_t *e)
         case OpenAPI_service_name_nudm_ueau:
         case OpenAPI_service_name_nudm_uecm:
         case OpenAPI_service_name_nudm_sdm:
+            if (service_name_id == OpenAPI_service_name_nudm_sdm &&
+                udm_identity_is_resource(&message)) {
+                udm_identity_handle(stream, &message, request);
+                break;
+            }
+
             if (!message.h.resource.component[0]) {
                 ogs_error("Not found [%s]", message.h.method);
                 ogs_assert(true ==
