@@ -71,7 +71,7 @@ static test_session_t create_session(const char *service_type, const char *tac, 
             "\"startTime\":\"2030-01-01T10:00:00Z\","
             "\"mbsServiceArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"%s\"}]},"
             "\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
-            "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":5}}}}}}",
+            "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":5}}}}},\"supportedFeatures\":\"5\"}",
             id, service_type, tmgi ? "\"locationDependent\":true," : "", tac);
     receive_request("POST", MBS_SESSIONS, body, NULL);
     mb_upf_accept_all();
@@ -79,6 +79,8 @@ static test_session_t create_session(const char *service_type, const char *tac, 
     if (answer.location)
         ogs_cpystrn(session.uri, strstr(answer.location, MBS_SESSIONS), sizeof(session.uri));
     json = answer_json();
+    /* TS 29.500 V19.7.1 clause 6.6.2: the features that both have, of MOCNS and REDCAP */
+    CHECK(jpath(json, "supportedFeatures") && !strcmp(jpath(json, "supportedFeatures")->valuestring, "1"));
     if (jpath(json, "mbsSession.mbsSessionId.tmgi.mbsServiceId"))
         ogs_cpystrn(session.service_id, jpath(json, "mbsSession.mbsSessionId.tmgi.mbsServiceId")->valuestring,
                 sizeof(session.service_id));

@@ -1449,6 +1449,14 @@ bool smf_nmbsmf_handle_mbs_session_create(
 
     smf_nmbsmf_take_fsa_ids(mbs_sess, CreateReqData->mbs_session, is_multicast_service);
 
+    if (CreateReqData->supported_features) {
+        uint64_t high;
+
+        ogs_sbi_features_from_string(CreateReqData->supported_features, &mbs_sess->features, &high);
+        mbs_sess->features &= NMBSMF_MBSSESSION_FEATURES;
+        mbs_sess->features_negotiated = true;
+    }
+
     /* TS 29.532 V18.6.0 cl. 5.3.2.2.1: the Create request of a broadcast session may carry the "NR RedCap UE
      * information"; the MB-SMF forwards it in the N2 SM information (see the builder of the transfer). */
     mbs_sess->nr_red_cap_ue_info = smf_mbs_nr_red_cap_from_string(

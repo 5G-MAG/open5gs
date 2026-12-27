@@ -1286,6 +1286,10 @@ typedef struct smf_mbs_sess_s {
     /* TS 29.532 MbsSession.nrRedCapUeInfo of a broadcast session, from the Create request or the last Update */
     smf_mbs_nr_red_cap_e nr_red_cap_ue_info;
 
+    /* The features of TS 29.532 V19.3.0 table 6.2.8-1 that the consumer also has, if it sent supportedFeatures */
+    bool features_negotiated;
+    uint64_t features;
+
     /* TS 23.247 cl.7.2.1.3, the UE-initiated multicast session join relay: which UE PDU sessions
      * (identified by smf_sess_t's own stable pool id, not a raw pointer -- see mbs-join.h for why)
      * have joined this MBS session. List of smf_mbs_join_t (mbs-join.h). Managed via

@@ -81,6 +81,9 @@ bool smf_nmbsmf_handle_tmgi_deallocate(
 #define NMBSMF_MBSSESSION_MBS_SERVICE_INFO_NOT_AUTHORIZED "MBS_SERVICE_INFO_NOT_AUTHORIZED"
 #define NMBSMF_MBSSESSION_MBS_POLICY_CONTEXT_DENIED   "MBS_POLICY_CONTEXT_DENIED"
 
+/* TS 29.532 V19.3.0 table 6.2.8-1: MOCNS and REDCAP */
+#define NMBSMF_MBSSESSION_FEATURES 0x3
+
 /* The MBS QoS flows an MBS session can carry: the QFIs 1 to 63 (QFI 0 is not assigned: the user plane adds
  * the PDU session container only for a QER whose QFI is not 0), within the 64 of TS 38.413 V18.8.0
  * maxnoofMBSQoSFlows, "Maximum no. of QoS Flows allowed within one MBS session. Value is 64.", and the

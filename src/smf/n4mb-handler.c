@@ -352,7 +352,8 @@ uint8_t smf_n4mb_handle_session_establishment_response(
 
     Ext_mbs_session = smf_mbs_sess_build_representation(mbs_sess, Red_mbs_service_area, mbs_session_subsc);
 
-    CreateRspData = OpenAPI_create_rsp_data_create(Ext_mbs_session, NULL, NULL);
+    CreateRspData = OpenAPI_create_rsp_data_create(Ext_mbs_session, NULL,
+            mbs_sess->features_negotiated ? ogs_sbi_features_to_string(mbs_sess->features, 0) : NULL);
 
     /*********************************************************************
      * Send OGS_SBI_HTTP_STATUS_CREATED (/nmbsmf-mbssession/v1/mbs-sessions) to the consumer NF
