@@ -1287,3 +1287,15 @@ sbi_json_body_unit_exe = executable('sbi-json-body',
     dependencies : libsbi_dep)
 
 test('sbi-json-body', sbi_json_body_unit_exe, is_parallel : false, suite: 'unit')
+foreach nf, dep : {'amf' : libamf_dep, 'ausf' : libausf_dep, 'bsf' : libbsf_dep, 'nef' : libnef_dep, 'nrf' : libnrf_dep,
+        'nssf' : libnssf_dep, 'udm' : libudm_dep}
+    sbi_routes_unit_exe = executable('sbi-routes-' + nf,
+        sources : files('sbi-routes-test.c'),
+        include_directories : include_directories('../../src/' + nf),
+        c_args : [testunit_core_cc_flags, sbi_cc_flags, '-DNF=' + nf, '-DNF_TYPE=OpenAPI_nf_type_' + nf.to_upper()],
+        link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                     '-Wl,--wrap=ogs_sbi_discover_and_send'],
+        dependencies : dep)
+
+    test('sbi-routes-' + nf, sbi_routes_unit_exe, is_parallel : false, suite: 'unit')
+endforeach

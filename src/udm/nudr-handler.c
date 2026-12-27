@@ -270,9 +270,8 @@ bool udm_nudr_dr_handle_subscription_authentication(
         DEFAULT
             ogs_error("Invalid HTTP method [%s]", recvmsg->h.method);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_FORBIDDEN, recvmsg,
-                    "Invalid HTTP method", recvmsg->h.method, NULL));
+                ogs_sbi_server_send_method_not_allowed(
+                    stream, recvmsg, "GET, PATCH"));
             return false;
         END
         break;
@@ -990,9 +989,8 @@ bool udm_nudr_dr_handle_smf_registration(
             ogs_error("[%s:%d] Invalid HTTP method [%s]",
                     udm_ue->suci, sess->psi, recvmsg->h.method);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_FORBIDDEN, recvmsg,
-                    "Invalid HTTP method", recvmsg->h.method, NULL));
+                ogs_sbi_server_send_method_not_allowed(
+                    stream, recvmsg, "PUT, DELETE"));
         END
         break;
 

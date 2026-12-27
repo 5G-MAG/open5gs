@@ -95,10 +95,8 @@ void udm_sess_state_operational(ogs_fsm_t *s, udm_event_t *e)
                     ogs_error("[%s:%d] Invalid HTTP method [%s]",
                             udm_ue->suci, sess->psi, message->h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_FORBIDDEN, message,
-                            "Invalid HTTP method", message->h.method,
-                            NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, message, "PUT, DELETE"));
                 END
                 break;
             DEFAULT
@@ -106,18 +104,21 @@ void udm_sess_state_operational(ogs_fsm_t *s, udm_event_t *e)
                         udm_ue->suci, sess->psi,
                         message->h.resource.component[1]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
-                        "Invalid HTTP method", message->h.method, NULL));
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
+                        "Invalid resource name",
+                        message->h.resource.component[1],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             END
             break;
 
         default:
             ogs_error("Invalid API name [%s]", message->h.service.name);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
-                    "Invalid API name", message->h.service.name, NULL));
+                ogs_sbi_server_send_error(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
+                    "Invalid API name", message->h.service.name,
+                    "INVALID_API"));
         }
         break;
 

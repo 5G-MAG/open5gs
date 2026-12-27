@@ -84,8 +84,8 @@ void ausf_state_operational(ogs_fsm_t *s, ausf_event_t *e)
             ogs_error("cannot parse HTTP message");
             ogs_assert(true ==
                 ogs_sbi_server_send_error(
-                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                    NULL, "cannot parse HTTP message", NULL, NULL));
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
+                    "cannot parse HTTP message", NULL, "INVALID_MSG_FORMAT"));
             break;
         }
 
@@ -93,8 +93,8 @@ void ausf_state_operational(ogs_fsm_t *s, ausf_event_t *e)
             ogs_error("Not supported version [%s]", message.h.api.version);
             ogs_assert(true ==
                 ogs_sbi_server_send_error(
-                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                    &message, "Not supported version", NULL, NULL));
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, &message,
+                    "Not supported version", NULL, "INVALID_API"));
             ogs_sbi_message_free(&message);
             break;
         }
@@ -115,11 +115,8 @@ void ausf_state_operational(ogs_fsm_t *s, ausf_event_t *e)
                     ogs_error("Invalid HTTP method [%s]",
                             message.h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_FORBIDDEN,
-                            &message,
-                            "Invalid HTTP method", message.h.method,
-                            NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, &message, "POST"));
                 END
                 break;
 
@@ -128,9 +125,10 @@ void ausf_state_operational(ogs_fsm_t *s, ausf_event_t *e)
                         message.h.resource.component[0]);
                 ogs_assert(true ==
                     ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &message,
+                        OGS_SBI_HTTP_STATUS_NOT_FOUND, &message,
                         "Unknown resource name",
-                        message.h.resource.component[0], NULL));
+                        message.h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             END
             break;
 
@@ -181,10 +179,10 @@ void ausf_state_operational(ogs_fsm_t *s, ausf_event_t *e)
         default:
             ogs_error("Invalid API name [%s]", message.h.service.name);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_BAD_REQUEST, &message,
+                ogs_sbi_server_send_error(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, &message,
                     "Invalid API name", message.h.resource.component[0],
-                    NULL));
+                    "INVALID_API"));
         }
 
         /* In lib/sbi/server.c, notify_completed() releases 'request' buffer. */
