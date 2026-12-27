@@ -83,6 +83,14 @@ int ogs_pfcp_up_send_association_release_response(ogs_pfcp_xact_t *xact,
 void ogs_pfcp_send_gtpu(ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *sendbuf);
 void ogs_pfcp_send_buffered_gtpu(ogs_pfcp_pdr_t *pdr);
 
+/*
+ * A UP function whose downlink G-PDUs of some tunnels do not go out of the GTP-U socket (the CN-TL sends the packets of a TN stream in Ethernet
+ * frames) sets a hook: it gets the G-PDU, with its GTP-U header, and the TEID of the tunnel, and returns true when it has sent the packet or keeps
+ * a copy for later; the packet is then freed by ogs_pfcp_send_gtpu(). false: the G-PDU goes out of the GTP-U socket.
+ */
+typedef bool (*ogs_pfcp_gtpu_send_hook_f)(ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *sendbuf, uint32_t teid);
+void ogs_pfcp_set_gtpu_send_hook(ogs_pfcp_gtpu_send_hook_f hook);
+
 /* The downlink G-PDU of an MBS session's FAR: one copy to the low layer SSM for FSSM and one to each remote GTP-U
  * peer for MBSU. Takes the packet, which has its GTP-U header (ogs_gtp2_encapsulate_header()); the TEID of each
  * destination is written when its copy is sent. */

@@ -1076,6 +1076,17 @@ upf_sess_t *upf_sess_find_by_id(ogs_pool_id_t id)
     return ogs_pool_find_by_id(&upf_sess_pool, id);
 }
 
+upf_sess_t *upf_sess_of_pfcp(ogs_pfcp_sess_t *pfcp)
+{
+    uintptr_t at = (uintptr_t)UPF_SESS(pfcp);
+    uintptr_t first = (uintptr_t)upf_sess_pool.array;
+
+    /* the sessions of the pool are the PDU sessions; the PFCP session of an MBS session is in a structure of another type */
+    if (at < first || at >= first + sizeof(upf_sess_t) * upf_sess_pool.size || (at - first) % sizeof(upf_sess_t))
+        return NULL;
+    return UPF_SESS(pfcp);
+}
+
 upf_sess_t *upf_sess_add_by_message(ogs_pfcp_message_t *message)
 {
     upf_sess_t *sess = NULL;

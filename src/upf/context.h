@@ -297,6 +297,8 @@ upf_sess_t *upf_sess_find_by_upf_n4_seid(uint64_t seid);
 upf_sess_t *upf_sess_find_by_ipv4(uint32_t addr);
 upf_sess_t *upf_sess_find_by_ipv6(uint32_t *addr6);
 upf_sess_t *upf_sess_find_by_id(ogs_pool_id_t id);
+/* The PFCP session of a PDR is the one of a PDU session or the one of an MBS session: the PDU session of it, NULL for an MBS session */
+upf_sess_t *upf_sess_of_pfcp(ogs_pfcp_sess_t *pfcp);
 
 uint8_t upf_sess_set_ue_ip(upf_sess_t *sess,
         uint8_t session_type, ogs_pfcp_pdr_t *pdr);

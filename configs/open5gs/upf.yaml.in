@@ -153,6 +153,9 @@ upf:
 #  o CN-TL function of the TSN (TS 23.501 Annex M, TS 29.585): the End Station interfaces that the SMF configures through
 #    the TL-Container IE. vlan_tag_capable (default false): the interfaces add and remove the C-TAG of the network.
 #    buffer_ms: the buffer capability of a Talker, not given when absent. Off when absent.
+#    A downlink G-PDU of a TN stream that has an InterfaceConfiguration (with a destination MAC address) goes out of the interface of the stream
+#    (Linux, name of the interface, CAP_NET_RAW) in an Ethernet frame with the MAC addresses and the VLAN tag of the configuration, and at the
+#    TimeAwareOffset of the Interval when the stream has them (the cycles start at the multiples of the Interval of the clock of the UPF).
 #  tsn:
 #    interface:
 #      - mac: 02:00:00:00:00:01

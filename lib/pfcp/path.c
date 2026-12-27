@@ -457,6 +457,13 @@ int ogs_pfcp_up_send_association_release_response(ogs_pfcp_xact_t *xact,
     return rv;
 }
 
+static ogs_pfcp_gtpu_send_hook_f gtpu_send_hook;
+
+void ogs_pfcp_set_gtpu_send_hook(ogs_pfcp_gtpu_send_hook_f hook)
+{
+    gtpu_send_hook = hook;
+}
+
 void ogs_pfcp_send_gtpu(ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *sendbuf)
 {
     ogs_gtp_node_t *gnode = NULL;
@@ -486,6 +493,11 @@ void ogs_pfcp_send_gtpu(ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *sendbuf)
     }
     if (!gnode->sock) {
         ogs_error("No GTP Socket Setup");
+        ogs_pkbuf_free(sendbuf);
+        return;
+    }
+
+    if (gtpu_send_hook && gtpu_send_hook(pdr, sendbuf, far->outer_header_creation.teid)) {
         ogs_pkbuf_free(sendbuf);
         return;
     }
