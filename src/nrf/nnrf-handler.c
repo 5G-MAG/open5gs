@@ -1232,6 +1232,15 @@ bool nrf_nnrf_handle_nf_discover(
         if (NF_INSTANCE_EXCLUDED_FROM_DISCOVERY(nf_instance))
             continue;
 
+        /*
+         * TS 29.510 V19.8.0 table 6.1.6.3.7-1: “An NF instance cannot be
+         * discovered by other NFs if the NF status is set to "SUSPENDED" or
+         * "UNDISCOVERABLE".”
+         */
+        if (nf_instance->nf_status == OpenAPI_nf_status_SUSPENDED ||
+            nf_instance->nf_status == OpenAPI_nf_status_UNDISCOVERABLE)
+            continue;
+
         if (nf_instance->nf_type != recvmsg->param.target_nf_type)
             continue;
 

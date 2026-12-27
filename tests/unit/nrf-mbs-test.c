@@ -254,8 +254,10 @@ static void test_patch_of_the_nf_profile(void)
     CHECK(amf->load == 40 && last_event == 0);
     CHECK(discover(OpenAPI_nf_type_AMF, "{}") == 1);
 
+    /* one that is shutting down is not given to the other NFs */
     CHECK(patch(amf, "[" STATUS("UNDISCOVERABLE") "]") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(last_event == OpenAPI_notification_event_type_NF_PROFILE_CHANGED);
+    CHECK(discover(OpenAPI_nf_type_AMF, "{}") == 0);
     CHECK(patch(amf, "[" STATUS("REGISTERED") "]") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(discover(OpenAPI_nf_type_AMF, "{}") == 1);
 
