@@ -116,6 +116,10 @@ cJSON *OpenAPI_additional_measurement_convertToJSON(OpenAPI_additional_measureme
         goto end;
     }
     OpenAPI_list_for_each(additional_measurement->unexp_wakes, node) {
+        if (cJSON_AddStringToObject(unexp_wakesList, "", (char*)node->data) == NULL) {
+            ogs_error("OpenAPI_additional_measurement_convertToJSON() failed [unexp_wakes]");
+            goto end;
+        }
     }
     }
 
@@ -227,6 +231,11 @@ OpenAPI_additional_measurement_t *OpenAPI_additional_measurement_parseFromJSON(c
         cJSON_ArrayForEach(unexp_wakes_local, unexp_wakes) {
             double *localDouble = NULL;
             int *localInt = NULL;
+            if (!cJSON_IsString(unexp_wakes_local)) {
+                ogs_error("OpenAPI_additional_measurement_parseFromJSON() failed [unexp_wakes]");
+                goto end;
+            }
+            OpenAPI_list_add(unexp_wakesList, ogs_strdup(unexp_wakes_local->valuestring));
         }
     }
 

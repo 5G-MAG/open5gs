@@ -64,6 +64,10 @@ cJSON *OpenAPI_analytics_feedback_info_convertToJSON(OpenAPI_analytics_feedback_
         goto end;
     }
     OpenAPI_list_for_each(analytics_feedback_info->action_times, node) {
+        if (cJSON_AddStringToObject(action_timesList, "", (char*)node->data) == NULL) {
+            ogs_error("OpenAPI_analytics_feedback_info_convertToJSON() failed [action_times]");
+            goto end;
+        }
     }
 
     if (analytics_feedback_info->used_ana_types != OpenAPI_nwdaf_event_NULL) {
@@ -116,6 +120,11 @@ OpenAPI_analytics_feedback_info_t *OpenAPI_analytics_feedback_info_parseFromJSON
         cJSON_ArrayForEach(action_times_local, action_times) {
             double *localDouble = NULL;
             int *localInt = NULL;
+            if (!cJSON_IsString(action_times_local)) {
+                ogs_error("OpenAPI_analytics_feedback_info_parseFromJSON() failed [action_times]");
+                goto end;
+            }
+            OpenAPI_list_add(action_timesList, ogs_strdup(action_times_local->valuestring));
         }
 
     used_ana_types = cJSON_GetObjectItemCaseSensitive(analytics_feedback_infoJSON, "usedAnaTypes");
