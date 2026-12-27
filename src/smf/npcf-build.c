@@ -221,6 +221,8 @@ ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_create(
         SmPolicyContextData.ipv6_frame_route_list = FrameRouteList;
     }
 
+    SmPolicyContextData.inter_grp_ids = sess->internal_group_ids;
+
     if (OGS_SBI_FEATURES_IS_SET(sess->smpolicycontrol_features,
                 OGS_SBI_NPCF_SMPOLICYCONTROL_DN_AUTHORIZATION)) {
         if (sess->session.ambr.uplink) {

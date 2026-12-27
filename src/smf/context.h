@@ -756,6 +756,8 @@ typedef struct smf_sess_s {
 
     /* PDN Configuration */
     ogs_session_t session;
+    /* The Internal Group IDs of the subscription, for the PCF; NULL if none */
+    OpenAPI_list_t *internal_group_ids;
     uint8_t ue_session_type;
     uint8_t ue_ssc_mode;
 

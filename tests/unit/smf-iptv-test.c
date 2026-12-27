@@ -883,6 +883,34 @@ static void test_wwc_is_offered_for_iptv_sessions(void)
     smf_ue_remove(smf_ue_find_by_id(sess->smf_ue_id));
 }
 
+/* The Internal Group IDs of the subscription go to the PCF, that may have IPTV configurations for them.
+ * TS 23.501 V19.9.0 clause 5.9.7: “The Internal-Group Identifier(s) corresponding to an UE are provided by the UDM to the SMF as part Session Management Subscription data and (when PCC applies to a PDU Session) by the SMF to the PCF.” */
+static void test_groups(void)
+{
+    smf_sess_t *sess = make_session("iptv", true, true);
+    ogs_sbi_request_t *request;
+    cJSON *body;
+
+    sess->sm_context_ref = ogs_strdup("1");
+    sess->session.qos.arp.pre_emption_capability = OGS_5GC_PRE_EMPTION_DISABLED;
+    sess->session.qos.arp.pre_emption_vulnerability = OGS_5GC_PRE_EMPTION_DISABLED;
+    sess->session.qos.arp.priority_level = 8;
+    sess->session.qos.index = 9;
+    sess->internal_group_ids = OpenAPI_list_create();
+    OpenAPI_list_add(sess->internal_group_ids, ogs_strdup("00000001-001-01-0a"));
+    request = smf_npcf_smpolicycontrol_build_create(sess, NULL);
+    CHECK(request != NULL);
+    if (request) {
+        body = cJSON_Parse(request->http.content);
+        CHECK(body != NULL);
+        CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(body, "interGrpIds")) == 1);
+        CHECK(strstr(request->http.content, "00000001-001-01-0a") != NULL);
+        cJSON_Delete(body);
+        ogs_sbi_request_free(request);
+    }
+    smf_ue_remove(smf_ue_find_by_id(sess->smf_ue_id));
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -899,6 +927,7 @@ int main(void)
     test_modification_request();
     test_join_and_leave_reports_to_the_pcf();
     test_wwc_is_offered_for_iptv_sessions();
+    test_groups();
 
     printf("smf-iptv: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

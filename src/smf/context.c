@@ -3383,6 +3383,8 @@ void smf_sess_remove(smf_sess_t *sess)
     if (sess->aaa_server_identifier.realm)
         ogs_free(sess->aaa_server_identifier.realm);
 
+    OpenAPI_clear_and_free_string_list(sess->internal_group_ids);
+
     smf_bearer_remove_all(sess);
 
     /* the usage monitoring control instances hold a URR each, which no bearer owns */
