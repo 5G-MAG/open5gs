@@ -1212,6 +1212,8 @@ int smf_context_parse_config(void)
                             ogs_warn("Ignore policy_features [%s]", v);
                     } while (ogs_yaml_iter_type(&feature_iter) ==
                             YAML_SEQUENCE_NODE);
+                } else if (!strcmp(smf_key, "serving")) {
+                    /* handle config in app library */
                 } else if (!strcmp(smf_key, "pfcp")) {
                     /* handle config in pfcp library */
                 } else if (!strcmp(smf_key, "upf")) {

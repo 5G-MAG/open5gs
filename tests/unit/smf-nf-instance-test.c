@@ -43,6 +43,10 @@ static const char *test_config =
     "  max:\n"
     "    ue: 1024\n"
     "smf:\n"
+    "  serving:\n"
+    "    - plmn_id:\n"
+    "        mcc: 001\n"
+    "        mnc: 01\n"
     "  sbi:\n"
     "    server:\n"
     "      - address: 127.0.0.4\n"
@@ -74,6 +78,23 @@ static const char *test_config =
     "            mcc: 001\n"
     "            mnc: 01\n"
     "          tac: 1\n";
+
+/* The keys of the configuration that the SMF does not know */
+static int unknown_keys;
+
+void __wrap_ogs_log_printf(ogs_log_level_e level, int id, ogs_err_t err, const char *file, int line, const char *func,
+        int content_only, const char *format, ...);
+void __wrap_ogs_log_printf(ogs_log_level_e level, int id, ogs_err_t err, const char *file, int line, const char *func,
+        int content_only, const char *format, ...)
+{
+    va_list ap;
+
+    if (!strncmp(format, "unknown key", strlen("unknown key")))
+        unknown_keys++;
+    va_start(ap, format);
+    ogs_log_vprintf(level, id, err, file, line, func, content_only, format, ap);
+    va_end(ap);
+}
 
 static int smf_context_setup(void)
 {
@@ -1895,6 +1916,9 @@ int main(void)
     test_9ca9be296eca_d96cc8c5e7a7_mb_smf_updates_its_sessions_at_the_nrf();
     test_83d511bb475a_fd22573d2f79_mb_smf_discovery_by_mbs_session();
     test_13ee3ac3197e_fd22573d2f79_mb_smf_discovery_scp_headers();
+
+    /* smf.serving is read by the app library, and is not an unknown key of the SMF */
+    CHECK(unknown_keys == 0);
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
