@@ -821,6 +821,41 @@ ogs_pkbuf_t *smf_n4_build_tl_container_request(
 }
 
 /*
+ * The UMIC of the PCF in the TSC Management Information IE.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.26.3.1.
+ */
+ogs_pkbuf_t *smf_n4_build_umic_request(
+        uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(xact);
+    ogs_assert(sess->umic.request && sess->umic.request_len > 0);
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_modification_request;
+
+    req->tsc_management_information.presence = 1;
+    req->tsc_management_information.user_plane_node_management_information_container.presence = 1;
+    req->tsc_management_information.user_plane_node_management_information_container.data = sess->umic.request;
+    req->tsc_management_information.user_plane_node_management_information_container.len = sess->umic.request_len;
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+/*
  * The usage monitoring control instances of the PCF (TS 29.512 V19.7.0 clause 4.2.4.10) at the UP function: Create URR for an
  * instance it does not have, Update PDR for the PDRs that report to it, Update URR for new thresholds, and Query URR (one in a
  * message) when the PCF asks for the usage (TS 29.244 clause 7.5.4.4).

@@ -267,6 +267,8 @@ void smf_sbi_send_smpolicycontrol_qnc_report(
         smf_sess_t *sess, OpenAPI_qos_notif_type_e notif_type,
         smf_bearer_t **qos_flow, int num_of_qos_flow, const char *alt_qos_param_id);
 /* The UPF measured the packet delay of the QoS flow (TS 29.512 V19.7.0 clause 4.2.4.24) */
+/* The UMIC of the UPF (base64) goes to the PCF */
+void smf_sbi_send_smpolicycontrol_umic_report(smf_sess_t *sess, const char *bridge_man_cont);
 void smf_sbi_send_smpolicycontrol_qos_monitoring_report(
         smf_sess_t *sess, smf_bearer_t *qos_flow,
         const ogs_pfcp_qos_monitoring_measurement_t *measurement);

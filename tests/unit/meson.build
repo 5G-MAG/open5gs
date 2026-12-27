@@ -503,6 +503,16 @@ smf_sset_takeover_unit_exe = executable('smf-sset-takeover',
 
 test('smf-sset-takeover', smf_sset_takeover_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_umic_unit_exe = executable('smf-umic',
+    sources : files('smf-umic-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=smf_5gc_pfcp_send_umic_request',
+                 '-Wl,--wrap=smf_sbi_send_smpolicycontrol_umic_report'],
+    dependencies : libsmf_dep)
+
+test('smf-umic', smf_umic_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_iptv_unit_exe = executable('smf-iptv',
     sources : files('smf-iptv-test.c'),
     include_directories : include_directories('../../src/smf'),

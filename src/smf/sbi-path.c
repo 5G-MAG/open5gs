@@ -1765,6 +1765,22 @@ void smf_sbi_send_smpolicycontrol_l4s_report(
     ogs_expect(r == OGS_OK);
 }
 
+void smf_sbi_send_smpolicycontrol_umic_report(smf_sess_t *sess, const char *bridge_man_cont)
+{
+    int r;
+
+    ogs_assert(sess);
+    ogs_assert(bridge_man_cont);
+
+    if (!PCF_SM_POLICY_ASSOCIATED(sess))
+        return;
+
+    r = smf_sbi_discover_and_send(
+            OpenAPI_service_name_npcf_smpolicycontrol, NULL,
+            smf_npcf_smpolicycontrol_build_umic_update, sess, NULL, 0, ogs_strdup(bridge_man_cont));
+    ogs_expect(r == OGS_OK);
+}
+
 void smf_sbi_send_smpolicycontrol_qos_monitoring_report(
         smf_sess_t *sess, smf_bearer_t *qos_flow,
         const ogs_pfcp_qos_monitoring_measurement_t *measurement)

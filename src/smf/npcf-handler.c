@@ -211,6 +211,14 @@ static void update_authorized_pcc_rule_and_qos(
             sess->policy.qos_mon_trigger = true;
     }
 
+    /* TSN_BRIDGE_INFO armed by the PCF: the UMIC of the UPF goes to it (clause 4.2.4.23); the UMIC of the decision goes to the UPF (clause 4.2.3.23) */
+    OpenAPI_list_for_each(SmPolicyDecision->policy_ctrl_req_triggers, node) {
+        if ((OpenAPI_policy_control_request_trigger_e)(intptr_t)node->data ==
+                OpenAPI_policy_control_request_trigger_TSN_BRIDGE_INFO)
+            sess->policy.tsn_bridge_trigger = true;
+    }
+    smf_umic_apply_decision(sess, SmPolicyDecision);
+
     /*
      * TS 29.512 V19.7.0 clause 4.2.4.10: umDecs gives the usage monitoring control instances (a null value ends the monitoring) and
      * lastReqUsageData asks for the accumulated usage of instances.

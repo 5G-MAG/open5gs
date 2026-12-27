@@ -54,6 +54,7 @@ libsmf_sources = files('''
     charging-pause.h
     hr-sbo.h
     tsn-cuc.h
+    umic.h
     n4-handler.h
     binding.h
     nnrf-handler.h
@@ -124,6 +125,7 @@ libsmf_sources = files('''
     charging-pause.c
     hr-sbo.c
     tsn-cuc.c
+    umic.c
     n4-handler.c
     binding.c
     nnrf-handler.c

@@ -370,6 +370,13 @@ void smf_5gc_n4_handle_session_modification_response(
         return;
     }
 
+    /* The UMIC that the PCF gave: the UMIC of the answer goes to the PCF */
+    if (flags & SMF_PFCP_MODIFY_UMIC) {
+        ogs_pfcp_xact_commit(xact);
+        smf_umic_handle_response(sess, &rsp->tsc_management_information);
+        return;
+    }
+
     /* The pause of the charging: nothing to read in the answer */
     if (flags & SMF_PFCP_MODIFY_CHARGING_PAUSE) {
         ogs_pfcp_xact_commit(xact);

@@ -361,6 +361,7 @@ typedef struct smf_sess_s smf_sess_t;
 #include "charging-pause.h"
 #include "hr-sbo.h"
 #include "tsn-cuc.h"
+#include "umic.h"
 
 typedef struct smf_pf_s {
     ogs_lnode_t     lnode;
@@ -831,6 +832,7 @@ typedef struct smf_sess_s {
         int             num_of_um;
         bool            l4s_trigger;        /* L4S_SUPP armed by the PCF: the availability of ECN marking is reported to it (clause 4.2.6.2.21) */
         bool            qos_mon_trigger;    /* QOS_MONITORING armed by the PCF: the reports go to it (clause 4.2.4.24) */
+        bool            tsn_bridge_trigger; /* TSN_BRIDGE_INFO armed by the PCF: the UMIC of the UPF goes to it (clause 4.2.4.23) */
     } policy; /* Saved from N7 or Gx */
 
     smf_iptv_sess_t iptv;       /* the IPTV service of the PDU session (src/smf/iptv.c) */
@@ -839,6 +841,7 @@ typedef struct smf_sess_s {
     bool            hrsbo_allowed;      /* V-SMF: the AMF says that the breakout for the HR session in the VPLMN is allowed */
     bool            hrsbo_auth_requested;   /* H-SMF: the V-SMF requested the authorization of the breakout */
     bool            hr_sbo_mode;        /* V-SMF: the H-SMF authorized the breakout, the PDU session works in HR-SBO mode */
+    smf_umic_sess_t umic;               /* the UMIC that the PCF gave and the UPF has not got yet (src/smf/umic.c) */
     smf_tsn_sess_t  tsn;                /* the SMF/CUC of the TSN in the transport network: the CN-TL of the PDU session (src/smf/tsn-cuc.c) */
 
     /* Paging */

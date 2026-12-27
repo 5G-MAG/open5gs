@@ -71,6 +71,10 @@ typedef struct smf_npcf_smpolicycontrol_qos_mon_report_s {
     ogs_pfcp_qos_monitoring_measurement_t measurement;
 } smf_npcf_smpolicycontrol_qos_mon_report_t;
 
+/* The UMIC of the UPF with the NW-TT, as the PCF gets it (TS 29.512 V19.7.0 clause 4.2.4.23): the base64 string; the builder frees it */
+ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_umic_update(
+        smf_sess_t *sess, void *data);
+
 ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_qos_mon_update(
         smf_sess_t *sess, void *data);
 
