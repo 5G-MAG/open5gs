@@ -589,6 +589,14 @@ static int num_of_flows(smf_sess_t *sess, smf_mbs_sess_t *copy)
     return assoc ? ogs_list_count(&assoc->flow_list) : -1;
 }
 
+static smf_mbs_sess_t *with_another_ssm;
+
+void __wrap_smf_mbs_individual_multicast_changed(smf_mbs_sess_t *mbs_sess);
+void __wrap_smf_mbs_individual_multicast_changed(smf_mbs_sess_t *mbs_sess)
+{
+    with_another_ssm = mbs_sess;
+}
+
 #define AMF_ID "33333333-2222-41ed-8000-000000000001"
 #define AMF_SERVICE(name) "\"" name "\":{\"serviceInstanceId\":\"" name "\",\"serviceName\":\"" name "\",\"versions\":[{" \
     "\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\"," \
@@ -642,6 +650,10 @@ static void test_the_pdu_sessions_follow_the_mb_smf(void)
     CHECK(notify(path, "\"eventType\":\"SECURITY_INFO\",\"mbsSecurityContext\":{\"keyList\":{\"a\":{\"keyDomainId\":\"AQEB\","
                 "\"mskId\":\"AQEBAQ==\",\"msk\":\"AQEBAQEBAQEBAQEBAQEBAQ==\"}}}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(find_sent("POST", "/n1-n2-messages") != NULL);
+
+    CHECK(notify(path, "\"eventType\":\"MULT_TRANS_ADD_CHANGE\",\"multicastTransAddInfo\":{\"llSsm\":"
+                LL_SSM("232.0.0.8") ",\"cTeid\":301}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(with_another_ssm == copy && copy->c_teid == 301);
 
     end(sess);
     CHECK(smf_mbs_individual_delivery_configure(NULL, NULL));

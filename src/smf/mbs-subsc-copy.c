@@ -350,8 +350,10 @@ static void take_reports(context_copy_t *copy, OpenAPI_list_t *reports, bool not
                 break;
             part = find_part(copy, report->multicast_trans_add_info->is_area_session_id,
                     report->multicast_trans_add_info->area_session_id);
-            if (part)
+            if (part) {
                 take_ll_ssm(part, report->multicast_trans_add_info->ll_ssm, report->multicast_trans_add_info->c_teid);
+                smf_mbs_individual_multicast_changed(part);
+            }
             break;
         case OpenAPI_context_status_event_type_SECURITY_INFO:
             if (report->mbs_security_context)

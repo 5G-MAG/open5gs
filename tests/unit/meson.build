@@ -239,6 +239,7 @@ smf_mbs_copy_unit_exe = executable('smf-mbs-copy',
     sources : files('smf-mbs-copy-test.c'),
     include_directories : include_directories('../../src/smf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=smf_mbs_individual_multicast_changed'],
     dependencies : libsmf_dep)
 
 test('smf-mbs-copy', smf_mbs_copy_unit_exe, is_parallel : false, suite: 'unit', timeout : 180)

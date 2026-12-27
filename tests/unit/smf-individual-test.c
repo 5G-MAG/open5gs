@@ -25,6 +25,7 @@
 #include "mbs-security.h"
 #include "pdu-charging.h"
 #include "n4mb-build.h"
+#include "n4mb-handler.h"
 #include "metrics.h"
 #include "smf-sm.h"
 
@@ -1363,6 +1364,82 @@ static void test_multicast_transport_over_n19mb(void)
     CHECK(smf_mbs_individual_delivery_configure("true", NULL));
 
     remove_pdu_session(sess);
+    end();
+}
+
+/* The UPF of \p sess was told last of that low layer SSM */
+static bool told_ssm(smf_sess_t *sess, const char *dest, uint32_t c_teid)
+{
+    n4_message_t *sent = last_n4(upf, sess->upf_n4_seid);
+    ogs_pfcp_tlv_multicast_transport_information_t *ie = sent ?
+        &sent->message->pfcp_session_modification_request.mbs_session_n4_control_information[0].multicast_transport_information :
+        NULL;
+    ogs_pfcp_multicast_transport_information_t multicast;
+
+    return ie && ie->presence && ogs_pfcp_parse_multicast_transport_information(&multicast, ie) > 0 &&
+        be32toh(multicast.c_teid) == c_teid &&
+        multicast.ip_multicast_distribution_address.ipv4_addr == inet_addr(dest);
+}
+
+/* The restoration at another MB-UPF.
+ * TS 23.527 V19.5.0 clause 8.2.3: “the SMF shall update the UPF terminating the N19mb tunnel about the new LL SSM address and C-TEID” */
+static void test_new_low_layer_ssm_after_a_relocation(void)
+{
+    smf_sess_t *sess[] = { pdu_session(1), pdu_session(2) };
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    ogs_pfcp_session_establishment_response_t rsp;
+    ogs_pfcp_f_seid_t f_seid;
+    uint8_t qfi;
+    n4_content_t rules;
+    int i;
+
+    CHECK(smf_mbs_individual_delivery_configure("true", "multicast"));
+    mbs_sess->c_teid = 0x99;
+    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.dest_ip_addr.addr = inet_addr("232.0.0.9");
+    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.src_ip_addr.addr = inet_addr("127.0.0.8");
+    for (i = 0; i < 2; i++) {
+        requested(sess[i], JOIN, SERVICE_ID);
+        qfi = associated_qfi(sess[i], mbs_sess, 1);
+        ran_modifies(sess[i], WITHOUT_MBS, &qfi, 1, NULL, 0);
+        CHECK(told_ssm(sess[i], "232.0.0.9", 0x99));
+        upf_answers(sess[i], OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    }
+
+    memset(&rsp, 0, sizeof(rsp));
+    memset(&f_seid, 0, sizeof(f_seid));
+    f_seid.seid = htobe64(MB_UPF_SEID);
+    rsp.cause.presence = 1;
+    rsp.cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    rsp.up_f_seid.presence = 1;
+    rsp.up_f_seid.data = &f_seid;
+    rsp.up_f_seid.len = sizeof(f_seid);
+    mbs_sess->relocating = true;
+    mbs_sess->c_teid = 0x9a;
+    mbs_sess->ll_ssm.dest_ip_addr.addr = inet_addr("232.0.0.10");
+    forget_messages();
+    smf_n4mb_handle_session_restoration_response(
+            mbs_sess, ogs_pfcp_xact_local_create(mb_upf, NULL, NULL), &rsp);
+
+    /* the two PDU sessions are in the same UPF: one request, without other rules */
+    CHECK((last_n4(upf, sess[0]->upf_n4_seid) != NULL) + (last_n4(upf, sess[1]->upf_n4_seid) != NULL) == 1);
+    i = last_n4(upf, sess[0]->upf_n4_seid) ? 0 : 1;
+    rules = rules_sent(sess[i]);
+    CHECK(rules.num_of_create == 0 && rules.num_of_remove == 0 && rules.num_of_control == 1);
+    CHECK(told_ssm(sess[i], "232.0.0.10", 0x9a));
+    upf_answers(sess[i], OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    forget_messages();
+    smf_mbs_individual_update(sess[i]);
+    CHECK(num_of_n4 == 0);
+
+    /* by unicast, it is of no interest to the UPF */
+    CHECK(smf_mbs_individual_delivery_configure("true", NULL));
+    smf_mbs_individual_multicast_changed(mbs_sess);
+    CHECK(num_of_n4 == 0);
+
+    remove_pdu_session(sess[0]);
+    remove_pdu_session(sess[1]);
     end();
 }
 
@@ -3341,6 +3418,7 @@ int main(void)
     test_qos_flow_refused_by_the_ran_gets_no_rules();
     test_two_mbs_sessions();
     test_multicast_transport_over_n19mb();
+    test_new_low_layer_ssm_after_a_relocation();
     test_rules_refused_by_the_upf();
     test_error_indication_on_the_n19mb_tunnel();
     test_another_n19mb_tunnel_of_the_same_upf();

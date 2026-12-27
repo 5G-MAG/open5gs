@@ -47,6 +47,8 @@ void smf_mbs_individual_signalled(smf_sess_t *sess, ogs_list_t *mbs_nas_session_
 void smf_mbs_individual_update(smf_sess_t *sess);
 /* The same for the PDU sessions that joined \p mbs_sess, whose activity status, QoS or area has changed */
 void smf_mbs_individual_session_changed(smf_mbs_sess_t *mbs_sess);
+/* The MB-UPF of \p mbs_sess has another low layer SSM: the UPFs that receive it by multicast are told */
+void smf_mbs_individual_multicast_changed(smf_mbs_sess_t *mbs_sess);
 /* The UDM gave the MBS subscription data \p data, which is taken: the NG-RAN is told of the MBS assistance information that the UE
  * did not have before */
 void smf_mbs_individual_take_subscription_data(smf_ue_t *smf_ue, OpenAPI_mbs_subscription_data_t *data);

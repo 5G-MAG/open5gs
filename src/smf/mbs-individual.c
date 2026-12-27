@@ -561,6 +561,42 @@ static bool rules_are_of(smf_mbs_assoc_flow_t *flow, smf_mbs_sess_t *mbs_sess)
     return ref_of(mbs_sess, &ref) && ogs_pfcp_mbs_ref_equal(&flow->pdr->mbs, &ref);
 }
 
+static bool has_rules_of(smf_mbs_assoc_t *assoc, smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+
+    ogs_list_for_each(&assoc->flow_list, flow)
+        if (flow->pdr && rules_are_of(flow, mbs_sess))
+            return true;
+    return false;
+}
+
+/* [Implementation-defined] Jaime (UPV): a UPF is told in the PFCP session of one of the PDU sessions, since its reception over
+ * N19mb is of the MBS session */
+void smf_mbs_individual_multicast_changed(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_pfcp_node_t *upf = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (!by_multicast(mbs_sess))
+        return;
+    ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, upf) {
+        smf_mbs_join_t *join = NULL;
+
+        ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+            smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+            smf_mbs_assoc_t *assoc = sess && sess->pfcp_node == upf ? smf_mbs_assoc_find(sess, mbs_sess) : NULL;
+
+            if (!assoc || !has_rules_of(assoc, mbs_sess))
+                continue;
+            assoc->multicast_changed = true;
+            smf_5gc_pfcp_send_mbs_individual_request(sess);
+            break;
+        }
+    }
+}
+
 static bool upf_lacks_something(smf_sess_t *sess)
 {
     smf_mbs_assoc_t *assoc = NULL;
@@ -745,7 +781,8 @@ ogs_pkbuf_t *smf_mbs_individual_build_n4_request(uint8_t type, smf_sess_t *sess,
             num_of_create++;
             created = true;
         }
-        if (created) {
+        if ((created || (assoc->multicast_changed && mbs_sess)) && num_of_control < OGS_PFCP_MAX_MBS_SESSION_N4) {
+            assoc->multicast_changed = false;
             control_information_of(mbs_sess, &control[num_of_control]);
             ogs_pfcp_build_mbs_n4_control_information(
                     &req->mbs_session_n4_control_information[num_of_control], &control[num_of_control]);
@@ -765,7 +802,7 @@ ogs_pkbuf_t *smf_mbs_individual_build_n4_request(uint8_t type, smf_sess_t *sess,
         }
     }
 
-    if (num_of_create || num_of_remove || num_of_update) {
+    if (num_of_create || num_of_remove || num_of_update || num_of_control) {
         pfcp_message->h.type = type;
         pkbuf = ogs_pfcp_build_msg(pfcp_message);
         ogs_expect(pkbuf);

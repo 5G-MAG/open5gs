@@ -33,6 +33,7 @@
 #include "mbs-nrf.h"
 #include "mbs-subsc-context.h"
 #include "mbs-activity.h"
+#include "mbs-individual.h"
 #include "mbs-pcc.h"
 #include "mbs-pcf.h"
 
@@ -790,6 +791,9 @@ uint8_t smf_n4mb_handle_session_restoration_response(
              * location dependent component of the MBS session, about the new N19mb LL SSM address and C-TEID by sending an
              * Nmbsmf_MBSSession_ContextStatusNotify request" */
             smf_mbs_context_report(mbs_sess, SMF_MBS_CONTEXT_EVENT(MULT_TRANS_ADD_CHANGE), NULL);
+            /* those of the PDU sessions of this SMF: "the SMF shall update the UPF terminating the N19mb tunnel about the
+             * new LL SSM address and C-TEID" (the same clause) */
+            smf_mbs_individual_multicast_changed(mbs_sess);
             /* the same clause: "the MB-SMF shall update the AF/NEF/MBSF about the new N6mb/Nmb9 ingress tunnel address" */
             if (ingress_changed)
                 smf_mbs_sess_report_ingress_tunnel_change(mbs_sess);

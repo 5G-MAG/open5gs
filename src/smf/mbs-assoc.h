@@ -86,6 +86,7 @@ typedef struct smf_mbs_assoc_s {
     bool ran_lacks_assistance_info;     /* but not its MBS assistance information */
     bool ran_to_answer;         /* it was given the MBS session with a modification that it has not answered */
     bool ran_refused;           /* that modification */
+    bool multicast_changed;     /* the UPF is to join another low layer SSM */
 
     bool in_setup_request;      /* as that of the QoS flows */
 
