@@ -24,6 +24,7 @@ static const char *test_config =
     "logger:\n  level: fatal\n"
     "global:\n  max:\n    ue: 16\n    mbs:\n      mbs_sessions: 8\n"
     "smf:\n"
+    "  serving:\n    - plmn_id:\n        mcc: 001\n        mnc: 01\n"
     "  sbi:\n    server:\n      - address: 127.0.0.4\n        port: 7777\n"
     "    client:\n      nrf:\n        - uri: http://127.0.0.10:7777\n"
     "  pfcp:\n    server:\n      - address: 127.0.0.4\n    client:\n      upf:\n        - address: 127.0.0.7\n"
@@ -43,6 +44,23 @@ static const char *test_config =
 #define MB_SMF (ogs_sbi_self()->collocated_instance)
 
 static char mb_smf_path[128];
+
+/* The keys of the configuration that the SMF does not know */
+static int unknown_keys;
+
+void __wrap_ogs_log_printf(ogs_log_level_e level, int id, ogs_err_t err, const char *file, int line, const char *func,
+        int content_only, const char *format, ...);
+void __wrap_ogs_log_printf(ogs_log_level_e level, int id, ogs_err_t err, const char *file, int line, const char *func,
+        int content_only, const char *format, ...)
+{
+    va_list ap;
+
+    if (!strncmp(format, "unknown key", strlen("unknown key")))
+        unknown_keys++;
+    va_start(ap, format);
+    ogs_log_vprintf(level, id, err, file, line, func, content_only, format, ap);
+    va_end(ap);
+}
 
 /* TS 29.510 V19.8.0 table 6.1.6.2.99-1: “the NF service consumer shall trigger a separate discovery procedure using the
  * nfType and nfInstanceId in the CollocatedNfInstance data type” (NOTE 1) */
@@ -221,6 +239,8 @@ int main(void)
         fprintf(stderr, "FAIL: cannot set up the SMF context\n");
         return 2;
     }
+
+    CHECK(unknown_keys == 0);
 
     test_mb_smf_is_registered_as_an_nf_of_its_own();
     test_mb_smf_heartbeat();
