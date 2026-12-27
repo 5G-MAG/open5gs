@@ -373,7 +373,9 @@ static void test_error_report(void)
     request("GET", path, NULL);
     CHECK(at(answer.body, "mbsPolicies.mbsPccRules.pcc-1") && !at(answer.body, "mbsPolicies.mbsPccRules.pcc-2"));
 
-    /* it is not provisioned again as it was, and there is nothing to remove in the MB-SMF */
+    /* it is not provisioned again as it was, however many times it is asked for, and there is nothing to remove in the MB-SMF */
+    request("POST", sub(path, "/update"), "{" SERV(COMP("1", FLOW("1")) "," COMP("2", FLOW("2"))) "}");
+    CHECK(answer.status == 200 && !at(answer.body, "mbsPolicies"));
     request("POST", sub(path, "/update"), "{" SERV(COMP("1", FLOW("1")) "," COMP("2", FLOW("2"))) "}");
     CHECK(answer.status == 200 && !at(answer.body, "mbsPolicies"));
     request("POST", sub(path, "/update"), "{" SERV(COMP("1", FLOW("1"))) "}");
@@ -389,6 +391,9 @@ static void test_error_report(void)
     /* the modification of an active rule fails: the MB-SMF keeps the version that it had */
     request("POST", sub(path, "/update"), "{" SERV(COMP("1", FLOW("11") ",\"mbsQoSReq\":{\"5qi\":5}") "," COMP("2", FLOW("22"))) "}");
     CHECK(at(answer.body, "mbsPolicies.mbsPccRules.pcc-1") != NULL && is_value(answer.body, "mbsPolicies.mbsQosDecs.qos-1.5qi", 5));
+    /* an update that changes nothing in between does not take the place of that version */
+    request("POST", sub(path, "/update"), "{" SERV(COMP("1", FLOW("11") ",\"mbsQoSReq\":{\"5qi\":5}") "," COMP("2", FLOW("22"))) "}");
+    CHECK(answer.status == 200 && !at(answer.body, "mbsPolicies"));
     request("POST", sub(path, "/update"), "{\"mbsErrorReport\":{\"mbsReports\":[{\"mbsPccRuleIds\":[\"pcc-1\"],"
             "\"mbsPccRuleStatus\":\"ACTIVE\",\"failureCode\":\"NF_RESOURCES_UNAVAILABLE\"}]}}");
     CHECK(answer.status == 200);
@@ -591,8 +596,10 @@ static void test_configuration(void)
 /* TS 29.537 clause 5.2.2.2.2 and TS 29.521 clauses 4.2.2.4 and 4.2.3.4 */
 static void test_bsf(void)
 {
-    char policy[200], other[200];
-    int before;
+    ogs_sbi_nf_service_t *service =
+        ogs_sbi_nf_service_find_by_name(ogs_sbi_self()->nf_instance, OpenAPI_service_name_npcf_mbspolicycontrol);
+    char policy[200], other[200], *fqdn = service->fqdn;
+    int before, i;
 
     ogs_assert(parse_mbs("mbs:\n  bsf: true\n") == OGS_OK);
 
@@ -675,6 +682,27 @@ static void test_bsf(void)
     peer_unreachable = false;
     delete(policy);
     CHECK(num_of_asked == 0);
+
+    /* the BSF is not reached when the binding has to go: the next request for the MBS session registers again */
+    request("POST", POLICIES, "{" TMGI("000014") ",\"suppFeat\":\"1\",\"areaSessPolId\":1," SERV(COMP("1", FLOW("1"))) "}");
+    CHECK(!at(asked[0].body, "pcfFqdn"));
+    answer_asked(201, BINDING, "{}");
+    CHECK(answer.status == 201);
+    peer_unreachable = true;
+    delete(created());
+    peer_unreachable = false;
+    CHECK(num_of_asked == 0);
+    service->fqdn = "pcf.example";
+    before = answer.num;
+    request("POST", POLICIES, "{" TMGI("000014") ",\"suppFeat\":\"1\",\"areaSessPolId\":1," SERV(COMP("1", FLOW("1"))) "}");
+    CHECK(answer.num == before && num_of_asked == 1 && !strcmp(asked[0].method, "POST"));
+    /* a PCF with an FQDN gives it, and it knows by it that the binding that there is is its own */
+    CHECK(is_text(asked[0].body, "pcfFqdn", "pcf.example"));
+    answer_asked(403, NULL, "{\"status\":403,\"cause\":\"EXISTING_BINDING_INFO_FOUND\",\"pcfFqdn\":\"PCF.example\"}");
+    CHECK(answer.num == before + 1 && answer.status == 201);
+    service->fqdn = fqdn;
+    delete(created());
+    num_of_asked = 0;
 }
 
 /* TS 29.519 clause 5.2.16: the data key is the source specific multicast address or, without data for it, the AF application identifier */
