@@ -896,6 +896,13 @@ sbi_server_error_unit_exe = executable('sbi-server-error',
 
 test('sbi-server-error', sbi_server_error_unit_exe, is_parallel : false, suite: 'unit')
 
+multicastrouter_unit_exe = executable('multicastrouter',
+    sources : files('multicastrouter-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : [libcore_dep, libmulticastrouter_dep])
+
+test('multicastrouter', multicastrouter_unit_exe, is_parallel : false, suite: 'unit')
+
 nas_bitrate_unit_exe = executable('nas-bitrate',
     sources : files('nas-bitrate-test.c'),
     c_args : testunit_core_cc_flags,
