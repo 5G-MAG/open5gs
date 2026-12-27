@@ -34,6 +34,7 @@ libsbi_sources = files('''
     jwt.c
     oauth2.c
     cca.c
+    redirect.c
     access-token.c
 
     mhd-server.c

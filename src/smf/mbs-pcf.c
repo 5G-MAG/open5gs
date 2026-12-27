@@ -333,9 +333,9 @@ static void redirected_answered(uint32_t key, ogs_sbi_message_t *message, const 
 
     if (mbs_sess->pcf_pending == SMF_MBS_PCF_OP_CREATE) {
         if (message->res_status == OGS_SBI_HTTP_STATUS_CREATED && message->http.location)
-            mbs_sess->pcf_client = smf_mbs_client_from_uri(message->http.location);
+            mbs_sess->pcf_client = ogs_sbi_client_from_uri(message->http.location);
     } else if (location && take_policy_id(mbs_sess, location)) {
-        mbs_sess->pcf_client = smf_mbs_client_from_uri(location);
+        mbs_sess->pcf_client = ogs_sbi_client_from_uri(location);
     }
     smf_mbs_pcf_handle_response(mbs_sess, mbs_sess->pcf_pending, message);
 }

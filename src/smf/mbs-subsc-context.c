@@ -280,7 +280,7 @@ static void notified(uint32_t subsc_id, ogs_sbi_message_t *message, const char *
     if (subsc) {
         ogs_free(subsc->data->notify_uri);
         subsc->data->notify_uri = ogs_strdup(location);
-        subsc->client = smf_mbs_client_from_uri(location);
+        subsc->client = ogs_sbi_client_from_uri(location);
     }
 }
 
@@ -450,7 +450,7 @@ static const char *check_subscription(OpenAPI_context_status_subscription_t *dat
     *cause = NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT;
     if (!events)
         return "none of the events of [eventList] can be reported";
-    if (!smf_mbs_client_from_uri(data->notify_uri))
+    if (!ogs_sbi_client_from_uri(data->notify_uri))
         return "[notifyUri] is not a URI to notify";
     return NULL;
 }
@@ -548,7 +548,7 @@ static void handle_subscribe(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
     subsc->id = ogs_msprintf("%u", ++next_subsc_id);
     subsc->mbs_sess_id = mbs_sess->id;
     subsc->events = events;
-    subsc->client = smf_mbs_client_from_uri(data->notify_uri);
+    subsc->client = ogs_sbi_client_from_uri(data->notify_uri);
     subsc->data = data;
     message->ContextStatusSubscribeReqData->subscription = NULL;
     /* a consumer that knows the session by its SSM learns the TMGI, which names it in the NAS and N2 SM information */
@@ -636,7 +636,7 @@ static void handle_modify(context_subsc_t *subsc, ogs_sbi_stream_t *stream, ogs_
     subsc->events = events & ~(~subsc->events & keep_supported_events(subsc->data));
     OpenAPI_context_status_subscription_free(subsc->data);
     subsc->data = data;
-    subsc->client = smf_mbs_client_from_uri(data->notify_uri);
+    subsc->client = ogs_sbi_client_from_uri(data->notify_uri);
 
     memset(&sendmsg, 0, sizeof(sendmsg));
     sendmsg.ContextStatusSubscription = subsc->data;

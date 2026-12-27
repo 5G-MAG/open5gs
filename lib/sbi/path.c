@@ -93,6 +93,41 @@ int ogs_sbi_client_handler(
     return OGS_OK;
 }
 
+/*
+ * The response to the request of a transaction, whose id is data. Its
+ * redirections are followed before the NF gets it.
+ *
+ * TS 29.500 V19.7.1 clause 5.2.7.3: “Retry the request towards the directed
+ * resource referred in the Location header, using same request method.”
+ */
+static int xact_handler(int status, ogs_sbi_response_t *response, void *data)
+{
+    ogs_sbi_xact_t *xact = NULL;
+    ogs_sbi_client_t *client = NULL;
+    bool is_proxy = false, sent = false;
+
+    if (status != OGS_OK || !ogs_sbi_is_redirection(response->status))
+        return ogs_sbi_client_handler(status, response, data);
+
+    xact = ogs_sbi_xact_find_by_id(OGS_POINTER_TO_UINT(data));
+    if (xact && xact->request && !xact->redirected_by_nf &&
+        xact->num_of_redirections < OGS_SBI_MAX_REDIRECTIONS) {
+        xact->num_of_redirections++;
+        client = ogs_sbi_redirect(xact->request, response, &is_proxy);
+    }
+    if (client && is_proxy)
+        sent = ogs_sbi_client_send_via_scp_or_sepp(
+                client, xact_handler, xact->request, data);
+    else if (client)
+        sent = ogs_sbi_send_request_to_client(
+                client, xact_handler, xact->request, data);
+    if (!sent)
+        return ogs_sbi_client_handler(status, response, data);
+
+    ogs_sbi_response_free(response);
+    return OGS_OK;
+}
+
 static int client_discover_cb(
         int status, ogs_sbi_response_t *response, void *data)
 {
@@ -412,7 +447,7 @@ int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
             ogs_free(apiroot);
 
             rc = ogs_sbi_client_send_via_scp_or_sepp(
-                    scp_client, ogs_sbi_client_handler, request,
+                    scp_client, xact_handler, request,
                     OGS_UINT_TO_POINTER(xact->id));
             ogs_expect(rc == true);
             return (rc == true) ? OGS_OK : OGS_ERROR;
@@ -781,7 +816,7 @@ bool ogs_sbi_send_request_with_sepp_discovery(
     }
 
     rc = ogs_sbi_send_request_to_client(
-            client, ogs_sbi_client_handler, request,
+            client, xact_handler, request,
             OGS_UINT_TO_POINTER(xact->id));
     if (rc == false) {
         ogs_error("ogs_sbi_send_request_to_client() failed");
@@ -1053,7 +1088,7 @@ static int sepp_discover_handler(
 
     if (false == ogs_sbi_client_send_via_scp_or_sepp(
                 scp_client ? scp_client : sepp_client,
-                ogs_sbi_client_handler, request,
+                xact_handler, request,
                 OGS_UINT_TO_POINTER(xact->id))) {
         strerror = ogs_msprintf("ogs_sbi_client_send_via_scp_or_sepp() failed");
         goto cleanup;

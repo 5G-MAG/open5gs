@@ -1605,7 +1605,6 @@ void smf_mbs_subsc_remove_all(smf_mbs_sess_t *mbs_sess);
 /* Whether the subscription is past the expiry time, "after which the subscription becomes invalid" */
 bool smf_mbs_subsc_is_expired(const smf_mbs_subsc_t *subsc);
 /* The client of a notification URI, NULL if a client cannot be made for it */
-ogs_sbi_client_t *smf_mbs_client_from_uri(const char *uri);
 /* Sets the notification URI (and its client); false if it is not a URI a client can be made for */
 bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri);
 /* Provisions the user plane of the session: a PDR, a FAR and a QER for each MBS QoS flow. Returns false, with

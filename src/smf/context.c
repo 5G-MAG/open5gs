@@ -6956,34 +6956,6 @@ static bool smf_ncgi_equal(const ogs_ncgi_t *a, const ogs_ncgi_t *b)
 
 /* ---- the status subscriptions of MBS sessions ---- */
 
-ogs_sbi_client_t *smf_mbs_client_from_uri(const char *uri)
-{
-    OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
-    char *fqdn = NULL;
-    uint16_t fqdn_port = 0;
-    ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
-    ogs_sbi_client_t *client = NULL;
-
-    ogs_assert(uri);
-
-    if (ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)uri) == false ||
-            scheme == OpenAPI_uri_scheme_NULL) {
-        ogs_error("Invalid notification URI [%s]", uri);
-    } else {
-        client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
-        if (!client)
-            client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
-        if (!client)
-            ogs_error("ogs_sbi_client_add() failed for the notification URI [%s]", uri);
-    }
-    if (fqdn)
-        ogs_free(fqdn);
-    ogs_freeaddrinfo(addr);
-    ogs_freeaddrinfo(addr6);
-
-    return client;
-}
-
 bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri)
 {
     ogs_sbi_client_t *client = NULL;
@@ -6991,7 +6963,7 @@ bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri
     ogs_assert(subsc);
     ogs_assert(notify_uri);
 
-    client = smf_mbs_client_from_uri(notify_uri);
+    client = ogs_sbi_client_from_uri(notify_uri);
     if (!client)
         return false;
 

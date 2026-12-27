@@ -1478,6 +1478,9 @@ int smf_sbi_old_discover_and_send(
     }
 
     xact->state = state;
+    /* The session keeps where the PCF is */
+    xact->redirected_by_nf =
+        service_name == OpenAPI_service_name_npcf_mbspolicycontrol;
 
     if (stream) {
         xact->assoc_stream_id = ogs_sbi_id_from_stream(stream);
@@ -1514,24 +1517,9 @@ int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi
     ogs_assert(build);
 
     if (!*client) {
-        OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
-        char *fqdn = NULL;
-        uint16_t fqdn_port = 0;
-        ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
-
-        if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)uri) ||
-                scheme == OpenAPI_uri_scheme_NULL) {
-            ogs_error("The apiRoot of the CHF [%s] is not a URI", uri);
-            return OGS_ERROR;
-        }
-        *client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
-        if (!*client)
-            *client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
-        ogs_free(fqdn);
-        ogs_freeaddrinfo(addr);
-        ogs_freeaddrinfo(addr6);
+        *client = ogs_sbi_client_from_uri(uri);
         if (!*client) {
-            ogs_error("ogs_sbi_client_add() failed for the CHF [%s]", uri);
+            ogs_error("No client for the CHF [%s]", uri);
             return OGS_ERROR;
         }
     }

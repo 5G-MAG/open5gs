@@ -364,6 +364,10 @@ typedef struct ogs_sbi_xact_s {
     int state;
     char *target_apiroot;
 
+    int num_of_redirections;
+    /* The NF gets the 307 and 308 responses, which are not followed */
+    bool redirected_by_nf;
+
     ogs_sbi_object_t *sbi_object;
     ogs_pool_id_t sbi_object_id;
 

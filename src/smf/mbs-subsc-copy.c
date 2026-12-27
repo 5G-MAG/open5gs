@@ -461,7 +461,7 @@ static void unsubscribe(const context_copy_t *copy)
     memset(&message, 0, sizeof(message));
     request = build_subscription_request(copy, OGS_SBI_HTTP_METHOD_DELETE, &message);
     ogs_assert(request);
-    if (!smf_mbs_sbi_send(smf_mbs_client_from_uri(copy->resource), request, false, NULL, 0))
+    if (!smf_mbs_sbi_send(ogs_sbi_client_from_uri(copy->resource), request, false, NULL, 0))
         ogs_error("ContextStatusUnsubscribe [%s] could not be sent", copy->resource);
 }
 
@@ -768,7 +768,7 @@ static void renew(context_copy_t *copy)
     OpenAPI_any_type_free(item.value);
     ogs_free(expiry_time);
 
-    if (!smf_mbs_sbi_send(smf_mbs_client_from_uri(copy->resource), request, true, renewed, copy->id)) {
+    if (!smf_mbs_sbi_send(ogs_sbi_client_from_uri(copy->resource), request, true, renewed, copy->id)) {
         copy->renewing = false;
         subscribe(copy);
     }

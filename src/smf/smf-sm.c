@@ -1805,7 +1805,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 int pcf_state = sbi_xact->state;
                 ogs_sbi_request_t *redirected = NULL;
 
-                if (mbs_sess && smf_mbs_sbi_is_redirection(sbi_message.res_status)) {
+                if (mbs_sess && ogs_sbi_is_redirection(sbi_message.res_status)) {
                     redirected = sbi_xact->request;
                     sbi_xact->request = NULL;
                 }

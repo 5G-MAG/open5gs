@@ -4957,29 +4957,6 @@ static void amf_mbs_comm_transfer_remove_all(void)
 }
 
 /* The client of a URI that the consumer gave, which is not of an NF to discover in the NRF; NULL when it has none */
-static ogs_sbi_client_t *client_of_uri(char *uri)
-{
-    OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
-    ogs_sbi_client_t *client = NULL;
-    char *fqdn = NULL;
-    uint16_t fqdn_port = 0;
-    ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
-
-    if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, uri) || scheme == OpenAPI_uri_scheme_NULL) {
-        ogs_error("Invalid URI [%s]", uri);
-    } else {
-        client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
-        if (!client)
-            client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
-        if (!client)
-            ogs_error("ogs_sbi_client_add() failed for [%s]", uri);
-    }
-    ogs_free(fqdn);
-    ogs_freeaddrinfo(addr);
-    ogs_freeaddrinfo(addr6);
-    return client;
-}
-
 amf_mbs_group_paging_t *amf_mbs_group_paging_add(const ogs_tmgi_t *tmgi, char *notify_uri)
 {
     static uint32_t last_id;
@@ -4993,7 +4970,7 @@ amf_mbs_group_paging_t *amf_mbs_group_paging_add(const ogs_tmgi_t *tmgi, char *n
     amf_copy_mbs_session_id(&paging->tmgi, tmgi);
     if (notify_uri) {
         paging->notify_uri = ogs_strdup(notify_uri);
-        paging->client = client_of_uri(notify_uri);
+        paging->client = ogs_sbi_client_from_uri(notify_uri);
     }
     paging->timer = ogs_timer_add(
             ogs_app()->timer_mgr, amf_timer_mbs_group_paging_expire, OGS_UINT_TO_POINTER(paging->id));

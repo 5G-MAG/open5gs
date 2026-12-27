@@ -20,10 +20,6 @@
 #include "mbs-sbi.h"
 #include "nnrf-handler.h"
 
-/* [Implementation-defined] Jaime (UPV): the redirections that one request follows, so that two servers that redirect to each
- * other end; TS 29.500 V19.6.0 clause 6.10.9.1 sets no limit */
-#define MAX_REDIRECTIONS 3
-
 typedef struct transaction_s {
     ogs_sbi_request_t *request;
     bool parse;
@@ -129,89 +125,30 @@ static int transaction_cb(int status, ogs_sbi_response_t *response, void *data)
     return OGS_OK;
 }
 
-/* TS 29.500 V19.6.0 clause 6.10.9.1: “it shall use the apiRoot included in targetScp IE as the apiRoot of the request
- * URI to retransmit the HTTP request message via the alternative SCP”, whatever the Location says, with the cause
- * SCP_REDIRECTION. The apiRoot, to be freed; NULL for another cause. */
-static char *redirecting_target_scp(const ogs_sbi_response_t *response)
-{
-    cJSON *json = response->http.content ? cJSON_Parse(response->http.content) : NULL;
-    cJSON *cause = cJSON_GetObjectItemCaseSensitive(json, "cause");
-    cJSON *scp = cJSON_GetObjectItemCaseSensitive(json, "targetScp");
-    char *apiroot = NULL;
-
-    if (cJSON_IsString(cause) && !strcmp(cause->valuestring, "SCP_REDIRECTION") && cJSON_IsString(scp))
-        apiroot = ogs_strdup(scp->valuestring);
-    cJSON_Delete(json);
-    return apiroot;
-}
-
-/* The URI of the request at \p location. The Location may be the apiRoot only: TS 29.537 V19.4.0 clause 6.1.3.2.3.1:
- * “Contains the URI (i.e. "apiRoot") of the PCF currently handling the MBS Session and towards which the request is
- * redirected.” The path from the service on is then that of the request. */
-static char *redirected_uri(const ogs_sbi_request_t *request, const char *location)
-{
-    char *service = NULL, *uri = NULL;
-    const char *path = NULL;
-    size_t len = strlen(location);
-
-    if (!request->h.service.name || !request->h.uri)
-        return ogs_strdup(location);
-    service = ogs_msprintf("/%s/", request->h.service.name);
-    ogs_assert(service);
-    path = strstr(request->h.uri, service);
-    if (!path || strstr(location, service))
-        uri = ogs_strdup(location);
-    else
-        uri = ogs_msprintf("%.*s%s", (int)(len && location[len - 1] == '/' ? len - 1 : len), location, path);
-    ogs_free(service);
-    ogs_assert(uri);
-    return uri;
-}
-
-/* TS 29.500 V19.6.0 clause 6.10.9.1: "the URI of the target NF service instance towards which the request is redirected shall
- * be given by the Location header field of the 307 Temporary Redirect or 308 Permanent Redirect response" and "The HTTP
- * client should then send the HTTP request towards the new target NF service instance using the same or a different SCP."
- * Returns whether the request was sent again. */
+/* Whether the request was sent again */
 static bool follow_redirection(transaction_t *t, const ogs_sbi_response_t *response)
 {
     ogs_sbi_client_t *client = NULL;
-    char *location = NULL, *scp = NULL, *uri = NULL;
+    bool is_proxy = false;
 
-    if (t->num_of_redirections == MAX_REDIRECTIONS) {
-        ogs_error("[%s] %s: redirected more than %d times", t->request->h.method, t->request->h.uri, MAX_REDIRECTIONS);
+    if (t->num_of_redirections == OGS_SBI_MAX_REDIRECTIONS) {
+        ogs_error("[%s] %s: redirected more than %d times", t->request->h.method, t->request->h.uri,
+                OGS_SBI_MAX_REDIRECTIONS);
         return false;
     }
     t->num_of_redirections++;
 
-    scp = redirecting_target_scp(response);
-    if (scp) {
-        client = smf_mbs_client_from_uri(scp);
-        ogs_free(scp);
-        return client && ogs_sbi_client_send_via_scp_or_sepp(client, transaction_cb, t->request, t);
-    }
-
-    location = ogs_sbi_header_get(response->http.headers, "Location");
-    if (!location)
-        location = ogs_sbi_header_get(response->http.headers, "location");
-    client = location ? smf_mbs_client_from_uri(location) : NULL;
-    if (!client) {
-        ogs_error("[%s] %s: redirected without a valid Location", t->request->h.method, t->request->h.uri);
+    client = ogs_sbi_redirect(t->request, response, &is_proxy);
+    if (!client)
         return false;
-    }
-    uri = redirected_uri(t->request, location);
-    ogs_free(t->request->h.uri);
-    t->request->h.uri = uri;
+    if (is_proxy)
+        return ogs_sbi_client_send_via_scp_or_sepp(client, transaction_cb, t->request, t);
     if (response->status == OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT) {
         if (t->location)
             ogs_free(t->location);
-        t->location = ogs_strdup(uri);
+        t->location = ogs_strdup(t->request->h.uri);
     }
     return ogs_sbi_send_request_to_client(client, transaction_cb, t->request, t);
-}
-
-bool smf_mbs_sbi_is_redirection(int status)
-{
-    return status == OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT || status == OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT;
 }
 
 bool smf_mbs_sbi_redirect(ogs_sbi_request_t *request, const ogs_sbi_response_t *response, smf_mbs_sbi_answer_f answered,
@@ -239,7 +176,7 @@ void smf_mbs_sbi_handle_answer(smf_event_t *e)
     t = e->h.sbi.data;
     ogs_assert(t);
 
-    if (t->response && smf_mbs_sbi_is_redirection(t->response->status) && follow_redirection(t, t->response)) {
+    if (t->response && ogs_sbi_is_redirection(t->response->status) && follow_redirection(t, t->response)) {
         ogs_sbi_response_free(t->response);
         t->response = NULL;
         return;
