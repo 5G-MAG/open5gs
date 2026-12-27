@@ -395,6 +395,14 @@ static bool is_external_group_id(const cJSON *json)
     return at && at != s && at[1] && !strchr(at + 1, '@');
 }
 
+/* <local identifier>@<domain>: ExternalGroupId of TS 29.122 */
+static bool is_external_group_identifier(const cJSON *json)
+{
+    const char *s = json->valuestring, *at = strchr(s, '@');
+
+    return is_segment(s) && at && at != s && at[1] && !strchr(at + 1, '@');
+}
+
 /* MbsServArea of TS 29.522: MbsServiceArea or ExternalMbsServiceArea */
 static bool is_one_kind_of_area(const cJSON *json)
 {
@@ -825,3 +833,20 @@ const nef_schema_t nef_schema_group_msg_delivery_patch = { .type = NEF_JSON_OBJE
     ATTRIBUTES(O("payload", any), O("mbsServArea", any), O("startTime", any),
             O("endTime", any), O("notifUri", any),
             O("nrRedCapUeInfo", any)) };
+
+/* TS 29.522 clause 5.9.2 */
+static const nef_schema_t external_group_identifier =
+    { .type = NEF_JSON_STRING, .is_valid = is_external_group_identifier };
+static const nef_schema_t multicast_access_controls = { .type = NEF_JSON_MAP,
+    .min_items = 1, .is_valid = ogs_sbi_multicast_access_controls_are_valid };
+static const nef_schema_t multicast_access_controls_patch =
+    { .type = NEF_JSON_MAP, .min_items = 1 };
+const nef_schema_t nef_schema_iptv_configuration = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("gpsi", gpsi), O("exterGroupId", external_group_identifier),
+            M("afAppId", string), O("dnn", string), O("snssai", s_nssai),
+            M("multiAccCtrls", multicast_access_controls),
+            O("mtcProviderId", string), M("suppFeat", supported_features)),
+    .one_of = { "gpsi", "exterGroupId" } };
+const nef_schema_t nef_schema_iptv_configuration_patch =
+    { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("multiAccCtrls", multicast_access_controls_patch)) };

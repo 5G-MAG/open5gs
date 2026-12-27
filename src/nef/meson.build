@@ -35,6 +35,7 @@ libnef_sources = files('''
     mbs-pp.c
     mbsf.c
     group-msg.c
+    iptv.c
 
     init.c
 '''.split())

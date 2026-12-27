@@ -78,6 +78,7 @@ struct nef_txn_s {
     const nef_api_t *api;
     const nef_route_t *route;
     char *variable;             /* of the path */
+    char *af_id;                /* the same, in the APIs that have it there */
     cJSON *body;
     bool has_features;          /* suppFeat in the request */
     uint64_t features;          /* that both sides support */

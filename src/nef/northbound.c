@@ -51,14 +51,15 @@ static const nef_api_t *const nef_apis[] = {
     &nef_api_mbs_ingest,
     &nef_api_group_msg,
     &nef_api_group_msg_file,
+    &nef_api_iptv,
     &nef_callback_api,
 };
 
 static bool is_enabled(const nef_api_t *api);
 static ogs_sbi_server_t *server_of(ogs_pool_id_t stream_id);
 static const char *first_segment(const char *uri, size_t *len);
-static bool path_matches(const char *path,
-        char *const *component, const char **variable);
+static bool path_matches(const char *path, char *const *component,
+        const char **variable, const char **af_id);
 static void refuse_method(nef_txn_t *txn, const nef_api_t *api,
         const nef_route_t *same_path, const char *method);
 static const char *header_of(ogs_hash_t *headers, const char *name);
@@ -97,7 +98,7 @@ void nef_northbound_handle_request(
 {
     const nef_api_t *api = NULL;
     const nef_route_t *route = NULL, *same_path = NULL;
-    const char *variable = NULL;
+    const char *variable = NULL, *af_id = NULL;
     ogs_sbi_message_t message;
     nef_resource_t *resource = NULL;
     nef_txn_t *txn = NULL;
@@ -137,7 +138,7 @@ void nef_northbound_handle_request(
     for (route = api->routes; route->method; route++) {
         if (same_path ? strcmp(route->path, same_path->path) != 0 :
                 !path_matches(route->path,
-                    message.h.resource.component, &variable))
+                    message.h.resource.component, &variable, &af_id))
             continue;
         same_path = route;
         if (!strcmp(route->method, message.h.method))
@@ -152,10 +153,12 @@ void nef_northbound_handle_request(
     txn->route = route;
     if (variable)
         txn->variable = ogs_strdup(variable);
+    if (af_id)
+        txn->af_id = ogs_strdup(af_id);
 
     if (route->type && variable) {
         resource = nef_resource_find(route->type, variable);
-        if (!resource) {
+        if (!resource || (af_id && strcmp(resource->af_id, af_id) != 0)) {
             nef_resource_not_found(txn, route->type);
             return;
         }
@@ -179,10 +182,10 @@ void nef_northbound_handle_request(
         route->handler(txn);
 }
 
-static bool path_matches(const char *path,
-        char *const *component, const char **variable)
+static bool path_matches(const char *path, char *const *component,
+        const char **variable, const char **af_id)
 {
-    const char *found = NULL;
+    const char *found = NULL, *found_af_id = NULL;
     int i;
 
     for (i = 0; *path; i++) {
@@ -192,6 +195,8 @@ static bool path_matches(const char *path,
             return false;
         if (len == 2 && !strncmp(path, "{}", 2))
             found = component[i];
+        else if (len == strlen(NEF_AF_ID) && !strncmp(path, NEF_AF_ID, len))
+            found_af_id = component[i];
         else if (strlen(component[i]) != len ||
                 strncmp(path, component[i], len) != 0)
             return false;
@@ -203,6 +208,7 @@ static bool path_matches(const char *path,
         return false;
 
     *variable = found;
+    *af_id = found_af_id;
     return true;
 }
 
@@ -271,7 +277,7 @@ static bool accepts_json(ogs_hash_t *headers)
 static bool read_body(nef_txn_t *txn, ogs_sbi_request_t *request)
 {
     const nef_route_t *route = txn->route;
-    const char *content_type = NULL, *features = NULL, *af_id = NULL;
+    const char *content_type = NULL, *features = NULL, *af_id = txn->af_id;
     nef_schema_error_t error;
 
     if (route->schema) {
@@ -302,7 +308,8 @@ static bool read_body(nef_txn_t *txn, ogs_sbi_request_t *request)
 
         if (cJSON_IsObject(txn->body)) {
             features = nef_json_string(txn->body, "suppFeat");
-            af_id = nef_json_string(txn->body, "afId");
+            if (!af_id)
+                af_id = nef_json_string(txn->body, "afId");
         }
         /* the ones of a resource were negotiated when it was created */
         if (features && !txn->variable) {

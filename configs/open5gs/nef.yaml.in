@@ -205,6 +205,7 @@ nef:
 #    - 3gpp-mb-us
 #    - 3gpp-mb-ud-ingest
 #    - 3gpp-mbs-group-msg
+#    - 3gpp-iptvconfiguration
 #
 #  o Accept only the AFs with these identifiers ("afId"), each one in all the
 #    APIs or only in some of them (default: any AF). 3gpp-mb-us and

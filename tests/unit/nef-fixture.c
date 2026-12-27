@@ -446,8 +446,10 @@ static void free_json(sent_t *list)
 {
     int i;
 
-    for (i = 0; i < MAX_SENT; i++)
+    for (i = 0; i < MAX_SENT; i++) {
         cJSON_Delete(list[i].json);
+        list[i].json = NULL;
+    }
 }
 
 void fixture_teardown(void)

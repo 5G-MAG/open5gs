@@ -39,8 +39,9 @@ struct nef_api_s {
 struct nef_route_s {
     const char *method;
     /*
-     * Of the resource, after the API version; {} is a variable. The routes of
-     * a resource go together, and the constant paths before the variable ones.
+     * Of the resource, after the API version; {} is a variable, and
+     * NEF_AF_ID the AF. The routes of a resource go together, and the
+     * constant paths before the variable ones.
      */
     const char *path;
     void (*handler)(nef_txn_t *txn);
@@ -52,6 +53,8 @@ struct nef_route_s {
     const nef_schema_t *schema;
 };
 
+#define NEF_AF_ID "{afId}"
+
 #define NEF_CALLBACK_API_NAME "nnef-callback"
 
 extern const nef_api_t nef_api_mbs_tmgi;
@@ -60,6 +63,7 @@ extern const nef_api_t nef_api_mbs_user_service;
 extern const nef_api_t nef_api_mbs_ingest;
 extern const nef_api_t nef_api_group_msg;
 extern const nef_api_t nef_api_group_msg_file;
+extern const nef_api_t nef_api_iptv;
 
 /* Whether the first segment of the path is the name of one of these APIs */
 bool nef_northbound_handles(const char *uri);

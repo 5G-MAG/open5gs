@@ -87,6 +87,7 @@ void nef_txn_remove(nef_txn_t *txn)
     ogs_timer_delete(txn->t_answer);
 
     ogs_free(txn->variable);
+    ogs_free(txn->af_id);
     cJSON_Delete(txn->body);
     cJSON_Delete(txn->state);
     cJSON_Delete(txn->error);
@@ -191,7 +192,9 @@ static ogs_sbi_request_t *build_request(nef_request_t *from, void *data)
     } else {
         request->h.service.name = ogs_strdup(
                 OpenAPI_service_name_ToString(from->service_name));
-        request->h.api.version = ogs_strdup(OGS_SBI_API_V1);
+        request->h.api.version = ogs_strdup(
+                from->service_name == OpenAPI_service_name_nudm_sdm ?
+                    OGS_SBI_API_V2 : OGS_SBI_API_V1);
         for (i = 0; i < NEF_MAX_NUM_OF_COMPONENT && from->component[i]; i++)
             request->h.resource.component[i] = ogs_strdup(from->component[i]);
     }

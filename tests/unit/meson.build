@@ -510,7 +510,7 @@ nef_unit_link_args = ['-Wl,--wrap=ogs_sbi_server_start_all',
                       '-Wl,--wrap=ogs_sbi_client_send_request']
 
 foreach nef_test : ['nef', 'nef-mbs-tmgi', 'nef-mbs-session', 'nef-mbs-ingest',
-                     'nef-group-msg', 'nef-mbs-pp']
+                     'nef-group-msg', 'nef-mbs-pp', 'nef-iptv']
     nef_unit_exe = executable(nef_test,
         sources : files(nef_test + '-test.c', 'nef-fixture.c'),
         include_directories : include_directories('../../src/nef'),

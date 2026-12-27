@@ -99,6 +99,9 @@ extern const nef_schema_t nef_schema_ingest_notification;
 extern const nef_schema_t nef_schema_group_msg_delivery;
 extern const nef_schema_t nef_schema_group_msg_delivery_patch;
 
+extern const nef_schema_t nef_schema_iptv_configuration;
+extern const nef_schema_t nef_schema_iptv_configuration_patch;
+
 /* An entry of nef_self()->area_list */
 extern const nef_schema_t nef_schema_area_conf;
 
