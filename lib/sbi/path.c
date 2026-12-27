@@ -54,6 +54,93 @@ static bool is_supported_content(const ogs_sbi_request_t *request)
     return false;
 }
 
+/*
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “A request using an HTTP method which is
+ * not supported by any resource of a given 5GC SBI API shall be rejected with
+ * the HTTP status code "501 Not Implemented".” The methods are the ones that
+ * the OpenAPI specification of each API has. An API that is not here uses all
+ * the ones of clause 5.2.7.1, or it is not of 3GPP.
+ */
+static bool is_supported_method(const ogs_sbi_request_t *request)
+{
+    static const struct {
+        const char *service;
+        const char *methods;
+    } apis[] = {
+        { "namf-comm", "POST PUT DELETE" },
+        { "namf-evts", "POST PATCH DELETE" },
+        { "namf-loc", "POST" },
+        { "namf-mbs-bc", "POST DELETE" },
+        { "namf-mbs-comm", "POST" },
+        { "namf-mt", "GET POST PUT" },
+        { "nausf-auth", "POST PUT DELETE" },
+        { "nmbsmf-mbssession", "POST PATCH DELETE" },
+        { "nmbsmf-tmgi", "POST DELETE" },
+        { "nnrf-disc", "GET POST DELETE" },
+        { "nnssf-nsselection", "GET" },
+        { "npcf-am-policy-control", "GET POST DELETE" },
+        { "npcf-bdtpolicycontrol", "GET POST PATCH DELETE" },
+        { "npcf-mbspolicyauth", "GET POST PATCH DELETE" },
+        { "npcf-mbspolicycontrol", "GET POST DELETE" },
+        { "npcf-smpolicycontrol", "GET POST" },
+        { "nsmf-pdusession", "POST" },
+        { "nudm-ueau", "GET POST PUT" },
+    };
+    const char *methods = "GET POST PUT PATCH DELETE OPTIONS";
+    const char *method = request->h.method, *found = NULL;
+    int i;
+
+    if (!method || !request->h.uri)
+        return true;
+    for (i = 0; i < OGS_ARRAY_SIZE(apis); i++)
+        if (ogs_sbi_uri_is_of_service(
+                    request->h.uri, apis[i].service, NULL))
+            methods = apis[i].methods;
+
+    for (found = methods; *found; found += strspn(found, " ")) {
+        size_t len = strcspn(found, " ");
+
+        if (len == strlen(method) && !strncmp(found, method, len))
+            return true;
+        found += len;
+    }
+    return false;
+}
+
+/*
+ * RFC 9110 section 12.5.1. What a GET gives is JSON, or JSON with the links of
+ * TS 29.501. The weight of a type can only leave it out when it is zero.
+ */
+static bool is_acceptable(const ogs_sbi_request_t *request)
+{
+    static const char *types[] = {
+        "*/*", "application/*",
+        OGS_SBI_CONTENT_JSON_TYPE, OGS_SBI_CONTENT_3GPPHAL_TYPE,
+    };
+    const char *p = ogs_sbi_header_find(request->http.headers, OGS_SBI_ACCEPT);
+    int i;
+
+    if (!p || !request->h.method ||
+        strcmp(request->h.method, OGS_SBI_HTTP_METHOD_GET))
+        return true;
+
+    for (p += strspn(p, ", \t"); *p; p += strspn(p, ", \t")) {
+        size_t all = strcspn(p, ","), len = strcspn(p, ",; \t");
+        const char *q = NULL;
+
+        for (i = 0; i < OGS_ARRAY_SIZE(types); i++)
+            if (len == strlen(types[i]) && !ogs_strncasecmp(p, types[i], len))
+                break;
+        for (q = p + len; q < p + all; q++)
+            if (!ogs_strncasecmp(q, "q=", 2) && strchr("; \t", q[-1]))
+                break;
+        if (i < OGS_ARRAY_SIZE(types) && (q >= p + all || atof(q + 2) > 0))
+            return true;
+        p += all;
+    }
+    return false;
+}
+
 static void send_unsupported_content(
         ogs_sbi_stream_t *stream, const ogs_sbi_request_t *request)
 {
@@ -108,6 +195,20 @@ int ogs_sbi_server_handler(ogs_sbi_request_t *request, void *data)
         if (!ogs_sbi_cca_authenticate(request, stream) ||
             !ogs_sbi_oauth2_authorize(request, stream))
             return OGS_OK;
+    }
+
+    if (!is_supported_method(request) || !is_acceptable(request)) {
+        int status = is_supported_method(request) ?
+            OGS_SBI_HTTP_STATUS_NOT_ACCEPTABLE :
+            OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED;
+
+        stream = ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
+        ogs_assert(stream);
+        ogs_assert(true == ogs_sbi_server_send_error(stream, status, NULL,
+                status == OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED ?
+                    "Not Implemented" : "Not Acceptable",
+                request->h.method, NULL));
+        return OGS_OK;
     }
 
     e = ogs_event_new(OGS_EVENT_SBI_SERVER);

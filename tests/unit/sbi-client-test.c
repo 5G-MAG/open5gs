@@ -261,6 +261,60 @@ static void test_overload(void)
     CHECK(ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, NULL) == a);
 }
 
+static void test_method(void)
+{
+    static const struct {
+        const char *service;
+        const char *method;
+        bool is_supported;
+    } cases[] = {
+        { "nmbsmf-mbssession", "POST", true }, { "nmbsmf-mbssession", "PUT", false }, { "nmbsmf-mbssession", "GET", false },
+        { "nsmf-pdusession", "POST", true }, { "nsmf-pdusession", "PATCH", false }, { "npcf-smpolicycontrol", "DELETE", false },
+        { "nudr-dr", "PUT", true }, { "nudr-dr", "DELETE", true }, { "nother", "DELETE", true },
+    };
+    int i;
+
+    content_type = "application/json";
+    client->overloaded_until = 0;
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        service = cases[i].service;
+        method = cases[i].method;
+        CHECK(ask(false) == (cases[i].is_supported ? 200 : 501));
+    }
+    service = "nmbsmf-mbssession";
+    method = OGS_SBI_HTTP_METHOD_PATCH;
+    content_type = NULL;
+}
+
+static void test_accept(void)
+{
+    static const struct {
+        const char *types;
+        int status;
+    } cases[] = {
+        { "application/json", 200 }, { "text/html, Application/JSON;q=0.5", 200 }, { "application/3gpphal+json", 200 },
+        { "application/*", 200 }, { "text/plain,*/*;q=0.1", 200 }, { "application/json , application/problem+json", 200 },
+        { "text/plain", 406 }, { "application/json;q=0", 406 }, { "application/problem+json", 406 }, { "application/jsonx", 406 },
+        { "text/html; q=0.9, application/json; q=0.0", 406 },
+    };
+    int i;
+
+    content_type = "application/json";
+    service = "nudr-dr";
+    client->overloaded_until = 0;
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        accept_types = cases[i].types;
+        method = OGS_SBI_HTTP_METHOD_GET;
+        CHECK(ask(false) == cases[i].status);
+        /* Only a GET has to be answered with a content */
+        method = OGS_SBI_HTTP_METHOD_PATCH;
+        CHECK(ask(false) == 200);
+    }
+    accept_types = NULL;
+    service = "nmbsmf-mbssession";
+    content_type = NULL;
+}
+
 static int last_result, last_status;
 
 static int client_cb(int result, ogs_sbi_response_t *response, void *data)
@@ -368,6 +422,8 @@ int main(void)
     test_redirection();
     test_overload();
     test_content_type();
+    test_method();
+    test_accept();
     test_silent_server();
     test_header_set();
     test_queue_that_fails();
