@@ -766,6 +766,8 @@ static void test_notification_request(void)
         CHECK_STR("http://127.0.0.1:9/af/notify", request->h.uri);
         CHECK_STR("{\"a\":1}", request->http.content);
         CHECK_STR(OGS_SBI_CONTENT_JSON_TYPE, ogs_sbi_header_get(request->http.headers, OGS_SBI_CONTENT_TYPE));
+        /* TS 29.500 V19.7.1 table 5.2.2.2-1: “This header should be included in every HTTP/2 request sent over any SBI” */
+        CHECK_STR("NEF", ogs_sbi_header_get(request->http.headers, OGS_SBI_USER_AGENT));
         ogs_sbi_request_free(request);
     }
 

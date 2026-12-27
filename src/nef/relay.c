@@ -147,6 +147,7 @@ ogs_sbi_request_t *nef_relay_build_notification(const char *uri, const char *bod
     request->http.content_length = strlen(body);
     ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
     ogs_sbi_header_set(request->http.headers, OGS_SBI_ACCEPT, OGS_SBI_CONTENT_PROBLEM_TYPE);
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_USER_AGENT, OpenAPI_nf_type_ToString(OpenAPI_nf_type_NEF));
 
     return request;
 }
