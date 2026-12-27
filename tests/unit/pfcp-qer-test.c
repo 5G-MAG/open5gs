@@ -920,6 +920,10 @@ static void pfcp_pdr_several_qer_ids(abts_case *tc, void *data)
     ABTS_PTR_EQUAL(tc, NULL, pdr->qer_more[2]);
     ABTS_PTR_EQUAL(tc, own, pdr->qer);
 
+    /* and the PDR that had it first no longer has it as its QER */
+    ogs_pfcp_qer_remove(own);
+    ABTS_PTR_EQUAL(tc, NULL, pdr->qer);
+
     ogs_pfcp_pdrbuf_clear();
     qer_indications_teardown();
 }

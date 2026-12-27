@@ -2503,6 +2503,9 @@ void ogs_pfcp_qer_remove(ogs_pfcp_qer_t *qer)
     ogs_list_for_each(&sess->pdr_list, pdr) {
         int i;
 
+        if (pdr->qer == qer)
+            pdr->qer = NULL;
+
         for (i = 0; i < pdr->num_of_qer_more; i++) {
             if (pdr->qer_more[i] != qer)
                 continue;
