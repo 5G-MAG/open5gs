@@ -5567,6 +5567,27 @@ static void test24_func(abts_case *tc, void *data)
     test_af_qos_reference_cleanup(tc, test_ue, ngap, gtpu);
 }
 
+/* When the next packet of the socket, which has SO_TIMESTAMP, arrived; the packet stays there */
+static bool test_af_arrival_time(ogs_socknode_t *gtpu, ogs_time_t *received_at)
+{
+    char control[CMSG_SPACE(sizeof(struct timeval))];
+    struct msghdr msg;
+    struct cmsghdr *cmsg = NULL;
+    struct timeval tv;
+
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_control = control;
+    msg.msg_controllen = sizeof(control);
+    if (recvmsg(gtpu->sock->fd, &msg, MSG_PEEK) < 0)
+        return false;
+    cmsg = CMSG_FIRSTHDR(&msg);
+    if (!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_TIMESTAMP)
+        return false;
+    memcpy(&tv, CMSG_DATA(cmsg), sizeof(tv));
+    *received_at = ogs_time_from_sec(tv.tv_sec) + tv.tv_usec;
+    return true;
+}
+
 /* The test gNB answers a downlink packet with QMP that the UPF sends (TS 38.415 V19.1.0 clause 5.5.2.2); false when none comes in time */
 static bool test_af_qos_monitoring_respond(ogs_socknode_t *gtpu, test_bearer_t *qos_flow,
         uint32_t dl_result, uint32_t ul_result, int msec)
@@ -5581,8 +5602,10 @@ static bool test_af_qos_monitoring_respond(ogs_socknode_t *gtpu, test_bearer_t *
     fds.events = POLLIN;
     if (poll(&fds, 1, msec) <= 0)
         return false;
+    /* not when it is read: the time that the packet waits for the test is not a delay of the transport */
+    if (!test_af_arrival_time(gtpu, &received_at))
+        return false;
     recvbuf = testgnb_gtpu_read(gtpu);
-    received_at = ogs_time_now();
     if (!recvbuf)
         return false;
     rv = test_gtpu_send_qos_monitoring_response(gtpu, qos_flow, recvbuf, received_at, dl_result, ul_result);
@@ -5605,10 +5628,11 @@ static void test25_func(abts_case *tc, void *data)
     test_bearer_t *qos_flow = NULL;
     af_sess_t *af_sess = NULL;
     af_npcf_policyauthorization_param_t af_param;
-    int i;
+    int i, on = 1;
 
     test_af_qos_reference_setup(tc, "0000000025",
             &test_ue, &sess, &af_sess, &ngap, &gtpu);
+    ABTS_INT_EQUAL(tc, 0, setsockopt(gtpu->sock->fd, SOL_SOCKET, SO_TIMESTAMP, &on, sizeof(on)));
 
     memset(&af_param, 0, sizeof(af_param));
     af_param.med_type = OpenAPI_media_type_AUDIO;
