@@ -48,6 +48,8 @@ ogs_sbi_request_t *nef_relay_build_request(nef_res_t *res, void *data)
 
     if (relay->query_name && relay->query_value)
         ogs_sbi_header_set(request->http.params, relay->query_name, relay->query_value);
+    if (relay->query_name2 && relay->query_value2)
+        ogs_sbi_header_set(request->http.params, relay->query_name2, relay->query_value2);
 
     if (relay->body) {
         request->http.content = ogs_strdup(relay->body);

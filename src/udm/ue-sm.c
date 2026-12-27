@@ -21,6 +21,7 @@
 #include "nnrf-handler.h"
 #include "nudm-handler.h"
 #include "nudr-handler.h"
+#include "identity.h"
 
 void udm_ue_state_initial(ogs_fsm_t *s, udm_event_t *e)
 {
@@ -257,6 +258,13 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
                             udm_ue, stream, message);
                     break;
 
+                CASE(OGS_SBI_RESOURCE_NAME_ID_TRANSLATION_RESULT)
+                CASE(OGS_SBI_RESOURCE_NAME_GROUP_IDENTIFIERS)
+                    if (!udm_nudm_sdm_handle_identity(
+                                udm_ue, stream, message))
+                        OGS_FSM_TRAN(s, udm_ue_state_exception);
+                    break;
+
                 DEFAULT
                     ogs_error("[%s] Invalid resource name [%s]",
                             udm_ue->suci, message->h.resource.component[1]);
@@ -355,6 +363,16 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
 
                 CASE(OGS_SBI_RESOURCE_NAME_CONTEXT_DATA)
                     udm_nudr_dr_handle_subscription_context(
+                            udm_ue, stream, message);
+                    break;
+
+                CASE(OGS_SBI_RESOURCE_NAME_IDENTITY_DATA)
+                    udm_nudr_dr_handle_identity_data(
+                            udm_ue, stream, message);
+                    break;
+
+                CASE(OGS_SBI_RESOURCE_NAME_GROUP_IDENTIFIERS)
+                    udm_nudr_dr_handle_group_identifiers(
                             udm_ue, stream, message);
                     break;
 

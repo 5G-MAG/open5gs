@@ -239,6 +239,14 @@ udr_identity_unit_exe = executable('udr-identity',
 
 test('udr-identity', udr_identity_unit_exe, is_parallel : false, suite: 'unit')
 
+udm_identity_unit_exe = executable('udm-identity',
+    sources : files('udm-identity-test.c'),
+    include_directories : include_directories('../../src/udm'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudm_dep)
+
+test('udm-identity', udm_identity_unit_exe, is_parallel : false, suite: 'unit')
+
 udr_app_subs_unit_exe = executable('udr-app-subs',
     sources : files('udr-app-subs-test.c'),
     include_directories : include_directories('../../src/udr'),
@@ -576,15 +584,16 @@ test('scp-redirect', scp_redirect_unit_exe, is_parallel : false, suite: 'unit')
 
 nef_iptv_unit_exe = executable('nef-iptv',
     sources : files('nef-iptv-test.c'),
-    include_directories : include_directories('../../src/nef'),
+    include_directories : [include_directories('../../src/nef'), include_directories('../../src')],
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
-    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+    link_args : ['-Wl,--wrap=ogs_dbi_msisdn_data',
+                 '-Wl,--wrap=ogs_sbi_server_send_response',
                  '-Wl,--wrap=ogs_sbi_server_send_error',
                  '-Wl,--wrap=ogs_sbi_server_send_invalid_param',
                  '-Wl,--wrap=ogs_sbi_server_from_stream',
                  '-Wl,--wrap=ogs_sbi_server_uri',
                  '-Wl,--wrap=nef_sbi_discover_and_send'],
-    dependencies : libnef_dep)
+    dependencies : [libnef_dep, libudm_dep, libudr_dep])
 
 test('nef-iptv', nef_iptv_unit_exe, is_parallel : false, suite: 'unit')
 

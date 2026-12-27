@@ -449,6 +449,10 @@ ogs_sbi_request_t *nef_iptv_build_udm_request(nef_res_t *res, void *data)
     relay.method = OGS_SBI_HTTP_METHOD_GET;
     relay.service_name = UDM_SERVICE;
     relay.api_version = OGS_SBI_API_V2;
+    /* the AF, which the UDM checks against the AFs that are allowed to get the identifiers of the UE or the group (the "af-id" of
+     * tables 6.1.3.12.3.1-1 and 6.1.3.20.3.1-1 of TS 29.503 V19.7.0); without it no authorization on the AF is made */
+    relay.query_name2 = "af-id";
+    relay.query_value2 = res->af_id;
     if (gpsi) {
         /* the identifier translation: the SUPI of the GPSI (TS 29.503 clause 5.2.2.2.10) */
         relay.resource = gpsi;

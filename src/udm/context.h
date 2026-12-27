@@ -44,6 +44,18 @@ typedef struct udm_context_s {
 
 } udm_context_t;
 
+/* What a request of the Nudm_SDM identifier translation or group identifiers asked (src/udm/identity.c); the UDM answers it when the
+ * UDR has answered the query that it made of it */
+typedef struct udm_identity_s {
+    bool group;                 /* the group identifiers of an External or Internal Group ID, not the translation of a UE identifier */
+    char *ue_id;
+    char *af_id;
+    char *requested_gpsi_type;
+    char *ext_group_id;
+    char *int_group_id;
+    bool ue_id_ind;
+} udm_identity_t;
+
 struct udm_ue_s {
     ogs_sbi_object_t sbi;
     ogs_pool_id_t id;
@@ -75,6 +87,9 @@ struct udm_ue_s {
 
     ogs_list_t sess_list;
     ogs_list_t sdm_subscription_list;
+
+    /* Set for the context that only carries a request of the identifiers; it is not a UE of the UDM and is removed with its answer */
+    udm_identity_t *identity;
 };
 
 struct udm_sess_s {
@@ -108,6 +123,8 @@ udm_context_t *udm_self(void);
 int udm_context_parse_config(void);
 
 udm_ue_t *udm_ue_add(char *suci);
+/* The context that carries the request \p identity of the identifiers; it takes the request and is not known by a SUPI or a SUCI */
+udm_ue_t *udm_ue_add_identity(udm_identity_t *identity);
 void udm_ue_remove(udm_ue_t *udm_ue);
 void udm_ue_remove_all(void);
 udm_ue_t *udm_ue_find_by_suci(char *suci);

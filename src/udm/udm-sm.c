@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "nnrf-handler.h"
+#include "identity.h"
 
 void udm_state_initial(ogs_fsm_t *s, udm_event_t *e)
 {
@@ -155,6 +156,24 @@ void udm_state_operational(ogs_fsm_t *s, udm_event_t *e)
                     ogs_sbi_server_send_error(stream,
                         OGS_SBI_HTTP_STATUS_NOT_FOUND,
                         &message, "Not found", message.h.method, NULL));
+                break;
+            }
+
+            /*
+             * The identifiers are not those of a UE of the UDM: a GPSI is
+             * the {ueId} and the groups have no {ueId}. A context that only
+             * carries the request makes the query to the UDR.
+             */
+            if (udm_identity_is_request(&message)) {
+                udm_ue = udm_identity_add_request(stream, &message);
+                if (!udm_ue)
+                    break;
+
+                e->udm_ue_id = udm_ue->id;
+                e->h.sbi.message = &message;
+                ogs_fsm_dispatch(&udm_ue->sm, e);
+                if (OGS_FSM_CHECK(&udm_ue->sm, udm_ue_state_exception))
+                    udm_ue_remove(udm_ue);
                 break;
             }
 
@@ -533,7 +552,11 @@ void udm_state_operational(ogs_fsm_t *s, udm_event_t *e)
                     e->h.sbi.message = &message;
 
                     ogs_fsm_dispatch(&udm_ue->sm, e);
-                    if (OGS_FSM_CHECK(&udm_ue->sm, udm_ue_state_exception)) {
+                    if (udm_ue->identity) {
+                        /* the request of the identifiers has its answer */
+                        udm_ue_remove(udm_ue);
+                    } else if (OGS_FSM_CHECK(
+                                &udm_ue->sm, udm_ue_state_exception)) {
                         ogs_warn("[%s] State machine exception", udm_ue->suci);
                         udm_ue_remove(udm_ue);
                     }
@@ -649,7 +672,17 @@ void udm_state_operational(ogs_fsm_t *s, udm_event_t *e)
                     sbi_xact->assoc_stream_id <= OGS_MAX_POOL_ID);
             stream = ogs_sbi_stream_find_by_id(sbi_xact->assoc_stream_id);
 
+            /* the request of the identifiers that waited has no answer */
+            if (sbi_xact->sbi_object &&
+                sbi_xact->sbi_object->type == OGS_SBI_OBJ_UE_TYPE) {
+                udm_ue = udm_ue_find_by_id(sbi_xact->sbi_object_id);
+                if (udm_ue && !udm_ue->identity)
+                    udm_ue = NULL;
+            }
+
             ogs_sbi_xact_remove(sbi_xact);
+            if (udm_ue)
+                udm_ue_remove(udm_ue);
 
             ogs_error("Cannot receive SBI message");
 

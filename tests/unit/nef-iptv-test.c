@@ -12,9 +12,13 @@
 #include "ogs-core.h"
 #include "ogs-app.h"
 #include "ogs-sbi.h"
+#include "ogs-dbi.h"
 #include "context.h"
 #include "relay.h"
 #include "nnef-iptv.h"
+#include "udm/identity.h"
+#include "udm/nudr-build.h"
+#include "udr/identity.h"
 
 static int checks, failures;
 
@@ -23,6 +27,15 @@ static int checks, failures;
     if (!(cond)) { \
         failures++; \
         fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+    } \
+} while (0)
+
+#define CHECK_INT(expected, actual) do { \
+    long e_ = (long)(expected), a_ = (long)(actual); \
+    checks++; \
+    if (e_ != a_) { \
+        failures++; \
+        fprintf(stderr, "FAIL %s:%d: expected %ld got %ld\n", __FILE__, __LINE__, e_, a_); \
     } \
 } while (0)
 
@@ -428,6 +441,145 @@ static ogs_sbi_request_t *built(void)
     return request;
 }
 
+/* The subscriber database of the UDR: one subscriber with an MSISDN, that the test takes away and gives back */
+static bool ue_known = true;
+
+int __wrap_ogs_dbi_msisdn_data(char *imsi_or_msisdn_bcd, ogs_msisdn_data_t *msisdn_data);
+
+int __wrap_ogs_dbi_msisdn_data(char *imsi_or_msisdn_bcd, ogs_msisdn_data_t *msisdn_data)
+{
+    memset(msisdn_data, 0, sizeof(*msisdn_data));
+    if (ue_known && (!strcmp(imsi_or_msisdn_bcd, "001010000000001") || !strcmp(imsi_or_msisdn_bcd, "3361234567"))) {
+        strcpy(msisdn_data->imsi.bcd, "001010000000001");
+        strcpy(msisdn_data->msisdn[0].bcd, "3361234567");
+        msisdn_data->num_of_msisdn = 1;
+        return OGS_OK;
+    }
+    return OGS_ERROR;
+}
+
+/* What a node that receives \p request has of it: the method and the path, and the query as they were built */
+static char *as_received(ogs_sbi_request_t *request)
+{
+    char *uri = ogs_strdup(uri_of(request)), *method = ogs_strdup(request->h.method);
+
+    ogs_sbi_header_free(&request->h);
+    memset(&request->h, 0, sizeof(request->h));
+    request->h.method = method;
+    request->h.uri = ogs_strdup(uri);
+
+    return uri;
+}
+
+/* The cause of the problem that the NEF gave the AF: the cause of the producer, which it relays */
+static const char *cause_of_answer(void)
+{
+    static char cause[64];
+    cJSON *doc = cJSON_Parse(sent.body ? sent.body : "");
+    cJSON *item = doc ? cJSON_GetObjectItemCaseSensitive(doc, "cause") : NULL;
+
+    cause[0] = 0;
+    if (cJSON_IsString(item))
+        snprintf(cause, sizeof(cause), "%s", item->valuestring);
+    if (doc) cJSON_Delete(doc);
+    return cause;
+}
+
+/*
+ * TS 29.503 V19.7.0 clause 6.1.3.12.3.1: “If not present, additional authorization on AF indentifier is not required (see TS 23.502 [3] clause 4.15.6.8)”
+ * The NEF sends the af-id of the request of the AF, so the UDM can refuse an AF that the UDR does not list for the UE or the group.
+ *
+ * The UDM and the UDR as they are, not as a canned answer: the request that the NEF built is read as the UDM reads it, the UDM
+ * asks the UDR as it does, the UDR answers from its data, the UDM answers from that answer, and the NEF has the answer.
+ */
+static void real_udm_answers(void)
+{
+    ogs_sbi_request_t *request = built(), *udr_request = NULL;
+    ogs_sbi_message_t parsed, udr_parsed, recv, send;
+    ogs_sbi_response_t *udr_response = NULL, *udm_response = NULL;
+    OpenAPI_problem_details_t problem;
+    udm_identity_t *identity = NULL;
+    udm_identity_answer_t answer;
+    udr_identity_answer_t udr_answer;
+    udm_ue_t carrier;
+    char *udr_path = NULL, body[256];
+    int status = 0;
+    const char *title = NULL, *cause = NULL;
+
+    memset(&answer, 0, sizeof(answer));
+    memset(&udr_answer, 0, sizeof(udr_answer));
+    memset(&carrier, 0, sizeof(carrier));
+    if (!request) return;
+    ogs_free(as_received(request));
+    CHECK_INT(OGS_OK, ogs_sbi_parse_request(&parsed, request));
+    CHECK(udm_identity_is_request(&parsed));
+    identity = udm_identity_new(&parsed, &status, &title, &cause);
+    CHECK(identity != NULL);
+    if (identity) {
+        carrier.identity = identity;
+        udr_request = identity->group ? udm_nudr_dr_build_query_group_identifiers(&carrier, NULL) :
+            udm_nudr_dr_build_query_identity_data(&carrier, NULL);
+        CHECK(udr_request != NULL);
+    }
+    if (udr_request) {
+        udr_path = as_received(udr_request);
+        CHECK_INT(OGS_OK, ogs_sbi_parse_request(&udr_parsed, udr_request));
+        if (identity->group)
+            udr_group_identifiers_query(udr_parsed.param.ext_group_id, udr_parsed.param.int_group_id,
+                    udr_parsed.param.ue_id_ind && !strcmp(udr_parsed.param.ue_id_ind, "true"), &udr_answer);
+        else
+            udr_identity_data_query(udr_parsed.h.resource.component[1], &udr_answer);
+
+        memset(&send, 0, sizeof(send));
+        if (udr_answer.status == OGS_SBI_HTTP_STATUS_OK) {
+            send.IdentityData = udr_answer.identity_data;
+            send.GroupIdentifiers = udr_answer.group_identifiers;
+        } else {
+            memset(&problem, 0, sizeof(problem));
+            problem.title = (char *)udr_answer.title;
+            problem.is_status = true;
+            problem.status = udr_answer.status;
+            problem.cause = (char *)udr_answer.cause;
+            send.ProblemDetails = &problem;
+            send.http.content_type = (char *)OGS_SBI_CONTENT_PROBLEM_TYPE;
+        }
+        udr_response = ogs_sbi_build_response(&send, udr_answer.status);
+        CHECK(udr_response != NULL);
+        ogs_sbi_message_free(&udr_parsed);
+        ogs_sbi_request_free(udr_request);
+    }
+    if (udr_response) {
+        char *uri = ogs_msprintf("http://udr.test%s", udr_path);
+
+        udr_response->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_GET);
+        udr_response->h.uri = uri;
+        CHECK_INT(OGS_OK, ogs_sbi_parse_response(&recv, udr_response));
+        udm_identity_answer_from_udr(identity, &recv, &answer);
+        ogs_sbi_message_free(&recv);
+        ogs_sbi_response_free(udr_response);
+    }
+    if (udr_path) ogs_free(udr_path);
+
+    if (answer.status == OGS_SBI_HTTP_STATUS_OK) {
+        memset(&send, 0, sizeof(send));
+        send.IdTranslationResult = answer.result;
+        send.GroupIdentifiers = answer.group;
+        udm_response = ogs_sbi_build_response(&send, answer.status);
+        CHECK(udm_response != NULL);
+        if (udm_response) producer_answers(answer.status, udm_response->http.content);
+        if (udm_response) ogs_sbi_response_free(udm_response);
+    } else {
+        snprintf(body, sizeof(body), "{\"title\":\"%s\",\"status\":%d,\"cause\":\"%s\"}", answer.title ? answer.title : "",
+                answer.status, answer.cause ? answer.cause : "");
+        producer_answers(answer.status, body);
+    }
+    udm_identity_answer_clear(&answer);
+    udr_identity_answer_clear(&udr_answer);
+    if (identity) udm_identity_free(identity);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+}
+
 /*
  * TS 23.316 V19.2.0 clause 7.7.1.1.4: “The NEF stores the AF request information in the UDR (Data Set = Application Data; Data Subset
  * = IPTV_configuration, Data Key = AF Transaction Internal ID, S-NSSAI and DNN and/or SUPI/Internal-Group-Id).” The NEF maps the
@@ -449,19 +601,28 @@ static void test_the_operations_of_the_af_go_through_the_udm_and_the_udr(void)
     if (request) {
         CHECK_STR(OGS_SBI_HTTP_METHOD_GET, request->h.method);
         CHECK_STR("/nudm-sdm/v2/msisdn-3361234567/id-translation-result", uri_of(request));
+        CHECK_STR("af-1", ogs_hash_get(request->http.params, "af-id", OGS_HASH_KEY_STRING));
         ogs_sbi_request_free(request);
     }
     res = discovered.res;
     /* the UDM does not know the UE: that is the answer of the NEF, and nothing is stored */
-    producer_answers(404, "{\"title\":\"Not found\",\"status\":404,\"cause\":\"USER_NOT_FOUND\"}");
+    ue_known = false;
+    real_udm_answers();
+    ue_known = true;
     CHECK(sent.status == 404);
+    CHECK_STR("USER_NOT_FOUND", cause_of_answer());
     af_request(OGS_SBI_HTTP_METHOD_GET, "af-1", NULL, NULL);
     CHECK(sent.status == 200);
     CHECK_STR("[]", sent.body);
+    /* an AF that the UDR does not list for the UE: the UDM refuses it and the NEF tells the AF */
+    af_request(OGS_SBI_HTTP_METHOD_POST, "af-2", NULL, GOOD);
+    real_udm_answers();
+    CHECK(sent.status == 403);
+    CHECK_STR("AF_NOT_ALLOWED", cause_of_answer());
     /* again; the UDM answers with the SUPI and the UDR is asked to store the configuration */
     af_request(OGS_SBI_HTTP_METHOD_POST, "af-1", NULL, GOOD);
     res = discovered.res;
-    producer_answers(200, "{\"supi\":\"imsi-001010000000001\",\"gpsi\":\"msisdn-3361234567\"}");
+    real_udm_answers();
     CHECK(sent.answers == 0);
     CHECK(discovered.service == OpenAPI_service_name_nudr_dr);
     request = built();
@@ -536,9 +697,10 @@ static void test_the_operations_of_the_af_go_through_the_udm_and_the_udr(void)
     if (request) {
         CHECK_STR("/nudm-sdm/v2/group-data/group-identifiers", uri_of(request));
         CHECK_STR("extgroupid-g1@example.com", ogs_hash_get(request->http.params, "ext-group-id", OGS_HASH_KEY_STRING));
+        CHECK_STR("af-1", ogs_hash_get(request->http.params, "af-id", OGS_HASH_KEY_STRING));
         ogs_sbi_request_free(request);
     }
-    producer_answers(200, "{\"extGroupId\":\"extgroupid-g1@example.com\",\"intGroupId\":\"8d4f0c6c-0a3c-4e5c-8b6d-8c0f4f3a0b11\"}");
+    real_udm_answers();
     request = built();
     if (request) {
         CHECK_STR(OGS_SBI_HTTP_METHOD_PUT, request->h.method);
@@ -588,6 +750,11 @@ int main(void)
         return 2;
     }
 
+    /* the data that the UDR holds: the AF that is allowed to have the identifiers of the UE and of the group */
+    CHECK(udr_identity_add("{\"supi\":\"imsi-001010000000001\",\"allowedAfIds\":[\"af-1\"]}"));
+    CHECK(udr_group_identifiers_add("{\"extGroupId\":\"extgroupid-g1@example.com\","
+            "\"intGroupId\":\"8d4f0c6c-0a3c-4e5c-8b6d-8c0f4f3a0b11\",\"allowedAfIds\":[\"af-1\"]}"));
+
     test_a62ffb101689_and_db714e32e48f_multiaccctrls();
     test_30ffe3ec6a7f_and_4da542c71938_the_source_addresses();
     test_c7501750b8ba_2210fec630f4_and_435f298ea780_the_multicast_addresses();
@@ -595,6 +762,7 @@ int main(void)
     test_the_identity_and_the_other_mandatory_attributes();
     test_the_operations_of_the_af_go_through_the_udm_and_the_udr();
 
+    udr_identity_clear();
     sent_clear();
     printf("nef-iptv: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

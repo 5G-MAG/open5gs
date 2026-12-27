@@ -18,6 +18,7 @@
  */
 
 #include "sbi-path.h"
+#include "identity.h"
 
 static udm_context_t self;
 
@@ -201,6 +202,43 @@ udm_ue_t *udm_ue_add(char *suci)
     return udm_ue;
 }
 
+udm_ue_t *udm_ue_add_identity(udm_identity_t *identity)
+{
+    udm_event_t e;
+    udm_ue_t *udm_ue = NULL;
+
+    ogs_assert(identity);
+
+    ogs_pool_id_calloc(&udm_ue_pool, &udm_ue);
+    if (!udm_ue) {
+        ogs_error("No memory pool");
+        return NULL;
+    }
+
+    udm_ue->sbi.type = OGS_SBI_OBJ_UE_TYPE;
+
+    udm_ue->ctx_id = ogs_msprintf("%d", (int)ogs_pool_index(&udm_ue_pool, udm_ue));
+    udm_ue->suci = ogs_strdup("identifiers");
+    udm_ue->supi = ogs_strdup("identifiers");
+    if (!udm_ue->ctx_id || !udm_ue->suci || !udm_ue->supi) {
+        ogs_error("No memory for the context of the identifiers");
+        if (udm_ue->ctx_id) ogs_free(udm_ue->ctx_id);
+        if (udm_ue->suci) ogs_free(udm_ue->suci);
+        if (udm_ue->supi) ogs_free(udm_ue->supi);
+        ogs_pool_id_free(&udm_ue_pool, udm_ue);
+        return NULL;
+    }
+    udm_ue->identity = identity;
+
+    memset(&e, 0, sizeof(e));
+    e.udm_ue_id = udm_ue->id;
+    ogs_fsm_init(&udm_ue->sm, udm_ue_state_initial, udm_ue_state_final, &e);
+
+    ogs_list_add(&self.udm_ue_list, udm_ue);
+
+    return udm_ue;
+}
+
 void udm_ue_remove(udm_ue_t *udm_ue)
 {
     udm_event_t e;
@@ -226,14 +264,17 @@ void udm_ue_remove(udm_ue_t *udm_ue)
     ogs_assert(udm_ue->ctx_id);
     ogs_free(udm_ue->ctx_id);
 
+    /* the context that carries a request of the identifiers is in neither hash */
     ogs_assert(udm_ue->suci);
-    ogs_hash_unset_if_owner(self.suci_hash,
-            udm_ue->suci, strlen(udm_ue->suci), udm_ue);
+    if (!udm_ue->identity)
+        ogs_hash_unset_if_owner(self.suci_hash,
+                udm_ue->suci, strlen(udm_ue->suci), udm_ue);
     ogs_free(udm_ue->suci);
 
     ogs_assert(udm_ue->supi);
-    ogs_hash_unset_if_owner(self.supi_hash,
-            udm_ue->supi, strlen(udm_ue->supi), udm_ue);
+    if (!udm_ue->identity)
+        ogs_hash_unset_if_owner(self.supi_hash,
+                udm_ue->supi, strlen(udm_ue->supi), udm_ue);
     ogs_free(udm_ue->supi);
 
     if (udm_ue->serving_network_name)
@@ -244,6 +285,8 @@ void udm_ue_remove(udm_ue_t *udm_ue)
         ogs_free(udm_ue->amf_instance_id);
     if (udm_ue->dereg_callback_uri)
         ogs_free(udm_ue->dereg_callback_uri);
+    if (udm_ue->identity)
+        udm_identity_free(udm_ue->identity);
 
     ogs_pool_id_free(&udm_ue_pool, udm_ue);
 }
