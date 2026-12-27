@@ -321,6 +321,8 @@ def main():
                 continue
             ran += 1
             try:
+                # the UPF gives up a PFCP association whose heartbeats are not answered; the tests above wait for long without the answers of this one
+                H.U.restart()
                 f()
                 if not H.U.alive():
                     raise AssertionError('upfd died')
