@@ -63,6 +63,8 @@ libupf_sources = files('''
     multicastrouter-path.h
     path-management.h
     mbs-report.h
+    igmp-mld.h
+    group-router.h
     mbs-charging.h
     mbs-n19mb.h
     ip-multicast.h
@@ -96,6 +98,8 @@ libupf_sources = files('''
     multicastrouter-path.c
     path-management.c
     mbs-report.c
+    igmp-mld.c
+    group-router.c
     mbs-charging.c
     mbs-n19mb.c
     ip-multicast.c
