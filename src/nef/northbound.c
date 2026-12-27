@@ -158,12 +158,15 @@ void nef_northbound_handle_request(
 
     if (route->type && variable) {
         resource = nef_resource_find(route->type, variable);
-        if (!resource || (af_id && strcmp(resource->af_id, af_id) != 0)) {
+        if (resource ? af_id && strcmp(resource->af_id, af_id) != 0 :
+                !route->recover) {
             nef_resource_not_found(txn, route->type);
             return;
         }
-        txn->has_features = resource->has_features;
-        txn->features = resource->features;
+        if (resource) {
+            txn->has_features = resource->has_features;
+            txn->features = resource->features;
+        }
     }
 
     if (!strcmp(route->method, OGS_SBI_HTTP_METHOD_GET) &&
@@ -178,6 +181,8 @@ void nef_northbound_handle_request(
 
     if (resource)
         nef_resource_lock(resource, txn, route->handler);
+    else if (route->type && variable)
+        route->recover(txn);
     else
         route->handler(txn);
 }

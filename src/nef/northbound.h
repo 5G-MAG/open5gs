@@ -48,6 +48,8 @@ struct nef_route_s {
 
     /* That the variable names; the handler has it in txn->resource. */
     nef_resource_type_e type;
+    /* If the NEF does not have it, perhaps another NF does: this gives the resource to the handler, or it ends the transaction */
+    void (*recover)(nef_txn_t *txn);
 
     const char *content_type;   /* of the request; of the response in a GET */
     const nef_schema_t *schema;

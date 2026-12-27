@@ -48,6 +48,15 @@ static void expect(const char *method, const char *uri, const char *json, int st
         answer(r, status, body, NULL);
 }
 
+/* The UDR does not have it: it is asked for what the NEF does not have */
+static void expect_unknown(const char *method, const char *path)
+{
+    ogs_pool_id_t s = af_sends(method, path, NULL);
+
+    expect("GET", fmt("nudr-dr/v1/application-data/iptvConfigData?config-ids=%s", strrchr(path, '/') + 1), NULL, 200, "[]");
+    CHECK(status_of(s) == 404);
+}
+
 /* The path of a new configuration of a UE */
 static char *created(const char *body)
 {
@@ -114,7 +123,83 @@ static void test_life_of_a_configuration(void)
 
     s = af_sends("DELETE", path, NULL);
     expect("DELETE", fmt(UDR "%s", ref), NULL, 204, NULL);
-    CHECK(status_of(s) == 204 && status_of(af_sends("GET", path, NULL)) == 404);
+    CHECK(status_of(s) == 204);
+    expect_unknown("GET", path);
+    free(path);
+}
+
+/* The NEF starts again, and the UDR has the configuration that the AF uses */
+static void restart(void)
+{
+    fixture_teardown();
+    fixture_setup(NULL);
+}
+
+static void test_recovery(void)
+{
+#define STORED "[{'supi':'imsi-1','dnn':'iptv','afAppId':'tv'," CONTROLS ",'resUri':'http://a/1'}]"
+    char *path = created(BODY(UE, ",'dnn':'iptv'"));
+    const char *ref = strrchr(path, '/') + 1;
+    char *query = strdup(fmt("nudr-dr/v1/application-data/iptvConfigData?config-ids=%s", ref));
+    ogs_pool_id_t s, other;
+    sent_t *r;
+
+    restart();
+    /* only for its AF, and only an identity that the NEF can have given */
+    CHECK(status_of(af_sends("GET", fmt("/3gpp-iptvconfiguration/v1/af-2/configurations/%s", ref), NULL)) == 404);
+    CHECK(status_of(af_sends("GET", fmt(CONFIGURATIONS "/%.36s", ref), NULL)) == 404);
+    CHECK(status_of(af_sends("GET", CONFIGURATIONS "/a", NULL)) == 404 && !next_request());
+
+    /* a wrong request does not ask for it */
+    CHECK(status_of(af_sends("PATCH", path, "{'multiAccCtrls':1}")) == 400 && !next_request());
+
+    /* two requests at the same time: there is one resource, and one is done after the other */
+    s = af_sends("PATCH", path, "{'multiAccCtrls':{'a':{'multicastV4Addr':'239.1.1.1','accStatus':'NO_ALLOWED'}}}");
+    other = af_sends("GET", path, NULL);
+    expect("GET", query, NULL, 200, STORED);
+    expect("GET", query, NULL, 200, STORED);
+    expect("GET", "nudm-sdm/v2/imsi-1/id-translation-result?af-id=af-1", NULL, 200, "{'supi':'imsi-1','gpsi':'msisdn-34600000001'}");
+    expect("GET", "nudm-sdm/v2/imsi-1/id-translation-result?af-id=af-1", NULL, 200, "{'supi':'imsi-1','gpsi':'msisdn-34600000001'}");
+    CHECK(!response_of(s) && !response_of(other));
+    expect("PATCH", fmt(UDR "%s", ref), NULL, 200, "{}");
+    CHECK(status_of(s) == 200 && status_of(other) == 200);
+    CHECK(has(response_of(other), "/multiAccCtrls/a/accStatus", "'NO_ALLOWED'") && has(response_of(other), "/gpsi", "'msisdn-34600000001'"));
+    CHECK(has(response_of(other), "/suppFeat", "'0'") && !strcmp(string_at(response_of(other), "/self") + strlen(NORTHBOUND), path));
+    CHECK(has(response_of(other), "/supi", NULL) && has(response_of(other), "/resUri", NULL));
+    s = af_sends("GET", CONFIGURATIONS, NULL);
+    CHECK(has(response_of(s), "/0/afAppId", "'tv'") && has(response_of(s), "/1", NULL));
+    s = af_sends("PUT", path, BODY(UE, ",'dnn':'iptv'"));
+    expect("PUT", fmt(UDR "%s", ref), "{'supi':'imsi-1','dnn':'iptv','afAppId':'tv'," CONTROLS "}", 200, "{}");
+    CHECK(status_of(s) == 200);
+
+    restart();
+    s = af_sends("DELETE", path, NULL);
+    expect("GET", query, NULL, 200, "[{'interGroupId':'00000001-001-01-0a','afAppId':'tv'," CONTROLS "}]");
+    r = next_request();
+    CHECK(r && !strncmp(r->uri, "nudm-sdm/v2/group-data/group-identifiers?", strlen("nudm-sdm/v2/group-data/group-identifiers?")));
+    CHECK(r && strstr(r->uri, "int-group-id=00000001-001-01-0a"));
+    answer(r, 200, "{'extGroupId':'extgroupid-band@example.org'}", NULL);
+    expect("DELETE", fmt(UDR "%s", ref), NULL, 500, NULL);
+    CHECK(status_of(s) == 500);
+    CHECK(has(response_of(af_sends("GET", path, NULL)), "/exterGroupId", "'band@example.org'"));
+    s = af_sends("DELETE", path, NULL);
+    expect("DELETE", fmt(UDR "%s", ref), NULL, 204, NULL);
+    CHECK(status_of(s) == 204);
+
+    /* the UDR or the UDM cannot tell it */
+    s = af_sends("GET", path, NULL);
+    expect("GET", query, NULL, 503, NULL);
+    CHECK(status_of(s) == 503);
+    s = af_sends("GET", path, NULL);
+    expect("GET", query, NULL, 200, STORED);
+    expect("GET", "nudm-sdm/v2/imsi-1/", NULL, 403, "{'cause':'AF_NOT_ALLOWED'}");
+    CHECK(status_of(s) == 403);
+    s = af_sends("GET", path, NULL);
+    expect("GET", query, NULL, 200, STORED);
+    expect("GET", "nudm-sdm/v2/imsi-1/", NULL, 200, "{'supi':'imsi-1'}");
+    CHECK(status_of(s) == 500);
+    expect_unknown("GET", path);
+    free(query);
     free(path);
 }
 
@@ -215,6 +300,7 @@ int main(void)
 {
     fixture_setup(NULL);
     test_life_of_a_configuration();
+    test_recovery();
     test_group();
     test_wrong_bodies();
     test_failures();

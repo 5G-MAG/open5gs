@@ -73,6 +73,9 @@ void nef_resource_final(void);
 nef_resource_t *nef_resource_add(nef_txn_t *txn, nef_resource_type_e type);
 /* A new identity, for a resource that is added later or in this function */
 void nef_resource_new_ref(char ref[OGS_UUID_FORMATTED_LENGTH + 1]);
+/* The same for the identity ref, which no resource has */
+nef_resource_t *nef_resource_add_with_ref(
+        nef_txn_t *txn, nef_resource_type_e type, const char *ref);
 /* One that no transaction uses; NULL if there are too many */
 nef_resource_t *nef_resource_add_free(
         nef_resource_type_e type, const char *ref);

@@ -81,13 +81,20 @@ nef_resource_t *nef_resource_add_free(
 
 nef_resource_t *nef_resource_add(nef_txn_t *txn, nef_resource_type_e type)
 {
-    nef_resource_t *resource = NULL;
     char ref[OGS_UUID_FORMATTED_LENGTH + 1];
+
+    nef_resource_new_ref(ref);
+    return nef_resource_add_with_ref(txn, type, ref);
+}
+
+nef_resource_t *nef_resource_add_with_ref(
+        nef_txn_t *txn, nef_resource_type_e type, const char *ref)
+{
+    nef_resource_t *resource = NULL;
 
     ogs_assert(txn);
     ogs_assert(!txn->resource);
 
-    nef_resource_new_ref(ref);
     resource = nef_resource_add_free(type, ref);
     if (!resource) return NULL;
 

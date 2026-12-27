@@ -26,7 +26,9 @@
 
 #define CONFIGURATIONS "configurations"
 
+static char *new_ref(const char *af_id);
 static void user_known(nef_txn_t *txn, nef_answer_t *answer);
+static void add_udm_group(nef_request_t *request, const char *name, const char *group);
 static void created(nef_txn_t *txn, nef_answer_t *answer);
 static void changed(nef_txn_t *txn, nef_answer_t *answer);
 static void deleted(nef_txn_t *txn, nef_answer_t *answer);
@@ -69,9 +71,11 @@ static void handle_create(nef_txn_t *txn)
 {
     const char *gpsi = nef_json_string(txn->body, "gpsi"), *group = nef_json_string(txn->body, "exterGroupId");
     nef_request_t request;
-    char *id = NULL;
+    char *id = NULL, *ref = new_ref(txn->af_id);
+    bool is_added = nef_resource_add_with_ref(txn, NEF_RESOURCE_IPTV_CONFIGURATION, ref) != NULL;
 
-    if (!nef_resource_add(txn, NEF_RESOURCE_IPTV_CONFIGURATION)) {
+    ogs_free(ref);
+    if (!is_added) {
         nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "INSUFFICIENT_RESOURCES", NULL);
         return;
     }
@@ -90,14 +94,19 @@ static void handle_create(nef_txn_t *txn)
         /* TS 29.122 has the identity without the prefix that TS 29.503 gives it */
         id = ogs_msprintf("extgroupid-%s", group);
         ogs_assert(id);
-        request.component[0] = OGS_SBI_RESOURCE_NAME_GROUP_DATA;
-        request.component[1] = OGS_SBI_RESOURCE_NAME_GROUP_IDENTIFIERS;
-        request.param[1].name = "ext-group-id";
-        request.param[1].value = id;
+        add_udm_group(&request, "ext-group-id", id);
     }
     nef_txn_send(txn, &request, user_known);
     if (id)
         ogs_free(id);
+}
+
+static void add_udm_group(nef_request_t *request, const char *name, const char *group)
+{
+    request->component[0] = OGS_SBI_RESOURCE_NAME_GROUP_DATA;
+    request->component[1] = OGS_SBI_RESOURCE_NAME_GROUP_IDENTIFIERS;
+    request->param[1].name = name;
+    request->param[1].value = group;
 }
 
 static void user_known(nef_txn_t *txn, nef_answer_t *answer)
@@ -121,6 +130,49 @@ static void user_known(nef_txn_t *txn, nef_answer_t *answer)
 
     set_udr_request(txn, OGS_SBI_HTTP_METHOD_PUT, udr_data(txn->resource, txn->body), &request);
     nef_txn_send(txn, &request, created);
+}
+
+/*
+ * [Implementation-defined] Jaime (UPV): the IptvConfigData of TS 29.519 does not have the AF, and the NEF can lose what it knows of the
+ * configuration. So the configurationId, which the NEF chooses, tells whose it is: a UUID and a digest of the UUID and the AF.
+ */
+#define OWNER_LEN 8
+
+static char *owned_ref(const char *uuid, const char *af_id)
+{
+    char *text = ogs_msprintf("%s %s", uuid, af_id), *ref = NULL;
+    uint8_t digest[OGS_SHA256_DIGEST_SIZE];
+    char owner[OWNER_LEN * 2 + 1];
+
+    ogs_assert(text);
+    ogs_sha256((const uint8_t *)text, strlen(text), digest);
+    ogs_free(text);
+    ogs_hex_to_ascii(digest, OWNER_LEN, owner, sizeof(owner));
+    ref = ogs_msprintf("%s-%s", uuid, owner);
+    ogs_assert(ref);
+    return ref;
+}
+
+static char *new_ref(const char *af_id)
+{
+    char uuid[OGS_UUID_FORMATTED_LENGTH + 1];
+
+    nef_resource_new_ref(uuid);
+    return owned_ref(uuid, af_id);
+}
+
+static bool is_ref_of(const char *ref, const char *af_id)
+{
+    char uuid[OGS_UUID_FORMATTED_LENGTH + 1], *expected = NULL;
+    bool rc;
+
+    if (strlen(ref) <= OGS_UUID_FORMATTED_LENGTH)
+        return false;
+    ogs_cpystrn(uuid, ref, sizeof(uuid));
+    expected = owned_ref(uuid, af_id);
+    rc = !strcmp(ref, expected);
+    ogs_free(expected);
+    return rc;
 }
 
 /* The URI of the configuration for the AF */
@@ -167,6 +219,123 @@ static void created(nef_txn_t *txn, nef_answer_t *answer)
     }
     ogs_free(location);
     nef_txn_remove(txn);
+}
+
+/* === A configuration that the UDR has and the NEF does not ================ */
+
+static void found_in_udr(nef_txn_t *txn, nef_answer_t *answer);
+static void owner_known(nef_txn_t *txn, nef_answer_t *answer);
+
+/* The NEF started again: what the AF created is still in the UDR, and in force */
+static void recover(nef_txn_t *txn)
+{
+    nef_request_t request;
+
+    if (!is_ref_of(txn->variable, txn->af_id)) {
+        nef_resource_not_found(txn, NEF_RESOURCE_IPTV_CONFIGURATION);
+        return;
+    }
+    memset(&request, 0, sizeof(request));
+    request.service_name = OpenAPI_service_name_nudr_dr;
+    request.method = OGS_SBI_HTTP_METHOD_GET;
+    request.component[0] = OGS_SBI_RESOURCE_NAME_APPLICATION_DATA;
+    request.component[1] = OGS_SBI_RESOURCE_NAME_IPTV_CONFIG_DATA;
+    /* TS 29.519 V19.9.0 table 6.2.11.3.1-1 */
+    request.param[0].name = "config-ids";
+    request.param[0].value = txn->variable;
+    nef_txn_send(txn, &request, found_in_udr);
+}
+
+static void found_in_udr(nef_txn_t *txn, nef_answer_t *answer)
+{
+    const cJSON *data = cJSON_GetArrayItem(answer->json, 0);
+    const char *supi = nef_json_string(data, "supi"), *group = nef_json_string(data, "interGroupId");
+    nef_request_t request;
+
+    if (answer->status == OGS_SBI_HTTP_STATUS_NOT_FOUND || (NEF_IS_SUCCESS(answer->status) && !supi && !group)) {
+        nef_resource_not_found(txn, NEF_RESOURCE_IPTV_CONFIGURATION);
+        return;
+    }
+    if (!NEF_IS_SUCCESS(answer->status)) {
+        nef_txn_relay_failure(txn, answer, NULL);
+        return;
+    }
+    cJSON_AddItemToObject(txn->state, "data", cJSON_Duplicate(data, true));
+
+    memset(&request, 0, sizeof(request));
+    request.service_name = OpenAPI_service_name_nudm_sdm;
+    request.method = OGS_SBI_HTTP_METHOD_GET;
+    request.param[0].name = "af-id";
+    request.param[0].value = txn->af_id;
+    if (supi) {
+        request.component[0] = supi;
+        request.component[1] = OGS_SBI_RESOURCE_NAME_ID_TRANSLATION_RESULT;
+    } else {
+        add_udm_group(&request, "int-group-id", group);
+    }
+    nef_txn_send(txn, &request, owner_known);
+}
+
+/*
+ * The representation for the AF, from the one of the UDR.
+ * [Not implemented] Jaime (UPV): what the UDR does not keep, which is the mtcProviderId, and the list of the configurations of an AF, which only
+ * has the ones that it used since the NEF started: no query of TS 29.519 V19.9.0 clause 6.2.11.3.1 is by the AF.
+ */
+static void owner_known(nef_txn_t *txn, nef_answer_t *answer)
+{
+    static const char *const names[] = { "dnn", "snssai", "afAppId", "multiAccCtrls" };
+    static const char prefix[] = "extgroupid-";
+    const cJSON *data = get(txn->state, "data");
+    bool is_group = get(data, "interGroupId") != NULL;
+    const char *name = is_group ? "interGroupId" : "supi";
+    const char *id = nef_json_string(answer->json, is_group ? "extGroupId" : "gpsi");
+    nef_resource_t *resource = NULL;
+    cJSON *user = NULL;
+    char *uri = NULL;
+    int i;
+
+    if (!NEF_IS_SUCCESS(answer->status) || !id) {
+        if (NEF_IS_SUCCESS(answer->status))
+            answer->status = OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR;
+        nef_txn_relay_failure(txn, answer, NULL);
+        return;
+    }
+
+    /* another request can have been faster */
+    resource = nef_resource_find(NEF_RESOURCE_IPTV_CONFIGURATION, txn->variable);
+    if (resource) {
+        nef_resource_lock(resource, txn, txn->route->handler);
+        return;
+    }
+    if (!nef_resource_add_with_ref(txn, NEF_RESOURCE_IPTV_CONFIGURATION, txn->variable)) {
+        nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "INSUFFICIENT_RESOURCES", NULL);
+        return;
+    }
+    resource = txn->resource;
+    resource->af_id = ogs_strdup(txn->af_id);
+    ogs_assert(resource->af_id);
+    user = cJSON_AddObjectToObject(resource->upstream, "user");
+    ogs_assert(user);
+    cJSON_AddItemToObject(user, name, cJSON_Duplicate(get(data, name), true));
+
+    if (is_group && !strncmp(id, prefix, strlen(prefix)))
+        id += strlen(prefix);
+    resource->body = cJSON_CreateObject();
+    ogs_assert(resource->body);
+    cJSON_AddStringToObject(resource->body, is_group ? "exterGroupId" : "gpsi", id);
+    for (i = 0; i < OGS_ARRAY_SIZE(names); i++)
+        if (get(data, names[i]))
+            cJSON_AddItemToObject(resource->body, names[i], cJSON_Duplicate(get(data, names[i]), true));
+    uri = configuration_uri(txn);
+    cJSON_AddStringToObject(resource->body, "self", uri);
+    ogs_free(uri);
+    /* suppFeat is mandatory for the AF, and there are no features */
+    resource->has_features = txn->has_features = true;
+    resource->features = txn->features = 0;
+    nef_add_features(txn, resource->body);
+
+    ogs_info("The IPTV configuration [%s] is recovered from the UDR", resource->ref);
+    txn->route->handler(txn);
 }
 
 /* === The configurations of an AF ========================================== */
@@ -278,12 +447,12 @@ static const nef_route_t routes[] = {
     { OGS_SBI_HTTP_METHOD_GET, NEF_AF_ID "/" CONFIGURATIONS, handle_list, .type = NEF_RESOURCE_NONE },
     { OGS_SBI_HTTP_METHOD_POST, NEF_AF_ID "/" CONFIGURATIONS, handle_create,
         .content_type = OGS_SBI_CONTENT_JSON_TYPE, .schema = &nef_schema_iptv_configuration },
-    { OGS_SBI_HTTP_METHOD_GET, NEF_AF_ID "/" CONFIGURATIONS "/{}", nef_handle_get, .type = NEF_RESOURCE_IPTV_CONFIGURATION },
-    { OGS_SBI_HTTP_METHOD_PUT, NEF_AF_ID "/" CONFIGURATIONS "/{}", handle_replace, .type = NEF_RESOURCE_IPTV_CONFIGURATION,
+    { OGS_SBI_HTTP_METHOD_GET, NEF_AF_ID "/" CONFIGURATIONS "/{}", nef_handle_get, .type = NEF_RESOURCE_IPTV_CONFIGURATION, .recover = recover },
+    { OGS_SBI_HTTP_METHOD_PUT, NEF_AF_ID "/" CONFIGURATIONS "/{}", handle_replace, .type = NEF_RESOURCE_IPTV_CONFIGURATION, .recover = recover,
         .content_type = OGS_SBI_CONTENT_JSON_TYPE, .schema = &nef_schema_iptv_configuration },
-    { OGS_SBI_HTTP_METHOD_PATCH, NEF_AF_ID "/" CONFIGURATIONS "/{}", handle_modify, .type = NEF_RESOURCE_IPTV_CONFIGURATION,
+    { OGS_SBI_HTTP_METHOD_PATCH, NEF_AF_ID "/" CONFIGURATIONS "/{}", handle_modify, .type = NEF_RESOURCE_IPTV_CONFIGURATION, .recover = recover,
         .content_type = OGS_SBI_CONTENT_MERGE_PATCH_TYPE, .schema = &nef_schema_iptv_configuration_patch },
-    { OGS_SBI_HTTP_METHOD_DELETE, NEF_AF_ID "/" CONFIGURATIONS "/{}", handle_delete, .type = NEF_RESOURCE_IPTV_CONFIGURATION },
+    { OGS_SBI_HTTP_METHOD_DELETE, NEF_AF_ID "/" CONFIGURATIONS "/{}", handle_delete, .type = NEF_RESOURCE_IPTV_CONFIGURATION, .recover = recover },
     { NULL },
 };
 
