@@ -1920,6 +1920,11 @@ int main(void)
     /* smf.serving is read by the app library, and is not an unknown key of the SMF */
     CHECK(unknown_keys == 0);
 
+    /* the MBS service area of the configuration is freed with the context */
+    smf_self()->mbs_service_area = ogs_calloc(1, sizeof(*smf_self()->mbs_service_area));
+    smf_context_final();
+    CHECK(smf_self()->mbs_service_area == NULL);
+
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }
