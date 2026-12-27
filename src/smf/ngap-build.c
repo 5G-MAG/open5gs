@@ -434,6 +434,16 @@ static void associated_mbs_qos_flows_setup_or_modify(
     }
 }
 
+static NGAP_MBS_SessionID_t *mbs_session_id_new(const ogs_tmgi_t *tmgi, const char *nid);
+
+/* The MBS Session ID of an entry of the Requested MBS container, with the NID of the MBS session */
+static NGAP_MBS_SessionID_t *mbs_session_id_of(const smf_mbs_nas_session_info_t *info)
+{
+    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_tmgi((ogs_tmgi_t *)&info->tmgi);
+
+    return mbs_session_id_new(&info->tmgi, mbs_sess ? mbs_sess->mbs_session_id.nid : NULL);
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.8: "When the service request procedure is executed, the SMF provides the MBS session
  * information indicating that the UE joined the MBS session to the NG-RAN within N2 SM container for the associated PDU
  * Session." The MBS Session Setup Request List (TS 38.413 V19.4.0 clause 9.3.1.211) names the MBS sessions that the PDU
@@ -475,11 +485,11 @@ static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_
         ogs_assert(item);
         ASN_SEQUENCE_ADD(&list->list, item);
 
-        item->mBS_SessionID = CALLOC(1, sizeof(*item->mBS_SessionID));
-        ogs_assert(item->mBS_SessionID);
+        /* the MBS Session ID has the NID of an MBS session of an SNPN
+         * Basis: 3GPP TS 38.413 V19.4.0, clause 9.3.1.206. */
+        item->mBS_SessionID = mbs_session_id_new(mbs_sess->tmgi, mbs_sess->mbs_session_id.nid);
         /* the MBS assistance information of the UE for the session, when it has some (mbs-assistance.h) */
         smf_mbs_assistance_to_setup_item(item, sess, mbs_sess->tmgi);
-        ogs_ngap_5gs_tmgi_to_ASN(mbs_sess->tmgi, &item->mBS_SessionID->tMGI);
         associated_mbs_qos_flows_setup(item, sess, mbs_sess->tmgi);
 
         /* MBS Area Session ID (O, TS 38.413 V19.4.0 clause 9.3.1.211) of the part of a location dependent session */
@@ -968,15 +978,11 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
             ogs_assert(MBSSessionSetuporModifyRequestItem);
             ASN_SEQUENCE_ADD(&MBSSessionSetuporModifyRequestList->list, MBSSessionSetuporModifyRequestItem);
 
-            /* MBS Session ID (M), clause 9.3.1.206, TMGI form only, as the Broadcast transfers above */
-            MBSSessionSetuporModifyRequestItem->mBS_SessionID =
-                CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestItem->mBS_SessionID));
-            ogs_assert(MBSSessionSetuporModifyRequestItem->mBS_SessionID);
+            /* MBS Session ID (M), clause 9.3.1.206, with the NID of the MBS session */
+            MBSSessionSetuporModifyRequestItem->mBS_SessionID = mbs_session_id_of(mbs_nas_session_info);
             /* the MBS assistance information of the UE for the session, when it has some (mbs-assistance.h) */
             smf_mbs_assistance_to_setup_or_modify_item(
                     MBSSessionSetuporModifyRequestItem, sess, &mbs_nas_session_info->tmgi);
-            ogs_ngap_5gs_tmgi_to_ASN(&mbs_nas_session_info->tmgi,
-                    &MBSSessionSetuporModifyRequestItem->mBS_SessionID->tMGI);
 
             /* the mapping between its MBS QoS flows and the QoS flows dedicated for multicast of the PDU session */
             associated_mbs_qos_flows_setup_or_modify(
@@ -1045,13 +1051,8 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
             ASN_SEQUENCE_ADD(&MBSSessionToReleaseList->list,
                     MBSSessionToReleaseItem);
 
-            /* MBS Session ID (M) -- 9.3.1.206, TMGI form only, same encoding
-             * call as the JOIN item above. */
-            MBSSessionToReleaseItem->mBS_SessionID =
-                CALLOC(1, sizeof(*MBSSessionToReleaseItem->mBS_SessionID));
-            ogs_assert(MBSSessionToReleaseItem->mBS_SessionID);
-            ogs_ngap_5gs_tmgi_to_ASN(&mbs_nas_session_info->tmgi,
-                    &MBSSessionToReleaseItem->mBS_SessionID->tMGI);
+            /* MBS Session ID (M) -- 9.3.1.206, as the JOIN item above. */
+            MBSSessionToReleaseItem->mBS_SessionID = mbs_session_id_of(mbs_nas_session_info);
 
             /* Cause (M) -- see this block's own comment above. */
             MBSSessionToReleaseItem->cause = CALLOC(1, sizeof(*MBSSessionToReleaseItem->cause));
