@@ -170,6 +170,14 @@ sbi_problem_unit_exe = executable('sbi-problem',
 
 test('sbi-problem', sbi_problem_unit_exe, is_parallel : false, suite: 'unit')
 
+scp_sbi_unit_exe = executable('scp-sbi',
+    sources : files('scp-sbi-test.c'),
+    include_directories : include_directories('../../src/scp'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libscp_dep)
+
+test('scp-sbi', scp_sbi_unit_exe, is_parallel : false, suite: 'unit')
+
 nrf_access_token_unit_exe = executable('nrf-access-token',
     sources : files('nrf-access-token-test.c'),
     include_directories : include_directories('../../src/nrf'),

@@ -55,7 +55,7 @@ typedef struct scp_assoc_s {
     OpenAPI_nf_type_e requester_nf_type;
     ogs_sbi_discovery_option_t *discovery_option;
 
-    ogs_sbi_nf_instance_t *nf_service_producer;
+    char *producer_id;
 
     char *target_apiroot;
 } scp_assoc_t;
