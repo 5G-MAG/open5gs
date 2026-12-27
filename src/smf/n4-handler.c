@@ -1732,6 +1732,17 @@ uint8_t smf_epc_n4_handle_session_deletion_response(
 
 /* Returns OGS_PFCP_CAUSE_REQUEST_ACCEPTED on success,
  * other cause value on failure */
+smf_sess_t *smf_n4_find_session_to_take_over(const ogs_pfcp_session_report_request_t *req)
+{
+    const ogs_pfcp_f_seid_t *f_seid;
+
+    if (!req->old_cp_f_seid.presence || !req->old_cp_f_seid.data || req->old_cp_f_seid.len < 1 + sizeof(uint64_t))
+        return NULL;
+
+    f_seid = req->old_cp_f_seid.data;
+    return smf_sess_find_by_seid(be64toh(f_seid->seid));
+}
+
 uint8_t smf_n4_handle_session_report_request(
         smf_sess_t *sess, ogs_pfcp_xact_t *pfcp_xact,
         ogs_pfcp_session_report_request_t *pfcp_req)
@@ -1978,10 +1989,18 @@ uint8_t smf_n4_handle_session_report_request(
     if (report_type.downlink_data_report ||
         report_type.error_indication_report ||
         report_type.usage_report ||
-        report_type.session_report) {
-        ogs_assert(OGS_OK ==
-            smf_pfcp_send_session_report_response(
-                pfcp_xact, sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED));
+        report_type.session_report ||
+        report_type.up_initiated_session_request) {
+        /* the request that moves the session to this SMF is answered with the CP F-SEID that the SMF assigns
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.2. */
+        if (pfcp_req->old_cp_f_seid.presence)
+            ogs_assert(OGS_OK ==
+                smf_pfcp_send_session_report_response_takeover(
+                    pfcp_xact, sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED));
+        else
+            ogs_assert(OGS_OK ==
+                smf_pfcp_send_session_report_response(
+                    pfcp_xact, sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED));
         smf_metrics_inst_global_inc(SMF_METR_GLOB_CTR_SM_N4SESSIONREPORTSUCC);
     } else {
         ogs_error("Not supported Report Type[%d]", report_type.value);

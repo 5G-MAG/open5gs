@@ -1272,6 +1272,37 @@ int smf_epc_pfcp_send_deactivation(smf_sess_t *sess, uint8_t gtp_cause)
     return OGS_OK;
 }
 
+/* The SMF that takes the control of the PFCP session over answers with its CP F-SEID: its address and the SEID it assigned (the same one).
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.2. */
+int smf_pfcp_send_session_report_response_takeover(
+        ogs_pfcp_xact_t *xact, smf_sess_t *sess, uint8_t cause)
+{
+    int rv;
+    ogs_pkbuf_t *sxabuf = NULL;
+    ogs_pfcp_header_t h;
+
+    memset(&h, 0, sizeof(ogs_pfcp_header_t));
+    h.type = OGS_PFCP_SESSION_REPORT_RESPONSE_TYPE;
+    h.seid = sess->upf_n4_seid;
+
+    sxabuf = ogs_pfcp_build_session_report_response_takeover(h.type, cause, sess->smf_n4_seid);
+    if (!sxabuf) {
+        ogs_error("ogs_pfcp_build_session_report_response_takeover() failed");
+        return OGS_ERROR;
+    }
+
+    rv = ogs_pfcp_xact_update_tx(xact, &h, sxabuf);
+    if (rv != OGS_OK) {
+        ogs_error("ogs_pfcp_xact_update_tx() failed");
+        return OGS_ERROR;
+    }
+
+    rv = ogs_pfcp_xact_commit(xact);
+    ogs_expect(rv == OGS_OK);
+
+    return rv;
+}
+
 int smf_pfcp_send_session_report_response(
         ogs_pfcp_xact_t *xact, smf_sess_t *sess, uint8_t cause)
 {

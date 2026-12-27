@@ -493,6 +493,16 @@ smf_tsn_cuc_unit_exe = executable('smf-tsn-cuc',
 
 test('smf-tsn-cuc', smf_tsn_cuc_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_sset_takeover_unit_exe = executable('smf-sset-takeover',
+    sources : files('smf-sset-takeover-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=smf_pfcp_send_session_report_response',
+                 '-Wl,--wrap=smf_pfcp_send_session_report_response_takeover'],
+    dependencies : libsmf_dep)
+
+test('smf-sset-takeover', smf_sset_takeover_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_iptv_unit_exe = executable('smf-iptv',
     sources : files('smf-iptv-test.c'),
     include_directories : include_directories('../../src/smf'),

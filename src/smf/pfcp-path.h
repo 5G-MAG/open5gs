@@ -83,6 +83,8 @@ int smf_epc_pfcp_send_session_deletion_request(
 
 int smf_epc_pfcp_send_deactivation(smf_sess_t *sess, uint8_t gtp_cause);
 
+int smf_pfcp_send_session_report_response_takeover(
+        ogs_pfcp_xact_t *xact, smf_sess_t *sess, uint8_t cause);
 int smf_pfcp_send_session_report_response(
         ogs_pfcp_xact_t *xact, smf_sess_t *sess, uint8_t cause);
 

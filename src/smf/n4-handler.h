@@ -47,6 +47,9 @@ uint8_t smf_epc_n4_handle_session_deletion_response(
         smf_sess_t *sess, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_deletion_response_t *rsp);
 
+/* The PDU session whose PFCP session the UPF moves to this SMF: the Old CP F-SEID of the Session Report Request (the SEID field is zero) has its SEID */
+smf_sess_t *smf_n4_find_session_to_take_over(const ogs_pfcp_session_report_request_t *req);
+
 uint8_t smf_n4_handle_session_report_request(
         smf_sess_t *sess, ogs_pfcp_xact_t *pfcp_xact,
         ogs_pfcp_session_report_request_t *pfcp_req);

@@ -487,6 +487,18 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
                 }
             }
 
+            /* the same for the PFCP session of a PDU session: this SMF takes the control over, and answers with its CP F-SEID
+             * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.2. */
+            if (message->h.seid_presence && message->h.seid == 0 && !mbs_sess && !sess) {
+                smf_sess_t *taken =
+                    smf_n4_find_session_to_take_over(&message->pfcp_session_report_request);
+
+                if (taken) {
+                    ogs_fsm_dispatch(&taken->sm, e);
+                    break;
+                }
+            }
+
             /* the report of the MB-UPF on an MBS session (the SEID is that of the MB-SMF, found among the MBS
              * sessions above); answered with the SEID the MB-UPF gave */
             if (mbs_sess) {
