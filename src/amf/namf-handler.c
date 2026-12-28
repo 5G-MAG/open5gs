@@ -2991,7 +2991,7 @@ int amf_namf_handle_mbs_broadcast_context_create(
         goto cleanup;
     }
 
-    // Namf_MBSBroadcast_ContextStatusNotify (TS 29.518 V18.14.0 cl.5.6.2.5) posts to this same
+    // Namf_MBSBroadcast_ContextStatusNotify (TS 29.518 V19.8.0 clause 5.6.2.5) posts to this same
     // notify_uri for any gNB response after the first.
     mbs_context->operation = AMF_MBS_OPERATION_CREATE;
     ogs_list_copy(&mbs_context->involved_gnb_list, &replaced_gnb_list);

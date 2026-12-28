@@ -1144,7 +1144,7 @@ typedef enum {
 } amf_mbs_request_e;
 
 /* What a request was sent for: amf_mbs_context_t.operation of the ContextCreate or of the ContextUpdate, or the
- * restoration of the session, whose answer neither of them waits for (TS 23.527 V18.6.0 cl. 8.3.2.2 step 4) */
+ * restoration of the session, whose answer neither of them waits for (TS 23.527 V19.5.0 clause 8.3.2.2 step 4) */
 #define AMF_MBS_OPERATION_RESTORATION   0
 #define AMF_MBS_OPERATION_CREATE        1
 /* Any operation of a context that a ContextCreate of the same session has replaced: nobody waits for its answers */
@@ -1257,14 +1257,13 @@ typedef struct amf_mbs_context_s {
     ogs_pool_id_t stream_id;
 
     /*
-     * Namf_MBSBroadcast_ContextStatusNotify (TS 29.518 V18.14.0 clause 5.6.2.5). Two obligations,
-     * each quoted contiguously rather than joined by elisions:
+     * Namf_MBSBroadcast_ContextStatusNotify, with two obligations:
      *
-     *   "the AMF shall transfer such information by sending one or more
-     *   Namf_MBSBroadcast_ContextStatusNotify requests to the MB-SMF"
+     * TS 29.518 V19.8.0 clause 5.6.2.2: “the AMF shall transfer such information by sending one or more
+     * Namf_MBSBroadcast_ContextStatusNotify requests to the MB-SMF”
      *
-     *   "When the AMF receives the response from all NG-RANs, the AMF shall include an indication of
-     *   the completion of the operation in the Namf_MBSBroadcast_ContextStatusNotify request."
+     * TS 29.518 V19.8.0 clause 5.6.2.2: “When the AMF receives the response from all NG-RANs, the AMF shall include an indication of
+     * the completion of the operation in the Namf_MBSBroadcast_ContextStatusNotify request.”
      *
      * The first applies on receipt of subsequent responses from other NG-RANs after the 201 Created
      * response, where additional information needs transferring to the MB-SMF.
@@ -1333,8 +1332,8 @@ typedef struct amf_mbs_context_s {
 
     /*
      * The maximum response time of the last ContextCreate or ContextUpdate that carried maxResponseTime, the operation
-     * response_operation (TS 29.518 V18.14.0 cl. 5.6.2.2: "since the reception of the Namf_MBSBroadcast_ContextCreate
-     * Request"). response_deadline guards against an event of a timer that was stopped or of a context that has been
+     * response_operation (TS 29.518 V19.8.0 clause 5.6.2.2: “since the reception of the Namf_MBSBroadcast_ContextCreate
+     * Request”). response_deadline guards against an event of a timer that was stopped or of a context that has been
      * replaced since.
      */
     ogs_timer_t *t_response;
@@ -1346,7 +1345,7 @@ typedef struct amf_mbs_context_s {
 
 /*
  * The shared delivery of a multicast MBS session, or of a part of it with an Area Session ID, towards an NG-RAN node
- * (TS 23.247 V18.8.0 cl. 7.2.1.4). There is one for each node, as each sets it up and releases it on its own.
+ * (TS 23.247 V19.3.0 clause 7.2.1.4). There is one for each node, as each sets it up and releases it on its own.
  */
 typedef struct amf_mbs_multicast_gnb_context_s {
     /*
