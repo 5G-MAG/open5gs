@@ -171,6 +171,27 @@ static void send_unsupported_content(
     ogs_assert(true == ogs_sbi_server_send_response(stream, response));
 }
 
+/*
+ * TS 29.501 V19.5.0 clause 6.2: “The occurrence of the same name (or key) twice
+ * within such a structure shall be an error and the message shall be rejected.”
+ * The parts of a multipart content are looked at when they are parsed.
+ */
+static bool has_repeated_name(const ogs_sbi_request_t *request)
+{
+    const char *type =
+        ogs_sbi_header_find(request->http.headers, OGS_SBI_CONTENT_TYPE);
+    cJSON *json = NULL;
+    bool found = false;
+
+    if (!request->http.content || !type || !strstr(type, "json"))
+        return false;
+    json = cJSON_ParseWithLength(
+            request->http.content, request->http.content_length);
+    found = ogs_sbi_json_has_repeated_name(json);
+    cJSON_Delete(json);
+    return found;
+}
+
 int ogs_sbi_server_handler(ogs_sbi_request_t *request, void *data)
 {
     ogs_event_t *e = NULL;
@@ -186,6 +207,17 @@ int ogs_sbi_server_handler(ogs_sbi_request_t *request, void *data)
         stream = ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
         ogs_assert(stream);
         send_unsupported_content(stream, request);
+        return OGS_OK;
+    }
+
+    if (has_repeated_name(request)) {
+        ogs_error("[%s] %s: repeated names in the JSON content",
+                request->h.method, request->h.uri);
+        stream = ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
+        ogs_assert(stream);
+        ogs_assert(true == ogs_sbi_server_send_error(stream,
+                OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL, "Invalid content",
+                "An object has the same name twice", "INVALID_MSG_FORMAT"));
         return OGS_OK;
     }
 

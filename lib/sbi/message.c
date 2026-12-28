@@ -2218,6 +2218,11 @@ static int parse_json(ogs_sbi_message_t *message,
         ogs_error("JSON parse error [%s]", json);
         return OGS_ERROR;
     }
+    if (ogs_sbi_json_has_repeated_name(item)) {
+        ogs_error("Repeated names in the JSON content");
+        cJSON_Delete(item);
+        return OGS_ERROR;
+    }
 
     if (content_type &&
         !strncmp(content_type, OGS_SBI_CONTENT_PROBLEM_TYPE,
@@ -4477,7 +4482,7 @@ static int parse_multipart(
         ogs_sbi_message_t *message, ogs_sbi_http_message_t *http)
 {
     char *boundary = NULL;
-    int i, preamble, rv;
+    int i, preamble, rv, result = OGS_OK;
     size_t parsed;
 
     multipart_parser_settings settings;
@@ -4581,8 +4586,9 @@ cleanup:
     for (i = 0; i < data.num_of_part; i++) {
         SWITCH(data.part[i].content_type)
         CASE(OGS_SBI_CONTENT_JSON_TYPE)
-            parse_json(message,
-                    data.part[i].content_type, data.part[i].content);
+            if (parse_json(message, data.part[i].content_type,
+                        data.part[i].content) != OGS_OK)
+                result = OGS_ERROR;
 
             if (data.part[i].content_id)
                 ogs_free(data.part[i].content_id);
@@ -4664,7 +4670,7 @@ cleanup:
     if (data.header_field)
         ogs_free(data.header_field);
 
-    return OGS_OK;
+    return result;
 }
 
 static bool build_multipart(

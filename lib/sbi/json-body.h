@@ -42,6 +42,9 @@ bool ogs_sbi_json_is_integer(const cJSON *item, double min, double max);
 /* Put a member in an object in place of the one with the same name; the object takes the item */
 void ogs_sbi_json_set(cJSON *object, const char *name, cJSON *item);
 
+/* An object of the document, or in it, has two members with the same name */
+bool ogs_sbi_json_has_repeated_name(const cJSON *item);
+
 /* RFC 7396 JSON Merge Patch of an object */
 void ogs_sbi_json_merge_patch(cJSON *target, const cJSON *patch);
 
