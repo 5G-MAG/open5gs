@@ -392,7 +392,8 @@ def get_cells(cells):
             ie_type == 'Join IP Multicast Information IE within Usage Report' or
             ie_type == 'Leave IP Multicast Information IE within Usage Report'):
             tlv_more = "15"
-        if ie_type == 'Source IP Address' or ie_type == 'Alternative SMF IP Address':
+        if (ie_type == 'Source IP Address' or ie_type == 'Alternative SMF IP Address' or
+            ie_type == 'CP PFCP Entity IP Address'):
             tlv_more = "7"
         if ie_type == 'Activate Predefined Rules' or ie_type == 'Deactivate Predefined Rules':
             tlv_more = "3"

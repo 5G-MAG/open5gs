@@ -157,25 +157,36 @@ static void smfs_receive(void)
     }
 }
 
+/* An IE that ogs_pfcp_build_msg() cannot encode, in the next message */
+static const uint8_t *extra_ie;
+static int extra_ie_len;
+
 static void send_from(int n, ogs_pfcp_message_t *message, uint8_t type, uint64_t seid, uint32_t sqn)
 {
     struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htobe16(PFCP_PORT), .sin_addr.s_addr = inet_addr(UPF_ADDR) };
     bool of_session = type >= OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE;
     ogs_pkbuf_t *pkbuf = NULL;
-    uint8_t *p = NULL;
-    int header_len = of_session ? 16 : 8, i;
+    uint8_t buf[4096], *p = NULL;
+    int header_len = of_session ? 16 : 8, i, len;
 
     message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(message);
     ogs_assert(pkbuf);
     ogs_free(message);
     ogs_pkbuf_push(pkbuf, header_len);
-    p = pkbuf->data;
+    len = pkbuf->len + extra_ie_len;
+    ogs_assert(len <= (int)sizeof(buf));
+    memcpy(buf, pkbuf->data, pkbuf->len);
+    if (extra_ie_len)
+        memcpy(buf + pkbuf->len, extra_ie, extra_ie_len);
+    extra_ie_len = 0;
+    ogs_pkbuf_free(pkbuf);
+    p = buf;
     memset(p, 0, header_len);
     p[0] = 0x20 | of_session;
     p[1] = type;
-    p[2] = (pkbuf->len - 4) >> 8;
-    p[3] = pkbuf->len - 4;
+    p[2] = (len - 4) >> 8;
+    p[3] = len - 4;
     if (of_session) {
         for (i = 0; i < 8; i++)
             p[4 + i] = seid >> (56 - 8 * i);
@@ -184,8 +195,7 @@ static void send_from(int n, ogs_pfcp_message_t *message, uint8_t type, uint64_t
     p[4] = sqn >> 16;
     p[5] = sqn >> 8;
     p[6] = sqn;
-    ogs_assert(sendto(smf[n].fd, pkbuf->data, pkbuf->len, 0, (struct sockaddr *)&addr, sizeof(addr)) == (ssize_t)pkbuf->len);
-    ogs_pkbuf_free(pkbuf);
+    ogs_assert(sendto(smf[n].fd, buf, len, 0, (struct sockaddr *)&addr, sizeof(addr)) == len);
     ogs_pollset_poll(ogs_app()->pollset, ogs_time_from_msec(500));
     upf_runs();
     smfs_receive();
@@ -539,6 +549,124 @@ static void test_update_and_release_of_an_association(void)
     CHECK(ogs_list_count(&upf_self()->sess_list) == 0);
 }
 
+static void heartbeat(int n, uint32_t recovery_time_stamp)
+{
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
+
+    message->pfcp_heartbeat_request.recovery_time_stamp.presence = 1;
+    message->pfcp_heartbeat_request.recovery_time_stamp.u32 = recovery_time_stamp;
+    send_from(n, message, OGS_PFCP_HEARTBEAT_REQUEST_TYPE, 0, ++sequence_number);
+}
+
+/* The PFCP Session Retention Information with the CP PFCP Entity IP Addresses of two SMFs, 0 for none. Returns the PSREI flag of the
+ * answer, -1 without an answer that accepts. */
+static int associate_retaining(int n, int first, int second)
+{
+    static uint8_t ie_buf[4 + 2 * 9];
+    ogs_pfcp_association_setup_response_t *rsp = NULL;
+    const int address[] = { first, second };
+    uint8_t *p = ie_buf + 4;
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        uint32_t addr = addr_of(address[i]);
+
+        if (!address[i])
+            continue;
+        memcpy(p, (uint8_t[]){ 0, 185, 0, 5, 0x02 }, 5);
+        memcpy(p + 5, &addr, 4);
+        p += 9;
+    }
+    memcpy(ie_buf, (uint8_t[]){ 0, 183, 0, p - ie_buf - 4 }, 4);
+    extra_ie = ie_buf;
+    extra_ie_len = p - ie_buf;
+    forget();
+    associate(n, NULL, 0);
+    if (!smf[n].message || smf[n].message->h.type != OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE)
+        return -1;
+    rsp = &smf[n].message->pfcp_association_setup_response;
+    if (rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+        return -1;
+    return rsp->pfcpasrsp_flags.presence && rsp->pfcpasrsp_flags.len == 1 && (*(uint8_t *)rsp->pfcpasrsp_flags.data & 0x01);
+}
+
+static void two_sessions(int n, uint64_t seid)
+{
+    CHECK(establish(n, seid) != NULL);
+    mbs_session(n, seid + 1);
+}
+
+/* The PFCP sessions of the SMF 1, of both kinds */
+static int num_of_sessions(void)
+{
+    upf_mbs_sess_t *mbs_sess = NULL;
+    upf_sess_t *sess = NULL;
+    int num = 0;
+
+    ogs_list_for_each(&upf_self()->sess_list, sess)
+        num += sess->pfcp_node == node_of(1);
+    ogs_list_for_each(&upf_self()->upf_mbs_sess_list, mbs_sess)
+        num += mbs_sess->pfcp_node == node_of(1);
+    return num;
+}
+
+/* TS 29.244 V19.6.0 clause 6.2.6.2.2: “retain the PFCP sessions that were established with the existing PFCP association and that are
+ * requested to be retained, if the PFCP Session Retention Information IE was received in the request; otherwise, delete the PFCP
+ * sessions that were established with the existing PFCP association” */
+static void test_association_over_an_existing_one(void)
+{
+    ogs_pfcp_association_setup_response_t *rsp = NULL;
+
+    associate(1, NULL, 0);
+    associate(2, NULL, 0);
+    heartbeat(1, 10);
+    two_sessions(1, 11);
+    two_sessions(2, 21);
+    forget();
+    associate(1, NULL, 0);
+    CHECK(num_of_sessions() == 0);
+    CHECK(ogs_list_count(&upf_self()->sess_list) == 1 && ogs_list_count(&upf_self()->upf_mbs_sess_list) == 1);
+    CHECK(smf[1].message && smf[1].message->h.type == OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE);
+    if (smf[1].message) {
+        rsp = &smf[1].message->pfcp_association_setup_response;
+        CHECK(rsp->cause.u8 == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && !rsp->pfcpasrsp_flags.presence);
+    }
+    release(2);
+
+    /* the restart that made the SMF ask does not end the PFCP sessions of the new association, another one does */
+    two_sessions(1, 11);
+    heartbeat(1, 20);
+    CHECK(num_of_sessions() == 2);
+    heartbeat(1, 30);
+    CHECK(num_of_sessions() == 0);
+
+    /* all of them, those of the SMF's own address, and those of another one */
+    two_sessions(1, 11);
+    CHECK(associate_retaining(1, 0, 0) == 1 && num_of_sessions() == 2);
+    CHECK(associate_retaining(1, 1, 0) == 1 && num_of_sessions() == 2);
+    CHECK(associate_retaining(1, 3, 1) == 1 && num_of_sessions() == 2);
+    CHECK(associate_retaining(1, 3, 0) == 1 && num_of_sessions() == 0);
+
+    /* after a failure, with the PFCP sessions and without them */
+    two_sessions(1, 11);
+    fails(1);
+    CHECK(associate_retaining(1, 0, 0) == 1 && num_of_sessions() == 2);
+    fails(1);
+    associate(1, NULL, 0);
+    CHECK(num_of_sessions() == 0);
+    fails(1);
+    CHECK(associate_retaining(1, 0, 0) == 0);
+
+    /* the heartbeats have told of a restart */
+    two_sessions(1, 11);
+    node_of(1)->restoration_required = true;
+    CHECK(associate_retaining(1, 0, 0) == 0 && num_of_sessions() == 0);
+    two_sessions(1, 11);
+    CHECK(release(1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && num_of_sessions() == 0);
+    CHECK(associate_retaining(1, 0, 0) == 0);
+    release(1);
+}
+
 /* TS 29.244 V19.6.0 clause 5.21.3.1: “the UP function shall always return the full list of UE IP address/prefix in the UE IP
  * Address IE(s) it has assigned to the PDR(s)” */
 static void test_ue_ip_address_that_the_upf_chooses(void)
@@ -862,6 +990,7 @@ int main(void)
         smf_open(n);
 
     test_update_and_release_of_an_association();
+    test_association_over_an_existing_one();
     test_ue_ip_address_that_the_upf_chooses();
     test_same_seid_of_two_smfs();
     test_release_in_a_set();

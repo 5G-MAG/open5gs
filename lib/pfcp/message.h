@@ -1896,7 +1896,7 @@ typedef struct ogs_pfcp_tlv_update_mar_s {
 
 typedef struct ogs_pfcp_tlv_pfcp_session_retention_information_within_pfcp_association_setup_request_s {
     ogs_tlv_presence_t presence;
-    ogs_pfcp_tlv_cp_pfcp_entity_ip_address_t cp_pfcp_entity_ip_address;
+    ogs_pfcp_tlv_cp_pfcp_entity_ip_address_t cp_pfcp_entity_ip_address[8];
 } ogs_pfcp_tlv_pfcp_session_retention_information_within_pfcp_association_setup_request_t;
 
 typedef struct ogs_pfcp_tlv_user_plane_path_recovery_report_s {

@@ -33,6 +33,10 @@
 #include "mbs-upf-nrf.h"
 #include "iptv.h"
 
+static void ask_for_association(ogs_pfcp_node_t *node);
+static void forget_association_requests(ogs_pfcp_node_t *node);
+static void check_sessions_retained(
+        ogs_pfcp_node_t *node, const ogs_pfcp_association_setup_response_t *rsp);
 static void pfcp_restoration(ogs_pfcp_node_t *node);
 static void pfcp_mbs_restoration(ogs_pfcp_node_t *node);
 static void reselect_upf(ogs_pfcp_node_t *node);
@@ -93,7 +97,7 @@ void smf_pfcp_state_will_associate(ogs_fsm_t *s, smf_event_t *e)
             ogs_timer_start(node->t_association,
                     ogs_local_conf()->time.message.pfcp.association_interval);
 
-            ogs_pfcp_cp_send_association_setup_request(node, node_timeout);
+            ask_for_association(node);
         }
         break;
 
@@ -101,6 +105,7 @@ void smf_pfcp_state_will_associate(ogs_fsm_t *s, smf_event_t *e)
         if (node->t_association) {
             ogs_timer_stop(node->t_association);
         }
+        forget_association_requests(node);
         break;
 
     case SMF_EVT_N4_TIMER:
@@ -119,7 +124,7 @@ void smf_pfcp_state_will_associate(ogs_fsm_t *s, smf_event_t *e)
             ogs_timer_start(node->t_association,
                 ogs_local_conf()->time.message.pfcp.association_interval);
 
-            ogs_pfcp_cp_send_association_setup_request(node, node_timeout);
+            ask_for_association(node);
             break;
         case SMF_TIMER_PFCP_NO_ESTABLISHMENT_RESPONSE:
             /* no answer to the restoration of an MBS session: it is lost with the MB-UPF */
@@ -177,6 +182,7 @@ void smf_pfcp_state_will_associate(ogs_fsm_t *s, smf_event_t *e)
         case OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE:
             ogs_pfcp_cp_handle_association_setup_response(node, xact,
                     &message->pfcp_association_setup_response);
+            check_sessions_retained(node, &message->pfcp_association_setup_response);
             OGS_FSM_TRAN(s, smf_pfcp_state_associated);
             break;
         default:
@@ -577,6 +583,54 @@ void smf_pfcp_state_exception(ogs_fsm_t *s, smf_event_t *e)
         ogs_error("Unknown event %s", smf_event_get_name(e));
         break;
     }
+}
+
+static bool has_sessions(ogs_pfcp_node_t *node)
+{
+    smf_ue_t *smf_ue = NULL;
+    smf_sess_t *sess = NULL;
+
+    ogs_list_for_each(&smf_self()->smf_ue_list, smf_ue)
+        ogs_list_for_each(&smf_ue->sess_list, sess)
+            if (sess->pfcp_node == node)
+                return true;
+    return smf_mbs_node_has_sessions(node);
+}
+
+/* An SMF that has not restarted keeps its PFCP sessions, TS 29.244 V19.6.0 clause 6.2.6.2.1: “optionally, the PFCP Session Retention
+ * Information IE (see figure 7.4.4.1-2) to request the UP function to retain all or part of the existing PFCP sessions if a PFCP
+ * association already exists in the UP function for the same Node ID” */
+static void ask_for_association(ogs_pfcp_node_t *node)
+{
+    node->retain_sessions = !node->restoration_required && has_sessions(node);
+    ogs_pfcp_cp_send_association_setup_request(node, node_timeout);
+}
+
+/* A request that is sent again once the association is there would start another one at the UPF, without the PFCP sessions
+ * established meanwhile */
+static void forget_association_requests(ogs_pfcp_node_t *node)
+{
+    ogs_pfcp_xact_t *xact = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&node->local_list, next, xact)
+        if (xact->seq[0].type == OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE)
+            ogs_pfcp_xact_delete(xact);
+}
+
+/* The PSREI flag, TS 29.244 V19.6.0 clause 8.2.134: “if this bit is set to "1", it indicates that an existing PFCP association was already
+ * established for the same Node ID and the requested PFCP sessions have been retained” */
+static void check_sessions_retained(
+        ogs_pfcp_node_t *node, const ogs_pfcp_association_setup_response_t *rsp)
+{
+    const ogs_pfcp_tlv_pfcpasrsp_flags_t *flags = &rsp->pfcpasrsp_flags;
+
+    if (!node->retain_sessions || (flags->presence && flags->data && flags->len &&
+                ((ogs_pfcp_asrsp_flags_t *)flags->data)->pfcp_session_retained))
+        return;
+    ogs_warn("The UPF %s has not retained the PFCP sessions", ogs_sockaddr_to_string_static(node->addr_list));
+    node->restoration_required = true;
+    /* they are restored now, and not again for the Recovery Time Stamp of its next heartbeat */
+    node->remote_recovery = 0;
 }
 
 static void pfcp_restoration(ogs_pfcp_node_t *node)

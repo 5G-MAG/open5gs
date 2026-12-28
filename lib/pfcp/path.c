@@ -277,7 +277,8 @@ int ogs_pfcp_cp_send_association_setup_request(ogs_pfcp_node_t *node,
         return OGS_ERROR;
     }
 
-    pkbuf = ogs_pfcp_cp_build_association_setup_request(h.type);
+    pkbuf = ogs_pfcp_cp_build_association_setup_request(
+            h.type, node->retain_sessions);
     if (!pkbuf) {
         ogs_error("ogs_pfcp_cp_build_association_setup_request() failed");
         return OGS_ERROR;
@@ -365,7 +366,7 @@ int ogs_pfcp_up_send_association_setup_request(ogs_pfcp_node_t *node,
 }
 
 int ogs_pfcp_up_send_association_setup_response(ogs_pfcp_xact_t *xact,
-        uint8_t cause)
+        uint8_t cause, bool sessions_retained)
 {
     int rv;
     ogs_pkbuf_t *pkbuf = NULL;
@@ -377,7 +378,8 @@ int ogs_pfcp_up_send_association_setup_response(ogs_pfcp_xact_t *xact,
     h.type = OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE;
     h.seid = 0;
 
-    pkbuf = ogs_pfcp_up_build_association_setup_response(h.type, cause);
+    pkbuf = ogs_pfcp_up_build_association_setup_response(
+            h.type, cause, sessions_retained);
     if (!pkbuf) {
         ogs_error("ogs_pfcp_up_build_association_setup_response() failed");
         return OGS_ERROR;

@@ -4534,6 +4534,7 @@ ogs_tlv_desc_t ogs_pfcp_tlv_desc_pfcp_session_retention_information_within_pfcp_
     sizeof(ogs_pfcp_tlv_pfcp_session_retention_information_within_pfcp_association_setup_request_t),
     {
         &ogs_pfcp_tlv_desc_cp_pfcp_entity_ip_address,
+        &ogs_tlv_desc_more8,
         NULL,
     }
 };

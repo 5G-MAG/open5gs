@@ -28,9 +28,12 @@
 #include "path-management.h"
 #include "smf-set.h"
 
-static void learn_from_request(ogs_pfcp_node_t *node, const ogs_pfcp_association_setup_request_t *req);
+typedef ogs_pfcp_tlv_pfcp_session_retention_information_within_pfcp_association_setup_request_t retention_t;
+
+static void accept_association(ogs_pfcp_node_t *node, ogs_pfcp_xact_t *xact, ogs_pfcp_association_setup_request_t *req,
+        bool associated);
 static void learn_from_response(ogs_pfcp_node_t *node, const ogs_pfcp_association_setup_response_t *rsp);
-static void pfcp_restoration(ogs_pfcp_node_t *node);
+static int delete_sessions(ogs_pfcp_node_t *node, const retention_t *retention);
 static void node_timeout(ogs_pfcp_xact_t *xact, void *data);
 
 void upf_pfcp_state_initial(ogs_fsm_t *s, upf_event_t *e)
@@ -133,9 +136,7 @@ void upf_pfcp_state_will_associate(ogs_fsm_t *s, upf_event_t *e)
                     &message->pfcp_heartbeat_response));
             break;
         case OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE:
-            ogs_pfcp_up_handle_association_setup_request(node, xact,
-                    &message->pfcp_association_setup_request);
-            learn_from_request(node, &message->pfcp_association_setup_request);
+            accept_association(node, xact, &message->pfcp_association_setup_request, false);
             OGS_FSM_TRAN(s, upf_pfcp_state_associated);
             break;
         case OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE:
@@ -190,7 +191,7 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
             ogs_pfcp_send_heartbeat_request(node, node_timeout));
 
         if (node->restoration_required == true) {
-            pfcp_restoration(node);
+            delete_sessions(node, NULL);
             node->restoration_required = false;
             ogs_error("PFCP restoration");
         }
@@ -246,7 +247,7 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
          * If the peer PFCP entity is performing the association,
          * Restoration can be performed immediately.
          */
-                    pfcp_restoration(node);
+                    delete_sessions(node, NULL);
                     node->restoration_required = false;
                     ogs_error("PFCP restoration");
                 }
@@ -273,7 +274,7 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
          * If the peer PFCP entity is performing the association,
          * Restoration can be performed immediately.
          */
-                    pfcp_restoration(node);
+                    delete_sessions(node, NULL);
                     node->restoration_required = false;
                     ogs_error("PFCP restoration");
                 }
@@ -282,9 +283,7 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
         case OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE:
             ogs_warn("PFCP[REQ] has already been associated %s",
                     ogs_sockaddr_to_string_static(node->addr_list));
-            ogs_pfcp_up_handle_association_setup_request(node, xact,
-                    &message->pfcp_association_setup_request);
-            learn_from_request(node, &message->pfcp_association_setup_request);
+            accept_association(node, xact, &message->pfcp_association_setup_request, true);
             break;
         case OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE:
             ogs_warn("PFCP[RSP] has already been associated %s",
@@ -300,7 +299,7 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
             ogs_info("PFCP association released by %s", ogs_sockaddr_to_string_static(node->addr_list));
             ogs_expect(OGS_OK == upf_smf_set_send_association_release_response(xact));
             if (upf_smf_set_association_released(node))
-                pfcp_restoration(node);
+                delete_sessions(node, NULL);
             node->association_released = true;
             OGS_FSM_TRAN(s, upf_pfcp_state_will_associate);
             break;
@@ -411,7 +410,7 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
         ogs_warn("No Heartbeat from SMF %s",
                 ogs_sockaddr_to_string_static(node->addr_list));
         if (upf_smf_set_association_failed(node))
-            pfcp_restoration(node);
+            delete_sessions(node, NULL);
         OGS_FSM_TRAN(s, upf_pfcp_state_will_associate);
         break;
     default:
@@ -438,8 +437,25 @@ void upf_pfcp_state_exception(ogs_fsm_t *s, upf_event_t *e)
     }
 }
 
-static void learn_from_request(ogs_pfcp_node_t *node, const ogs_pfcp_association_setup_request_t *req)
+/* TS 29.244 V19.6.0 clause 6.2.6.2.2: “retain the PFCP sessions that were established with the existing PFCP association and that are
+ * requested to be retained, if the PFCP Session Retention Information IE was received in the request; otherwise, delete the PFCP
+ * sessions that were established with the existing PFCP association” */
+static void accept_association(ogs_pfcp_node_t *node, ogs_pfcp_xact_t *xact, ogs_pfcp_association_setup_request_t *req,
+        bool associated)
 {
+    /* not when the heartbeats have told that the SMF has restarted: it does not know of the PFCP sessions any more */
+    bool retain = req->pfcp_session_retention_information.presence && !node->restoration_required;
+    int retained = delete_sessions(node, retain ? &req->pfcp_session_retention_information : NULL);
+
+    if (!retain) {
+        /* No PFCP session is left that a restart of the SMF affects. The next Recovery Time Stamp of its heartbeats is that of the
+         * new association: TS 23.527 V19.5.0 clause 4.2: “A PFCP function shall ignore the Recovery Timestamp received in PFCP
+         * Association Setup Request and PFCP Association Setup Response messages” */
+        node->remote_recovery = 0;
+        node->restoration_required = false;
+    }
+    /* an association that failed is an existing one while its PFCP sessions are kept */
+    ogs_pfcp_up_handle_association_setup_request(node, xact, req, retain && (associated || retained));
     upf_smf_set_learn(node, true, &req->cp_function_features, &req->smf_set_id, req->alternative_smf_ip_address);
 }
 
@@ -448,8 +464,35 @@ static void learn_from_response(ogs_pfcp_node_t *node, const ogs_pfcp_associatio
     upf_smf_set_learn(node, true, &rsp->cp_function_features, &rsp->smf_set_id, rsp->alternative_smf_ip_address);
 }
 
-static void pfcp_restoration(ogs_pfcp_node_t *node)
+/* TS 29.244 V19.6.0 table 7.4.4.1-2: “If no CP PFCP Entity IP Address IE is present in the PFCP Session Retention Information IE, all
+ * existing PFCP sessions shall be kept” */
+static bool is_retained(const retention_t *retention, const ogs_ip_t *smf)
 {
+    bool any = false;
+    ogs_ip_t ip;
+    int i;
+
+    if (!retention)
+        return false;
+    for (i = 0; i < OGS_ARRAY_SIZE(retention->cp_pfcp_entity_ip_address); i++) {
+        if (!retention->cp_pfcp_entity_ip_address[i].presence)
+            break;
+        if (!ogs_pfcp_octet_to_ip(&retention->cp_pfcp_entity_ip_address[i], &ip)) {
+            ogs_error("A CP PFCP Entity IP Address has no address");
+            continue;
+        }
+        any = true;
+        if ((ip.ipv4 && smf->ipv4 && ip.addr == smf->addr) ||
+                (ip.ipv6 && smf->ipv6 && memcmp(ip.addr6, smf->addr6, OGS_IPV6_LEN) == 0))
+            return true;
+    }
+    return !any;
+}
+
+/* Deletes the PFCP sessions of the SMF but those that it asks to retain, NULL for none. Returns the number of those left. */
+static int delete_sessions(ogs_pfcp_node_t *node, const retention_t *retention)
+{
+    int retained = 0;
     upf_sess_t *sess = NULL, *next = NULL;
     upf_mbs_sess_t *mbs_sess = NULL, *next_mbs_sess = NULL;
     bool mbs_sess_removed = false;
@@ -457,7 +500,9 @@ static void pfcp_restoration(ogs_pfcp_node_t *node)
     char buf2[OGS_ADDRSTRLEN];
 
     ogs_list_for_each_safe(&upf_self()->sess_list, next, sess) {
-        if (node == sess->pfcp_node) {
+        if (node == sess->pfcp_node && is_retained(retention, &sess->smf_n4_f_seid.ip)) {
+            retained++;
+        } else if (node == sess->pfcp_node) {
             ogs_info("DELETION: F-SEID[UP:0x%lx CP:0x%lx] IPv4[%s] IPv6[%s]",
                 (long)sess->upf_n4_seid, (long)sess->smf_n4_f_seid.seid,
                 sess->ipv4 ? OGS_INET_NTOP(&sess->ipv4->addr, buf1) : "",
@@ -467,7 +512,9 @@ static void pfcp_restoration(ogs_pfcp_node_t *node)
     }
 
     ogs_list_for_each_safe(&upf_self()->upf_mbs_sess_list, next_mbs_sess, mbs_sess) {
-        if (node == mbs_sess->pfcp_node) {
+        if (node == mbs_sess->pfcp_node && is_retained(retention, &mbs_sess->smf_n4mb_f_seid.ip)) {
+            retained++;
+        } else if (node == mbs_sess->pfcp_node) {
             ogs_info("DELETION: MBS F-SEID[UP:0x%lx CP:0x%lx]",
                 (long)mbs_sess->upf_n4mb_seid, (long)mbs_sess->smf_n4mb_f_seid.seid);
             upf_mbs_sess_remove(mbs_sess);
@@ -476,6 +523,7 @@ static void pfcp_restoration(ogs_pfcp_node_t *node)
     }
     if (mbs_sess_removed)
         upf_gtpu_path_sync();
+    return retained;
 }
 
 static void node_timeout(ogs_pfcp_xact_t *xact, void *data)

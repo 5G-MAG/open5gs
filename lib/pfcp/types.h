@@ -1194,6 +1194,23 @@ ED7(uint8_t     spare:2;,
 } __attribute__ ((packed)) ogs_pfcp_smreq_flags_t;
 
 /*
+ * 8.2.134 PFCPASRsp-Flags
+ *
+ * - Bit 1 – PSREI (PFCP Session Retained Indication)
+ * - Bit 2 – UUPSI (UPF configured for IPUPS Indication)
+ */
+typedef struct ogs_pfcp_asrsp_flags_s {
+    union {
+        struct {
+ED3(uint8_t     spare:6;,
+    uint8_t     upf_configured_for_ipups:1;,
+    uint8_t     pfcp_session_retained:1;)
+        };
+        uint8_t value;
+    };
+} __attribute__ ((packed)) ogs_pfcp_asrsp_flags_t;
+
+/*
  * 8.2.40 Measurement Method
  *
  * Octet 5 shall be encoded as follows:

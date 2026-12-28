@@ -86,13 +86,25 @@ static int upf_of(const ogs_pfcp_node_t *node)
     return node ? (be32toh(node->config_addr->sin.sin_addr.s_addr) & 0xff) % 100 : 0;
 }
 
-/* The MB-UPF that was asked for the PFCP association, 0 for none; it accepts */
-static int associate(void)
+static void event_with(ogs_pfcp_node_t *node, ogs_pfcp_message_t *message)
+{
+    smf_event_t e;
+
+    memset(&e, 0, sizeof(e));
+    e.h.id = SMF_EVT_N4_MESSAGE;
+    e.pfcp_node = node;
+    e.pfcp_message = message;
+    e.pkbuf = ogs_pkbuf_alloc(NULL, 8);
+    smf_state_operational(&smf_test_sm, &e);
+}
+
+/* The MB-UPF that was asked for the PFCP association, 0 for none; it accepts, and has \p retained the PFCP sessions */
+static int associate_with(bool retained)
 {
     ogs_pfcp_node_t *node = association_asked_to;
     ogs_pfcp_message_t *message = NULL;
     ogs_pfcp_xact_t *xact = NULL;
-    smf_event_t e;
+    uint8_t flags = 0x01;       /* PSREI */
 
     association_asked_to = NULL;
     if (!node)
@@ -105,13 +117,31 @@ static int associate(void)
     message->h.type = OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE;
     message->pfcp_association_setup_response.cause.presence = 1;
     message->pfcp_association_setup_response.cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
-    memset(&e, 0, sizeof(e));
-    e.h.id = SMF_EVT_N4_MESSAGE;
-    e.pfcp_node = node;
-    e.pfcp_message = message;
-    e.pkbuf = ogs_pkbuf_alloc(NULL, 8);
-    smf_state_operational(&smf_test_sm, &e);
+    if (retained) {
+        message->pfcp_association_setup_response.pfcpasrsp_flags.presence = 1;
+        message->pfcp_association_setup_response.pfcpasrsp_flags.data = &flags;
+        message->pfcp_association_setup_response.pfcpasrsp_flags.len = 1;
+    }
+    event_with(node, message);
     return OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) ? upf_of(node) : -1;
+}
+
+static int associate(void)
+{
+    return associate_with(false);
+}
+
+static void heartbeat(ogs_pfcp_node_t *node, uint32_t recovery_time_stamp)
+{
+    static uint32_t sequence_number = 0x100;
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
+
+    ogs_assert(message);
+    message->h.type = OGS_PFCP_HEARTBEAT_REQUEST_TYPE;
+    message->h.sqn = OGS_PFCP_XID_TO_SQN(++sequence_number);
+    message->pfcp_heartbeat_request.recovery_time_stamp.presence = 1;
+    message->pfcp_heartbeat_request.recovery_time_stamp.u32 = recovery_time_stamp;
+    event_with(node, message);
 }
 
 static ogs_pfcp_node_t *peer(int n)
@@ -336,6 +366,84 @@ static void test_association_of_one_that_left(void)
     CHECK(association_asked_to == NULL && ogs_list_count(&ogs_pfcp_self()->pfcp_peer_list) == num);
 }
 
+static int num_of_establishments(void)
+{
+    int i, num = 0;
+
+    for (i = 0; i < num_of_pfcp_sent; i++)
+        if (pfcp_sent[i].message->h.type == OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE)
+            num++;
+    return num;
+}
+
+static int num_of_association_requests(ogs_pfcp_node_t *node)
+{
+    ogs_pfcp_xact_t *xact = NULL;
+    int num = 0;
+
+    ogs_list_for_each(&node->local_list, xact)
+        if (xact->seq[0].type == OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE)
+            num++;
+    return num;
+}
+
+/* TS 29.244 V19.6.0 clause 6.2.6.2.2: without the PFCP Session Retention Information IE, the UP function is to “delete the PFCP
+ * sessions that were established with the existing PFCP association” */
+static void test_association_again_with_sessions(void)
+{
+    ogs_pfcp_node_t *node = peer(8);
+    smf_ue_t *smf_ue = NULL;
+    smf_sess_t *sess = NULL;
+
+    CHANGED("07", "REGISTERED", "", INFO("1", "1", TAIS(TAI("000007"))));
+    CHECK(create(AREA(TAI("000001"))) == UPF(8));
+    mb_upf_accept_all();
+    heartbeat(node, 10);
+    forget_pfcp_sent();
+
+    /* the MB-UPF has the N4mb session still */
+    event_of(node, SMF_EVT_N4_NO_HEARTBEAT, 0);
+    CHECK(association_asked_to == node && retention_asked_for == inet_addr("127.0.0.4"));
+    event_of(node, SMF_EVT_N4_TIMER, SMF_TIMER_PFCP_ASSOCIATION);
+    CHECK(retention_asked_for == inet_addr("127.0.0.4") && num_of_association_requests(node) == 2);
+    CHECK(associate_with(true) == 8 && num_of_pfcp_sent == 0);
+    /* a request that came later would end the N4mb session */
+    CHECK(num_of_association_requests(node) == 0);
+    heartbeat(node, 10);
+    CHECK(OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) && num_of_pfcp_sent == 0);
+
+    /* it does not have it any more, as it has restarted: it is established again, once */
+    event_of(node, SMF_EVT_N4_NO_HEARTBEAT, 0);
+    CHECK(retention_asked_for == inet_addr("127.0.0.4"));
+    CHECK(associate_with(false) == 8 && num_of_establishments() == 1);
+    mb_upf_accept_all();
+    heartbeat(node, 20);
+    CHECK(OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) && num_of_establishments() == 0);
+
+    /* the heartbeats tell of the restart before */
+    heartbeat(node, 30);
+    CHECK(OGS_FSM_CHECK(&node->sm, smf_pfcp_state_will_associate) && association_asked_to == node && !retention_asked_for);
+    CHECK(associate_with(false) == 8 && num_of_establishments() == 1);
+    mb_upf_accept_all();
+    release();
+
+    /* nothing to retain, and a PDU session */
+    event_of(node, SMF_EVT_N4_NO_HEARTBEAT, 0);
+    CHECK(association_asked_to == node && !retention_asked_for);
+    smf_ue = smf_ue_add_by_supi((char *)"imsi-001010000000008");
+    ogs_assert(smf_ue);
+    sess = smf_sess_add_by_psi(smf_ue, 5);
+    ogs_assert(sess);
+    sess->pfcp_node = node;
+    event_of(node, SMF_EVT_N4_TIMER, SMF_TIMER_PFCP_ASSOCIATION);
+    CHECK(retention_asked_for == inet_addr("127.0.0.4"));
+    sess->pfcp_node = NULL;
+    smf_sess_remove(sess);
+    smf_ue_remove(smf_ue);
+    CHECK(associate() == 8);
+    CHANGED("07", "REGISTERED", "", INFO("1", "1", ""));
+}
+
 /* A PDU session goes to a UPF, not to an MB-UPF of the NRF */
 static void test_pdu_session(void)
 {
@@ -395,6 +503,7 @@ int main(void)
     test_selection_by_the_priority();
     test_changes_with_an_mbs_session();
     test_association_of_one_that_left();
+    test_association_again_with_sessions();
     test_pdu_session();
     test_configuration();
 

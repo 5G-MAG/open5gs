@@ -124,6 +124,7 @@ typedef struct ogs_pfcp_node_s {
 
     uint32_t        remote_recovery; /* UTC time */
     bool            restoration_required;
+    bool            retain_sessions;    /* the UP function is asked to, with the next association */
 
     ogs_pfcp_up_function_features_t up_function_features;
     int up_function_features_len;

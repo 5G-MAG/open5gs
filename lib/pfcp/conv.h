@@ -34,6 +34,9 @@ int ogs_pfcp_f_seid_to_sockaddr(
     ogs_pfcp_f_seid_t *f_seid, uint16_t port, ogs_sockaddr_t **list);
 int ogs_pfcp_sockaddr_to_f_seid(ogs_pfcp_f_seid_t *f_seid, int *len);
 int ogs_pfcp_f_seid_to_ip(ogs_pfcp_f_seid_t *f_seid, ogs_ip_t *ip);
+/* An IE with the flags V6 and V4 in the bits 1 and 2 of its first octet, and those addresses: Alternative SMF IP Address and CP PFCP
+ * Entity IP Address (TS 29.244 V19.6.0 clauses 8.2.129 and 8.2.135). Returns false when it does not hold them. */
+bool ogs_pfcp_octet_to_ip(const ogs_tlv_octet_t *octet, ogs_ip_t *ip);
 
 int ogs_pfcp_sockaddr_to_f_teid(
     ogs_sockaddr_t *addr, ogs_sockaddr_t *addr6,

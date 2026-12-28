@@ -146,11 +146,11 @@ bool ogs_pfcp_cp_handle_association_setup_response(
 
 bool ogs_pfcp_up_handle_association_setup_request(
         ogs_pfcp_node_t *node, ogs_pfcp_xact_t *xact,
-        ogs_pfcp_association_setup_request_t *req)
+        ogs_pfcp_association_setup_request_t *req, bool sessions_retained)
 {
     ogs_assert(xact);
     ogs_pfcp_up_send_association_setup_response(
-            xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+            xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, sessions_retained);
 
     if (req->cp_function_features.presence) {
         ogs_pfcp_self()->cp_function_features.octet5 =

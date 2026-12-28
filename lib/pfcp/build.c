@@ -75,8 +75,36 @@ ogs_pkbuf_t *ogs_pfcp_build_heartbeat_response(uint8_t type)
     return pkbuf;
 }
 
-ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_request(uint8_t type)
+/* The CP PFCP Entity IP Address, TS 29.244 V19.6.0 table 7.4.4.1-2: “This IE may be present to indicate the IP address of a CP PFCP
+ * entity for which the UP function shall retain the existing PFCP sessions” */
+static bool put_own_address(ogs_pfcp_tlv_cp_pfcp_entity_ip_address_t *message, uint8_t *buf)
 {
+    ogs_pfcp_f_seid_t f_seid;
+    ogs_ip_t ip;
+    int len = 0;
+
+    /* the address of the CP F-SEIDs that it gives */
+    if (ogs_pfcp_sockaddr_to_f_seid(&f_seid, &len) != OGS_OK || ogs_pfcp_f_seid_to_ip(&f_seid, &ip) != OGS_OK)
+        return false;
+    buf[0] = (ip.ipv4 ? 0x02 : 0) | (ip.ipv6 ? 0x01 : 0);
+    message->len = 1;
+    if (ip.ipv4) {
+        memcpy(buf + message->len, &ip.addr, OGS_IPV4_LEN);
+        message->len += OGS_IPV4_LEN;
+    }
+    if (ip.ipv6) {
+        memcpy(buf + message->len, ip.addr6, OGS_IPV6_LEN);
+        message->len += OGS_IPV6_LEN;
+    }
+    message->presence = 1;
+    message->data = buf;
+    return true;
+}
+
+ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_request(uint8_t type,
+        bool retain_sessions)
+{
+    uint8_t cp_pfcp_entity_ip_address[1 + OGS_IPV4_LEN + OGS_IPV6_LEN];
     ogs_pfcp_message_t *pfcp_message = NULL;
     ogs_pfcp_association_setup_request_t *req = NULL;
     ogs_pkbuf_t *pkbuf = NULL;
@@ -109,6 +137,10 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_request(uint8_t type)
 
     req->cp_function_features.presence = 1;
     req->cp_function_features.u8 = ogs_pfcp_self()->cp_function_features.octet5;
+
+    if (retain_sessions && put_own_address(&req->pfcp_session_retention_information.cp_pfcp_entity_ip_address[0],
+                cp_pfcp_entity_ip_address))
+        req->pfcp_session_retention_information.presence = 1;
 
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
@@ -214,8 +246,9 @@ ogs_pkbuf_t *ogs_pfcp_up_build_association_setup_request(uint8_t type)
 }
 
 ogs_pkbuf_t *ogs_pfcp_up_build_association_setup_response(uint8_t type,
-        uint8_t cause)
+        uint8_t cause, bool sessions_retained)
 {
+    ogs_pfcp_asrsp_flags_t flags = { .pfcp_session_retained = 1 };
     ogs_pfcp_message_t *pfcp_message = NULL;
     ogs_pfcp_association_setup_response_t *rsp = NULL;
     ogs_pkbuf_t *pkbuf = NULL;
@@ -253,6 +286,12 @@ ogs_pkbuf_t *ogs_pfcp_up_build_association_setup_response(uint8_t type,
     rsp->up_function_features.presence = 1;
     rsp->up_function_features.data = &ogs_pfcp_self()->up_function_features;
     rsp->up_function_features.len = ogs_pfcp_self()->up_function_features_len;
+
+    if (sessions_retained) {
+        rsp->pfcpasrsp_flags.presence = 1;
+        rsp->pfcpasrsp_flags.data = &flags;
+        rsp->pfcpasrsp_flags.len = sizeof(flags);
+    }
 
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);

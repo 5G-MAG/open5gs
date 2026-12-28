@@ -25,9 +25,7 @@
 
 /* The SMF Change Reason (TS 29.244 V19.6.0 clause 8.2.267) */
 #define SMF_NOT_RESPONDING 0x01
-/* The flags of the Alternative SMF IP Address (clause 8.2.129) */
-#define ALTERNATIVE_V6 0x01
-#define ALTERNATIVE_V4 0x02
+/* A flag of the Alternative SMF IP Address (clause 8.2.129) */
 #define ALTERNATIVE_PPE 0x04
 
 /* A PFCP session, of a PDU session or of an MBS session */
@@ -69,24 +67,9 @@ static bool is_associated(ogs_pfcp_node_t *node)
 /* Returns whether the IE holds the addresses that its flags tell */
 static bool read_alternative(const ogs_pfcp_tlv_alternative_smf_ip_address_t *message, ogs_ip_t *ip, bool *preferred)
 {
-    const uint8_t *data = message->data;
-    uint32_t len = 1;
-
-    memset(ip, 0, sizeof(*ip));
-    if (!data || !message->len)
+    if (!ogs_pfcp_octet_to_ip(message, ip))
         return false;
-    ip->ipv4 = !!(data[0] & ALTERNATIVE_V4);
-    ip->ipv6 = !!(data[0] & ALTERNATIVE_V6);
-    if ((!ip->ipv4 && !ip->ipv6) ||
-            message->len < 1 + (ip->ipv4 ? OGS_IPV4_LEN : 0) + (ip->ipv6 ? OGS_IPV6_LEN : 0))
-        return false;
-    if (ip->ipv4) {
-        memcpy(&ip->addr, data + len, OGS_IPV4_LEN);
-        len += OGS_IPV4_LEN;
-    }
-    if (ip->ipv6)
-        memcpy(ip->addr6, data + len, OGS_IPV6_LEN);
-    *preferred = data[0] & ALTERNATIVE_PPE;
+    *preferred = *(const uint8_t *)message->data & ALTERNATIVE_PPE;
     return true;
 }
 

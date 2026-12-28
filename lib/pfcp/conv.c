@@ -216,6 +216,32 @@ int ogs_pfcp_f_seid_to_ip(ogs_pfcp_f_seid_t *f_seid, ogs_ip_t *ip)
     return OGS_OK;
 }
 
+bool ogs_pfcp_octet_to_ip(const ogs_tlv_octet_t *octet, ogs_ip_t *ip)
+{
+    const uint8_t *data = NULL;
+    uint32_t len = 1;
+
+    ogs_assert(octet);
+    ogs_assert(ip);
+
+    data = octet->data;
+    memset(ip, 0, sizeof(*ip));
+    if (!data || !octet->len)
+        return false;
+    ip->ipv6 = !!(data[0] & 0x01);
+    ip->ipv4 = !!(data[0] & 0x02);
+    if ((!ip->ipv4 && !ip->ipv6) ||
+            octet->len < 1 + (ip->ipv4 ? OGS_IPV4_LEN : 0) + (ip->ipv6 ? OGS_IPV6_LEN : 0))
+        return false;
+    if (ip->ipv4) {
+        memcpy(&ip->addr, data + len, OGS_IPV4_LEN);
+        len += OGS_IPV4_LEN;
+    }
+    if (ip->ipv6)
+        memcpy(ip->addr6, data + len, OGS_IPV6_LEN);
+    return true;
+}
+
 int ogs_pfcp_sockaddr_to_f_teid(
     ogs_sockaddr_t *addr, ogs_sockaddr_t *addr6,
     ogs_pfcp_f_teid_t *f_teid, int *len)
