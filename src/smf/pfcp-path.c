@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "binding.h"
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "n4mb-handler.h"
@@ -326,6 +327,8 @@ static void sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
             smf_mbs_individual_n4_answered(sess, xact->xid, false);
         if (xact->modify_flags & OGS_PFCP_MODIFY_IP_MULTICAST)
             smf_iptv_n4_answered(sess, xact->xid, false);
+        if (xact->modify_flags & OGS_PFCP_MODIFY_QOS_FLOW_BINDING)
+            smf_qos_flow_binding_answered(sess);
         if (stream) {
             smf_sbi_send_sm_context_update_error_log(
                 stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, strerror, NULL);

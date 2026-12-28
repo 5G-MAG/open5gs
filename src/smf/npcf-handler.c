@@ -83,6 +83,60 @@ static void mpx_text(char *to, OpenAPI_list_t *list)
     copy_json_text(to, OGS_MPX_INFO_LEN, array);
 }
 
+/*
+ * Takes \p rule, whose contents pass to the session, with those that are not bound yet. A decision is about the one before (TS 29.512
+ * V19.8.0 clause 4.2.6.1), so a rule that waits is replaced, except its removal, which goes before it is installed again.
+ */
+static void take_pcc_rule(smf_sess_t *sess, ogs_pcc_rule_t *rule)
+{
+    ogs_pcc_rule_t *list = sess->policy.pcc_rule;
+    bool removal_waits = false;
+    int i = 0;
+
+    while (i < sess->policy.num_of_pcc_rule) {
+        ogs_pcc_rule_t *waiting = &list[i];
+
+        if (strcmp(waiting->id, rule->id)) {
+            i++;
+            continue;
+        }
+        if (waiting->type == OGS_PCC_RULE_TYPE_REMOVE) {
+            removal_waits = true;
+            i++;
+            continue;
+        }
+        if (rule->type == OGS_PCC_RULE_TYPE_INSTALL) {
+            /* what the decision does not have stays as it was */
+            if (!rule->num_of_flow) {
+                memcpy(rule->flow, waiting->flow, sizeof(rule->flow));
+                memcpy(rule->mpx, waiting->mpx, sizeof(rule->mpx));
+                rule->num_of_flow = waiting->num_of_flow;
+                waiting->num_of_flow = 0;
+            }
+            if (!rule->precedence)
+                rule->precedence = waiting->precedence;
+            if (!rule->um_id) {
+                rule->um_id = waiting->um_id;
+                waiting->um_id = NULL;
+            }
+        }
+        OGS_PCC_RULE_FREE(waiting);
+        sess->policy.num_of_pcc_rule--;
+        memmove(waiting, waiting + 1, (sess->policy.num_of_pcc_rule - i) * sizeof(*waiting));
+        memset(&list[sess->policy.num_of_pcc_rule], 0, sizeof(*waiting));
+    }
+
+    if (rule->type == OGS_PCC_RULE_TYPE_REMOVE && removal_waits) {
+        OGS_PCC_RULE_FREE(rule);
+    } else if (sess->policy.num_of_pcc_rule >= OGS_MAX_NUM_OF_PCC_RULE) {
+        ogs_error("Too many PccRules [%d:%d]", sess->policy.num_of_pcc_rule + 1, OGS_MAX_NUM_OF_PCC_RULE);
+        OGS_PCC_RULE_FREE(rule);
+    } else {
+        list[sess->policy.num_of_pcc_rule++] = *rule;
+        memset(rule, 0, sizeof(*rule));
+    }
+}
+
 static void update_authorized_pcc_rule_and_qos(
         smf_sess_t *sess, OpenAPI_sm_policy_decision_t *SmPolicyDecision)
 {
@@ -252,26 +306,12 @@ static void update_authorized_pcc_rule_and_qos(
         OpenAPI_flow_information_t *FlowInformation = NULL;
         OpenAPI_qos_data_t *QosData = NULL;
         char *QosId = NULL;
-        int i;
+        ogs_pcc_rule_t decided, *pcc_rule = &decided;
 
-        for (i = 0; i < sess->policy.num_of_pcc_rule; i++)
-            OGS_PCC_RULE_FREE(&sess->policy.pcc_rule[i]);
-        sess->policy.num_of_pcc_rule = 0;
+        memset(&decided, 0, sizeof(decided));
 
         OpenAPI_list_for_each(SmPolicyDecision->pcc_rules, node) {
-            ogs_pcc_rule_t *pcc_rule = NULL;
-
-            if (sess->policy.num_of_pcc_rule >= OGS_MAX_NUM_OF_PCC_RULE) {
-                ogs_error("Too many PccRules [%d:%d]",
-                        sess->policy.num_of_pcc_rule + 1,
-                        OGS_MAX_NUM_OF_PCC_RULE);
-                break;
-            }
-
             QosData = NULL;
-            pcc_rule =
-                &sess->policy.pcc_rule[sess->policy.num_of_pcc_rule];
-            ogs_assert(pcc_rule);
 
             PccRuleMap = node->data;
             if (!PccRuleMap) {
@@ -293,7 +333,7 @@ static void update_authorized_pcc_rule_and_qos(
                 pcc_rule->id = ogs_strdup(PccRuleMap->key);
                 ogs_assert(pcc_rule->id);
 
-                sess->policy.num_of_pcc_rule++;
+                take_pcc_rule(sess, pcc_rule);
                 continue;
             }
 
@@ -613,7 +653,7 @@ static void update_authorized_pcc_rule_and_qos(
                 }
             }
 
-            sess->policy.num_of_pcc_rule++;
+            take_pcc_rule(sess, pcc_rule);
         }
     }
 }
@@ -1115,7 +1155,6 @@ void smf_npcf_smpolicycontrol_handle_update_response(
 {
     OpenAPI_sm_policy_decision_t *SmPolicyDecision = NULL;
     smf_ue_t *smf_ue = NULL;
-    int i;
 
     ogs_assert(sess);
     ogs_assert(recvmsg);
@@ -1138,15 +1177,6 @@ void smf_npcf_smpolicycontrol_handle_update_response(
 
     update_authorized_pcc_rule_and_qos(sess, SmPolicyDecision);
 
-    if (!SmPolicyDecision->pcc_rules) {
-        /* the rules that wait for an answer to be bound are bound then */
-        if (sess->accept_waits_for_mbs_data || sess->binding_install_deferred)
-            return;
-        /* those of the last decision are bound already, or were reported to the PCF as failed */
-        for (i = 0; i < sess->policy.num_of_pcc_rule; i++)
-            OGS_PCC_RULE_FREE(&sess->policy.pcc_rule[i]);
-        sess->policy.num_of_pcc_rule = 0;
-    }
     smf_qos_flow_binding(sess);
     smf_iptv_update(sess);
 }

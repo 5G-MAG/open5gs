@@ -167,6 +167,7 @@ int __wrap_ogs_pfcp_xact_update_tx(ogs_pfcp_xact_t *xact, ogs_pfcp_header_t *hde
     sent->seid = hdesc->seid;
     sent->type = hdesc->type;
     sent->xact = xact;
+    xact->seq[0].type = hdesc->type;
     sent->pkbuf = pkbuf;
     sent->message = ogs_pfcp_parse_msg(pkbuf);
     ogs_assert(sent->message);
@@ -409,8 +410,8 @@ static struct {
 static ogs_sbi_server_t server;
 static ogs_sbi_server_actions_t server_actions;
 
-/* The PCF sends a decision, an SmPolicyDecision with \' instead of quotation marks */
-static void decide(smf_sess_t *sess, const char *decision)
+/* The PCF sends a decision, an SmPolicyDecision with \' instead of quotation marks. Returns the status of the answer. */
+static int notify(smf_sess_t *sess, const char *decision)
 {
     ogs_sbi_message_t message;
     char *json = ogs_msprintf("{\"resourceUri\":\"http://pcf/1\",\"smPolicyDecision\":%s}", decision), *p = NULL;
@@ -427,11 +428,16 @@ static void decide(smf_sess_t *sess, const char *decision)
     ogs_assert(message.SmPolicyNotification);
     forget_messages();
     http_status = 0;
-    CHECK(smf_npcf_smpolicycontrol_handle_update_notify(sess, (ogs_sbi_stream_t *)&stream, &message));
-    CHECK(http_status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    smf_npcf_smpolicycontrol_handle_update_notify(sess, (ogs_sbi_stream_t *)&stream, &message);
     OpenAPI_sm_policy_notification_free(message.SmPolicyNotification);
     cJSON_Delete(item);
     ogs_free(json);
+    return http_status;
+}
+
+static void decide(smf_sess_t *sess, const char *decision)
+{
+    CHECK(notify(sess, decision) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
 }
 
 /* The PCF answers a report of the SMF with a decision, "{}" when it does not change the policies */
@@ -475,19 +481,33 @@ static void answer_report(smf_sess_t *sess, const char *decision)
     "'" id "':{'pccRuleId':'" id "','precedence':" precedence ",'refTcData':['" tc "'],'flowInfos':[" flows "]}"
 #define TRIGGERS "'policyCtrlReqTriggers':['5G_RG_JOIN','5G_RG_LEAVE']"
 
+static void upf_answers_xact(smf_sess_t *sess, ogs_pfcp_xact_t *xact, uint8_t cause)
+{
+    ogs_pfcp_message_t *message = NULL;
+    smf_event_t e;
+
+    message = ogs_calloc(1, sizeof(*message));
+    ogs_assert(message);
+    message->h.type = OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE;
+    message->h.seid_presence = 1;
+    message->h.seid = sess->smf_n4_seid;
+    message->pfcp_session_modification_response.cause.presence = 1;
+    message->pfcp_session_modification_response.cause.u8 = cause;
+    memset(&e, 0, sizeof(e));
+    e.h.id = SMF_EVT_N4_MESSAGE;
+    e.pfcp_node = upf;
+    e.pfcp_xact_id = xact->id;
+    e.pfcp_message = message;
+    ogs_fsm_dispatch(&upf->sm, &e);
+    ogs_free(message);
+}
+
 /* The UPF answers the N4 message \p i; what the SMF sends then comes after it */
 static void upf_answers(smf_sess_t *sess, int i, uint8_t cause)
 {
-    ogs_pfcp_session_modification_response_t rsp;
-
     CHECK(i < num_of_n4);
-    if (i >= num_of_n4)
-        return;
-    memset(&rsp, 0, sizeof(rsp));
-    rsp.cause.presence = 1;
-    rsp.cause.u8 = cause;
-    smf_5gc_n4_handle_session_modification_response(sess, n4[i].xact, &rsp);
-    smf_iptv_update(sess);
+    if (i < num_of_n4)
+        upf_answers_xact(sess, n4[i].xact, cause);
 }
 
 #define ACCEPTED OGS_PFCP_CAUSE_REQUEST_ACCEPTED
@@ -644,6 +664,167 @@ static void test_qos_flow_in_the_answer_to_a_report(void)
     end(sess);
 }
 
+/* === The QoS flows of the PCC rules ==================================== */
+
+#define QOS_FLOW(id, qos, port) "'" id "':{'pccRuleId':'" id "','precedence':15,'refQosData':['" qos "'],'flowInfos':[{" \
+    "'flowDescription':'permit out 17 from 192.0.2.1 " port " to assigned','flowDirection':'DOWNLINK'}]}"
+#define QOS_CHANGE(id, qos) "'" id "':{'pccRuleId':'" id "','refQosData':['" qos "']}"
+#define QOS_DATA(id, rate) "'" id "':{'qosId':'" id "','5qi':2,'maxbrDl':'" rate "','maxbrUl':'" rate "','gbrDl':'" rate "','gbrUl':'" rate \
+    "','arp':{'priorityLevel':8,'preemptCap':'NOT_PREEMPT','preemptVuln':'NOT_PREEMPTABLE'}}"
+#define QOS_DECS "'qosDecs':{" QOS_DATA("q1", "1 Mbps") "," QOS_DATA("q2", "2 Mbps") "}"
+
+static bool has_flow(smf_sess_t *sess, const char *id)
+{
+    return smf_qos_flow_find_by_pcc_rule_id(sess, (char *)id) != NULL;
+}
+
+/* The DL bit rate of the QoS flow of a rule, in Mbps; 0: no QoS flow */
+static int rate(smf_sess_t *sess, const char *id)
+{
+    smf_bearer_t *qos_flow = smf_qos_flow_find_by_pcc_rule_id(sess, (char *)id);
+
+    return qos_flow ? qos_flow->qos.mbr.downlink / 1000000 : 0;
+}
+
+/* The changes of QoS flows in the N4 message \p i: PDRs created and removed, and QERs updated */
+static const char *flows(int i)
+{
+    static char line[80];
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    int created = 0, removed = 0, updated = 0;
+
+    if (i >= num_of_n4)
+        return "NOTHING";
+    req = &n4[i].message->pfcp_session_modification_request;
+    while (created < OGS_ARRAY_SIZE(req->create_pdr) && req->create_pdr[created].presence)
+        created++;
+    while (removed < OGS_ARRAY_SIZE(req->remove_pdr) && req->remove_pdr[removed].presence)
+        removed++;
+    while (updated < OGS_ARRAY_SIZE(req->update_qer) && req->update_qer[updated].presence)
+        updated++;
+    snprintf(line, sizeof(line), "+%d -%d =%d", created, removed, updated);
+    return line;
+}
+
+/* A PDU session with the QoS flows "old" and "kept" */
+static smf_sess_t *session_with_flows(void)
+{
+    smf_sess_t *sess = pdu_session(OGS_PDU_SESSION_TYPE_IPV4);
+
+    OGS_FSM_TRAN(&sess->sm, smf_gsm_state_operational);
+    decide(sess, "{'pccRules':{" QOS_FLOW("old", "q1", "1001") "," QOS_FLOW("kept", "q1", "1002") "}," QOS_DECS "}");
+    CHECK(num_of_n4 == 1);
+    IS(flows(0), "+4 -0 =0");
+    upf_answers(sess, 0, ACCEPTED);
+    CHECK(num_of_n4 == 1 && n1n2_count == 1);
+    return sess;
+}
+
+/* A decision that comes while the UPF has not answered the one before: nothing of the two is lost */
+static void test_decision_before_the_upf_answers(void)
+{
+    smf_sess_t *sess = session_with_flows();
+    ogs_pfcp_xact_t *xact = NULL;
+
+    decide(sess, "{'pccRules':{'old':null," QOS_FLOW("new", "q1", "1003") "}," QOS_DECS "}");
+    CHECK(num_of_n4 == 1);
+    IS(flows(0), "+0 -2 =0");
+    xact = n4[0].xact;
+
+    decide(sess, "{'pccRules':{" QOS_CHANGE("kept", "q2") "}," QOS_DECS "}");
+    CHECK(num_of_n4 == 0);
+
+    upf_answers_xact(sess, xact, ACCEPTED);
+    CHECK(num_of_n4 == 1 && n1n2_count == 1);
+    IS(flows(0), "+2 -0 =0");
+    CHECK(!has_flow(sess, "old") && has_flow(sess, "new") && rate(sess, "kept") == 1);
+
+    upf_answers(sess, 0, ACCEPTED);
+    CHECK(num_of_n4 == 2 && n1n2_count == 2);
+    IS(flows(1), "+0 -0 =1");
+    CHECK(rate(sess, "kept") == 2);
+
+    upf_answers(sess, 1, ACCEPTED);
+    CHECK(num_of_n4 == 2 && n1n2_count == 3);
+    CHECK(sess->policy.num_of_pcc_rule == 0);
+    end(sess);
+}
+
+/* A decision that removes a QoS flow and changes another one: the one that changes stays */
+static void test_removal_with_a_change(void)
+{
+    smf_sess_t *sess = session_with_flows();
+
+    decide(sess, "{'pccRules':{'old':null," QOS_CHANGE("kept", "q2") "}," QOS_DECS "}");
+    IS(flows(0), "+0 -2 =0");
+    upf_answers(sess, 0, ACCEPTED);
+    CHECK(!has_flow(sess, "old") && rate(sess, "kept") == 2);
+    IS(flows(1), "+0 -0 =1");
+    upf_answers(sess, 1, ACCEPTED);
+
+    /* and one that creates a QoS flow does not create the other again */
+    decide(sess, "{'pccRules':{" QOS_FLOW("new", "q1", "1003") "," QOS_CHANGE("kept", "q1") "}," QOS_DECS "}");
+    IS(flows(0), "+2 -0 =0");
+    upf_answers(sess, 0, ACCEPTED);
+    IS(flows(1), "+0 -0 =1");
+    end(sess);
+}
+
+/* What waits goes on when the UPF refuses the request before, or does not answer it; not in a PDU session that is released */
+static void test_waiting_rules_without_an_answer(void)
+{
+    smf_sess_t *sess = session_with_flows();
+
+    decide(sess, "{'pccRules':{'old':null," QOS_FLOW("new", "q1", "1003") "}," QOS_DECS "}");
+    upf_answers(sess, 0, OGS_PFCP_CAUSE_REQUEST_REJECTED);
+    IS(flows(1), "+2 -0 =0");
+    end(sess);
+
+    sess = session_with_flows();
+    decide(sess, "{'pccRules':{'old':null," QOS_FLOW("new", "q1", "1003") "}," QOS_DECS "}");
+    CHECK(num_of_n4 == 1);
+    n4[0].xact->cb(n4[0].xact, n4[0].xact->data);
+    IS(flows(1), "+2 -0 =0");
+    end(sess);
+
+    sess = session_with_flows();
+    decide(sess, "{'pccRules':{'old':null," QOS_FLOW("new", "q1", "1003") "}," QOS_DECS "}");
+    sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_wait_5gc_n1_n2_release;
+    upf_answers(sess, 0, ACCEPTED);
+    CHECK(num_of_n4 == 1 && !has_flow(sess, "new"));
+    end(sess);
+}
+
+/* The decisions about a rule that waits */
+static void test_decisions_about_a_waiting_rule(void)
+{
+    smf_sess_t *sess = session_with_flows();
+    ogs_pfcp_xact_t *xact = NULL;
+    smf_bearer_t *qos_flow = NULL;
+    smf_pf_t *pf = NULL;
+
+    decide(sess, "{'pccRules':{" QOS_CHANGE("kept", "q2") "}," QOS_DECS "}");
+    IS(flows(0), "+0 -0 =1");
+    xact = n4[0].xact;
+    /* one that changes before it is installed, one that is not installed, and one that is installed anew */
+    decide(sess, "{'pccRules':{" QOS_FLOW("changed", "q1", "1003") "," QOS_FLOW("gone", "q1", "1004") ",'old':null}," QOS_DECS "}");
+    decide(sess, "{'pccRules':{" QOS_CHANGE("changed", "q2") ",'gone':null," QOS_FLOW("old", "q2", "1005") "}," QOS_DECS "}");
+    CHECK(num_of_n4 == 0);
+    upf_answers_xact(sess, xact, ACCEPTED);
+    IS(flows(0), "+0 -2 =0");
+    upf_answers(sess, 0, ACCEPTED);
+    IS(flows(1), "+4 -0 =0");
+    upf_answers(sess, 1, ACCEPTED);
+    CHECK(num_of_n4 == 2 && !has_flow(sess, "gone") && rate(sess, "changed") == 2);
+    qos_flow = smf_qos_flow_find_by_pcc_rule_id(sess, "changed");
+    pf = qos_flow ? ogs_list_first(&qos_flow->pf_list) : NULL;
+    CHECK(pf && strstr(pf->flow_description, "1003") && qos_flow->dl_pdr->precedence == 15);
+    qos_flow = smf_qos_flow_find_by_pcc_rule_id(sess, "old");
+    pf = qos_flow ? ogs_list_first(&qos_flow->pf_list) : NULL;
+    CHECK(pf && ogs_list_count(&qos_flow->pf_list) == 1 && strstr(pf->flow_description, "1005"));
+    end(sess);
+}
+
 /* The rules from \p first to \p last, each with a channel */
 static void decide_channels(smf_sess_t *sess, int first, int last)
 {
@@ -737,6 +918,7 @@ static void test_qos_of_a_rule(void)
     snprintf(expected, sizeof(expected), "+igmp accept 20: 239.1.1.1\n+data forward 20 QFI %d: 239.1.1.1\n+igmp deny 65534:\n"
             "3 FARs and a URR\n", qos_flow ? qos_flow->qfi : 0);
     IS(rules(sess, 1), expected);
+    upf_answers(sess, 0, ACCEPTED);
     smf_iptv_n4_answered(sess, n4[1].xact->xid, true);
 
     /* the QoS flow is released, and with it its QER; the QER of the next QoS flow has the same identifier */
@@ -956,6 +1138,10 @@ int main(void)
     test_crossing_and_refusal();
     test_decision_in_the_answer_to_a_report();
     test_qos_flow_in_the_answer_to_a_report();
+    test_decision_before_the_upf_answers();
+    test_removal_with_a_change();
+    test_waiting_rules_without_an_answer();
+    test_decisions_about_a_waiting_rule();
     test_more_rules_than_pdrs();
     test_upf_without_iptv();
     test_qos_of_a_rule();

@@ -133,6 +133,7 @@ typedef struct ogs_pfcp_xact_s {
 #define OGS_PFCP_MODIFY_MBS_INDIVIDUAL ((uint64_t)1<<43) /* the rules of the MBS sessions of a PDU session */
 #define OGS_PFCP_MODIFY_MBS_FLOWS ((uint64_t)1<<44) /* N4mb: the QoS flows of an MBS session change */
 #define OGS_PFCP_MODIFY_IP_MULTICAST ((uint64_t)1<<45) /* the rules for the IP multicast of a PDU session (IPTV) change */
+#define OGS_PFCP_MODIFY_QOS_FLOW_BINDING ((uint64_t)1<<46) /* the QoS flows of a policy decision, whose other changes wait for the answer */
     uint64_t        modify_flags;
 
 #define OGS_PFCP_DELETE_TRIGGER_LOCAL_INITIATED 1

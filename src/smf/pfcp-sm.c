@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "binding.h"
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "local-path.h"
@@ -390,11 +391,14 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
                     &message->pfcp_session_modification_response);
             else {
                 ogs_pool_id_t sess_id = sess ? sess->id : OGS_INVALID_POOL_ID;
+                bool binding = xact->modify_flags & OGS_PFCP_MODIFY_QOS_FLOW_BINDING;
 
                 smf_5gc_n4_handle_session_modification_response(
                     sess, xact, &message->pfcp_session_modification_response);
-                /* the rules of IPTV refer to the QoS flows, which may have changed */
                 sess = smf_sess_find_by_id(sess_id);
+                if (sess && binding)
+                    smf_qos_flow_binding_answered(sess);
+                /* the rules of IPTV refer to the QoS flows, which may have changed */
                 if (sess)
                     smf_iptv_update(sess);
             }

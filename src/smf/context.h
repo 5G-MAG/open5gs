@@ -921,7 +921,7 @@ typedef struct smf_sess_s {
     /* The location of the UE for the MBS sessions with an MBS service area (mbs-location.h) */
     ogs_list_t      mbs_location_list;
     bool            mbs_individual_until_ran_answers;
-    bool            binding_install_deferred; /* a decision that removed and created flows: the creations follow the removal */
+    bool            binding_waits_for_upf;  /* the PCC rules in policy are bound after its answer (binding.h) */
 
     ogs_gtp_node_t  *gnode;
     ogs_pfcp_node_t *pfcp_node;

@@ -658,49 +658,79 @@ static void qos_flow_qos_monitoring_update(smf_bearer_t *qos_flow, ogs_pcc_rule_
     }
 }
 
+/* What a PCC rule asks of the QoS flows, in the order in which it is done */
+typedef enum {
+    BINDING_NOTHING,
+    BINDING_REMOVE,
+    BINDING_CREATE,
+    BINDING_MODIFY
+} binding_step_e;
+
+static binding_step_e step_of_rule(smf_sess_t *sess, ogs_pcc_rule_t *pcc_rule)
+{
+    bool bound = pcc_rule->id && smf_qos_flow_find_by_pcc_rule_id(sess, pcc_rule->id);
+
+    if (!pcc_rule->id || (pcc_rule->type == OGS_PCC_RULE_TYPE_REMOVE && !bound))
+        return BINDING_NOTHING;
+    if (pcc_rule->type == OGS_PCC_RULE_TYPE_REMOVE)
+        return BINDING_REMOVE;
+    return bound ? BINDING_MODIFY : BINDING_CREATE;
+}
+
+static void bind_rules(smf_sess_t *sess, binding_step_e step);
+static void send_monitoring_changes(smf_sess_t *sess);
+
+/*
+ * The PCC rules that are not bound yet are in sess->policy. A Session Modification Request either removes, creates or changes QoS
+ * flows: the rules that ask for something else wait for its answer, and so do those of a decision that comes before it.
+ *
+ * [Implementation-defined] Jaime (UPV): the removals go first, then the creations and then the changes, and a decision that has to
+ * wait is taken with a 204, as TS 29.512 V19.8.0 clause 4.2.3.2 allows: “In this case the SMF will process the request when the procedure is finished.”
+ */
 void smf_qos_flow_binding(smf_sess_t *sess)
 {
-    int rv;
-    int i, j;
-
-    uint64_t pfcp_flags, check;
-    bool list_reset;
-    bool resume, defer_install;
-
     ogs_assert(sess);
 
     /* the QoS flows are bound once the PDU session is established (smf_namf_comm_handle_n1_n2_message_transfer()) */
     if (sess->accept_waits_for_mbs_data)
         return;
 
-    /*
-     * One Session Modification Request cannot both create and remove QoS flows. A decision that does both removes first; the
-     * creations are taken up again when the removal is answered (binding_install_deferred).
-     */
-    resume = sess->binding_install_deferred;
-    sess->binding_install_deferred = false;
+    while (sess->policy.num_of_pcc_rule && !sess->binding_waits_for_upf) {
+        binding_step_e step = BINDING_MODIFY;
+        int i;
 
-    defer_install = false;
-    if (!resume) {
-        bool will_create = false, will_remove = false;
-
-        for (i = 0; i < sess->policy.num_of_pcc_rule; i++) {
-            ogs_pcc_rule_t *rule = &sess->policy.pcc_rule[i];
-
-            if (rule->id == NULL)
-                continue;
-            if (rule->type == OGS_PCC_RULE_TYPE_INSTALL &&
-                !smf_qos_flow_find_by_pcc_rule_id(sess, rule->id))
-                will_create = true;
-            else if (rule->type == OGS_PCC_RULE_TYPE_REMOVE &&
-                smf_qos_flow_find_by_pcc_rule_id(sess, rule->id))
-                will_remove = true;
-        }
-        defer_install = will_create && will_remove;
-        sess->binding_install_deferred = defer_install;
+        for (i = 0; i < sess->policy.num_of_pcc_rule; i++)
+            step = ogs_min(step, step_of_rule(sess, &sess->policy.pcc_rule[i]));
+        bind_rules(sess, step);
     }
+    send_monitoring_changes(sess);
+}
 
-    pfcp_flags = OGS_PFCP_MODIFY_NETWORK_REQUESTED;
+void smf_qos_flow_binding_answered(smf_sess_t *sess)
+{
+    ogs_assert(sess);
+
+    sess->binding_waits_for_upf = false;
+    /* a PDU session that is being released gets no more QoS flows */
+    if (OGS_FSM_CHECK(&sess->sm, smf_gsm_state_operational))
+        smf_qos_flow_binding(sess);
+}
+
+/* Does the step \p step of the rules, which are then forgotten */
+static void bind_rules(smf_sess_t *sess, binding_step_e step)
+{
+    int rv;
+    int i, j;
+
+    uint64_t pfcp_flags;
+    bool list_reset;
+    bool taken[OGS_ARRAY_SIZE(sess->policy.pcc_rule)];
+    int num_of_waiting = 0;
+
+    for (i = 0; i < sess->policy.num_of_pcc_rule; i++)
+        taken[i] = step_of_rule(sess, &sess->policy.pcc_rule[i]) == step;
+
+    pfcp_flags = OGS_PFCP_MODIFY_NETWORK_REQUESTED|OGS_PFCP_MODIFY_QOS_FLOW_BINDING;
 
     /*
      * The list belongs to the Session Modification Request in flight until its answer is handled. A decision that changes no QoS
@@ -713,6 +743,8 @@ void smf_qos_flow_binding(smf_sess_t *sess)
         ogs_pcc_rule_t *pcc_rule = &sess->policy.pcc_rule[i];
 
         ogs_assert(pcc_rule);
+        if (!taken[i])
+            continue;
         if (pcc_rule->id == NULL) {
             ogs_error("No PCC Rule Id");
             continue;
@@ -726,10 +758,6 @@ void smf_qos_flow_binding(smf_sess_t *sess)
             bool qos_presence = false;
 
             qos_flow = smf_qos_flow_find_by_pcc_rule_id(sess, pcc_rule->id);
-            if (qos_flow && resume)
-                continue; /* changed by the first part of this decision */
-            if (!qos_flow && defer_install)
-                continue; /* created once the removal is answered */
             if (!qos_flow) {
                 if (pcc_rule->num_of_flow == 0) {
                     /* TFT is mandatory in
@@ -1054,24 +1082,36 @@ void smf_qos_flow_binding(smf_sess_t *sess)
         }
     }
 
-    check = pfcp_flags & (OGS_PFCP_MODIFY_CREATE|OGS_PFCP_MODIFY_REMOVE);
-    if (check != 0 &&
-        check != OGS_PFCP_MODIFY_CREATE && check != OGS_PFCP_MODIFY_REMOVE) {
-        ogs_fatal("Invalid flags[%d]", (int)pfcp_flags);
-        ogs_assert_if_reached();
+    for (i = 0; i < sess->policy.num_of_pcc_rule; i++) {
+        ogs_pcc_rule_t *pcc_rule = &sess->policy.pcc_rule[i];
+
+        if (taken[i]) {
+            OGS_PCC_RULE_FREE(pcc_rule);
+        } else {
+            if (i != num_of_waiting) {
+                sess->policy.pcc_rule[num_of_waiting] = *pcc_rule;
+                memset(pcc_rule, 0, sizeof(*pcc_rule));
+            }
+            num_of_waiting++;
+        }
     }
+    sess->policy.num_of_pcc_rule = num_of_waiting;
 
     if (list_reset && ogs_list_count(&sess->qos_flow_to_modify_list)) {
+        sess->binding_waits_for_upf = true;
         ogs_assert(OGS_OK ==
                 smf_5gc_pfcp_send_qos_flow_list_modification_request(
                     sess, NULL,
                     HOME_ROUTED_ROAMING_IN_HSMF(sess) ?
                         OGS_PFCP_MODIFY_HOME_ROUTED_ROAMING|pfcp_flags :
                         pfcp_flags, 0));
-    }    else {
-        /* nothing was sent: no answer will resume the decision */
-        sess->binding_install_deferred = false;
     }
+}
+
+static void send_monitoring_changes(smf_sess_t *sess)
+{
+    int i;
+
     /* the QoS monitoring of the flows that changed goes to the UP function, one Session Reporting Rule at a time */
     {
         smf_bearer_t *qos_flow = NULL;

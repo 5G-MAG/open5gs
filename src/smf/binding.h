@@ -30,7 +30,10 @@ void smf_bearer_binding(smf_sess_t *sess);
 int smf_gtp2_send_create_bearer_request(smf_bearer_t *bearer);
 int smf_gtp2_send_update_bearer_request(smf_bearer_t *bearer);
 
+/* Binds the PCC rules of the policy decisions to QoS flows, as far as it can be done before the UPF answers */
 void smf_qos_flow_binding(smf_sess_t *sess);
+/* The UPF answered a request of smf_qos_flow_binding() (OGS_PFCP_MODIFY_QOS_FLOW_BINDING), or it will not */
+void smf_qos_flow_binding_answered(smf_sess_t *sess);
 
 #ifdef __cplusplus
 }
