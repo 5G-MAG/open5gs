@@ -24,6 +24,7 @@
 #define MAX_NUM_OF_SERVICE 8
 #define MAX_NUM_OF_CONSUMER 256
 #define MAX_RATE 100000
+#define MAX_PENDING 10000
 #define MAX_RETRY_AFTER 3600
 
 /* What a consumer can still send in this second */
@@ -34,19 +35,28 @@ typedef struct consumer_s {
     ogs_time_t updated;
 } consumer_t;
 
+typedef struct service_list_s {
+    OpenAPI_service_name_e name[MAX_NUM_OF_SERVICE];
+    int num;
+} service_list_t;
+
 static struct {
     bool out_of_service;
-    OpenAPI_service_name_e service[MAX_NUM_OF_SERVICE];     /* Only these ones */
-    int num_of_service;
+    service_list_t out_of_service_list;                     /* Only these ones */
     int requests_per_second;                                /* Of each consumer; 0: no limit */
+    int pending_requests;                                   /* Of all of them; 0: no limit */
+    service_list_t limited;                                 /* The two limits are of these ones; empty: of all */
     int retry_after;                                        /* Seconds; 0: it is not told */
 } config;
 
 static ogs_list_t consumer_list;
+static ogs_pool_id_t *pending;  /* The streams of the requests admitted, up to config.pending_requests. An answered one is gone. */
 
 /* === Configuration === */
 
-static int parse_services(ogs_yaml_iter_t *parent);
+static int parse_out_of_service(ogs_yaml_iter_t *parent);
+static int parse_services(const char *key, const char *const *names, int num, service_list_t *list);
+static int yaml_strings(ogs_yaml_iter_t *parent, const char **value, int max);
 static bool parse_number(const char *key, const char *value, int max, int *number);
 
 int ogs_sbi_availability_parse_config(ogs_yaml_iter_t *parent)
@@ -61,10 +71,16 @@ int ogs_sbi_availability_parse_config(ogs_yaml_iter_t *parent)
 
         ogs_assert(key);
         if (!strcmp(key, "out_of_service"))
-            rv = parse_services(&iter);
+            rv = parse_out_of_service(&iter);
         else if (!strcmp(key, "requests_per_second"))
             rv = parse_number(key, ogs_yaml_iter_value(&iter), MAX_RATE, &config.requests_per_second) ? OGS_OK : OGS_ERROR;
-        else if (!strcmp(key, "retry_after"))
+        else if (!strcmp(key, "pending_requests"))
+            rv = parse_number(key, ogs_yaml_iter_value(&iter), MAX_PENDING, &config.pending_requests) ? OGS_OK : OGS_ERROR;
+        else if (!strcmp(key, "limited_services")) {
+            const char *names[MAX_NUM_OF_SERVICE];
+
+            rv = parse_services(key, names, yaml_strings(&iter, names, MAX_NUM_OF_SERVICE), &config.limited);
+        } else if (!strcmp(key, "retry_after"))
             rv = parse_number(key, ogs_yaml_iter_value(&iter), MAX_RETRY_AFTER, &config.retry_after) ? OGS_OK : OGS_ERROR;
         else {
             ogs_error("unknown key `%s` in sbi.availability", key);
@@ -72,6 +88,10 @@ int ogs_sbi_availability_parse_config(ogs_yaml_iter_t *parent)
         }
         if (rv != OGS_OK)
             return rv;
+    }
+    if (config.limited.num && !config.requests_per_second && !config.pending_requests) {
+        ogs_error("sbi.availability.limited_services has no limit: requests_per_second or pending_requests");
+        return OGS_ERROR;
     }
     return OGS_OK;
 }
@@ -99,25 +119,32 @@ static int yaml_strings(ogs_yaml_iter_t *parent, const char **value, int max)
 }
 
 /* A boolean, for the NF, or the names of some services */
-static int parse_services(ogs_yaml_iter_t *parent)
+static int parse_out_of_service(ogs_yaml_iter_t *parent)
 {
     const char *names[MAX_NUM_OF_SERVICE];
-    int i, num = yaml_strings(parent, names, MAX_NUM_OF_SERVICE);
+    int num = yaml_strings(parent, names, MAX_NUM_OF_SERVICE);
 
     if (num == 1 && (!strcmp(names[0], "true") || !strcmp(names[0], "false"))) {
         config.out_of_service = !strcmp(names[0], "true");
         return OGS_OK;
     }
+    return parse_services("out_of_service", names, num, &config.out_of_service_list);
+}
+
+static int parse_services(const char *key, const char *const *names, int num, service_list_t *list)
+{
+    int i;
+
     for (i = 0; i < num; i++) {
-        config.service[i] = OpenAPI_service_name_FromString((char *)names[i]);
-        if (!config.service[i])
+        list->name[i] = OpenAPI_service_name_FromString((char *)names[i]);
+        if (!list->name[i])
             break;
     }
     if (num <= 0 || i < num) {
-        ogs_error("sbi.availability.out_of_service is not true, false or a list of up to %d services", MAX_NUM_OF_SERVICE);
+        ogs_error("sbi.availability.%s is not a list of up to %d services", key, MAX_NUM_OF_SERVICE);
         return OGS_ERROR;
     }
-    config.num_of_service = num;
+    list->num = num;
     return OGS_OK;
 }
 
@@ -142,6 +169,9 @@ void ogs_sbi_availability_final(void)
 
     ogs_list_for_each_safe(&consumer_list, next, consumer)
         consumer_remove(consumer);
+    if (pending)
+        ogs_free(pending);
+    pending = NULL;
     memset(&config, 0, sizeof(config));
 }
 
@@ -218,19 +248,22 @@ static char *peer_info_source(const ogs_sbi_request_t *request)
 /* === Requests === */
 
 static bool is_northbound(ogs_sbi_stream_t *stream);
-static bool is_listed(OpenAPI_service_name_e service);
+static bool is_listed(const service_list_t *list, OpenAPI_service_name_e service);
+static ogs_pool_id_t *find_free_pending(void);
 static bool is_over_the_rate(const ogs_sbi_request_t *request);
+static bool is_exempt(const ogs_sbi_request_t *request);
 static void reject(ogs_sbi_stream_t *stream, int status, const char *title, const char *cause);
 
 bool ogs_sbi_availability_admit(ogs_sbi_request_t *request, ogs_sbi_stream_t *stream)
 {
     OpenAPI_service_name_e service;
-    bool northbound;
+    ogs_pool_id_t *slot = NULL;
+    bool northbound, of_service = config.limited.num > 0;
 
     ogs_assert(request);
     ogs_assert(stream);
 
-    if (!config.out_of_service && !config.num_of_service && !config.requests_per_second)
+    if (!config.out_of_service && !config.out_of_service_list.num && !config.requests_per_second && !config.pending_requests)
         return true;
     northbound = is_northbound(stream);
     service = northbound ? OpenAPI_service_name_NULL : service_from_uri(request->h.uri);
@@ -238,7 +271,7 @@ bool ogs_sbi_availability_admit(ogs_sbi_request_t *request, ogs_sbi_stream_t *st
     if (!northbound && !service)
         return true;
 
-    if (config.out_of_service || is_listed(service)) {
+    if (config.out_of_service || is_listed(&config.out_of_service_list, service)) {
         /* TS 29.122 V19.8.0 table 5.2.6-1 does not have the causes of the SBI for the AFs */
         if (northbound)
             reject(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE, "Service Unavailable", NULL);
@@ -251,15 +284,32 @@ bool ogs_sbi_availability_admit(ogs_sbi_request_t *request, ogs_sbi_stream_t *st
                     config.out_of_service ? "NF_FAILOVER" : "NF_SERVICE_FAILOVER");
         return false;
     }
+    if (of_service && !is_listed(&config.limited, service))
+        return true;
+    /*
+     * TS 29.500 V19.7.1 clause 6.4.2.2: “This status code should be sent when the NF Service Producer undergoes an overload situation, and it needs
+     * to reject HTTP requests.”
+     */
+    if (config.pending_requests) {
+        slot = find_free_pending();
+        if (!slot && !is_exempt(request)) {
+            reject(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE, "Service Unavailable",
+                    northbound ? NULL : of_service ? "NF_SERVICE_CONGESTION" : "NF_CONGESTION");
+            return false;
+        }
+    }
     /*
      * TS 29.500 V19.7.1 clause 6.4.2.3: “This status code may be sent, if supported by the server, when the NF Service Producer detects that NF
      * Service Consumers are sending excessive traffic which, if continued over time, may lead to (or may increase) an overload situation in the NF
      * Service Producer.”
      */
-    if (config.requests_per_second && is_over_the_rate(request)) {
-        reject(stream, OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS, "Too Many Requests", northbound ? NULL : "NF_CONGESTION_RISK");
+    if (config.requests_per_second && is_over_the_rate(request) && !is_exempt(request)) {
+        reject(stream, OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS, "Too Many Requests",
+                northbound ? NULL : of_service ? "NF_SERVICE_CONGESTION_RISK" : "NF_CONGESTION_RISK");
         return false;
     }
+    if (slot)
+        *slot = ogs_sbi_id_from_stream(stream);
     return true;
 }
 
@@ -270,25 +320,35 @@ static bool is_northbound(ogs_sbi_stream_t *stream)
     return interface && !strcmp(interface, OGS_SBI_INTERFACE_NAME_NORTHBOUND);
 }
 
-static bool is_listed(OpenAPI_service_name_e service)
+static bool is_listed(const service_list_t *list, OpenAPI_service_name_e service)
 {
     int i;
 
-    for (i = 0; service && i < config.num_of_service; i++)
-        if (config.service[i] == service)
+    for (i = 0; service && i < list->num; i++)
+        if (list->name[i] == service)
             return true;
     return false;
 }
 
+static ogs_pool_id_t *find_free_pending(void)
+{
+    int i;
+
+    if (!pending)
+        pending = ogs_calloc(config.pending_requests, sizeof(*pending));
+    ogs_assert(pending);
+    /* A stream is gone when its request is answered or its connection ends */
+    for (i = 0; i < config.pending_requests; i++)
+        if (!pending[i] || !ogs_sbi_stream_find_by_id(pending[i]))
+            return &pending[i];
+    return NULL;
+}
+
 static consumer_t *consumer_of(const ogs_sbi_request_t *request);
 
-/*
- * [Implementation-defined] Jaime (UPV): the limit is of each consumer, with the requests of one second at once at most. The DELETEs, which release
- * resources, and the requests with a priority over the default one are never rejected, but they count.
- */
+/* [Implementation-defined] Jaime (UPV): the limit is of each consumer, with the requests of one second at once at most. */
 static bool is_over_the_rate(const ogs_sbi_request_t *request)
 {
-    const char *priority = ogs_sbi_header_find(request->http.headers, OGS_SBI_CUSTOM_MESSAGE_PRIORITY);
     consumer_t *consumer = consumer_of(request);
     ogs_time_t now = ogs_get_monotonic_time();
 
@@ -299,8 +359,19 @@ static bool is_over_the_rate(const ogs_sbi_request_t *request)
         consumer->allowance--;
         return false;
     }
-    return strcmp(request->h.method, OGS_SBI_HTTP_METHOD_DELETE) &&
-        !(priority && isdigit((unsigned char)*priority) && atoi(priority) < DEFAULT_PRIORITY);
+    return true;
+}
+
+/*
+ * [Implementation-defined] Jaime (UPV): the DELETEs, which release resources, and the requests with a priority over the default one are never
+ * rejected by the limits, but they count.
+ */
+static bool is_exempt(const ogs_sbi_request_t *request)
+{
+    const char *priority = ogs_sbi_header_find(request->http.headers, OGS_SBI_CUSTOM_MESSAGE_PRIORITY);
+
+    return !strcmp(request->h.method, OGS_SBI_HTTP_METHOD_DELETE) ||
+        (priority && isdigit((unsigned char)*priority) && atoi(priority) < DEFAULT_PRIORITY);
 }
 
 /*

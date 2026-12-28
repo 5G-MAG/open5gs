@@ -61,6 +61,8 @@ static void test_config(void)
 {
     static const char *const wrong[] = {
         "{ out_of_service: nbsf }", "{ out_of_service: {a: b} }", "{ requests_per_second: 0 }", "{ requests_per_second: 5x }",
+        "{ pending_requests: 0 }", "{ pending_requests: 10001 }", "{ limited_services: [nbsf-management] }",
+        "{ pending_requests: 1, limited_services: true }", "{ pending_requests: 1, limited_services: [nbsf] }",
         "{ retry_after: 3601 }", "{ redirect: { uri: a } }", "{ other: 1 }",
     };
     int i;
@@ -123,11 +125,19 @@ static ogs_sbi_request_t *request_of(const char *method, const char *uri, const 
     return request;
 }
 
+/* The requests that are not answered yet, but those out of this range of streams */
+static ogs_pool_id_t first_pending = 0, next_stream = 1000;
+
+void *ogs_sbi_stream_find_by_id(ogs_pool_id_t id)
+{
+    return first_pending && id >= first_pending ? &next_stream : NULL;
+}
+
 /* The status of the answer, 0 if the NF takes the request */
 static int ask(const char *method, const char *uri, const char *name, const char *value)
 {
     ogs_sbi_request_t *request = request_of(method, uri, name, value);
-    ogs_sbi_stream_common_t stream = { .id = 1000, .server = &fake_server };
+    ogs_sbi_stream_common_t stream = { .id = ++next_stream, .server = &fake_server };
     bool rc = ogs_sbi_availability_admit(request, (ogs_sbi_stream_t *)&stream);
 
     CHECK(answer.num == (rc ? 0 : 1));
@@ -183,6 +193,45 @@ static void test_rate(void)
     CHECK(ask("GET", BINDINGS, OGS_SBI_USER_AGENT, "AUSF") == 0);
 }
 
+/* TS 29.500 V19.7.1 clause 6.4.2.2: “the HTTP header field "Retry-After" may be added in the response” */
+static void test_pending(void)
+{
+    ogs_pool_id_t first;
+
+    CHECK(configure("availability: { pending_requests: 2, retry_after: 7 }") == OGS_OK);
+    first_pending = first = next_stream + 1;
+    CHECK(ask("GET", BINDINGS, NULL, NULL) == 0 && ask("POST", NORTHBOUND, NULL, NULL) == 0);
+    CHECK(ask("GET", BINDINGS, NULL, NULL) == 503 && !strcmp(answer.cause, "NF_CONGESTION") && !strcmp(answer.retry_after, "7"));
+    CHECK(ask("POST", NORTHBOUND, NULL, NULL) == 503 && !answer.cause[0]);
+    CHECK(ask("DELETE", BINDINGS "/1", NULL, NULL) == 0 && ask("POST", "/nnrf-nfm/v1/nf-status-notify", NULL, NULL) == 0);
+    CHECK(ask("GET", BINDINGS, OGS_SBI_CUSTOM_MESSAGE_PRIORITY, "23") == 0 && ask("GET", BINDINGS, OGS_SBI_CUSTOM_MESSAGE_PRIORITY, "24") == 503);
+
+    /* The first one is answered */
+    first_pending = first + 1;
+    CHECK(ask("GET", BINDINGS, NULL, NULL) == 0 && ask("GET", BINDINGS, NULL, NULL) == 503);
+
+    /* What is rejected by its rate is not pending, and what is rejected as pending is not of the rate */
+    CHECK(configure("availability: { pending_requests: 2, requests_per_second: 1 }") == OGS_OK);
+    first_pending = next_stream + 1;
+    CHECK(ask("GET", BINDINGS, FROM("a")) == 0 && ask("GET", BINDINGS, FROM("a")) == 429 && ask("GET", BINDINGS, FROM("b")) == 0);
+    CHECK(ask("GET", BINDINGS, FROM("c")) == 503 && !answer.retry_after[0]);
+    first_pending = 0;
+    CHECK(ask("GET", BINDINGS, FROM("c")) == 0);
+}
+
+/* The limits of some services do not touch the others */
+static void test_limited_services(void)
+{
+    CHECK(configure("availability: { requests_per_second: 1, pending_requests: 2, limited_services: [nbsf-management, nmbsmf-tmgi] }") == OGS_OK);
+    CHECK(ask("GET", BINDINGS, NULL, NULL) == 0);
+    CHECK(ask("GET", BINDINGS, NULL, NULL) == 429 && !strcmp(answer.cause, "NF_SERVICE_CONGESTION_RISK"));
+    first_pending = next_stream + 1;
+    CHECK(ask("POST", "/nmbsmf-tmgi/v1/tmgi", FROM("a")) == 0 && ask("GET", BINDINGS, FROM("b")) == 0);
+    CHECK(ask("GET", BINDINGS, FROM("c")) == 503 && !strcmp(answer.cause, "NF_SERVICE_CONGESTION"));
+    CHECK(ask("POST", "/nsmf-pdusession/v1/sm-contexts", NULL, NULL) == 0 && ask("POST", NORTHBOUND, NULL, NULL) == 0);
+    first_pending = 0;
+}
+
 int main(void)
 {
     ogs_pkbuf_config_t config;
@@ -196,6 +245,8 @@ int main(void)
     test_config();
     test_out_of_service();
     test_rate();
+    test_pending();
+    test_limited_services();
 
     ogs_sbi_availability_final();
     ogs_sbi_message_final();
