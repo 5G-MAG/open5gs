@@ -210,6 +210,50 @@ static void test_the_usage_of_a_removed_urr_is_reported(void)
     upf_sess_remove(sess);
 }
 
+/* What a function leaves on the stack is not zero */
+static void __attribute__((noinline)) fill_stack(void)
+{
+    volatile uint8_t octets[4096];
+    size_t i;
+
+    for (i = 0; i < sizeof(octets); i++)
+        octets[i] = 0xff;
+}
+
+/* A CP F-SEID that the UPF has is found again, whatever the stack holds: the key of the table has the padding of its structure,
+ * which the hash compares, set to zero; no other PFCP session is made for it. */
+static void test_session_of_a_cp_f_seid(void)
+{
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
+    ogs_pfcp_tlv_f_seid_t *cp_f_seid = &message->pfcp_session_establishment_request.cp_f_seid;
+    upf_mbs_sess_t *mbs_sess[2];
+    ogs_pfcp_f_seid_t f_seid;
+    upf_sess_t *sess[2];
+    int i, before = ogs_list_count(&upf_self()->sess_list), before_mbs = ogs_list_count(&upf_self()->upf_mbs_sess_list);
+
+    cp_f_seid->presence = 1;
+    cp_f_seid->data = &f_seid;
+    cp_f_seid->len = 13;
+    memset(&f_seid, 0, sizeof(f_seid));
+    f_seid.ipv4 = 1;
+    f_seid.addr = inet_addr("127.0.0.4");
+    for (i = 0; i < 2; i++) {
+        f_seid.seid = htobe64(100);
+        fill_stack();
+        sess[i] = upf_sess_add_by_message(message);
+        f_seid.seid = htobe64(101);
+        fill_stack();
+        mbs_sess[i] = upf_mbs_sess_add_by_message(message);
+    }
+    CHECK(sess[0] && sess[0] == sess[1] && ogs_list_count(&upf_self()->sess_list) == before + 1);
+    CHECK(mbs_sess[0] && mbs_sess[0] == mbs_sess[1] && ogs_list_count(&upf_self()->upf_mbs_sess_list) == before_mbs + 1);
+    if (sess[0])
+        upf_sess_remove(sess[0]);
+    if (mbs_sess[0])
+        upf_mbs_sess_remove(mbs_sess[0]);
+    ogs_free(message);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -220,6 +264,7 @@ int main(void)
 
     test_the_timers_of_a_removed_urr_end();
     test_the_usage_of_a_removed_urr_is_reported();
+    test_session_of_a_cp_f_seid();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

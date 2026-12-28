@@ -1000,6 +1000,7 @@ upf_sess_t *upf_sess_find_by_smf_n4_f_seid(ogs_pfcp_f_seid_t *f_seid)
     } key;
 
     ogs_assert(f_seid);
+    memset(&key, 0, sizeof(key));   /* the padding is part of the hash key */
     ogs_assert(OGS_OK == ogs_pfcp_f_seid_to_ip(f_seid, &key.ip));
     key.seid = f_seid->seid;
 
@@ -1942,6 +1943,7 @@ upf_mbs_sess_t *upf_mbs_sess_find_by_smf_n4mb_f_seid(ogs_pfcp_f_seid_t *f_seid)
     } key;
 
     ogs_assert(f_seid);
+    memset(&key, 0, sizeof(key));   /* the padding is part of the hash key */
     ogs_assert(OGS_OK == ogs_pfcp_f_seid_to_ip(f_seid, &key.ip));
     key.seid = f_seid->seid;
 
