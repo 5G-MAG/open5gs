@@ -1569,17 +1569,23 @@ bool smf_nmbsmf_handle_mbs_session_create(
      * Send PFCP N4mb Session Establishment Request to the UPF
      *********************************************************************/
 
-    if (!smf_mbs_sess_create_mbs_data_forwarding(mbs_sess)) {
-        /* Why: there is no MB-UPF, or the QERs of the flows, and the one of the Session-AMBR, do not fit the OGS_MAX_NUM_OF_QER of a PFCP
-         * session, which is insufficient resources, a 500 in the table of the status codes of the application errors.
+    if (!smf_mbs_upf_any_associated() || !smf_mbs_sess_create_mbs_data_forwarding(mbs_sess)) {
+        /* Why: with no MB-UPF associated the service of this MB-SMF is out, and the consumer is told to select another MB-SMF. No clause tells
+         * when the service is out; it is when none of the PFCP peers is associated.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2, NF_SERVICE_FAILOVER. */
+        bool out_of_service = !smf_mbs_upf_any_associated();
+
+        /* Why: the QERs of the flows, and the one of the Session-AMBR, do not fit the OGS_MAX_NUM_OF_QER of a PFCP session, which is
+         * insufficient resources, a 500 in the table of the status codes of the application errors.
          * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
-        ogs_error("MBS Session Create: %s", mbs_sess->pfcp_node ?
+        ogs_error("MBS Session Create: %s", out_of_service ? "no MB-UPF is associated" : mbs_sess->pfcp_node ?
                 "more MBS QoS flows than can be provisioned over N4mb" : "no MB-UPF to serve the MBS session");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
-            message, "Insufficient resources", mbs_sess->pfcp_node ?
+            message, out_of_service ? "Service unavailable" : "Insufficient resources", out_of_service ?
+            "MBS Session Create failed, no MB-UPF is associated" : mbs_sess->pfcp_node ?
             "MBS Session Create failed, too many MBS QoS flows for this MB-SMF" :
             "MBS Session Create failed, no MB-UPF to serve the MBS session",
-            NMBSMF_MBSSESSION_INSUFFICIENT_RESOURCES);
+            out_of_service ? "NF_SERVICE_FAILOVER" : NMBSMF_MBSSESSION_INSUFFICIENT_RESOURCES);
         smf_mbs_sess_release(mbs_sess);
         rv = OGS_ERROR;
         goto cleanup;

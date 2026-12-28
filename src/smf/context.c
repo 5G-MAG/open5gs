@@ -7017,6 +7017,16 @@ static ogs_pfcp_node_t *selected_mbs_upf_node(ogs_pfcp_node_t *current, smf_mbs_
     return ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
 }
 
+bool smf_mbs_upf_any_associated(void)
+{
+    ogs_pfcp_node_t *node = NULL;
+
+    ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node)
+        if (OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated))
+            return true;
+    return false;
+}
+
 /*
  * TS 23.247 V19.3.0 clause 7.1.3: "The selection and reselection of the MB-UPF are performed by the MB-SMF by
  * considering MB-UPF deployment. For the local Broadcast/Multicast MBS session and location dependent MBS session,

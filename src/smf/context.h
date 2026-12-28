@@ -1846,6 +1846,8 @@ bool smf_mbs_service_area_covers(const ogs_mbs_service_area_t *area, const ogs_5
 /* The MBS session of \p tmgi (the part, for a location dependent one) that the PDU session \p sess_id joined */
 smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id);
 /* Returns false when no MB-UPF is configured */
+/* Whether a PFCP peer is associated, the MB-UPFs of the MB-SMF being its PFCP peers */
+bool smf_mbs_upf_any_associated(void);
 bool smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess);
 
 /*

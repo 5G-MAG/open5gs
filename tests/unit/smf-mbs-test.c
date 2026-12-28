@@ -3219,6 +3219,18 @@ static void test_create_without_an_mbupf_is_refused(void)
     ogs_pfcp_self()->pfcp_node = node;
 }
 
+/* With PFCP peers but none associated, the service of the MB-SMF is out: the Create is answered with the cause that has its consumer select
+ * another MB-SMF, and no MBS session is made.
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “The request is rejected due to the unavailability of the NF service, and the requester may trigger an immediate re-selection of an alternative NF service based on this information.” */
+static void test_create_with_no_mbupf_associated_is_service_failover(void)
+{
+    CHECK(!ogs_list_empty(&ogs_pfcp_self()->pfcp_peer_list));
+    CHECK(!smf_mbs_upf_any_associated());
+    check_create_is_refused("{\"mbsSession\":{\"tmgiAllocReq\":true,\"serviceType\":\"BROADCAST\",\"snssai\":{\"sst\":1},"
+            "\"mbsServiceArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}]}}}",
+            OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "NF_SERVICE_FAILOVER");
+}
+
 /* An area of cells alone goes to the AMF without taiList, which has at least one TAI when present (TS 29.571 V19.8.0
  * table 5.9.4.4-1), also after its reduction. */
 static void test_area_of_cells_has_no_tai_list(void)
@@ -25886,6 +25898,7 @@ int main(void)
     test_create_refuses_an_area_it_cannot_serve();
     test_update_of_a_fixed_attribute_is_forbidden();
     test_create_without_an_mbupf_is_refused();
+    test_create_with_no_mbupf_associated_is_service_failover();
     test_area_of_cells_has_no_tai_list();
     test_amf_entries();
     test_e298181fc24a_the_status_notify_is_marked_as_a_callback();
