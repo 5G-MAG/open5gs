@@ -518,11 +518,11 @@ static void test_31f79d72343c_server_redirects(void)
     CHECK(!answer.answered);
 
     /* what is not acceptable */
-    CHECK(!smf_mbs_redirect_configure(NULL, NULL, NULL, NULL));
-    CHECK(!smf_mbs_redirect_configure("ftp://127.0.0.14:7777", NULL, NULL, NULL));
-    CHECK(!smf_mbs_redirect_configure("http://127.0.0.14:7777/path", NULL, NULL, NULL));
-    CHECK(!smf_mbs_redirect_configure("http://127.0.0.14:7777", NULL, "309", NULL));
-    CHECK(!smf_mbs_redirect_configure("http://127.0.0.14:7777", NULL, NULL, "sometimes"));
+    CHECK(!smf_mbs_redirect_configure(NULL, "3f1b2c3e-0000-4000-8000-000000000014", NULL, NULL));
+    CHECK(!smf_mbs_redirect_configure("ftp://127.0.0.14:7777", "3f1b2c3e-0000-4000-8000-000000000014", NULL, NULL));
+    CHECK(!smf_mbs_redirect_configure("http://127.0.0.14:7777/path", "3f1b2c3e-0000-4000-8000-000000000014", NULL, NULL));
+    CHECK(!smf_mbs_redirect_configure("http://127.0.0.14:7777", "3f1b2c3e-0000-4000-8000-000000000014", "309", NULL));
+    CHECK(!smf_mbs_redirect_configure("http://127.0.0.14:7777", "3f1b2c3e-0000-4000-8000-000000000014", NULL, "sometimes"));
     CHECK(!smf_mbs_redirect_is_enabled());
 
     /* the default: 307, for what is not held */
@@ -536,15 +536,51 @@ static void test_31f79d72343c_server_redirects(void)
     CHECK_STR("nfinst=3f1b2c3e-0000-4000-8000-000000000014", answer.target_nf_id);
 
     /* 308, and every request */
-    CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777", NULL, "308", "always"));
+    CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777", "3f1b2c3e-0000-4000-8000-000000000014", "308", "always"));
     smf_mbs_redirect_begin(request);
     CHECK(smf_mbs_redirect_answer((ogs_sbi_stream_t *)&fake_stream, &message, true));
     CHECK(answer.answered && answer.status == 308);
     CHECK_STR("http://127.0.0.14:7777/nmbsmf-mbs-session/v1/mbs-sessions/ref-1?a=b", answer.location);
-    CHECK(answer.target_nf_id == NULL);
+    CHECK_STR("nfinst=3f1b2c3e-0000-4000-8000-000000000014", answer.target_nf_id);
 
     ogs_sbi_request_free(request);
     smf_mbs_redirect_reset();
+}
+
+/* Case c1793cdb48fa: the redirection names the MB-SMF that the request is redirected to, in every case: a smf.mbsRedirect without the
+ * NF instance ID of that MB-SMF is not accepted, and a redirection (307 or 308, for what is not held or for every request) always
+ * has the 3gpp-Sbi-Target-Nf-Id header.
+ * TS 29.532 V19.3.0 clause 6.1.10: “If an MB-SMF within an MB-SMF set redirects a service request to a different MB-SMF of the set using an 307 Temporary Redirect or 308 Permanent Redirect status code, the identity of the new MB-SMF towards which the service request is redirected shall be indicated in the 3gpp-Sbi-Target-Nf-Id header of the 307 Temporary Redirect or 308 Permanent Redirect response as specified in clause 6.10.9.1 of 3GPP TS 29.500 [4].” */
+static void test_c1793cdb48fa_every_redirection_has_the_target_nf_id_header(void)
+{
+    static const struct { const char *status, *when; int code; } kinds[] = {
+        { NULL, NULL, 307 }, { "307", NULL, 307 }, { "308", NULL, 308 }, { "308", "always", 308 }, { NULL, "always", 307 },
+    };
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = request_new(SESSION_PATH, "a", "b");
+    size_t i;
+
+    memset(&message, 0, sizeof(message));
+    message.h.uri = request->h.uri;
+
+    /* a redirection that cannot name the MB-SMF is not configured, whatever else it has */
+    smf_mbs_redirect_reset();
+    for (i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++)
+        CHECK(!smf_mbs_redirect_configure("http://127.0.0.14:7777", NULL, kinds[i].status, kinds[i].when));
+    CHECK(!smf_mbs_redirect_is_enabled());
+
+    for (i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777", "3f1b2c3e-0000-4000-8000-000000000014", kinds[i].status, kinds[i].when));
+        smf_mbs_redirect_begin(request);
+        answer_clear();
+        CHECK(smf_mbs_redirect_answer((ogs_sbi_stream_t *)&fake_stream, &message, false));
+        CHECK(answer.answered && answer.status == kinds[i].code);
+        CHECK_STR("nfinst=3f1b2c3e-0000-4000-8000-000000000014", answer.target_nf_id);
+    }
+
+    ogs_sbi_request_free(request);
+    smf_mbs_redirect_reset();
+    answer_clear();
 }
 
 #define MB_SMF_NF_ID "3f1b2c3e-0000-4000-8000-000000000014"
@@ -627,7 +663,7 @@ static void test_c02fc6b74a1c_handlers_redirect_what_is_not_held(void)
     smf_nmbsmf_handle_status_subscribe((ogs_sbi_stream_t *)&fake_stream, &message);
     CHECK(answer.answered && answer.status == 404);
 
-    CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777", NULL, NULL, NULL));
+    CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777", "3f1b2c3e-0000-4000-8000-000000000014", NULL, NULL));
     smf_mbs_redirect_begin(request);
     answer_clear();
     smf_nmbsmf_handle_status_subscribe((ogs_sbi_stream_t *)&fake_stream, &message);
@@ -648,7 +684,7 @@ static void test_c02fc6b74a1c_handlers_redirect_what_is_not_held(void)
     smf_nmbsmf_handle_tmgi_deallocate((ogs_sbi_stream_t *)&fake_stream, &message);
     CHECK(answer.answered && answer.status == 404);
 
-    CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777", NULL, "308", NULL));
+    CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777", "3f1b2c3e-0000-4000-8000-000000000014", "308", NULL));
     smf_mbs_redirect_begin(request);
     answer_clear();
     smf_nmbsmf_handle_tmgi_deallocate((ogs_sbi_stream_t *)&fake_stream, &message);
@@ -814,6 +850,7 @@ int main(void)
     test_91d55b15a817_permanent_redirect();
     test_d7dec177b1df_redirection_not_followed();
     test_31f79d72343c_server_redirects();
+    test_c1793cdb48fa_every_redirection_has_the_target_nf_id_header();
     test_31f79d72343c_the_target_nf_id_header_has_the_nfinst_parameter();
     test_c02fc6b74a1c_handlers_redirect_what_is_not_held();
     test_e750e651a109_the_request_to_the_pcf_is_repeated_towards_the_other_pcf();

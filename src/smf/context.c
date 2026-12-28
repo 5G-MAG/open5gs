@@ -1584,7 +1584,8 @@ int smf_context_parse_config(void)
                     }
                     if (!smf_mbs_redirect_configure(uri, nf_instance_id, status, when)) {
                         ogs_error("`smf.mbsRedirect` [uri: %s, nf_instance_id: %s, status: %s, when: %s] is not acceptable: uri is "
-                                "an http or https apiRoot without a path; status is 307 or 308; when is unknownResource or always",
+                                "an http or https apiRoot without a path; nf_instance_id is the NF instance ID of the MB-SMF that uri names; "
+                                "status is 307 or 308; when is unknownResource or always",
                                 uri ? uri : "", nf_instance_id ? nf_instance_id : "", status ? status : "", when ? when : "");
                         return OGS_ERROR;
                     }
