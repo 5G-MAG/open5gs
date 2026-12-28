@@ -68,6 +68,7 @@ libupf_sources = files('''
     group-router.h
     iptv.h
     smf-set.h
+    nrf-path.h
     mbs-charging.h
 
     rule-match.c
@@ -95,6 +96,7 @@ libupf_sources = files('''
     group-router.c
     iptv.c
     smf-set.c
+    nrf-path.c
     mbs-charging.c
 '''.split())
 
@@ -117,6 +119,7 @@ libupf = static_library('upf',
     sources : libupf_sources,
     dependencies : [
         libmetrics_dep,
+        libsbi_dep,
         libpfcp_dep,
         libtun_dep,
         libarp_nd_dep,
@@ -127,6 +130,7 @@ libupf_dep = declare_dependency(
     link_with : libupf,
     dependencies : [
         libmetrics_dep,
+        libsbi_dep,
         libpfcp_dep,
         libtun_dep,
         libarp_nd_dep,

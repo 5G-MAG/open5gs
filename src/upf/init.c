@@ -22,6 +22,7 @@
 #include "pfcp-path.h"
 #include "metrics.h"
 #include "multicastrouter-path.h"
+#include "nrf-path.h"
 
 static ogs_thread_t *thread;
 static void upf_main(void *data);
@@ -64,6 +65,9 @@ int upf_initialize(void)
     rv = upf_context_parse_config();
     if (rv != OGS_OK) return rv;
 
+    rv = upf_nrf_init();
+    if (rv != OGS_OK) return rv;
+
     rv = ogs_pfcp_ue_pool_generate();
     if (rv != OGS_OK) return rv;
 
@@ -80,6 +84,8 @@ int upf_initialize(void)
         if (rv != OGS_OK) return rv;
     }
 
+    upf_nrf_open();
+
     thread = ogs_thread_create(upf_main, NULL);
     if (!thread) return OGS_ERROR;
 
@@ -92,9 +98,12 @@ void upf_terminate(void)
 {
     if (!initialized) return;
 
+    upf_nrf_deregister();
     upf_event_term();
 
     ogs_thread_destroy(thread);
+
+    upf_nrf_final();
 
     upf_pfcp_close();
     upf_gtp_close();
@@ -155,6 +164,11 @@ static void upf_main(void *data)
                 break;
 
             ogs_assert(e);
+            if (e->id < UPF_EVT_BASE) {
+                upf_nrf_handle_event((ogs_event_t *)e);
+                ogs_event_free(e);
+                continue;
+            }
             ogs_fsm_dispatch(&upf_sm, e);
             upf_event_free(e);
         }

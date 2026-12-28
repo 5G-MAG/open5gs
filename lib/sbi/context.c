@@ -152,8 +152,10 @@ static int ogs_sbi_context_validation(
 
     ogs_assert(context_initialized == 1);
 
-    /* If SMF is only used in 4G EPC, no SBI interface is required.  */
-    if (local && strcmp(local, "smf") != 0 && ogs_sbi_server_first() == NULL) {
+    /* If SMF is only used in 4G EPC, no SBI interface is required.
+     * The UPF only registers in the NRF, as a client.  */
+    if (local && strcmp(local, "smf") != 0 && strcmp(local, "upf") != 0 &&
+        ogs_sbi_server_first() == NULL) {
         ogs_error("No %s.sbi.address: in '%s'", local, ogs_app()->file);
         return OGS_ERROR;
     }

@@ -235,6 +235,8 @@ int upf_context_parse_config(void)
                     /* handle config in pfcp library */
                 } else if (!strcmp(upf_key, "session")) {
                     /* handle config in pfcp library */
+                } else if (!strcmp(upf_key, "sbi") || !strcmp(upf_key, "mbUpfInfo")) {
+                    /* handle config in nrf-path.c */
                 } else if (!strcmp(upf_key, "metrics")) {
                     /* handle config in metrics library */
                 } else if (!strcmp(upf_key, "averaging_window")) {

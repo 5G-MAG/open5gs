@@ -403,7 +403,9 @@ void ogs_sbi_nf_state_registered(ogs_fsm_t *s, ogs_event_t *e)
 
             ogs_sbi_collocated_nf_register();
 
-            ogs_nnrf_nfm_send_nf_list_retrieve();
+            /* only the NF instances subscribed to are kept */
+            if (!ogs_list_empty(&ogs_sbi_self()->subscription_spec_list))
+                ogs_nnrf_nfm_send_nf_list_retrieve();
         }
         break;
 

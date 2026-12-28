@@ -380,6 +380,14 @@ upf_smf_set_unit_exe = executable('upf-smf-set',
 
 test('upf-smf-set', upf_smf_set_unit_exe, is_parallel : false, suite: 'unit')
 
+upf_nrf_unit_exe = executable('upf-nrf',
+    sources : files('upf-nrf-test.c'),
+    include_directories : include_directories('../../src/upf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libupf_dep)
+
+test('upf-nrf', upf_nrf_unit_exe, is_parallel : false, suite: 'unit')
+
 upf_group_router_unit_exe = executable('upf-group-router',
     sources : files('upf-group-router-test.c'),
     include_directories : include_directories('../../src/upf'),
