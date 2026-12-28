@@ -127,6 +127,8 @@ typedef struct ogs_pfcp_node_s {
 
     ogs_pfcp_up_function_features_t up_function_features;
     int up_function_features_len;
+
+    bool            association_released;   /* by the peer: it is not asked for another one at once */
 } ogs_pfcp_node_t;
 
 typedef enum {

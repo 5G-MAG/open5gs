@@ -226,6 +226,55 @@ static void associate(int n)
     send_from(n, message, OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE, 0, ++sequence_number);
 }
 
+static uint8_t update(int n)
+{
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
+    ogs_pfcp_association_update_request_t *req = &message->pfcp_association_update_request;
+
+    forget();
+    put_node_id(&req->node_id, n);
+    send_from(n, message, OGS_PFCP_ASSOCIATION_UPDATE_REQUEST_TYPE, 0, ++sequence_number);
+    if (!smf[n].message || smf[n].message->h.type != OGS_PFCP_ASSOCIATION_UPDATE_RESPONSE_TYPE ||
+            !smf[n].message->pfcp_association_update_response.node_id.presence)
+        return 0;
+    return smf[n].message->pfcp_association_update_response.cause.u8;
+}
+
+static uint8_t release(int n)
+{
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
+
+    forget();
+    put_node_id(&message->pfcp_association_release_request.node_id, n);
+    send_from(n, message, OGS_PFCP_ASSOCIATION_RELEASE_REQUEST_TYPE, 0, ++sequence_number);
+    if (!smf[n].message || smf[n].message->h.type != OGS_PFCP_ASSOCIATION_RELEASE_RESPONSE_TYPE ||
+            !smf[n].message->pfcp_association_release_response.node_id.presence)
+        return 0;
+    return smf[n].message->pfcp_association_release_response.cause.u8;
+}
+
+static ogs_pfcp_node_t *node_of(int n)
+{
+    ogs_pfcp_node_t *node = NULL;
+
+    ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node)
+        if (node->addr_list && node->addr_list->sin.sin_addr.s_addr == addr_of(n))
+            return node;
+    return NULL;
+}
+
+/* No answer to the heartbeats */
+static void fails(int n)
+{
+    upf_event_t *e = upf_event_new(UPF_EVT_N4_NO_HEARTBEAT);
+
+    e->pfcp_node = node_of(n);
+    ogs_assert(e->pfcp_node);
+    upf_state_operational(&upf_sm, e);
+    upf_event_free(e);
+    smfs_receive();
+}
+
 /* === PFCP sessions ==================================================== */
 
 static upf_sess_t *establish(int n, uint64_t seid)
@@ -270,7 +319,49 @@ static upf_sess_t *establish(int n, uint64_t seid)
     return upf_sess_find_by_smf_n4_f_seid(&f_seid);
 }
 
+static upf_mbs_sess_t *mbs_session(int n, uint64_t seid)
+{
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
+    upf_mbs_sess_t *mbs_sess = NULL;
+
+    put_f_seid(&message->pfcp_session_establishment_request.cp_f_seid, n, seid);
+    mbs_sess = upf_mbs_sess_add_by_message(message);
+    ogs_assert(mbs_sess);
+    OGS_SETUP_PFCP_NODE(mbs_sess, node_of(n));
+    ogs_free(message);
+    return mbs_sess;
+}
+
 /* === Tests ============================================================ */
+
+/* TS 29.244 V19.6.0 clause 6.2.7.2.2: the UP function “shall send a PFCP Association Update Response with an appropriate error
+ * cause if the Node ID is not known by the UP Function”
+ *
+ * TS 29.244 V19.6.0 clause 6.2.8.3: “shall delete all the PFCP sessions related to that PFCP association locally” */
+static void test_update_and_release_of_an_association(void)
+{
+    CHECK(update(1) == OGS_PFCP_CAUSE_NO_ESTABLISHED_PFCP_ASSOCIATION);
+    CHECK(release(1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+
+    forget();
+    associate(1);
+    CHECK(smf[1].message && smf[1].message->h.type == OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE);
+    CHECK(update(1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+
+    associate(2);
+    CHECK(establish(1, 11) && establish(2, 21));
+    mbs_session(1, 12);
+    CHECK(release(1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && smf[1].num == 1 && smf[2].num == 0);
+    CHECK(ogs_list_count(&upf_self()->sess_list) == 1 && ogs_list_count(&upf_self()->upf_mbs_sess_list) == 0);
+    CHECK(update(1) == OGS_PFCP_CAUSE_NO_ESTABLISHED_PFCP_ASSOCIATION);
+
+    /* without an SMF set, the PFCP sessions wait for the SMF that does not answer */
+    fails(2);
+    CHECK(ogs_list_count(&upf_self()->sess_list) == 1);
+    associate(2);
+    release(2);
+    CHECK(ogs_list_count(&upf_self()->sess_list) == 0);
+}
 
 /* TS 29.244 V19.6.0 clause 5.21.3.1: “the UP function shall always return the full list of UE IP address/prefix in the UE IP
  * Address IE(s) it has assigned to the PDR(s)” */
@@ -299,6 +390,7 @@ static void test_ue_ip_address_that_the_upf_chooses(void)
     }
     other = establish(1, 12);
     CHECK(other && other->ipv4->addr[0] != sess->ipv4->addr[0]);
+    release(1);
 }
 
 int main(void)
@@ -312,6 +404,7 @@ int main(void)
     for (n = 1; n < NUM_OF_SMF; n++)
         smf_open(n);
 
+    test_update_and_release_of_an_association();
     test_ue_ip_address_that_the_upf_chooses();
 
     printf("upf-smf-set: %d checks, %d failed\n", checks, failures);

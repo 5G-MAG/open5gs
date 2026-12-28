@@ -141,7 +141,10 @@ static void pfcp_recv_cb(short when, ogs_socket_t fd, void *data)
             pfcp_status == OGS_PFCP_STATUS_SUCCESS ? &node_id : NULL, &from);
     if (!node) {
         if (message->h.type == OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE ||
-            message->h.type == OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE) {
+            message->h.type == OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE ||
+            /* these are answered although no association is known */
+            message->h.type == OGS_PFCP_ASSOCIATION_UPDATE_REQUEST_TYPE ||
+            message->h.type == OGS_PFCP_ASSOCIATION_RELEASE_REQUEST_TYPE) {
             ogs_assert(pfcp_status == OGS_PFCP_STATUS_SUCCESS);
             node = ogs_pfcp_node_add(&ogs_pfcp_self()->pfcp_peer_list,
                     &node_id, &from);

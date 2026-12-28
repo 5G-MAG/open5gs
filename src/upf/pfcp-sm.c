@@ -26,6 +26,7 @@
 #include "n4-handler.h"
 #include "n4mb-handler.h"
 #include "path-management.h"
+#include "smf-set.h"
 
 static void pfcp_restoration(ogs_pfcp_node_t *node);
 static void node_timeout(ogs_pfcp_xact_t *xact, void *data);
@@ -82,8 +83,10 @@ void upf_pfcp_state_will_associate(ogs_fsm_t *s, upf_event_t *e)
             ogs_timer_start(node->t_association,
                 ogs_local_conf()->time.message.pfcp.association_interval);
 
-            ogs_pfcp_up_send_association_setup_request(node, node_timeout);
+            if (!node->association_released)
+                ogs_pfcp_up_send_association_setup_request(node, node_timeout);
         }
+        node->association_released = false;
         break;
 
     case OGS_FSM_EXIT_SIG:
@@ -136,6 +139,13 @@ void upf_pfcp_state_will_associate(ogs_fsm_t *s, upf_event_t *e)
             ogs_pfcp_up_handle_association_setup_response(node, xact,
                     &message->pfcp_association_setup_response);
             OGS_FSM_TRAN(s, upf_pfcp_state_associated);
+            break;
+        case OGS_PFCP_ASSOCIATION_UPDATE_REQUEST_TYPE:
+            upf_smf_set_handle_association_update_request(node, xact, &message->pfcp_association_update_request, false);
+            break;
+        case OGS_PFCP_ASSOCIATION_RELEASE_REQUEST_TYPE:
+            /* TS 29.244 V19.6.0 clause 6.2.8.3: “The UP function always accepts a PFCP Association Release Request.” */
+            ogs_expect(OGS_OK == upf_smf_set_send_association_release_response(xact));
             break;
         default:
             ogs_warn("cannot handle PFCP message type[%d]",
@@ -276,6 +286,17 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
                     ogs_sockaddr_to_string_static(node->addr_list));
             ogs_pfcp_up_handle_association_setup_response(node, xact,
                     &message->pfcp_association_setup_response);
+            break;
+        case OGS_PFCP_ASSOCIATION_UPDATE_REQUEST_TYPE:
+            upf_smf_set_handle_association_update_request(node, xact, &message->pfcp_association_update_request, true);
+            break;
+        case OGS_PFCP_ASSOCIATION_RELEASE_REQUEST_TYPE:
+            ogs_info("PFCP association released by %s", ogs_sockaddr_to_string_static(node->addr_list));
+            ogs_expect(OGS_OK == upf_smf_set_send_association_release_response(xact));
+            /* TS 29.244 V19.6.0 clause 6.2.8.3: “shall delete all the PFCP sessions related to that PFCP association locally” */
+            pfcp_restoration(node);
+            node->association_released = true;
+            OGS_FSM_TRAN(s, upf_pfcp_state_will_associate);
             break;
         case OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE:
             // TODO (borieher): Find a better way to differentiate the messages
