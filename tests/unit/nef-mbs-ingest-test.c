@@ -57,7 +57,17 @@ static const char config[] =
     "    - tai:\n"
     "        plmn_id: { mcc: 999, mnc: 70 }\n"
     "        tac: 2\n"
-    "      civic_address: { country: ES, A3: Valencia, A6: Colon }\n";
+    "      civic_address: { country: ES, A3: Valencia, A6: Colon }\n"
+    "    - tai:\n"
+    "        plmn_id: { mcc: 999, mnc: 70 }\n"
+    "        tac: 3\n"
+    "      geographic_area: { circle: { lat: 39.48, lon: -0.34, radius: 5000 } }\n"
+    "      ntn: true\n"
+    "    - tai:\n"
+    "        plmn_id: { mcc: 999, mnc: 70 }\n"
+    "        tac: 4\n"
+    "      geographic_area: { circle: { lat: -33.9, lon: 18.4, radius: 5000 } }\n"
+    "      ntn: false\n";
 
 static int status_of(ogs_pool_id_t s)
 {
@@ -320,8 +330,9 @@ static void test_ingest_session_with_errors(void)
         { "'a':{" OBJECT ",'tgtServAreas':{'taiList':[" TAI("000001") "]}}",
             "'OPTIONAL_IE_INCORRECT'", "'/mbsDisSessInfos/a/tgtServAreas'" },
     };
-    char *service = have_service();
+    char *service = have_service(), *multicast = NULL;
     ogs_pool_id_t s;
+    sent_t *r = NULL;
     int i;
 
     for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
@@ -335,6 +346,31 @@ static void test_ingest_session_with_errors(void)
     s = af_sends("POST", SESSIONS, "{'mbsUserServId':'us-7','mbsDisSessInfos':{'a':{" OBJECT "}}}");
     CHECK(status_of(s) == 400);
     CHECK(has(response_of(s), "/invalidParams/0/param", "'/mbsUserServId'"));
+    /* over NR NTN (TS 23.247 clause 6.21), and not */
+    s = af_sends("POST", SESSIONS, fmt("{'mbsUserServId':'%s','mbsDisSessInfos':{'a':{" OBJECT ",'extTgtServAreas':"
+            "{'geographicAreaList':[{'shape':'POINT','point':{'lat':39.48,'lon':-0.34}}]}},"
+            "'b':{" OBJECT ",'extTgtServAreas':{'geographicAreaList':[{'shape':'POINT','point':{'lat':-33.9,'lon':18.4}}]}},"
+            "'c':{" OBJECT ",'locationDependent':true,'extTgtServAreas':{'geographicAreaList':[{'shape':'POINT','point':"
+            "{'lat':39.48,'lon':-0.34}}]}}}}", id_of(service)));
+    r = next_request();
+    CHECK(has(r, "/mbsDisSessInfos/a/tgtServAreas",
+            "{'taiList':[" TAI("000003") "],'intendedServAreaList':['gxwTHX/hDQAAgA==']}"));
+    CHECK(has(r, "/mbsDisSessInfos/b/tgtServAreas", "{'taiList':[" TAI("000004") "]}"));
+    CHECK(has(r, "/mbsDisSessInfos/c/tgtServAreas", "{'taiList':[" TAI("000003") "]}"));
+    answer(r, 403, NULL, NULL);
+    CHECK(status_of(s) == 403);
+    s = af_sends("POST", SERVICES, "{'extServiceIds':['urn:x:2'],'servType':'MULTICAST','servClass':'urn:x',"
+            "'servAnnModes':['PASSED_BACK'],'servNameDescs':[{'language':'en','servName':'News'}]}");
+    answer_from(next_request(), MBSF_ID, 201, "{'extServiceIds':['urn:x:2'],'servType':'MULTICAST','servClass':'urn:x',"
+            "'servAnnModes':['PASSED_BACK'],'servNameDescs':[{'language':'en','servName':'News'}]}", MBSF_SERVICE);
+    multicast = path_of(s);
+    s = af_sends("POST", SESSIONS, fmt("{'mbsUserServId':'%s','mbsDisSessInfos':{'a':{" OBJECT ",'extTgtServAreas':"
+            "{'geographicAreaList':[{'shape':'POINT','point':{'lat':39.48,'lon':-0.34}}]}}}}", id_of(multicast)));
+    r = next_request();
+    CHECK(has(r, "/mbsDisSessInfos/a/tgtServAreas", "{'taiList':[" TAI("000003") "]}"));
+    answer(r, 403, NULL, NULL);
+    CHECK(status_of(s) == 403);
+    delete(multicast);
     /* the cause is of the feature MBSErrorHandling */
     s = af_sends("POST", SESSIONS, fmt("{'mbsUserServId':'%s','mbsDisSessInfos':{'a':{" OBJECT ","
             "'extTgtServAreas':" PLACES("{'country':'FR'}") "}},'suppFeat':'8'}", id_of(service)));

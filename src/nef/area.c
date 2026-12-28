@@ -18,6 +18,7 @@
  */
 
 #include "area.h"
+#include "intended-area.h"
 #include "schema.h"
 
 #include <math.h>
@@ -42,6 +43,7 @@ cJSON *nef_area_list_from_conf(const cJSON *conf)
                 entry, "geographic_area");
         const cJSON *civic = cJSON_GetObjectItemCaseSensitive(
                 entry, "civic_address");
+        const char *ntn = nef_json_string(entry, "ntn");
         nef_schema_error_t error;
         cJSON *item = cJSON_CreateObject();
 
@@ -55,6 +57,10 @@ cJSON *nef_area_list_from_conf(const cJSON *conf)
         if (civic)
             cJSON_AddItemToObject(item, "civicAddress",
                     cJSON_Duplicate(civic, true));
+        if (ntn && !ogs_strcasecmp(ntn, "true"))
+            cJSON_AddTrueToObject(item, "isNtn");
+        else if (ntn && ogs_strcasecmp(ntn, "false") != 0)
+            cJSON_AddStringToObject(item, "isNtn", ntn);
 
         if (!nef_schema_check(&nef_schema_area_conf, item, &error)) {
             ogs_error("The `area` [%d] of the NEF is not correct: %s %s",
@@ -210,6 +216,38 @@ cJSON *nef_area_from_external(const cJSON *external)
     }
 
     return without_empty_lists(area);
+}
+
+/*
+ * TS 23.247 V19.3.0 clause 6.21: “Based on local configuration (e.g. related to the received geographical area from an AF), the NEF may determine that an MBS session is targeting a NR NTN network and may be configured to include the NR NTN Intended Service Area derived from the geographical area information in an MBS service area, and to provide this information to the MB-SMF as part of the MBS session creation procedure (see clause 7.1.1.2)”
+ */
+cJSON *nef_area_for_broadcast(const cJSON *external)
+{
+    cJSON *area = nef_area_from_external(external), *list = NULL;
+    const cJSON *item = NULL, *entry = NULL;
+
+    if (!area) return NULL;
+
+    list = cJSON_CreateArray();
+    ogs_assert(list);
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(
+                external, "geographicAreaList")) {
+        bool is_ntn = false;
+
+        cJSON_ArrayForEach(entry, nef_self()->area_list)
+            if (nef_json_is_true(entry, "isNtn") &&
+                geographic_area_matches(cJSON_GetObjectItemCaseSensitive(
+                        entry, "geographicArea"), item))
+                is_ntn = true;
+        if (is_ntn)
+            cJSON_AddItemToArray(list, nef_intended_area_from_geographic(item));
+    }
+    if (list->child)
+        cJSON_AddItemToObject(area, "intendedServAreaList", list);
+    else
+        cJSON_Delete(list);
+
+    return area;
 }
 
 cJSON *nef_area_to_external(const cJSON *external, const cJSON *area)

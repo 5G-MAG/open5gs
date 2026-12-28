@@ -112,7 +112,7 @@ static cJSON *service_area(const cJSON *body)
     const cJSON *area = get(body, "mbsServArea");
 
     return get(area, "geographicAreaList") || get(area, "civicAddressList") ?
-        nef_area_from_external(area) : cJSON_Duplicate(area, true);
+        nef_area_for_broadcast(area) : cJSON_Duplicate(area, true);
 }
 
 /* The MBS User Data Ingest Session of a delivery */

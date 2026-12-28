@@ -36,6 +36,8 @@ cJSON *nef_area_list_from_conf(const cJSON *conf);
 
 /* The MbsServiceArea of the places, NULL if the operator has none there */
 cJSON *nef_area_from_external(const cJSON *external);
+/* The same for a broadcast session, with the NR NTN Intended Service Areas */
+cJSON *nef_area_for_broadcast(const cJSON *external);
 /* The places of the operator that are in both areas, NULL if there is none */
 cJSON *nef_area_to_external(const cJSON *external, const cJSON *area);
 

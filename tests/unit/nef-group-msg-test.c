@@ -58,7 +58,17 @@ static const char config[] =
     "    - tai:\n"
     "        plmn_id: { mcc: 999, mnc: 70 }\n"
     "        tac: 2\n"
-    "      civic_address: { country: ES, A3: Valencia, A6: Colon }\n";
+    "      civic_address: { country: ES, A3: Valencia, A6: Colon }\n"
+    "    - tai:\n"
+    "        plmn_id: { mcc: 999, mnc: 70 }\n"
+    "        tac: 3\n"
+    "      geographic_area: { circle: { lat: 39.48, lon: -0.34, radius: 5000 } }\n"
+    "      ntn: true\n"
+    "    - tai:\n"
+    "        plmn_id: { mcc: 999, mnc: 70 }\n"
+    "        tac: 4\n"
+    "      geographic_area: { circle: { lat: -33.9, lon: 18.4, radius: 5000 } }\n"
+    "      ntn: false\n";
 
 static int status_of(ogs_pool_id_t s)
 {
@@ -292,6 +302,7 @@ static void test_area_without_mbs(void)
     };
     ogs_pool_id_t s;
     char *uri, *path;
+    sent_t *r;
     int i;
 
     for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
@@ -310,6 +321,17 @@ static void test_area_without_mbs(void)
         CHECK(status_of(s) == 200 && has(response_of(s), "/servAreaWithoutMbs", NULL));
         delete(path);
     }
+
+    /* over NR NTN: TS 23.247 clause 6.21 */
+    s = create(DELIVERY(ONE, "{'geographicAreaList':[{'shape':'POINT','point':{'lat':39.48,'lon':-0.34}}]}",
+                START_TIME, END_TIME));
+    answer_from(next_request(), MBSF_ID, 201, "{}", MBSF_SERVICE);
+    r = next_request();
+    CHECK(has(r, "/mbsDisSessInfos/1/tgtServAreas",
+            "{'taiList':[" TAI("000003") "],'intendedServAreaList':['gxwTHX/hDQAAgA==']}"));
+    answer(r, 403, NULL, NULL);
+    expect_deletion(MBSF_SERVICE);
+    CHECK(status_of(s) == 403);
 
     path = have_delivery(USUAL, &uri);
     s = af_sends("PATCH", path, "{'mbsServArea':{'taiList':[" TAI("000008") "," TAI("000009") "]}}");

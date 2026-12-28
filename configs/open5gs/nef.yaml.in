@@ -288,6 +288,9 @@ nef:
 #          - { lat: 39.4700, lon: -0.3800 }
 #          - { lat: 39.4700, lon: -0.3700 }
 #          - { lat: 39.4750, lon: -0.3700 }
+#      # NR NTN cells: the geographic area of the AF goes also to the MB-SMF,
+#      # as an NR NTN Intended Service Area (default: false)
+#      ntn: true
 #
 #  o Ask the PCF to authorize the MBS Service Information of the MBS sessions
 #    before their creation in the MB-SMF (default: false, and the MB-SMF

@@ -489,8 +489,13 @@ static const nef_schema_t ncgi_tai = { .type = NEF_JSON_OBJECT,
     ATTRIBUTES(M("tai", tai), M("cellList", ncgi_list)) };
 static const nef_schema_t ncgi_tai_list =
     { .type = NEF_JSON_ARRAY, .items = &ncgi_tai, .min_items = 1 };
+static const nef_schema_t bytes =
+    { .type = NEF_JSON_STRING, .is_valid = is_base64 };
+static const nef_schema_t bytes_list =
+    { .type = NEF_JSON_ARRAY, .items = &bytes, .min_items = 1 };
 static const nef_schema_t mbs_service_area = { .type = NEF_JSON_OBJECT,
-    ATTRIBUTES(O("ncgiList", ncgi_tai_list), O("taiList", tai_list)),
+    ATTRIBUTES(O("ncgiList", ncgi_tai_list), O("taiList", tai_list),
+            O("intendedServAreaList", bytes_list)),
     .any_of = { "ncgiList", "taiList" } };
 
 /* TS 29.572 */
@@ -575,7 +580,7 @@ static const nef_schema_t external_mbs_service_area = { .type = NEF_JSON_OBJECT,
 const nef_schema_t nef_schema_area_conf = { .type = NEF_JSON_OBJECT,
     ATTRIBUTES(M("mbsServiceArea", mbs_service_area),
             O("geographicArea", geographic_area),
-            O("civicAddress", civic_address)),
+            O("civicAddress", civic_address), O("isNtn", boolean)),
     .any_of = { "geographicArea", "civicAddress" } };
 
 static const nef_schema_t date_time =
@@ -817,7 +822,6 @@ const nef_schema_t nef_schema_ingest_notification = { .type = NEF_JSON_OBJECT,
             M("eventNotifs", event_notifications)) };
 
 /* TS 29.522 clause 5.29.5 */
-static const nef_schema_t payload = { .type = NEF_JSON_STRING, .is_valid = is_base64 };
 static const nef_schema_t any_mbs_service_area = { .type = NEF_JSON_OBJECT,
     ATTRIBUTES(O("ncgiList", ncgi_tai_list), O("taiList", tai_list),
             O("geographicAreaList", geographic_area_list),
@@ -825,7 +829,7 @@ static const nef_schema_t any_mbs_service_area = { .type = NEF_JSON_OBJECT,
     .is_valid = is_one_kind_of_area };
 const nef_schema_t nef_schema_group_msg_delivery = { .type = NEF_JSON_OBJECT,
     ATTRIBUTES(O("afId", string), M("extGroupId", ext_group_id),
-            M("payload", payload), M("mbsServArea", any_mbs_service_area),
+            M("payload", bytes), M("mbsServArea", any_mbs_service_area),
             M("startTime", date_time), M("endTime", date_time),
             M("notifUri", notify_uri), O("nrRedCapUeInfo", string),
             O("suppFeat", supported_features)) };

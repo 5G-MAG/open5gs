@@ -48,7 +48,17 @@ static const char config[] =
     "    - tai:\n"
     "        plmn_id: { mcc: 999, mnc: 70 }\n"
     "        tac: 2\n"
-    "      civic_address: { country: ES, A3: Valencia, A6: Colon }\n";
+    "      civic_address: { country: ES, A3: Valencia, A6: Colon }\n"
+    "    - tai:\n"
+    "        plmn_id: { mcc: 999, mnc: 70 }\n"
+    "        tac: 3\n"
+    "      geographic_area: { circle: { lat: 39.48, lon: -0.34, radius: 5000 } }\n"
+    "      ntn: true\n"
+    "    - tai:\n"
+    "        plmn_id: { mcc: 999, mnc: 70 }\n"
+    "        tac: 4\n"
+    "      geographic_area: { circle: { lat: -33.9, lon: 18.4, radius: 5000 } }\n"
+    "      ntn: true\n";
 
 /* The NRF gives this MB-SMF, if it is asked. */
 static void discover(void)
@@ -249,6 +259,74 @@ static void test_place(void)
     answer(r, 204, NULL, NULL);
     CHECK(status_of(s) == 204);
     delete_session(path);
+}
+
+/*
+ * TS 23.247 V19.3.0 clause 6.21: “The NR NTN Intended Service Area is used in NG-RAN to further restrict the MBS service area denoted by TAIs and/or cell IDs as defined in TS 38.300 [9].”
+ *
+ * The expected values are the areaCoordinates of TS 38.331 clause 6.3.1 in the unaligned PER.
+ */
+static void test_intended_service_area(void)
+{
+#define POINT(lat, lon) "{'lat':" lat ",'lon':" lon "}"
+#define SHAPE(name, attributes) "{'shape':'" name "','point':" attributes "}"
+    static const struct {
+        const char *service, *area, *tais, *intended;
+    } cases[] = {
+        { "'serviceType':'BROADCAST'", "{'shape':'POLYGON','pointList':[" POINT("39.47", "-0.35") ","
+            POINT("39.47", "-0.33") "," POINT("39.49", "-0.34") "," POINT("39.485", "-0.345") "]}",
+            "[" TAI("000003") "]", "['DInBFLf+AkHBFLf+H2HBTvf+ENHBQGf+CYgA']" },
+        { "'serviceType':'BROADCAST'", SHAPE("POINT", POINT("39.48", "-0.34")),
+            "[" TAI("000003") "]", "['gxwTHX/hDQAAgA==']" },
+        /* 120 m: 3 steps of 50 m */
+        { "'serviceType':'BROADCAST'", SHAPE("POINT_UNCERTAINTY_CIRCLE", POINT("39.48", "-0.34") ",'uncertainty':120"),
+            "[" TAI("000003") "]", "['gxwTHX/hDQABgA==']" },
+        { "'serviceType':'BROADCAST'", SHAPE("ELLIPSOID_ARC", POINT("39.48", "-0.34") ",'innerRadius':300,"
+                "'uncertaintyRadius':100,'offsetAngle':0,'includedAngle':90,'confidence':90"),
+            "[" TAI("000003") "]", "['gxwTHX/hDQAEAA==']" },
+        /* the south and the east, and two areas */
+        { "'serviceType':'BROADCAST'", SHAPE("POINT_UNCERTAINTY_CIRCLE", POINT("-33.9", "18.4") ",'uncertainty':200") ","
+            SHAPE("POINT", POINT("39.48", "-0.34")),
+            "[" TAI("000003") "," TAI("000004") "]", "['g1gbToaKzwACAA==','gxwTHX/hDQAAgA==']" },
+        /* only a broadcast session that does not depend on the location is over NR NTN */
+        { "'serviceType':'MULTICAST'", SHAPE("POINT", POINT("39.48", "-0.34")), "[" TAI("000003") "]", NULL },
+        { "'serviceType':'BROADCAST','locationDependent':true", SHAPE("POINT", POINT("39.48", "-0.34")),
+            "[" TAI("000003") "]", NULL },
+    };
+    ogs_pool_id_t s;
+    sent_t *r;
+    char *path;
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        s = create(fmt("'tmgiAllocReq':true,%s,'extMbsServiceArea':{'geographicAreaList':[%s]}",
+                    cases[i].service, cases[i].area), "");
+        r = next_request();
+        CHECK(has(r, "/mbsSession/mbsServiceArea/taiList", cases[i].tais));
+        CHECK(has(r, "/mbsSession/mbsServiceArea/intendedServAreaList", cases[i].intended));
+        answer_from(r, SMF_A, 201, "{'mbsSession':{'serviceType':'BROADCAST','tmgi':" TMGI("0000c2") "}}", SMF_SESSION);
+        CHECK(status_of(s) == 201);
+        delete_session(path_of(s));
+    }
+
+    /* an update of the area changes it too */
+    s = create("'tmgiAllocReq':true,'serviceType':'BROADCAST','extMbsServiceArea':{'geographicAreaList':["
+            SHAPE("POINT", POINT("39.48", "-0.34")) "]}", "");
+    answer_from(next_request(), SMF_A, 201, "{'mbsSession':{'serviceType':'BROADCAST','tmgi':" TMGI("0000c3") "}}",
+            SMF_SESSION);
+    path = path_of(s);
+    s = patch(path, "[{'op':'add','path':'/mbsFsaIdList','value':['0000AA']}]");
+    r = next_request();
+    CHECK(has(r, "", "[{'op':'add','path':'/mbsFsaIdList','value':['0000AA']}]"));
+    answer(r, 204, NULL, NULL);
+    CHECK(status_of(s) == 204);
+    s = patch(path, "[{'op':'replace','path':'/extMbsServiceArea','value':{'geographicAreaList':["
+            SHAPE("POINT_UNCERTAINTY_CIRCLE", POINT("39.48", "-0.34") ",'uncertainty':120") "]}}]");
+    r = next_request();
+    CHECK(has(r, "", "[{'op':'replace','path':'/mbsServiceArea','value':{'taiList':[" TAI("000003") "],"
+            "'intendedServAreaList':['gxwTHX/hDQABgA==']}}]"));
+    answer(r, 204, NULL, NULL);
+    CHECK(status_of(s) == 204);
 }
 
 static void test_update(void)
@@ -786,6 +864,7 @@ int main(void)
     test_requests_with_errors();
     test_place();
     test_mb_smf_with_the_features_of_the_session();
+    test_intended_service_area();
     test_update();
     test_requests_that_cross();
     test_deletion_that_fails();

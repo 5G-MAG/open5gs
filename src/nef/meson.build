@@ -28,6 +28,7 @@ libnef_sources = files('''
     northbound.c
     notify.c
     area.c
+    intended-area.c
     mb-smf.c
     mbs-tmgi.c
     mbs-session.c

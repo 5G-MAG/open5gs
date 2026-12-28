@@ -463,8 +463,8 @@ static const char *const ingest_read_only[] = {
     "failedDistSessions", "redMbsServAreaInfo", NULL
 };
 
-static bool distribution_session_to_mbsf(
-        nef_txn_t *txn, cJSON *session, const char *key);
+static bool distribution_session_to_mbsf(nef_txn_t *txn,
+        cJSON *session, const char *key, bool is_broadcast);
 
 /*
  * [Implementation-defined] Jaime (UPV): an MBS User Service that the NEF does not have is a wrong value of
@@ -476,6 +476,7 @@ static cJSON *ingest_session_to_mbsf(nef_txn_t *txn, const cJSON *body)
             NEF_RESOURCE_MBS_USER_SERVICE,
             nef_json_string(body, "mbsUserServId"));
     cJSON *json = NULL, *session = NULL;
+    const char *service_type = NULL;
     uint64_t features = 0;
     int i;
 
@@ -497,9 +498,11 @@ static cJSON *ingest_session_to_mbsf(nef_txn_t *txn, const cJSON *body)
         remove_attribute(json, ingest_read_only[i]);
     if (!OGS_SBI_FEATURES_IS_SET(txn->features, NEF_INGEST_5MBS2))
         remove_attribute(json, "actPeriodsRepRule");
+    service_type = nef_json_string(service->body, "servType");
     cJSON_ArrayForEach(session,
             cJSON_GetObjectItemCaseSensitive(json, "mbsDisSessInfos")) {
-        if (!distribution_session_to_mbsf(txn, session, session->string)) {
+        if (!distribution_session_to_mbsf(txn, session, session->string,
+                    service_type && !strcmp(service_type, "BROADCAST"))) {
             cJSON_Delete(json);
             return NULL;
         }
@@ -523,8 +526,8 @@ static cJSON *ingest_session_to_mbsf(nef_txn_t *txn, const cJSON *body)
 /*
  * TS 29.580 V19.6.0 table 6.2.6.2.3-1: “This attribute may be present only over the Nmb10/Nmb5 interface and only provided by a trusted/internal AF (i.e. MBS Application Provider).”
  */
-static bool distribution_session_to_mbsf(
-        nef_txn_t *txn, cJSON *session, const char *key)
+static bool distribution_session_to_mbsf(nef_txn_t *txn,
+        cJSON *session, const char *key, bool is_broadcast)
 {
     const cJSON *external = get(session, "extTgtServAreas");
     cJSON *area = NULL;
@@ -548,7 +551,9 @@ static bool distribution_session_to_mbsf(
     }
     if (!external) return true;
 
-    area = nef_area_from_external(external);
+    /* TS 23.247 clause 6.21, NOTE 3: a location dependent one is not over NR NTN */
+    area = is_broadcast && !nef_json_is_true(session, "locationDependent") ?
+        nef_area_for_broadcast(external) : nef_area_from_external(external);
     if (!area) {
         nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_FORBIDDEN,
                 OGS_SBI_FEATURES_IS_SET(txn->features,

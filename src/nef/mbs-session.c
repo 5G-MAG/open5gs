@@ -126,18 +126,28 @@ static const cJSON *get(const cJSON *json, const char *name)
     return cJSON_GetObjectItemCaseSensitive(json, name);
 }
 
+/* TS 23.247 clause 6.21, NOTE 3: a location dependent session is not over NR NTN */
+static cJSON *area_from_external(const cJSON *session)
+{
+    const cJSON *external = get(session, "extMbsServiceArea");
+    const char *service_type = nef_json_string(session, "serviceType");
+
+    return service_type && !strcmp(service_type, "BROADCAST") &&
+        !nef_json_is_true(session, "locationDependent") ?
+            nef_area_for_broadcast(external) : nef_area_from_external(external);
+}
+
 /*
  * What the MB-SMF and the PCF receive: the area in tracking areas and cells. False, with the end of the transaction, if
  * the operator has none there.
  */
 static bool translate_area(nef_txn_t *txn, cJSON *session)
 {
-    const cJSON *external = get(session, "extMbsServiceArea");
     cJSON *area = NULL;
 
-    if (!external) return true;
+    if (!get(session, "extMbsServiceArea")) return true;
 
-    area = nef_area_from_external(external);
+    area = area_from_external(session);
     if (!area) {
         nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_FORBIDDEN,
                 "MBS_SERVICE_AREA_NOT_SUPPORTED", NULL);
@@ -702,7 +712,7 @@ void nef_handle_mbs_session_update(nef_txn_t *txn)
 
     old = cJSON_Duplicate(resource->body, true);
     if (get(old, "extMbsServiceArea")) {
-        cJSON *area = nef_area_from_external(get(old, "extMbsServiceArea"));
+        cJSON *area = area_from_external(old);
 
         if (area)
             nef_json_set(old, "mbsServiceArea", area);
