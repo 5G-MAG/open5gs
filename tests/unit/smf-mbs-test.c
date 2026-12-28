@@ -1483,7 +1483,7 @@ static void test_per_flow_user_plane(void)
     if (!mbs_sess) return;
     ogs_list_init(&mbs_sess->mbs_qos_flow_list);
     ogs_list_init(&mbs_sess->mbs_fsa_id_list);
-    for (i = 0; i < OGS_MAX_NUM_OF_QER + 1; i++) {
+    for (i = 0; i < SMF_MBS_MAX_FLOWS + 1; i++) {
         smf_mbs_qos_flow_t *flow = ogs_calloc(1, sizeof(*flow));
         flow->qfi = i + 1;
         ogs_list_add(&mbs_sess->mbs_qos_flow_list, flow);
@@ -2027,7 +2027,33 @@ static int update_qer_mbr(smf_mbs_sess_t *mbs_sess, const smf_mbs_flow_change_t 
     return 0;
 }
 
-/* The MB-UPF enforces the MFBR of a GBR flow and the MBS Session-AMBR on the only non-GBR flow.
+/* The QER of the MBS Session-AMBR in the N4mb Session Establishment Request: it has no QFI. Returns its ID, 0 for none. */
+static uint32_t common_qer(smf_mbs_sess_t *mbs_sess, uint64_t *mbr)
+{
+    ogs_pfcp_message_t *msg = build_and_parse_establishment(mbs_sess);
+    ogs_pfcp_tlv_create_qer_t *qer = msg ? msg->pfcp_session_establishment_request.create_qer : NULL;
+    ogs_pfcp_bitrate_t rate;
+    int i;
+
+    for (i = 0; qer && i < OGS_MAX_NUM_OF_QER && qer[i].presence; i++) {
+        if (qer[i].qos_flow_identifier.presence)
+            continue;
+        CHECK(qer[i].maximum_bitrate.presence && !qer[i].guaranteed_bitrate.presence && !qer[i].qer_indications.presence);
+        ogs_pfcp_parse_bitrate(&rate, &qer[i].maximum_bitrate);
+        *mbr = rate.downlink;
+        return qer[i].qer_id.u32;
+    }
+    return 0;
+}
+
+/* The QER IDs of a Create PDR or an Update PDR are that of the flow, and \p common (0 for none) */
+static bool has_qers(const ogs_pfcp_tlv_qer_id_t *id, const smf_mbs_qos_flow_t *flow, uint32_t common)
+{
+    return id[0].presence && id[0].u32 == flow->pdr->qer->id && flow->pdr->qer->qfi == flow->qfi &&
+        id[1].presence == (common != 0) && (!common || id[1].u32 == common) && !id[2].presence;
+}
+
+/* The MB-UPF enforces the MFBR of a GBR flow and the MBS Session-AMBR on the non-GBR flows together.
  * - TS 23.247 V19.3.0 clause 6.6: "Session-AMBR if provided is enforced at MB-UPF but not communicated to NG-RAN."
  */
 static void test_enforced_bit_rates(void)
@@ -2043,6 +2069,7 @@ static void test_enforced_bit_rates(void)
     smf_mbs_update_t update;
     const char *detail = NULL;
     uint64_t mbr = 0, gbr = 0;
+    uint32_t ambr_qer = 0;
 
     CHECK(mbs_sess != NULL);
     if (!mbs_sess)
@@ -2050,7 +2077,15 @@ static void test_enforced_bit_rates(void)
     CHECK(create_qer_bit_rates(mbs_sess, 1, &mbr, &gbr));
     CHECK(mbr == 4500000 && gbr == 2000000);
     CHECK(create_qer_bit_rates(mbs_sess, 2, &mbr, &gbr));
-    CHECK(mbr == 1000000 && gbr == 0);
+    CHECK(mbr == 0 && gbr == 0);
+    ambr_qer = common_qer(mbs_sess, &mbr);
+    CHECK(ambr_qer && mbr == 1000000);
+    {
+        ogs_pfcp_message_t *msg = build_and_parse_establishment(mbs_sess);
+
+        CHECK(msg && has_qers(msg->pfcp_session_establishment_request.create_pdr[0].qer_id, flow_of(mbs_sess, "1"), 0));
+        CHECK(msg && has_qers(msg->pfcp_session_establishment_request.create_pdr[1].qer_id, flow_of(mbs_sess, "2"), ambr_qer));
+    }
     /* the Session-AMBR is not in the N2 information of the non-GBR flow */
     CHECK(qos_parameters_of_flow(mbs_sess, false, 2) && !qos_parameters_of_flow(mbs_sess, false, 2)->gBR_QosInformation);
 
@@ -2068,27 +2103,85 @@ static void test_enforced_bit_rates(void)
                 !msg->pfcp_session_modification_request.update_qer[0].qer_indications.presence);
     }
 
-    /* another Session-AMBR: an Update QER of the non-GBR flow, nothing for NG-RAN */
+    /* another Session-AMBR: an Update QER, nothing for NG-RAN */
     CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
             "/mbsServInfo/mbsSessionAmbr", "\"3 Mbps\"") == SMF_MBS_UPDATE_OK);
-    CHECK(update.flow_change.num_updated == 1 && update.flow_change.updated[0] == flow_of(mbs_sess, "2")->pdr);
+    CHECK(update.flow_change.num_updated == 0 && update.flow_change.num_refiltered == 0);
     CHECK(!update.flow_change.qos_changed && !update.n2_info_changed);
-    CHECK(update_qer_mbr(mbs_sess, &update.flow_change, flow_of(mbs_sess, "2")->pdr->qer->id, &mbr));
+    CHECK(update_qer_mbr(mbs_sess, &update.flow_change, ambr_qer, &mbr));
     CHECK(mbr == 3000000);
 
     /* the same again: nothing to update */
     CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
             "/mbsServInfo/mbsSessionAmbr", "\"3000 Kbps\"") == SMF_MBS_UPDATE_OK);
-    CHECK(update.flow_change.num_updated == 0);
+    CHECK(update.flow_change.num_updated == 0 && !update.flow_change.ambr_qer_updated);
     smf_mbs_sess_release(mbs_sess);
 
-    /* two non-GBR flows would have to share a QER: none of them takes the Session-AMBR */
+    /* two non-GBR flows: the PDRs of both have the QER of the Session-AMBR */
     mbs_sess = make_session(two_non_gbr, area_1_text);
     CHECK(mbs_sess != NULL);
     if (!mbs_sess)
         return;
     CHECK(create_qer_bit_rates(mbs_sess, 1, &mbr, &gbr) && mbr == 0);
     CHECK(create_qer_bit_rates(mbs_sess, 2, &mbr, &gbr) && mbr == 0);
+    ambr_qer = common_qer(mbs_sess, &mbr);
+    CHECK(ambr_qer && mbr == 1000000);
+    {
+        ogs_pfcp_message_t *msg = build_and_parse_establishment(mbs_sess);
+        ogs_pfcp_tlv_create_pdr_t *pdr = msg ? msg->pfcp_session_establishment_request.create_pdr : NULL;
+
+        CHECK(pdr && has_qers(pdr[0].qer_id, flow_of(mbs_sess, "1"), ambr_qer));
+        CHECK(pdr && has_qers(pdr[1].qer_id, flow_of(mbs_sess, "2"), ambr_qer));
+    }
+
+    /* a third one comes: its PDR has it too */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_add, "/mbsServInfo/mbsMediaComps/3",
+            "{\"mbsMedCompNum\":3,\"mbsQoSReq\":{\"5qi\":7}}") == SMF_MBS_UPDATE_OK);
+    {
+        ogs_pfcp_message_t *msg = build_and_parse_modification(mbs_sess, &update.flow_change);
+        ogs_pfcp_session_modification_request_t *req = msg ? &msg->pfcp_session_modification_request : NULL;
+
+        CHECK(req && has_qers(req->create_pdr[0].qer_id, flow_of(mbs_sess, "3"), ambr_qer));
+        CHECK(req && req->create_qer[0].presence && !req->create_qer[1].presence);
+        CHECK(req && !req->update_pdr[0].presence && !req->update_qer[0].presence && !req->remove_qer[0].presence);
+    }
+
+    /* the Session-AMBR goes with the first flow: two Remove QER, and an Update PDR of each that stays with its own QER only */
+    {
+        uint32_t own = flow_of(mbs_sess, "1")->pdr->qer->id;
+        ogs_pfcp_message_t *msg = NULL;
+        ogs_pfcp_session_modification_request_t *req = NULL;
+
+        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace, "/mbsServInfo",
+                "{\"mbsMediaComps\":{\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":8}},"
+                "\"3\":{\"mbsMedCompNum\":3,\"mbsQoSReq\":{\"5qi\":7}}}}") == SMF_MBS_UPDATE_OK);
+        msg = build_and_parse_modification(mbs_sess, &update.flow_change);
+        req = msg ? &msg->pfcp_session_modification_request : NULL;
+        CHECK(req && req->remove_qer[0].qer_id.u32 == own && req->remove_qer[1].qer_id.u32 == ambr_qer);
+        CHECK(req && !req->remove_qer[2].presence && !req->create_qer[0].presence);
+        CHECK(req && has_qers(req->update_pdr[0].qer_id, flow_of(mbs_sess, "2"), 0));
+        CHECK(req && has_qers(req->update_pdr[1].qer_id, flow_of(mbs_sess, "3"), 0) && !req->update_pdr[2].presence);
+        CHECK(!mbs_sess->ambr_qer && !common_qer(mbs_sess, &mbr));
+        CHECK(!update.flow_change.qos_changed);
+    }
+
+    /* and comes again while a flow is no longer non-GBR */
+    {
+        ogs_pfcp_message_t *msg = NULL;
+        ogs_pfcp_session_modification_request_t *req = NULL;
+
+        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace, "/mbsServInfo",
+                "{\"mbsSessionAmbr\":\"2 Mbps\",\"mbsMediaComps\":{\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":8}},"
+                "\"3\":{\"mbsMedCompNum\":3,\"mbsQoSReq\":{\"5qi\":2,\"guarBitRate\":\"1 Mbps\",\"maxBitRate\":\"1 Mbps\"}}}}") ==
+                SMF_MBS_UPDATE_OK);
+        ambr_qer = common_qer(mbs_sess, &mbr);
+        CHECK(ambr_qer && mbr == 2000000);
+        msg = build_and_parse_modification(mbs_sess, &update.flow_change);
+        req = msg ? &msg->pfcp_session_modification_request : NULL;
+        CHECK(req && req->create_qer[0].qer_id.u32 == ambr_qer && !req->create_qer[0].qos_flow_identifier.presence);
+        CHECK(req && !req->create_qer[1].presence && !req->remove_qer[0].presence);
+        CHECK(req && has_qers(req->update_pdr[0].qer_id, flow_of(mbs_sess, "2"), ambr_qer) && !req->update_pdr[1].presence);
+    }
     smf_mbs_sess_release(mbs_sess);
 
     CHECK(!service_info_is_valid("{\"mbsSessionAmbr\":\"1Mbps\",\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,"
@@ -2205,7 +2298,7 @@ static void test_update(void)
 
     /* an update that does not fit leaves everything as it was: one flow more than the QERs of a session */
     {
-        int added = OGS_MAX_NUM_OF_QER - count_flows(mbs_sess), num;
+        int added = SMF_MBS_MAX_FLOWS - count_flows(mbs_sess), num;
         int rules = ogs_list_count(&mbs_sess->pfcp.qer_list);
 
         for (num = 5; num <= 5 + added; num++) {
@@ -2217,7 +2310,7 @@ static void test_update(void)
             ogs_free(path);
             ogs_free(value);
         }
-        CHECK(count_flows(mbs_sess) == OGS_MAX_NUM_OF_QER);
+        CHECK(count_flows(mbs_sess) == SMF_MBS_MAX_FLOWS);
         CHECK(ogs_list_count(&mbs_sess->pfcp.qer_list) == rules + added);
         num--;
         {

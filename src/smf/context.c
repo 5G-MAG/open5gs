@@ -6264,12 +6264,11 @@ bool smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
     return true;
 }
 
-/* The bit rates the MB-UPF enforces on a flow: the MFBR and GFBR of a GBR flow, the MBS Session-AMBR of the only
- * non-GBR flow (TS 29.244 clause 7.5.2.5, Maximum Bitrate and Guaranteed Bitrate of the Create QER). Returns whether
- * they changed. */
+/* The bit rates the MB-UPF enforces on a flow of its own: the MFBR and GFBR of a GBR flow (TS 29.244 clause 7.5.2.5,
+ * Maximum Bitrate and Guaranteed Bitrate of the Create QER). Returns whether they changed. */
 static bool smf_mbs_qos_flow_set_qer_bit_rates(const smf_mbs_qos_flow_t *flow, ogs_pfcp_qer_t *qer)
 {
-    uint64_t mbr = flow->gbr ? flow->mfbr : flow->session_ambr;
+    uint64_t mbr = flow->gbr ? flow->mfbr : 0;
     uint64_t gbr = flow->gbr ? flow->gfbr : 0;
     bool changed = qer->mbr.downlink != mbr || qer->gbr.downlink != gbr;
 
@@ -6278,6 +6277,45 @@ static bool smf_mbs_qos_flow_set_qer_bit_rates(const smf_mbs_qos_flow_t *flow, o
     qer->mbr.downlink = mbr;
     qer->gbr.downlink = gbr;
     return changed;
+}
+
+/* The MBS Session-AMBR of the flows, 0 for none */
+static uint64_t smf_mbs_qos_flows_session_ambr(const ogs_list_t *flows)
+{
+    smf_mbs_qos_flow_t *flow = NULL;
+
+    ogs_list_for_each(flows, flow)
+        if (flow->session_ambr)
+            return flow->session_ambr;
+    return 0;
+}
+
+/* The QER of the MBS Session-AMBR, whose Maximum Bitrate is
+ * TS 29.244 V19.6.0 clause 7.5.2.5: “Session-AMBR, for a QER that is referenced by all the PDRs of the non-GBR QoS flows”.
+ * Returns it if it is new.
+ *
+ * [Implementation-defined] Jaime (UPV): no clause shares the Session-AMBR out among several MB-UPFs. Each one gets all of it, as each one
+ * has a whole copy of the traffic. */
+static ogs_pfcp_qer_t *smf_mbs_sess_add_ambr_qer(smf_mbs_sess_t *mbs_sess, uint64_t ambr)
+{
+    if (mbs_sess->ambr_qer || !ambr)
+        return NULL;
+    mbs_sess->ambr_qer = ogs_pfcp_qer_add(&mbs_sess->pfcp);
+    ogs_assert(mbs_sess->ambr_qer);
+    mbs_sess->ambr_qer->mbr.downlink = ambr;
+    return mbs_sess->ambr_qer;
+}
+
+/* The PDR of a flow has the QER of the flow, and that of the MBS Session-AMBR if this limits the flow. Returns whether they
+ * are others. */
+static bool smf_mbs_qos_flow_set_pdr_qers(const smf_mbs_sess_t *mbs_sess, const smf_mbs_qos_flow_t *flow, ogs_pfcp_pdr_t *pdr)
+{
+    int before = pdr->num_of_other_qer;
+
+    ogs_pfcp_pdr_associate_qer(pdr, pdr->qer);
+    if (flow->session_ambr)
+        ogs_assert(ogs_pfcp_pdr_add_qer(pdr, mbs_sess->ambr_qer));
+    return pdr->num_of_other_qer != before;
 }
 
 /* Added to the Precedence of the PDR of a flow without SDF filters, which matches every packet: the PDRs with
@@ -6382,6 +6420,7 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
     dl_qer->qfi = flow->qfi;
     smf_mbs_qos_flow_set_qer_bit_rates(flow, dl_qer);
     ogs_pfcp_pdr_associate_qer(dl_pdr, dl_qer);
+    smf_mbs_qos_flow_set_pdr_qers(mbs_sess, flow, dl_pdr);
 
     return dl_pdr;
 }
@@ -6399,9 +6438,9 @@ bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess)
         return false;
     }
 
-    if (ogs_list_count(&mbs_sess->mbs_qos_flow_list) > OGS_MAX_NUM_OF_QER) {
-        ogs_error("%d MBS QoS flows exceed the %d QERs of a PFCP session", ogs_list_count(&mbs_sess->mbs_qos_flow_list),
-                OGS_MAX_NUM_OF_QER);
+    if (ogs_list_count(&mbs_sess->mbs_qos_flow_list) > SMF_MBS_MAX_FLOWS) {
+        ogs_error("%d MBS QoS flows exceed the %d that a PFCP session has QERs for",
+                ogs_list_count(&mbs_sess->mbs_qos_flow_list), SMF_MBS_MAX_FLOWS);
         return false;
     }
 
@@ -6415,6 +6454,7 @@ bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess)
         ogs_list_add(&mbs_sess->mbs_qos_flow_list, flow);
     }
 
+    smf_mbs_sess_add_ambr_qer(mbs_sess, smf_mbs_qos_flows_session_ambr(&mbs_sess->mbs_qos_flow_list));
     ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, flow)
         flow->pdr = smf_mbs_sess_add_flow_forwarding(mbs_sess, flow, ordinal++);
 
@@ -6438,6 +6478,10 @@ void smf_mbs_sess_set_first_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *flows)
         }
         smf_mbs_qos_flow_free(flow);
     }
+    if (mbs_sess->ambr_qer)
+        ogs_pfcp_qer_remove(mbs_sess->ambr_qer);
+    mbs_sess->ambr_qer = NULL;
+    smf_mbs_sess_add_ambr_qer(mbs_sess, smf_mbs_qos_flows_session_ambr(flows));
     ogs_list_for_each_safe(flows, next, flow) {
         ogs_list_remove(flows, flow);
         ogs_list_add(&mbs_sess->mbs_qos_flow_list, flow);
@@ -6562,6 +6606,7 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
     uint64_t used_qfi = 0;      /* bit q: QFI q is the QFI of a flow that stays or was added */
     uint32_t precedence = 0;
     int num_kept = 0, num_new = 0, num_old = 0;
+    uint64_t ambr = smf_mbs_qos_flows_session_ambr(new_flows);
     ogs_pfcp_pdr_t *pdr = NULL;
 
     ogs_assert(mbs_sess);
@@ -6578,10 +6623,9 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
         num_old++;
 
     /* the rules of the flows that go and those that come are in the session together for one message */
-    if (num_new > OGS_MAX_NUM_OF_QER ||
-            num_old + (num_new - num_kept) > OGS_MAX_NUM_OF_QER) {
-        ogs_error("MBS QoS flows %d -> %d with %d kept need more than the %d QERs of a PFCP session",
-                num_old, num_new, num_kept, OGS_MAX_NUM_OF_QER);
+    if (num_old + (num_new - num_kept) > SMF_MBS_MAX_FLOWS) {
+        ogs_error("MBS QoS flows %d -> %d with %d kept are more than the %d that a PFCP session has QERs for",
+                num_old, num_new, num_kept, SMF_MBS_MAX_FLOWS);
         return false;
     }
 
@@ -6623,9 +6667,22 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
     ogs_list_for_each(new_flows, flow)
         if (flow->pdr && smf_mbs_qos_flow_set_qer_bit_rates(flow, flow->pdr->qer))
             change->updated[change->num_updated++] = flow->pdr;
-    ogs_list_for_each(new_flows, flow)
-        if (flow->pdr && smf_mbs_qos_flow_set_pdr_filters(flow, flow->pdr))
+    change->ambr_qer_added = smf_mbs_sess_add_ambr_qer(mbs_sess, ambr);
+    if (ambr && mbs_sess->ambr_qer->mbr.downlink != ambr) {
+        mbs_sess->ambr_qer->mbr.downlink = ambr;
+        change->ambr_qer_updated = mbs_sess->ambr_qer;
+    }
+    ogs_list_for_each(new_flows, flow) {
+        bool changed = false;
+
+        if (!flow->pdr)
+            continue;
+        changed = smf_mbs_qos_flow_set_pdr_filters(flow, flow->pdr);
+        if (smf_mbs_qos_flow_set_pdr_qers(mbs_sess, flow, flow->pdr))
+            changed = true;
+        if (changed)
             change->refiltered[change->num_refiltered++] = flow->pdr;
+    }
 
     /* The rules of the flows that come are added first. */
     ogs_list_for_each(new_flows, flow) {
@@ -6658,6 +6715,11 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
             ogs_pfcp_pdr_remove(old->pdr);
         }
         smf_mbs_qos_flow_free(old);
+    }
+    if (!ambr && mbs_sess->ambr_qer) {
+        change->ambr_qer_removed = mbs_sess->ambr_qer->id;
+        ogs_pfcp_qer_remove(mbs_sess->ambr_qer);
+        mbs_sess->ambr_qer = NULL;
     }
 
     ogs_list_for_each_safe(new_flows, next, flow) {

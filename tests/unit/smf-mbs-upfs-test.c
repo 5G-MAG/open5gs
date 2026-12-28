@@ -629,6 +629,57 @@ static void test_updates_of_all(void)
     release_session();
 }
 
+/* The Maximum Bitrate of the QER without a QFI, 0 for none, and that it is of the only PDR */
+static uint64_t session_ambr_of(const pfcp_request_t *r)
+{
+    const ogs_pfcp_session_establishment_request_t *req = r ? &r->message->pfcp_session_establishment_request : NULL;
+    ogs_pfcp_bitrate_t rate;
+    int i;
+
+    for (i = 0; req && i < OGS_MAX_NUM_OF_QER && req->create_qer[i].presence; i++) {
+        if (req->create_qer[i].qos_flow_identifier.presence)
+            continue;
+        CHECK(req->create_pdr[0].qer_id[1].presence && req->create_pdr[0].qer_id[1].u32 == req->create_qer[i].qer_id.u32);
+        ogs_pfcp_parse_bitrate(&rate, (ogs_tlv_octet_t *)&req->create_qer[i].maximum_bitrate);
+        return rate.downlink;
+    }
+    return 0;
+}
+
+/* The same of an Update QER, the only one */
+static uint64_t updated_mbr(const pfcp_request_t *r)
+{
+    const ogs_pfcp_session_modification_request_t *req = r ? &r->message->pfcp_session_modification_request : NULL;
+    ogs_pfcp_bitrate_t rate;
+
+    if (!req || !req->update_qer[0].presence || !req->update_qer[0].maximum_bitrate.presence || req->update_qer[1].presence)
+        return 0;
+    ogs_pfcp_parse_bitrate(&rate, (ogs_tlv_octet_t *)&req->update_qer[0].maximum_bitrate);
+    return rate.downlink;
+}
+
+/* Each MB-UPF gets the same copy of the data, and enforces the MBS Session-AMBR on it */
+static void test_session_ambr(void)
+{
+#define WITH_AMBR(rate) "{\"mbsSessionAmbr\":\"" rate "\",\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{" \
+        "\"5qi\":9}}}}"
+    receive_request("POST", MBS_SESSIONS, "{\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"tmgiAllocReq\":true,"
+            "\"mbsServInfo\":" WITH_AMBR("1 Mbps") AREA(TAI("1") "," TAI("2") "," TAI("3")) "}}", NULL);
+    CHECK(session_ambr_of(ESTABLISHMENT(7)) == 1000000 && session_ambr_of(ESTABLISHMENT(8)) == 1000000);
+    mb_upf_accepts_all();
+    take_created();
+
+    CHECK(PATCH("/mbsServInfo", WITH_AMBR("2 Mbps")) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(num_of_pfcp_sent == 2 && updated_mbr(MODIFICATION(7)) == 2000000 && updated_mbr(MODIFICATION(8)) == 2000000);
+    mb_upf_accepts_all();
+
+    /* and the one that comes later */
+    PATCH("/mbsServiceArea", "{\"taiList\":[" TAI("1") "," TAI("2") "," TAI("3") "," TAI("4") "]}");
+    CHECK(session_ambr_of(ESTABLISHMENT(9)) == 2000000);
+    mb_upf_accepts_all();
+    release_session();
+}
+
 /* === What the MB-UPFs report === */
 
 static void inactivity_report(int upf)
@@ -989,6 +1040,7 @@ int main(void)
     test_same_tunnel_that_one_leaves();
     test_mb_upf_that_changes_meanwhile();
     test_updates_of_all();
+    test_session_ambr();
     test_reports();
     test_area_that_needs_another_mb_upf();
     test_area_that_cannot_be_served();

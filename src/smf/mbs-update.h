@@ -103,8 +103,8 @@ bool smf_mbs_service_area_take_intended(ogs_mbs_service_area_t **area, OpenAPI_l
  * by the media component number, QFI and PDR not set; with no such component the default flow of 5QI 9. */
 void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_info, ogs_list_t *flows);
 
-/* The MBS Session-AMBR of \p flows in bit/s. Returns false when it cannot be enforced: more than one flow is non-GBR. */
-bool smf_mbs_qos_flows_set_session_ambr(ogs_list_t *flows, uint64_t ambr);
+/* The MBS Session-AMBR of \p flows in bit/s, which limits the non-GBR ones together */
+void smf_mbs_qos_flows_set_session_ambr(ogs_list_t *flows, uint64_t ambr);
 
 /* Whether a standardised 5QI is of resource type GBR or Delay-critical GBR (TS 23.501 table 5.7.4-1) */
 bool smf_mbs_5qi_is_gbr(int five_qi);

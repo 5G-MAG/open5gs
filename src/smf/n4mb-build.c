@@ -251,6 +251,10 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     i = 0;
     ogs_list_for_each(&mbs_sess->pfcp.qer_list, qer) {
         ogs_pfcp_build_create_qer(&req->create_qer[i], i, qer);
+        if (!qer->qfi) {    /* that of the MBS Session-AMBR */
+            i++;
+            continue;
+        }
         /* TS 29.244 V18.10.0 cl. 5.34.2.2: "the IQFISN (Insert DL MBS QFI Sequence Number) flag in the Create QER
          * IE shall be set to "1" to request the MB-UPF to insert the DL MBS QFI Sequence Number in the PDU session
          * container in user plane packets"; cl. 8.2.216: "Bit 1 - IQFISN" of octet 5. */
@@ -634,8 +638,8 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         req->create_qer[i].qer_indications.len = sizeof(qer_indications);
     }
 
-    /* A flow that stays with other SDF filters or another precedence. TS 29.244 V19.6.0 table 7.5.4.2-1, PDI: "When
-     * present, this IE shall replace the PDI previously stored in the UP function for this PDR.": it is the whole PDI of
+    /* A flow that stays with other SDF filters, another precedence or other QERs.
+     * TS 29.244 V19.6.0 table 7.5.4.2-1: “When present, this IE shall replace the PDI previously stored in the UP function for this PDR.” It is the whole PDI of
      * the Create PDR. The buffers of the SDF filters follow those of the flows added. */
     for (i = 0; flows && i < flows->num_refiltered; i++) {
         ogs_pfcp_pdr_t *pdr = flows->refiltered[i];
@@ -647,6 +651,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         req->update_pdr[i].pdr_id = whole.pdr_id;
         req->update_pdr[i].precedence = whole.precedence;
         req->update_pdr[i].pdi = whole.pdi;
+        memcpy(req->update_pdr[i].qer_id, whole.qer_id, sizeof(whole.qer_id));
         if (mbs_sess->ingress_tun_addr_req || upf->ingress_tun_addr) {
             req->update_pdr[i].pdi.traffic_endpoint_id.presence = 1;
             req->update_pdr[i].pdi.traffic_endpoint_id.data = &traffic_endpoint_id;
@@ -659,6 +664,20 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         ogs_pfcp_build_update_qer(&req->update_qer[i], i, flows->updated[i]->qer, OGS_PFCP_MODIFY_QOS_MODIFY);
         /* QER Indications are not in the Update QER of N4mb (TS 29.244 table 7.5.4.5-1) */
         req->update_qer[i].qer_indications.presence = 0;
+    }
+
+    /* the QER of the MBS Session-AMBR, after those of the flows */
+    if (flows && flows->ambr_qer_added)
+        ogs_pfcp_build_create_qer(&req->create_qer[flows->num_added], flows->num_added, flows->ambr_qer_added);
+    if (flows && flows->ambr_qer_updated) {
+        ogs_pfcp_build_update_qer(&req->update_qer[flows->num_updated], flows->num_updated, flows->ambr_qer_updated,
+                OGS_PFCP_MODIFY_QOS_MODIFY);
+        req->update_qer[flows->num_updated].qer_indications.presence = 0;
+    }
+    if (flows && flows->ambr_qer_removed) {
+        req->remove_qer[flows->num_removed].presence = 1;
+        req->remove_qer[flows->num_removed].qer_id.presence = 1;
+        req->remove_qer[flows->num_removed].qer_id.u32 = flows->ambr_qer_removed;
     }
 
     /* TS 29.244 V18.10.0 clause 5.34.2.5: "The MB-SMF may request the MB-UPF, in a PFCP Session Modification Request, to

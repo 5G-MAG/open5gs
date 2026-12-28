@@ -229,10 +229,13 @@ static void test_the_rules_give_the_flows(void)
         CHECK(req->create_pdr[0].presence && req->create_pdr[1].presence && !req->create_pdr[2].presence);
         CHECK(req->create_pdr[0].precedence.u32 < req->create_pdr[1].precedence.u32);
         CHECK(filter_has(&req->create_pdr[0].pdi, 0, "5001") && filter_has(&req->create_pdr[1].pdi, 0, "5002"));
-        CHECK(mbr_of(&req->create_qer[0].maximum_bitrate) == 3000000);
-        CHECK(mbr_of(&req->create_qer[0].guaranteed_bitrate) == 3000000);
-        CHECK(mbr_of(&req->create_qer[1].maximum_bitrate) == 5000000);      /* the MBS Session-AMBR */
-        CHECK(!req->create_qer[1].guaranteed_bitrate.presence);
+        CHECK(mbr_of(&req->create_qer[1].maximum_bitrate) == 3000000);
+        CHECK(mbr_of(&req->create_qer[1].guaranteed_bitrate) == 3000000);
+        CHECK(!req->create_qer[2].maximum_bitrate.presence && !req->create_qer[2].guaranteed_bitrate.presence);
+        /* the MBS Session-AMBR is in the QER that the PDRs of the non-GBR flows have besides their own */
+        CHECK(!req->create_qer[0].qos_flow_identifier.presence && !req->create_qer[3].presence);
+        CHECK(mbr_of(&req->create_qer[0].maximum_bitrate) == 5000000);
+        CHECK(!req->create_pdr[0].qer_id[1].presence && req->create_pdr[1].qer_id[1].u32 == req->create_qer[0].qer_id.u32);
     }
     session_established();
     CHECK(!find_sent("POST", POLICIES));        /* nothing to report */
@@ -580,13 +583,22 @@ static void test_the_reports_in_a_row(void)
     release_session();
 }
 
-/* What is not of a rule: more than one non-GBR flow under the MBS Session-AMBR */
-static void test_a_failure_of_the_decision(void)
+/* The MBS Session-AMBR limits several non-GBR flows, of the PCC rules, together: nothing to report to the PCF */
+static void test_a_session_ambr_of_several_flows(void)
 {
-    create_session(DECISION("\"mbsPccRules\":{" RULE("a", "1", "5001", "data") "," RULE("b", "2", "5002", "other") "},"
+    ogs_pfcp_session_establishment_request_t *req = create_session(DECISION(
+                "\"mbsPccRules\":{" RULE("a", "1", "5001", "data") "," RULE("b", "2", "5002", "other") "},"
                 "\"mbsQosDecs\":{" DATA ",\"other\":{\"mbsQosId\":\"other\",\"5qi\":7}},\"authMbsSessAmbr\":\"5 Mbps\""));
+    uint32_t common = 0;
+
+    CHECK(req != NULL);
+    if (req) {
+        common = req->create_pdr[0].qer_id[1].u32;
+        CHECK(common && req->create_pdr[0].qer_id[1].presence && req->create_pdr[1].qer_id[1].u32 == common);
+        CHECK(req->create_pdr[0].qer_id[0].u32 != req->create_pdr[1].qer_id[0].u32);
+    }
     session_established();
-    check_report(NULL, NULL, "NF_RESOURCES_UNAVAILABLE");
+    CHECK(!find_sent("POST", POLICIES));
     release_session();
 }
 
@@ -702,7 +714,7 @@ int main(void)
     test_removal();
     test_the_mb_upf_refuses();
     test_the_reports_in_a_row();
-    test_a_failure_of_the_decision();
+    test_a_session_ambr_of_several_flows();
     test_charging_data();
     test_another_pcf_serves_the_session();
     test_nothing_is_left_of_a_session();

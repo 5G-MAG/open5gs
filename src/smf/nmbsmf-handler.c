@@ -1818,7 +1818,7 @@ static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
     /* TS 23.247 V19.3.0 cl. 7.1.1.6 steps 5-6: "MB-SMF may need to update MB-UPF, e.g. if new MBS QoS Flow is to be
      * created, or existing MBS QoS Flow is to be deleted." */
     if (update->flow_change.num_added || update->flow_change.num_removed || update->flow_change.num_updated ||
-            update->flow_change.num_refiltered) {
+            update->flow_change.num_refiltered || update->flow_change.ambr_qer_updated) {
         smf_n4mb_modification_t mod;
         smf_mbs_upf_t *upf = NULL;
 

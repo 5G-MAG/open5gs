@@ -351,14 +351,14 @@ static void flows_free(ogs_list_t *flows)
     }
 }
 
-/* Whether the flows of the rules fit a PFCP session: each has a QER */
+/* Whether the flows of the rules fit a PFCP session */
 static bool flows_fit(ogs_list_t *rules)
 {
     ogs_list_t flows;
     bool fit;
 
     bind_rules(rules, &flows);
-    fit = ogs_list_count(&flows) <= OGS_MAX_NUM_OF_QER;
+    fit = ogs_list_count(&flows) <= SMF_MBS_MAX_FLOWS;
     flows_free(&flows);
     return fit;
 }
@@ -558,16 +558,6 @@ static void take_rules(smf_mbs_pcc_t *pcc, smf_mbs_pcc_t *old, const OpenAPI_mbs
     }
 }
 
-static void check_session_ambr(smf_mbs_pcc_t *pcc)
-{
-    ogs_list_t flows;
-
-    bind_rules(&pcc->rules, &flows);
-    if (!smf_mbs_qos_flows_set_session_ambr(&flows, pcc->ambr))
-        failure_add(pcc, NULL, OpenAPI_mbs_pcc_rule_status_NULL, OpenAPI_mbs_failure_code_NF_RESOURCES_UNAVAILABLE);
-    flows_free(&flows);
-}
-
 /* [Not implemented] Jaime (UPV): the usage of a session is counted by one URR, for one rating group. When the rules refer to
  * MBS charging data of several rating groups, the first one is used and the failure is reported; a rule without charging
  * data in a session that has it is counted with the others; and the "meteringMethod" is not used, the volume is what is
@@ -649,8 +639,6 @@ void smf_mbs_pcc_take(smf_mbs_sess_t *mbs_sess, const OpenAPI_mbs_policy_decisio
         pcc->ambr_present = smf_mbs_bitrate_parse(decision->auth_mbs_sess_ambr, &pcc->ambr);
         if (!pcc->ambr_present)
             failure_add(pcc, NULL, OpenAPI_mbs_pcc_rule_status_NULL, OpenAPI_mbs_failure_code_MBS_POLICY_PARAM_ERROR);
-        else if (!ogs_list_empty(&pcc->rules) && json->child)
-            check_session_ambr(pcc);
     }
     if (json->child)
         check_rating_groups(pcc);

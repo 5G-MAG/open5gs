@@ -1009,7 +1009,7 @@ typedef struct smf_mbs_qos_flow_s {
     bool gbr;
     uint64_t mfbr;
     uint64_t gfbr;
-    /* The MBS Session-AMBR in bit/s when this is the only non-GBR flow of the session, else 0 */
+    /* The MBS Session-AMBR in bit/s, of a non-GBR flow; 0 for none */
     uint64_t session_ambr;
     /* The 5QI Priority Level (0 for none), the Averaging Window in ms and the Maximum Data Burst Volume in octets that
      * the PCF gave for the flow */
@@ -1291,6 +1291,7 @@ typedef struct smf_mbs_sess_s {
     const char *state;
 
     ogs_pfcp_sess_t pfcp;   /* the rules of the PFCP sessions at the MB-UPFs */
+    ogs_pfcp_qer_t *ambr_qer;   /* that of the MBS Session-AMBR, NULL for none */
 
     /* The MB-UPFs of the session (list of smf_mbs_upf_t), and the first of them, which is always there */
     ogs_list_t upf_list;
@@ -1696,8 +1697,9 @@ bool smf_mbs_subsc_is_expired(const smf_mbs_subsc_t *subsc);
 /* Sets the notification URI (and its client); false if it is not a URI a client can be made for */
 bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri);
 /* Provisions the user plane of the session: a PDR, a FAR and a QER for each MBS QoS flow. Returns false, with
- * nothing provisioned, when no MB-UPFs serve the session (it has no pfcp_node then) or there are more flows than the
- * QERs of a PFCP session (OGS_MAX_NUM_OF_QER). */
+ * nothing provisioned, when no MB-UPFs serve the session (it has no pfcp_node then) or there are more flows than
+ * SMF_MBS_MAX_FLOWS: each has a QER, and the MBS Session-AMBR, that the PCF may give later, another. */
+#define SMF_MBS_MAX_FLOWS (OGS_MAX_NUM_OF_QER - 1)
 bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess);
 /* The QoS flows of a session that the MB-UPF does not have yet are others, with their user plane. \p flows is consumed. */
 void smf_mbs_sess_set_first_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *flows);
@@ -1716,8 +1718,11 @@ typedef struct smf_mbs_flow_change_s {
     } removed[OGS_MAX_NUM_OF_PDR];
     int num_updated;        /* flows that stay and whose QER has other bit rates */
     ogs_pfcp_pdr_t *updated[OGS_MAX_NUM_OF_PDR];
-    int num_refiltered;     /* flows that stay and whose PDR has other SDF filters or another precedence */
+    int num_refiltered;     /* flows that stay and whose PDR has other SDF filters, another precedence or other QERs */
     ogs_pfcp_pdr_t *refiltered[OGS_MAX_NUM_OF_PDR];
+    ogs_pfcp_qer_t *ambr_qer_added;     /* the QER of the MBS Session-AMBR came, */
+    ogs_pfcp_qer_t *ambr_qer_updated;   /* has another bit rate */
+    uint32_t ambr_qer_removed;          /* or went: its ID, 0 for none */
     bool qos_changed;       /* a flow that stays has another 5QI, ARP or flow bit rate */
     int num_modified;       /* those flows */
     uint8_t modified_qfi[OGS_MAX_NUM_OF_PDR];
