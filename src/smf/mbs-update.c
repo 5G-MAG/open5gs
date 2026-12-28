@@ -196,7 +196,9 @@ void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_in
             OpenAPI_mbs_media_comp_rm_t *media_comp = pair ? pair->value : NULL;
             smf_mbs_qos_flow_t *flow;
 
-            if (!media_comp || !media_comp->mbs_qo_s_req)
+            /* the PCF is to say the QoS of those that the MB-SMF cannot derive */
+            if (!media_comp || !media_comp->mbs_qo_s_req || (smf_mbs_5qi_is_gbr(media_comp->mbs_qo_s_req->_5qi) &&
+                        (!media_comp->mbs_qo_s_req->guar_bit_rate || !media_comp->mbs_qo_s_req->max_bit_rate)))
                 continue;
             flow = ogs_calloc(1, sizeof(*flow));
             ogs_assert(flow);
@@ -210,7 +212,7 @@ void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_in
                 flow->arp_preemptable = arp->preempt_vuln == OpenAPI_preemption_vulnerability_PREEMPTABLE;
             }
             /* TS 23.501 clause 5.7.2.5: GFBR and MFBR exist for GBR QoS flows only; the service information is
-             * valid, so a GBR flow has both. */
+             * valid, and a GBR flow has both. */
             if (smf_mbs_5qi_is_gbr(flow->five_qi)) {
                 flow->gbr = true;
                 ogs_assert(smf_mbs_bitrate_parse(media_comp->mbs_qo_s_req->max_bit_rate, &flow->mfbr));
@@ -556,7 +558,10 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
         {
             const char *fault = NULL;
 
-            if (!smf_nmbsmf_mbs_service_info_is_valid(api_serv_info, &fault)) {
+            /* before the PCF is asked, it may still give the QoS that the MB-SMF cannot derive */
+            if (!smf_nmbsmf_mbs_service_info_is_valid(api_serv_info, &fault) ||
+                    (!check_only && !smf_mbs_pcc_has_rules(mbs_sess) &&
+                     !smf_nmbsmf_mbs_service_info_has_local_qos(api_serv_info, &fault))) {
                 if (detail)
                     *detail = fault;
                 result = SMF_MBS_UPDATE_INVALID_MBS_SERVICE_INFO;

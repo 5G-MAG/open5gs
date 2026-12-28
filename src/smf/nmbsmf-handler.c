@@ -427,13 +427,6 @@ bool smf_nmbsmf_mbs_service_info_is_valid(
                 *detail = "an MBS media component has more than one of [mbsMediaInfo], [qosRef] and [mbsQoSReq]";
             return false;
         }
-        /* [Implementation-defined] Jaime (UPV): The MB-SMF derives the QoS locally (TS 23.247 clause 7.1.1.2) from
-         * mbsQoSReq only; it has no pre-defined QoS for a qosRef and no rule to map mbsMediaInfo to QoS. */
-        if (media_comp->qos_ref || media_comp->mbs_media_info) {
-            if (detail)
-                *detail = "the QoS of an MBS media component is taken from [mbsQoSReq] only, not from [qosRef] or [mbsMediaInfo]";
-            return false;
-        }
         if (!media_comp->mbs_qo_s_req)
             continue;
         if (media_comp->mbs_qo_s_req->_5qi < 0 || media_comp->mbs_qo_s_req->_5qi > 255) {
@@ -461,13 +454,6 @@ bool smf_nmbsmf_mbs_service_info_is_valid(
                 *detail = "[guarBitRate] or [maxBitRate] of an [mbsQoSReq] is not a BitRate";
             return false;
         }
-        /* The GBR QoS Flow Information of a GBR flow carries its MFBR and GFBR (TS 38.413 clause 9.3.1.10). */
-        if (smf_mbs_5qi_is_gbr(media_comp->mbs_qo_s_req->_5qi) &&
-                (!media_comp->mbs_qo_s_req->guar_bit_rate || !media_comp->mbs_qo_s_req->max_bit_rate)) {
-            if (detail)
-                *detail = "an [mbsQoSReq] with a GBR [5qi] has no [guarBitRate] or no [maxBitRate]";
-            return false;
-        }
         flows++;
     }
 
@@ -477,6 +463,40 @@ bool smf_nmbsmf_mbs_service_info_is_valid(
         return false;
     }
 
+    return true;
+}
+
+/* [Implementation-defined] Jaime (UPV): the MB-SMF derives the QoS locally (TS 23.247 V19.3.0 clause 7.1.1.2, step 13) from
+ * mbsQoSReq only: it has no pre-defined QoS for a qosRef and no rule to map mbsMediaInfo to QoS. */
+static bool component_has_local_qos(const OpenAPI_mbs_media_comp_rm_t *media_comp, const char **detail)
+{
+    if (media_comp->qos_ref || media_comp->mbs_media_info) {
+        if (detail)
+            *detail = "the QoS of an MBS media component is taken from [mbsQoSReq] only, not from [qosRef] or [mbsMediaInfo]";
+        return false;
+    }
+    /* The GBR QoS Flow Information of a GBR flow carries its MFBR and GFBR (TS 38.413 clause 9.3.1.10). */
+    if (media_comp->mbs_qo_s_req && smf_mbs_5qi_is_gbr(media_comp->mbs_qo_s_req->_5qi) &&
+            (!media_comp->mbs_qo_s_req->guar_bit_rate || !media_comp->mbs_qo_s_req->max_bit_rate)) {
+        if (detail)
+            *detail = "an [mbsQoSReq] with a GBR [5qi] has no [guarBitRate] or no [maxBitRate]";
+        return false;
+    }
+    return true;
+}
+
+bool smf_nmbsmf_mbs_service_info_has_local_qos(const OpenAPI_mbs_service_info_t *mbs_serv_info, const char **detail)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!mbs_serv_info)
+        return true;
+    OpenAPI_list_for_each(mbs_serv_info->mbs_media_comps, node) {
+        OpenAPI_map_t *pair = node->data;
+
+        if (pair && pair->value && !component_has_local_qos(pair->value, detail))
+            return false;
+    }
     return true;
 }
 
@@ -899,7 +919,10 @@ bool smf_nmbsmf_handle_mbs_session_create(
     {
         const char *service_info_fault = NULL;
 
-        if (!smf_nmbsmf_mbs_service_info_is_valid(CreateReqData->mbs_session->mbs_serv_info, &service_info_fault)) {
+        /* with policy control, the PCF derives the QoS of what the MB-SMF cannot (TS 23.247 V19.3.0 clause 7.1.1.3) */
+        if (!smf_nmbsmf_mbs_service_info_is_valid(CreateReqData->mbs_session->mbs_serv_info, &service_info_fault) ||
+                (!smf_mbs_policy_control_enabled(NULL) &&
+                 !smf_nmbsmf_mbs_service_info_has_local_qos(CreateReqData->mbs_session->mbs_serv_info, &service_info_fault))) {
             ogs_error("MBS Session Create: invalid MBS service information: %s", service_info_fault);
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
                 message, "Invalid MBS service information", service_info_fault,

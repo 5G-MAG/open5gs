@@ -499,11 +499,27 @@ static bool take_policy_id(smf_mbs_sess_t *mbs_sess, const char *location)
     return ok;
 }
 
+/* Whether the MB-SMF knows the QoS of the whole session: the PCF gave its rules, or it can derive it */
+static bool qos_is_known(smf_mbs_sess_t *mbs_sess, const char **detail)
+{
+    OpenAPI_mbs_service_info_t *info = NULL;
+    bool known;
+
+    if (smf_mbs_pcc_has_rules(mbs_sess))
+        return true;
+    info = build_mbs_service_info(mbs_sess->mbs_serv_info_json);
+    known = smf_nmbsmf_mbs_service_info_has_local_qos(info, detail);
+    if (info)
+        OpenAPI_mbs_service_info_free(info);
+    return known;
+}
+
 static void create_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
 {
     smf_mbs_pcf_failure_action_e action = SMF_MBS_PCF_FAILURE_ACTION_NONE;
     smf_mbs_pcf_answer_t answer;
     ogs_sbi_stream_t *stream = pcf_take_stream(mbs_sess);
+    const char *detail = NULL;
 
     smf_mbs_policy_control_enabled(&action);
     smf_mbs_pcf_classify(SMF_MBS_PCF_OP_CREATE, recvmsg->res_status, problem_cause(recvmsg), action, &answer);
@@ -548,6 +564,17 @@ static void create_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
             smf_mbs_pcf_send_error(stream, &answer, "MBS Session Create failed, the PCF refused the MBS policy",
                     recvmsg->AcceptableMbsServInfo);
         smf_mbs_sess_release(mbs_sess);
+        return;
+    }
+
+    if (!qos_is_known(mbs_sess, &detail)) {
+        /* [Implementation-defined] Jaime (UPV): the PCF gave no MBS PCC rule, or denied the association and the failure
+         * action is to allow. The answer is that of an MB-SMF without policy control. */
+        ogs_error("MBS session mbsSessionRef[%s]: no MBS PCC rule of the PCF, and %s", mbs_sess->mbs_session_ref, detail);
+        if (stream)
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL, "Invalid MBS service information",
+                    detail, NMBSMF_MBSSESSION_INVALID_MBS_SERVICE_INFO);
+        smf_nmbsmf_mbs_session_close(mbs_sess);
         return;
     }
 

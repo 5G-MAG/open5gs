@@ -1858,12 +1858,12 @@ static bool service_info_is_valid(const char *text, const char **detail)
     if (!info)
         return false;
     *detail = NULL;
-    valid = smf_nmbsmf_mbs_service_info_is_valid(info, detail);
+    valid = smf_nmbsmf_mbs_service_info_is_valid(info, detail) && smf_nmbsmf_mbs_service_info_has_local_qos(info, detail);
     OpenAPI_mbs_service_info_free(info);
     return valid;
 }
 
-/* The MB-SMF takes the QoS of an MBS media component from its mbsQoSReq; the other two ways to give it are refused
+/* Without policy control, the MB-SMF takes the QoS of an MBS media component from its mbsQoSReq; the other two ways to give it are refused
  * with INVALID_MBS_SERVICE_INFO, and so is a component with more than one of them.
  * - TS 29.571 V19.8.0 table 5.9.4.17-1: “Only one of these attributes may be present.”
  */
@@ -1879,6 +1879,8 @@ static void test_media_component_takes_its_qos_from_mbs_qos_req(void)
     static const char *const second_without =
         "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
         "\"2\":{\"mbsMedCompNum\":2,\"qosRef\":\"tv\"}}}";
+    smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_update_t update;
     const char *detail = NULL;
 
     CHECK(service_info_is_valid(qos_req, &detail));
@@ -1887,6 +1889,15 @@ static void test_media_component_takes_its_qos_from_mbs_qos_req(void)
     CHECK(!service_info_is_valid(media_info, &detail) && detail && strstr(detail, "[mbsMediaInfo]") != NULL);
     CHECK(!service_info_is_valid(second_without, &detail) && detail && strstr(detail, "[qosRef]") != NULL);
     CHECK(!service_info_is_valid(two_ways, &detail) && detail && strstr(detail, "more than one") != NULL);
+
+    /* an Update too */
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace, "/mbsServInfo", qos_ref) ==
+            SMF_MBS_UPDATE_INVALID_MBS_SERVICE_INFO);
+    CHECK(count_flows(mbs_sess) == 2);
+    smf_mbs_sess_release(mbs_sess);
 }
 
 /* mbsMediaComps is a map, whose keys are unique (TS 29.501 V19.5.0 clause 5.2.4.2). With a repeated one two QoS flows would

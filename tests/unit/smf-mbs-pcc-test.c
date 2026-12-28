@@ -68,13 +68,16 @@ static smf_mbs_sess_t *the_session(void)
     return ogs_list_first(&smf_self()->smf_mbs_sess_list);
 }
 
-/* A Create that the PCF answers with \p decision. Returns the establishment sent to the MB-UPF, or NULL. */
-static ogs_pfcp_session_establishment_request_t *create_session(const char *decision)
+#define COMPONENT(number, qos) "\"" number "\":{\"mbsMedCompNum\":" number "," qos "}"
+#define CREATE_WITH(components) "{\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"tmgiAllocReq\":true," \
+    "\"mbsServInfo\":{\"mbsMediaComps\":{" components "}}}}"
+
+/* The Create \p body, that the PCF answers with \p decision. Returns the establishment sent to the MB-UPF, or NULL. */
+static ogs_pfcp_session_establishment_request_t *create_session_with(const char *body, const char *decision)
 {
     sent_request_t *request = NULL;
 
-    CHECK(receive_request("POST", MBS_SESSIONS, "{\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"tmgiAllocReq\":true,"
-                "\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":7}}}}}}", NULL) == 0);
+    CHECK(receive_request("POST", MBS_SESSIONS, body, NULL) == 0);
     request = request_to_pcf();
     CHECK(request && strstr(request->uri, POLICIES) && !strstr(request->uri, "/update"));
     CHECK(num_of_pfcp_sent == 0);
@@ -84,6 +87,11 @@ static ogs_pfcp_session_establishment_request_t *create_session(const char *deci
     if (num_of_pfcp_sent != 1 || pfcp_sent[0].message->h.type != OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE)
         return NULL;
     return &pfcp_sent[0].message->pfcp_session_establishment_request;
+}
+
+static ogs_pfcp_session_establishment_request_t *create_session(const char *decision)
+{
+    return create_session_with(CREATE_WITH(COMPONENT("1", "\"mbsQoSReq\":{\"5qi\":7}")), decision);
 }
 
 static void session_established(void)
@@ -252,6 +260,95 @@ static void test_a_decision_without_rules(void)
     session_established();
     CHECK(the_session() && ((smf_mbs_qos_flow_t *)ogs_list_first(&the_session()->mbs_qos_flow_list))->five_qi == 7);
     release_session();
+}
+
+#define QOS_REF COMPONENT("1", "\"qosRef\":\"tv\"")
+#define MEDIA_INFO COMPONENT("2", "\"mbsMediaInfo\":{\"mbsMedType\":\"VIDEO\",\"maxReqMbsBwDl\":\"3 Mbps\"}")
+#define GBR_WITHOUT_RATES COMPONENT("3", "\"mbsQoSReq\":{\"5qi\":2,\"maxBitRate\":\"3 Mbps\"}")
+
+/* TS 23.247 V19.3.0 clause 7.1.1.3: “The PCF determines whether the request is authorized and if the request is authorized, the PCF derives the required QoS parameters based on the received MBS Service Information and determines whether this QoS is allowed.”
+ *
+ * The MB-SMF gives the PCF the QoS reference, the media information and the GBR 5QI without its bit rates, and takes the QoS
+ * from the rules. */
+static void test_the_pcf_derives_the_qos(void)
+{
+    ogs_pfcp_session_establishment_request_t *req = NULL;
+    sent_request_t *request = NULL;
+    cJSON *json = NULL;
+
+    CHECK(receive_request("POST", MBS_SESSIONS, CREATE_WITH(QOS_REF "," MEDIA_INFO "," GBR_WITHOUT_RATES), NULL) == 0);
+    request = request_to_pcf();
+    json = sent_json(request);
+    CHECK(jstr_is(json, "mbsServInfo.mbsMediaComps.1.qosRef", "tv"));
+    CHECK(jstr_is(json, "mbsServInfo.mbsMediaComps.2.mbsMediaInfo.mbsMedType", "VIDEO"));
+    CHECK(jstr_is(json, "mbsServInfo.mbsMediaComps.3.mbsQoSReq.maxBitRate", "3 Mbps"));
+    cJSON_Delete(json);
+    if (request)
+        answer_sent(request, OGS_SBI_HTTP_STATUS_CREATED, POLICY_URI, DECISION(
+                "\"mbsPccRules\":{" RULE("r1", "10", "5001", "video") "},\"mbsQosDecs\":{" VIDEO("3 Mbps") "}"));
+    if (num_of_pfcp_sent == 1)
+        req = &pfcp_sent[0].message->pfcp_session_establishment_request;
+    CHECK(req && req->create_pdr[0].presence && !req->create_pdr[1].presence);
+    CHECK(req && mbr_of(&req->create_qer[0].guaranteed_bitrate) == 3000000);
+    session_established();
+
+    /* an Update with a reference too */
+    CHECK(receive_request("PATCH", session_uri(), "[{\"op\":\"replace\",\"path\":\"/mbsServInfo/mbsMediaComps/1/qosRef\","
+                "\"value\":\"radio\"}]", OGS_SBI_CONTENT_PATCH_TYPE) == 0);
+    request = request_to_pcf();
+    json = sent_json(request);
+    CHECK(jstr_is(json, "mbsServInfo.mbsMediaComps.1.qosRef", "radio"));
+    cJSON_Delete(json);
+    if (request)
+        answer_sent(request, OGS_SBI_HTTP_STATUS_OK, NULL, DECISION(
+                "\"mbsQosDecs\":{\"video\":{\"mbsQosId\":\"video\",\"5qi\":9," ARP "}}"));
+    mb_upf_accept_all();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_OK || answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(the_session() && ((smf_mbs_qos_flow_t *)ogs_list_first(&the_session()->mbs_qos_flow_list))->five_qi == 9);
+    release_session();
+}
+
+static bool refused_for_the_service_info(void)
+{
+    return answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST && answer.body &&
+        strstr(answer.body, "INVALID_MBS_SERVICE_INFO") != NULL;
+}
+
+/* INVALID_MBS_SERVICE_INFO, TS 29.532 V19.3.0 table 6.2.7.3-1: “The HTTP request is rejected because the provided MBS Service Information is invalid (e.g. invalid QoS reference), incorrect or insufficient to perform MBS policy authorization.”
+ *
+ * Nobody says the QoS of the reference: without policy control, with a PCF that gives no rule, and with one that denies the
+ * association when the failure action is to allow. */
+static void test_nobody_derives_the_qos(void)
+{
+    static const char *const bodies[] = { CREATE_WITH(QOS_REF), CREATE_WITH(MEDIA_INFO), CREATE_WITH(GBR_WITHOUT_RATES) };
+    sent_request_t *request = NULL;
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(bodies); i++) {
+        smf_self()->mbs_pcf_enabled = false;
+        receive_request("POST", MBS_SESSIONS, bodies[i], NULL);
+        CHECK(refused_for_the_service_info() && !request_to_pcf() && the_session() == NULL);
+        forget_sent();
+        smf_self()->mbs_pcf_enabled = true;
+
+        CHECK(create_session_with(bodies[i], DECISION("\"authMbsSessAmbr\":\"5 Mbps\"")) == NULL);
+        CHECK(refused_for_the_service_info() && num_of_pfcp_sent == 0);
+        request = find_sent("DELETE", POLICIES "/42");
+        CHECK(request != NULL);
+        if (request)
+            answer_sent(request, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+        CHECK(the_session() == NULL);
+        forget_sent();
+    }
+
+    smf_self()->mbs_pcf_failure_action = SMF_MBS_PCF_FAILURE_ACTION_ALLOW;
+    CHECK(receive_request("POST", MBS_SESSIONS, bodies[0], NULL) == 0);
+    request = request_to_pcf();
+    if (request)
+        answer_sent(request, OGS_SBI_HTTP_STATUS_FORBIDDEN, NULL, "{\"cause\":\"MBS_POLICY_CONTEXT_DENIED\"}");
+    CHECK(refused_for_the_service_info() && num_of_pfcp_sent == 0 && the_session() == NULL);
+    forget_sent();
+    smf_self()->mbs_pcf_failure_action = SMF_MBS_PCF_FAILURE_ACTION_REJECT;
 }
 
 /* Rules with the same 5QI and ARP share a flow, whose GBR and MBR are the sum of theirs, unless a rule of another flow is
@@ -593,6 +690,8 @@ int main(void)
 
     test_the_rules_give_the_flows();
     test_a_decision_without_rules();
+    test_the_pcf_derives_the_qos();
+    test_nobody_derives_the_qos();
     test_binding();
     test_qos_characteristics();
     test_a_new_rule_fails();

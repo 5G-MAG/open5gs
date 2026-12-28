@@ -95,6 +95,8 @@ bool smf_nmbsmf_handle_tmgi_deallocate(
  * SMF_MBS_MAX_QOS_FLOWS. Returns false with a description of the first fault in *detail. */
 bool smf_nmbsmf_mbs_service_info_is_valid(
     OpenAPI_mbs_service_info_t *mbs_serv_info, const char **detail);
+/* Whether the MB-SMF can derive the QoS of every MBS media component without a PCF; if not, *detail says why */
+bool smf_nmbsmf_mbs_service_info_has_local_qos(const OpenAPI_mbs_service_info_t *mbs_serv_info, const char **detail);
 
 /* The Flow-Description of an MBS flow against TS 29.214 V18.4.0 cl. 5.3.8: RESTRICTION when one of its
  * restrictions is not respected (source port list or range, an action other than "permit", "options", the

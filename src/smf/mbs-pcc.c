@@ -724,13 +724,20 @@ void smf_mbs_pcc_not_enforced(smf_mbs_sess_t *mbs_sess)
 
 /* === Enforcement ========================================================== */
 
+bool smf_mbs_pcc_has_rules(const smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    return mbs_sess->pcc && !ogs_list_empty(&mbs_sess->pcc->rules);
+}
+
 void smf_mbs_pcc_qos_flows(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_service_info_t *mbs_serv_info, ogs_list_t *flows)
 {
     smf_mbs_pcc_t *pcc = mbs_sess->pcc;
 
     ogs_assert(flows);
 
-    if (!pcc || ogs_list_empty(&pcc->rules))
+    if (!smf_mbs_pcc_has_rules(mbs_sess))
         smf_mbs_qos_flows_from_service_info(mbs_serv_info, flows);
     else
         bind_rules(&pcc->rules, flows);

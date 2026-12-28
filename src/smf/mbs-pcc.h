@@ -45,6 +45,9 @@ void smf_mbs_pcc_not_enforced(smf_mbs_sess_t *mbs_sess);
  * \p mbs_serv_info when the PCF gave no rule. */
 void smf_mbs_pcc_qos_flows(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_service_info_t *mbs_serv_info, ogs_list_t *flows);
 
+/* Whether PCC rules of the PCF give the QoS flows of the session */
+bool smf_mbs_pcc_has_rules(const smf_mbs_sess_t *mbs_sess);
+
 /* Replaces the QoS flows of a session that has no user plane yet by those of the decision taken. Returns false when the
  * PCF gave rules and none could be installed. */
 bool smf_mbs_pcc_set_first_flows(smf_mbs_sess_t *mbs_sess);
