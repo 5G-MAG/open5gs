@@ -34,6 +34,9 @@ bool bsf_nbsf_mbs_binding_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *re
  * has the instance ID of that BSF. The answer keeps its strings. */
 ogs_sbi_response_t *bsf_mbs_redirect_response(bsf_mbs_answer_t *answer);
 
+/* The ProblemDetails response of an error answer (a 4xx or 5xx), with the Retry-After header when the answer has one. */
+ogs_sbi_response_t *bsf_mbs_error_response(bsf_mbs_answer_t *answer);
+
 #ifdef __cplusplus
 }
 #endif

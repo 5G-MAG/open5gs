@@ -38,6 +38,21 @@ static struct {
     bool permanent;
 } alternative;
 
+/* The windows of bsf.mbsBinding.rateLimit and bsf.mbsBinding.overload, and what bsf.mbsBinding.unavailable puts out of service */
+typedef struct {
+    int requests;           /* 0: off */
+    int seconds;
+    int64_t window_start;
+    int count;
+} window_t;
+
+static window_t rate_limit = { 0, 1, 0, 0 };
+static window_t overload = { 0, 1, 0, 0 };
+static struct {
+    bool nf;
+    bool service;
+} unavailable;
+
 static void binding_free(bsf_mbs_binding_t *entry)
 {
     if (entry->id) ogs_free(entry->id);
@@ -55,6 +70,7 @@ void bsf_mbs_binding_final(void)
     bsf_mbs_binding_t *entry, *next;
 
     bsf_mbs_binding_set_alternative(NULL, NULL, false);
+    bsf_mbs_binding_load_reset();
 
     ogs_list_for_each_safe(&binding_list, next, entry) {
         ogs_list_remove(&binding_list, entry);
@@ -458,6 +474,103 @@ void bsf_mbs_binding_update(const char *id, const OpenAPI_pcf_mbs_binding_patch_
     answer->data = representation(entry, NULL);
 }
 
+static bool configure_window(window_t *window, int requests, int seconds)
+{
+    if (requests < 1 || seconds < 1) return false;
+    window->requests = requests;
+    window->seconds = seconds;
+    window->window_start = 0;
+    window->count = 0;
+    return true;
+}
+
+bool bsf_mbs_binding_configure_rate_limit(int requests, int seconds)
+{
+    return configure_window(&rate_limit, requests, seconds);
+}
+
+bool bsf_mbs_binding_configure_overload(int requests, int seconds)
+{
+    return configure_window(&overload, requests, seconds);
+}
+
+bool bsf_mbs_binding_configure_unavailable(const char *value)
+{
+    typeof(unavailable) parsed = { false, false };
+    const char *p = value;
+    const char *service = OpenAPI_service_name_ToString(OpenAPI_service_name_nbsf_management);
+
+    if (!value) return false;
+    while (*p) {
+        size_t len;
+
+        while (*p == ',' || isspace((unsigned char)*p)) p++;
+        if (!*p) break;
+        len = strcspn(p, ", \t\n\r\v\f");
+        if (len == 2 && !strncmp(p, "nf", len)) parsed.nf = true;
+        else if (len == strlen(service) && !strncmp(p, service, len)) parsed.service = true;
+        else return false;
+        p += len;
+    }
+    unavailable = parsed;
+    return true;
+}
+
+void bsf_mbs_binding_load_reset(void)
+{
+    rate_limit = (window_t){ 0, 1, 0, 0 };
+    overload = (window_t){ 0, 1, 0, 0 };
+    memset(&unavailable, 0, sizeof(unavailable));
+}
+
+static void set_retry_after(bsf_mbs_answer_t *answer, const window_t *window, int64_t now)
+{
+    int64_t left = window->window_start + window->seconds - now;
+
+    snprintf(answer->retry_after, sizeof(answer->retry_after), "%d", (int)(left > 0 ? left : 1));
+}
+
+/* A request of the window: a new window starts when the last one is over */
+static bool window_exceeded(window_t *window, int64_t now)
+{
+    if (window->requests <= 0) return false;
+    if (!window->window_start || now < window->window_start || now - window->window_start >= window->seconds) {
+        window->window_start = now;
+        window->count = 0;
+    }
+    return ++window->count > window->requests;
+}
+
+/* Why: a BSF, or its service, that the operator has put out of service answers 500 and tells the consumer to select another; one that
+ * is overloaded answers 503, and one that gets excessive traffic answers 429, both with the time to come back. The mandatory codes
+ * apply to the DELETE of an Individual PCF for an MBS Session Binding (and to every other method of the resources).
+ * Basis: 3GPP TS 29.521 V19.7.0, clause 5.3.10.3.2; 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+bool bsf_mbs_binding_check_load(int64_t now, bsf_mbs_answer_t *answer)
+{
+    ogs_assert(answer);
+    memset(answer, 0, sizeof(*answer));
+
+    if (unavailable.nf || unavailable.service) {
+        ogs_warn("The %s is not available", unavailable.nf ? "BSF" : "Nbsf_Management service");
+        fail(answer, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, unavailable.nf ? "NF_FAILOVER" : "NF_SERVICE_FAILOVER",
+                "Internal Server Error");
+        return true;
+    }
+    if (window_exceeded(&overload, now)) {
+        ogs_warn("The Nbsf_Management service is overloaded [more than %d requests in %d s]", overload.requests, overload.seconds);
+        fail(answer, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE, "NF_SERVICE_CONGESTION", "Service Unavailable");
+        set_retry_after(answer, &overload, now);
+        return true;
+    }
+    if (window_exceeded(&rate_limit, now)) {
+        ogs_warn("Too many requests of the Nbsf_Management service [%d in %d s]", rate_limit.requests, rate_limit.seconds);
+        fail(answer, OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS, "NF_SERVICE_CONGESTION_RISK", "Too Many Requests");
+        set_retry_after(answer, &rate_limit, now);
+        return true;
+    }
+    return false;
+}
+
 void bsf_mbs_answer_clear(bsf_mbs_answer_t *answer)
 {
     OpenAPI_lnode_t *node;
@@ -511,6 +624,44 @@ int bsf_mbs_binding_parse_config(ogs_yaml_iter_t *parent)
             if (!api_root || !bsf_mbs_binding_set_alternative(api_root, nf_id, permanent)) {
                 ogs_error("`bsf.mbsBinding.alternative` needs an apiRoot that is an HTTP or HTTPS URI, and its nfInstanceId, when given, "
                         "is a UUID");
+                return OGS_ERROR;
+            }
+        } else if (!strcmp(key, "rateLimit") || !strcmp(key, "overload")) {
+            /* Off unless given: more requests than this in a window and the BSF answers 429 (rateLimit) or 503 (overload).
+             * No clause says when a BSF has excessive traffic or is overloaded, so the thresholds are the operator's.
+             * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+            ogs_yaml_iter_t limit_iter;
+            const char *requests = NULL, *seconds = NULL;
+            bool is_rate = !strcmp(key, "rateLimit");
+
+            ogs_yaml_iter_recurse(&iter, &limit_iter);
+            while (ogs_yaml_iter_next(&limit_iter)) {
+                const char *limit_key = ogs_yaml_iter_key(&limit_iter);
+
+                if (!strcmp(limit_key, "requests")) {
+                    requests = ogs_yaml_iter_value(&limit_iter);
+                } else if (!strcmp(limit_key, "seconds")) {
+                    seconds = ogs_yaml_iter_value(&limit_iter);
+                } else {
+                    ogs_error("unknown key `bsf.mbsBinding.%s.%s`", key, limit_key);
+                    return OGS_ERROR;
+                }
+            }
+            if (!requests || !(is_rate ? bsf_mbs_binding_configure_rate_limit(atoi(requests), seconds ? atoi(seconds) : 1) :
+                        bsf_mbs_binding_configure_overload(atoi(requests), seconds ? atoi(seconds) : 1))) {
+                ogs_error("`bsf.mbsBinding.%s` [requests: %s, seconds: %s] is not acceptable: requests is a positive number and "
+                        "seconds, 1 if absent, is a positive number", key, requests ? requests : "", seconds ? seconds : "");
+                return OGS_ERROR;
+            }
+        } else if (!strcmp(key, "unavailable")) {
+            /* Nothing is out of service unless given: "nf", or the service nbsf-management, separated by commas or blanks. No clause
+             * says when a BSF that still answers is unavailable, so it is the operator's call.
+             * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+            const char *value = ogs_yaml_iter_value(&iter);
+
+            if (!bsf_mbs_binding_configure_unavailable(value)) {
+                ogs_error("`bsf.mbsBinding.unavailable` [%s] is not acceptable: it names nf, or nbsf-management, separated by commas "
+                        "or blanks", value ? value : "");
                 return OGS_ERROR;
             }
         } else {

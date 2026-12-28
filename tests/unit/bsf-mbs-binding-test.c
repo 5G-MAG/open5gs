@@ -800,6 +800,103 @@ static void test_get_and_delete_are_redirected_3a6d83cda868_ab1b490455d5_bf918dd
     bsf_mbs_answer_clear(&answer);
 }
 
+/*
+ * The DELETE of an Individual PCF for an MBS Session Binding is answered with the mandatory error codes of the DELETE method of table
+ * 5.2.7.1-1 of TS 29.500: 429, 500 and 503 for a BSF that has excessive traffic, is out of service or is overloaded (400, 404 and
+ * the token errors 401 and 403 are answered elsewhere; 502 is the answer of a relay). Each is off unless the operator configures it.
+ * TS 29.521 V19.7.0 clause 5.3.10.3.2: “NOTE 1: The mandatory HTTP error status codes for the HTTP DELETE method listed in table 5.2.7.1-1 of 3GPP TS 29.500 [6] shall also apply.”
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “NF_FAILOVER | 500 Internal Server Error | The request is rejected due to the unavailability of the NF, and the requester may trigger an immediate re-selection of an alternative NF based on this information.”
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “NF_SERVICE_CONGESTION | 503 Service Unavailable | The NF service instance experiences congestion and performs overload control, which does not allow the request to be processed.”
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “NF_SERVICE_CONGESTION_RISK | 429 Too Many Requests | The request is rejected due to excessive traffic which, if continued over time, may lead to (or may increase) an overload situation of the NF service instance.”
+ */
+static void test_delete_answers_429_500_503_bf918dd204e5(void)
+{
+    bsf_mbs_answer_t answer;
+    ogs_sbi_response_t *response;
+    int i;
+
+    /* off unless configured: the DELETE of a binding that is not here is the 404 it was */
+    CHECK(!bsf_mbs_binding_check_load(100, &answer));
+    CHECK_INT(0, answer.status);
+
+    /* 500 with NF_FAILOVER for the BSF, NF_SERVICE_FAILOVER for its service */
+    CHECK(bsf_mbs_binding_configure_unavailable("nf"));
+    CHECK(bsf_mbs_binding_check_load(100, &answer));
+    CHECK_INT(OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, answer.status);
+    CHECK_STR("NF_FAILOVER", answer.cause);
+    bsf_mbs_answer_clear(&answer);
+    CHECK(bsf_mbs_binding_configure_unavailable("nbsf-management"));
+    CHECK(bsf_mbs_binding_check_load(100, &answer));
+    CHECK_INT(OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, answer.status);
+    CHECK_STR("NF_SERVICE_FAILOVER", answer.cause);
+    response = bsf_mbs_error_response(&answer);
+    CHECK(response != NULL);
+    if (response) {
+        CHECK_INT(OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, response->status);
+        CHECK(response->http.content && strstr(response->http.content, "\"cause\":\"NF_SERVICE_FAILOVER\""));
+        CHECK(ogs_sbi_header_get(response->http.headers, "Retry-After") == NULL);
+        ogs_sbi_response_free(response);
+    }
+    bsf_mbs_answer_clear(&answer);
+    CHECK(!bsf_mbs_binding_configure_unavailable("nudr-dr"));
+    CHECK(!bsf_mbs_binding_configure_unavailable(NULL));
+    bsf_mbs_binding_load_reset();
+    CHECK(!bsf_mbs_binding_check_load(100, &answer));
+
+    /* 503 with NF_SERVICE_CONGESTION and the time to come back: the third request of a window of two in 10 s, at second 103 */
+    CHECK(!bsf_mbs_binding_configure_overload(0, 10));
+    CHECK(!bsf_mbs_binding_configure_overload(2, 0));
+    CHECK(bsf_mbs_binding_configure_overload(2, 10));
+    CHECK(!bsf_mbs_binding_check_load(100, &answer));
+    CHECK(!bsf_mbs_binding_check_load(101, &answer));
+    CHECK(bsf_mbs_binding_check_load(103, &answer));
+    CHECK_INT(OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE, answer.status);
+    CHECK_STR("NF_SERVICE_CONGESTION", answer.cause);
+    CHECK_STR("7", answer.retry_after);
+    response = bsf_mbs_error_response(&answer);
+    CHECK(response != NULL);
+    if (response) {
+        CHECK_STR("7", ogs_sbi_header_get(response->http.headers, "Retry-After"));
+        CHECK(response->http.content && strstr(response->http.content, "\"cause\":\"NF_SERVICE_CONGESTION\""));
+        ogs_sbi_response_free(response);
+    }
+    bsf_mbs_answer_clear(&answer);
+    /* the next window is served again */
+    CHECK(!bsf_mbs_binding_check_load(110, &answer));
+    bsf_mbs_binding_load_reset();
+
+    /* 429 with NF_SERVICE_CONGESTION_RISK: more than three requests in a second */
+    CHECK(bsf_mbs_binding_configure_rate_limit(3, 1));
+    for (i = 0; i < 3; i++)
+        CHECK(!bsf_mbs_binding_check_load(200, &answer));
+    CHECK(bsf_mbs_binding_check_load(200, &answer));
+    CHECK_INT(OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS, answer.status);
+    CHECK_STR("NF_SERVICE_CONGESTION_RISK", answer.cause);
+    CHECK_STR("1", answer.retry_after);
+    bsf_mbs_answer_clear(&answer);
+    CHECK(!bsf_mbs_binding_check_load(201, &answer));
+    bsf_mbs_binding_load_reset();
+
+    /* what refuses does not delete: the binding is still there after a refused DELETE */
+    {
+        char *id = register_json("{\"mbsSessionId\":" TMGI("000092") ",\"pcfFqdn\":\"pcf.example\"}", &answer);
+
+        bsf_mbs_answer_clear(&answer);
+        CHECK(id != NULL);
+        CHECK(bsf_mbs_binding_configure_unavailable("nf"));
+        CHECK(bsf_mbs_binding_check_load(300, &answer));
+        CHECK(id && bsf_mbs_binding_find(id) != NULL);
+        bsf_mbs_answer_clear(&answer);
+        bsf_mbs_binding_load_reset();
+        if (id) {
+            bsf_mbs_binding_deregister(id, &answer);
+            CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, answer.status);
+            bsf_mbs_answer_clear(&answer);
+            ogs_free(id);
+        }
+    }
+}
+
 int main(void)
 {
     char dir[] = "/tmp/bsf-mbs-binding-test-XXXXXX";
@@ -834,6 +931,7 @@ int main(void)
     test_update_200_204_404_b46944f74ece();
     test_wire_pcf_mbs_bindings_fe7bb2c1053e();
     test_get_and_delete_are_redirected_3a6d83cda868_ab1b490455d5_bf918dd204e5();
+    test_delete_answers_429_500_503_bf918dd204e5();
 
     ogs_sbi_message_final();
     bsf_mbs_binding_final();

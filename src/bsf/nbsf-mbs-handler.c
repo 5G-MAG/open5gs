@@ -34,6 +34,32 @@ ogs_sbi_response_t *bsf_mbs_redirect_response(bsf_mbs_answer_t *answer)
     return response;
 }
 
+/* The ProblemDetails answer of an error, with the Retry-After header of a 429 or 503. A 403 for an existing binding carries the PCF of that
+ * binding as well, as the MbsExtProblemDetails.
+ * Basis: 3GPP TS 29.521 V19.7.0, clause 5.3.9.3.1; 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+ogs_sbi_response_t *bsf_mbs_error_response(bsf_mbs_answer_t *answer)
+{
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response;
+    OpenAPI_problem_details_t problem;
+
+    ogs_assert(answer);
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    memset(&problem, 0, sizeof(problem));
+    problem.is_status = true;
+    problem.status = answer->status;
+    problem.title = (char *)answer->title;
+    problem.cause = (char *)answer->cause;
+    sendmsg.http.content_type = (char *)"application/problem+json";
+    sendmsg.ProblemDetails = &problem;
+    sendmsg.AcceptableMbsServInfo = answer->existing;
+    response = ogs_sbi_build_response(&sendmsg, answer->status);
+    ogs_assert(response);
+    if (answer->retry_after[0])
+        ogs_sbi_header_set(response->http.headers, "Retry-After", answer->retry_after);
+    return response;
+}
+
 static void send_answer(ogs_sbi_stream_t *stream, bsf_mbs_answer_t *answer, const char *id)
 {
     ogs_sbi_message_t sendmsg;
@@ -47,21 +73,7 @@ static void send_answer(ogs_sbi_stream_t *stream, bsf_mbs_answer_t *answer, cons
         response = bsf_mbs_redirect_response(answer);
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
     } else if (answer->status >= 300) {
-        /* An error is a ProblemDetails with its cause, and a 403 for an existing binding carries the PCF of that
-         * binding as well, as the MbsExtProblemDetails.
-         * Basis: 3GPP TS 29.521 V19.7.0, clause 5.3.9.3.1. */
-        OpenAPI_problem_details_t problem;
-
-        memset(&problem, 0, sizeof(problem));
-        problem.is_status = true;
-        problem.status = answer->status;
-        problem.title = (char *)answer->title;
-        problem.cause = (char *)answer->cause;
-        sendmsg.http.content_type = (char *)"application/problem+json";
-        sendmsg.ProblemDetails = &problem;
-        sendmsg.AcceptableMbsServInfo = answer->existing;
-        response = ogs_sbi_build_response(&sendmsg, answer->status);
-        ogs_assert(response);
+        response = bsf_mbs_error_response(answer);
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
     } else {
         sendmsg.PcfMbsBinding = answer->data;
@@ -96,6 +108,12 @@ bool bsf_nbsf_mbs_binding_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *re
     ogs_assert(recvmsg);
     memset(&answer, 0, sizeof(answer));
     id = recvmsg->h.resource.component[1];
+
+    /* the unavailable, overloaded and busy BSF refuses before it looks at the request */
+    if (bsf_mbs_binding_check_load((int64_t)time(NULL), &answer)) {
+        send_answer(stream, &answer, NULL);
+        return false;
+    }
 
     if (recvmsg->h.resource.component[2]) {
         ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, recvmsg,

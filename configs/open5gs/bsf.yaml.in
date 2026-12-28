@@ -170,8 +170,21 @@ bsf:
 #    or HTTPS URI, nfInstanceId (optional, a UUID) is sent as 3gpp-Sbi-Target-Nf-Id, redirect is temporary (307, the default) or
 #    permanent (308). Without it the query is answered with an empty array and the deregistration with 404. The consumers have to
 #    follow redirects (an SCP does it for them), as a PCF that asks whether a session is bound gets the redirect and no array.
+#  o The mandatory error codes of every method of the pcf-mbs-bindings resources (TS 29.521 clauses 5.3.9.3.2 and 5.3.10.3.2, TS 29.500
+#    clause 5.2.7.2), off unless given: `rateLimit` is the most requests in a window of `seconds` seconds (1 if absent), the next gets 429
+#    with the cause NF_SERVICE_CONGESTION_RISK and a Retry-After header field; `overload`: more requests than this in a window and the BSF
+#    answers 503 with NF_SERVICE_CONGESTION and a Retry-After header field (give a `requests` above that of rateLimit, the ones in between
+#    get 429); `unavailable` is the NF, `nf`, or the service nbsf-management that the BSF has out of service, answered with 500 and
+#    NF_FAILOVER or NF_SERVICE_FAILOVER. No clause says when a BSF that still answers is busy or unavailable, so it is yours to say.
 #  mbsBinding:
 #    alternative:
 #      apiRoot: https://bsf2.example.org:7777
 #      nfInstanceId: 54804518-4191-46b3-955c-ac631f953ed8
 #      redirect: temporary
+#    rateLimit:
+#      requests: 1000
+#      seconds: 1
+#    overload:
+#      requests: 2000
+#      seconds: 1
+#    unavailable: nbsf-management

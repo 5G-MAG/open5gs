@@ -52,6 +52,7 @@ typedef struct bsf_mbs_answer_s {
     cJSON *existing;                            /* MbsBindingResp members of a 403 answer; the caller frees it */
     char *location;                             /* the URI of the request at the alternative BSF instance, for a 307 or 308 answer; the caller frees it */
     char *target_nf_id;                         /* "nfinst=" and the instance ID of that BSF, when configured; the caller frees it */
+    char retry_after[16];                       /* the Retry-After header of a 429 or 503 answer, in seconds; empty when there is none */
 } bsf_mbs_answer_t;
 
 void bsf_mbs_binding_init(void);
@@ -67,6 +68,18 @@ void bsf_mbs_binding_discover(const char *mbs_session_id, const char *supp_feat,
 void bsf_mbs_binding_update(const char *id, const OpenAPI_pcf_mbs_binding_patch_t *request, bsf_mbs_answer_t *answer);
 
 void bsf_mbs_answer_clear(bsf_mbs_answer_t *answer);
+
+/* The load and availability of the BSF for the requests of the pcf-mbs-bindings resources, the answers that TS 29.500 V19.7.1 table
+ * 5.2.7.1-1 makes mandatory for every method: 500 with NF_FAILOVER or NF_SERVICE_FAILOVER for what bsf.mbsBinding.unavailable puts out of
+ * service ("nf", or the service nbsf-management), 503 NF_SERVICE_CONGESTION with Retry-After for more requests than
+ * bsf.mbsBinding.overload allows in its window, 429 NF_SERVICE_CONGESTION_RISK with Retry-After for more than bsf.mbsBinding.rateLimit
+ * allows. All three are off unless configured. bsf_mbs_binding_check_load() fills \p answer with the refusal and returns true, or
+ * leaves it empty and counts the request. The configure functions return false, changing nothing, for a value that is not acceptable. */
+bool bsf_mbs_binding_configure_rate_limit(int requests, int seconds);
+bool bsf_mbs_binding_configure_overload(int requests, int seconds);
+bool bsf_mbs_binding_configure_unavailable(const char *value);
+void bsf_mbs_binding_load_reset(void);
+bool bsf_mbs_binding_check_load(int64_t now, bsf_mbs_answer_t *answer);
 
 /* The alternative BSF instance (bsf.mbsBinding.alternative): the Discovery of a session that has no binding here and the
  * Deregister of a binding that is not here are answered with a redirect to it, 307 Temporary Redirect or, when \p permanent, 308
