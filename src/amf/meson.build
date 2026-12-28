@@ -19,6 +19,7 @@ libamf_sources = files('''
     metrics.h
 
     context.c
+    backup-guami.c
     event.c
     timer.c
     mbsr-recur.c

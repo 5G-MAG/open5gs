@@ -56,6 +56,29 @@ static const char *test_config =
     "      amf_id:\n"
     "        region: 2\n"
     "        set: 1\n"
+    "  backup_guami:\n"
+    "    failure:\n"
+    "      - plmn_id:\n"
+    "          mcc: 999\n"
+    "          mnc: 70\n"
+    "        amf_id:\n"
+    "          region: 2\n"
+    "          set: 1\n"
+    "          pointer: 5\n"
+    "      - plmn_id:\n"
+    "          mcc: 999\n"
+    "          mnc: 70\n"
+    "        amf_id:\n"
+    "          region: 2\n"
+    "          set: 2\n"
+    "    removal:\n"
+    "      - plmn_id:\n"
+    "          mcc: 999\n"
+    "          mnc: 70\n"
+    "        amf_id:\n"
+    "          region: 2\n"
+    "          set: 1\n"
+    "          pointer: 6\n"
     "  tai:\n"
     "    - plmn_id:\n"
     "        mcc: 999\n"
@@ -1844,6 +1867,49 @@ static void test_final_frees_contexts(void)
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_context_list));
 }
 
+static const char *json_string(const cJSON *object, const char *name)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(object, name);
+
+    return cJSON_IsString(item) ? item->valuestring : "";
+}
+
+static bool is_guami(const cJSON *list, int i, const char *amf_id)
+{
+    const cJSON *guami = cJSON_GetArrayItem(list, i);
+
+    return guami && !strcmp(json_string(guami, "amfId"), amf_id) &&
+        !strcmp(json_string(cJSON_GetObjectItemCaseSensitive(guami, "plmnId"), "mnc"), "70");
+}
+
+/* TS 29.510 V19.8.0 clause 6.1.6.2.11: “The "backupInfoAmfFailure" attribute and "backupInfoAmfRemoval" attribute indicates the GUAMIs for
+ * which the AMF can act as Backup, when the serving AMF has failed or under planned removal.” */
+static void test_guamis_of_the_backup_are_registered(void)
+{
+    OpenAPI_nf_profile_t *profile = NULL;
+    cJSON *json = NULL;
+    const cJSON *info = NULL;
+    ogs_sbi_nf_instance_t *instance = ogs_sbi_nf_instance_add();
+
+    ogs_sbi_nf_instance_set_id(instance, (char *)"11111111-2222-3333-4444-555555555555");
+    ogs_sbi_nf_instance_set_type(instance, OpenAPI_nf_type_AMF);
+    ogs_sbi_self()->nf_instance = instance;
+    ogs_sbi_nf_instance_build_default(instance);
+    CHECK(amf_context_nf_info() == OGS_OK);
+    profile = ogs_nnrf_nfm_build_nf_profile(instance, OpenAPI_service_name_NULL, NULL, false);
+    json = OpenAPI_nf_profile_convertToJSON(profile);
+    info = cJSON_GetObjectItemCaseSensitive(json, "amfInfo");
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(info, "backupInfoAmfFailure")) == 2 &&
+            is_guami(cJSON_GetObjectItemCaseSensitive(info, "backupInfoAmfFailure"), 0, "020045") &&
+            is_guami(cJSON_GetObjectItemCaseSensitive(info, "backupInfoAmfFailure"), 1, "020080"));
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(info, "backupInfoAmfRemoval")) == 1 &&
+            is_guami(cJSON_GetObjectItemCaseSensitive(info, "backupInfoAmfRemoval"), 0, "020046"));
+    cJSON_Delete(json);
+    ogs_nnrf_nfm_free_nf_profile(profile);
+    ogs_sbi_nf_instance_remove(instance);
+    ogs_sbi_self()->nf_instance = NULL;
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -1869,6 +1935,7 @@ int main(void)
     test_f3ea636e5fd2_the_200_ok_of_the_n2_message_transfer_carries_the_failure_list();
     test_method_not_taken_by_an_mbs_broadcast_resource();
     test_9c52423ca8db_the_amf_holds_800_groups_at_every_node();
+    test_guamis_of_the_backup_are_registered();
     test_final_frees_contexts();
 
     ogs_sbi_context_final();

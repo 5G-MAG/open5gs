@@ -229,6 +229,26 @@ amf:
 #        region: 5
 #        set: 2
 #
+#  o GUAMIs of other AMFs for which this one is the backup, when they fail and
+#    when they are removed (TS 29.510 V19.8.0 clause 6.1.6.2.11); none by default
+#  backup_guami:
+#    failure:
+#      - plmn_id:
+#          mcc: 999
+#          mnc: 70
+#        amf_id:
+#          region: 2
+#          set: 1
+#          pointer: 5
+#    removal:
+#      - plmn_id:
+#          mcc: 999
+#          mnc: 70
+#        amf_id:
+#          region: 2
+#          set: 1
+#          pointer: 6
+#
 #  o TAI
 #  tai:
 #    - plmn_id:
