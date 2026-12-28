@@ -269,6 +269,28 @@ void smf_mbs_assoc_leave(smf_mbs_assoc_t *assoc)
         flow->removing = true;
 }
 
+void smf_mbs_assoc_leave_locally(smf_mbs_assoc_t *assoc)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+
+    ogs_assert(assoc);
+
+    smf_mbs_assoc_leave(assoc);
+    assoc->ran_informed = false;
+    assoc->ran_lacks_assistance_info = false;
+    assoc->ran_to_answer = false;
+    assoc->in_setup_request = false;
+    ogs_list_for_each(&assoc->flow_list, flow) {
+        flow->in_ue = false;
+        flow->changed_in_ue = false;
+        flow->ue_told_by_ran = false;
+        flow->ran = SMF_MBS_FLOW_NOT_IN_RAN;
+        flow->changed_in_ran = false;
+        flow->in_setup_request = false;
+        flow->in_target_ran = false;
+    }
+}
+
 void smf_mbs_assoc_sync(smf_sess_t *sess)
 {
     smf_mbs_assoc_t *assoc = NULL;

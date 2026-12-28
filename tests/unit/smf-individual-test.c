@@ -28,6 +28,7 @@
 #include "n4mb-handler.h"
 #include "metrics.h"
 #include "smf-sm.h"
+#include "s5c-handler.h"
 
 static int checks, failures;
 
@@ -112,7 +113,7 @@ static int smf_context_setup(void)
     upf->up_function_features.ftup = 1;
     upf->up_function_features.mbsn4 = 1;
     ogs_pfcp_xact_init();
-    return OGS_OK;
+    return ogs_pfcp_ue_pool_generate();
 }
 
 /* === What the SMF sends =============================================== */
@@ -1119,6 +1120,115 @@ static bool has_rules(smf_sess_t *sess)
         if (pdr->mbs.presence)
             return true;
     return false;
+}
+
+/* === EPS ============================================================== */
+
+bool __wrap_ogs_diam_is_relay_or_app_advertised(uint32_t app_id);
+bool __wrap_ogs_diam_is_relay_or_app_advertised(uint32_t app_id)
+{
+    return true;
+}
+
+#define SGW_TEID 0x3001
+#define EBI 5
+
+static ogs_gtp2_f_teid_t f_teid_of_sgw(uint8_t interface_type)
+{
+    ogs_gtp2_f_teid_t f_teid;
+
+    memset(&f_teid, 0, sizeof(f_teid));
+    f_teid.ipv4 = 1;
+    f_teid.interface_type = interface_type;
+    f_teid.teid = htobe32(SGW_TEID);
+    f_teid.addr = inet_addr("127.0.0.3");
+    return f_teid;
+}
+
+/* The Modify Bearer Request of the SGW with the default bearer (step 14a of TS 23.502 V19.10.0 clause 4.11.1.2.1) */
+static void sgw_modifies_bearer(smf_sess_t *sess)
+{
+    ogs_gtp2_f_teid_t f_teid = f_teid_of_sgw(OGS_GTP2_F_TEID_S5_S8_SGW_GTP_U);
+    ogs_gtp2_modify_bearer_request_t req;
+    ogs_gtp2_sender_f_teid_t sender;
+    ogs_gtp_xact_t xact;
+    ogs_pkbuf_t *gtpbuf = ogs_pkbuf_alloc(NULL, 8);
+
+    memset(&req, 0, sizeof(req));
+    memset(&sender, 0, sizeof(sender));
+    memset(&xact, 0, sizeof(xact));
+    ogs_pkbuf_put_data(gtpbuf, "request", 8);
+    smf_default_bearer_in_sess(sess)->ebi = EBI;
+    req.bearer_contexts_to_be_modified[0].presence = 1;
+    req.bearer_contexts_to_be_modified[0].eps_bearer_id.presence = 1;
+    req.bearer_contexts_to_be_modified[0].eps_bearer_id.u8 = EBI;
+    req.bearer_contexts_to_be_modified[0].s4_u_sgsn_f_teid.presence = 1;
+    req.bearer_contexts_to_be_modified[0].s4_u_sgsn_f_teid.data = &f_teid;
+    req.bearer_contexts_to_be_modified[0].s4_u_sgsn_f_teid.len = OGS_GTP2_F_TEID_IPV4_LEN;
+    smf_s5c_handle_modify_bearer_request(sess, &xact, gtpbuf, &req, &sender);
+    ogs_pkbuf_free(gtpbuf);
+}
+
+/* The Create Session Request of the attach of \p smf_ue, that names the PDU session \p psi in the PCO or in the ePCO */
+static uint8_t ue_attaches(smf_ue_t *smf_ue, uint8_t psi, bool in_epco)
+{
+    /* TS 24.008 V19.5.0 clause 10.5.6.3: 001AH (PDU session ID) */
+    uint8_t options[] = { 0x80, 0x00, 0x0a, 0x00, 0x00, 0x1a, 0x01, psi };
+    uint8_t plmn[OGS_PLMN_ID_LEN] = { 0x00, 0xf1, 0x10 }, uli_buffer[64], qos_buffer[GTP2_BEARER_QOS_LEN], cause;
+    ogs_gtp2_f_teid_t control = f_teid_of_sgw(OGS_GTP2_F_TEID_S5_S8_SGW_GTP_C);
+    ogs_gtp2_f_teid_t user = f_teid_of_sgw(OGS_GTP2_F_TEID_S5_S8_SGW_GTP_U);
+    ogs_gtp2_create_session_request_t req;
+    ogs_gtp2_bearer_qos_t qos;
+    ogs_gtp2_uli_t uli;
+    ogs_gtp_xact_t xact;
+    ogs_paa_t paa;
+    smf_sess_t *sess = smf_sess_add_by_apn(smf_ue, (char *)"internet", OGS_GTP2_RAT_TYPE_EUTRAN);
+
+    ogs_assert(sess);
+    memset(&req, 0, sizeof(req));
+    memset(&qos, 0, sizeof(qos));
+    memset(&uli, 0, sizeof(uli));
+    memset(&xact, 0, sizeof(xact));
+    memset(&paa, 0, sizeof(paa));
+    upf->sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
+    sess->sgw_s5c_teid = SGW_TEID;
+    qos.qci = 9;
+    uli.flags.tai = uli.flags.e_cgi = 1;
+    paa.session_type = OGS_PDU_SESSION_TYPE_IPV4;
+
+    req.imsi.presence = 1;
+    req.sender_f_teid_for_control_plane.presence = 1;
+    req.sender_f_teid_for_control_plane.data = &control;
+    req.sender_f_teid_for_control_plane.len = OGS_GTP2_F_TEID_IPV4_LEN;
+    req.pdn_address_allocation.presence = 1;
+    req.pdn_address_allocation.data = &paa;
+    req.pdn_address_allocation.len = OGS_PAA_IPV4_LEN;
+    req.serving_network.presence = 1;
+    req.serving_network.data = plmn;
+    req.serving_network.len = sizeof(plmn);
+    req.user_location_information.presence = 1;
+    ogs_gtp2_build_uli(&req.user_location_information, &uli, uli_buffer, sizeof(uli_buffer));
+    req.bearer_contexts_to_be_created[0].presence = 1;
+    req.bearer_contexts_to_be_created[0].eps_bearer_id.presence = 1;
+    req.bearer_contexts_to_be_created[0].eps_bearer_id.u8 = EBI;
+    req.bearer_contexts_to_be_created[0].bearer_level_qos.presence = 1;
+    ogs_gtp2_build_bearer_qos(&req.bearer_contexts_to_be_created[0].bearer_level_qos, &qos, qos_buffer, sizeof(qos_buffer));
+    req.bearer_contexts_to_be_created[0].s5_s8_u_sgw_f_teid.presence = 1;
+    req.bearer_contexts_to_be_created[0].s5_s8_u_sgw_f_teid.data = &user;
+    req.bearer_contexts_to_be_created[0].s5_s8_u_sgw_f_teid.len = OGS_GTP2_F_TEID_IPV4_LEN;
+    if (in_epco) {
+        req.extended_protocol_configuration_options.presence = 1;
+        req.extended_protocol_configuration_options.data = options;
+        req.extended_protocol_configuration_options.len = sizeof(options);
+    } else {
+        req.protocol_configuration_options.presence = 1;
+        req.protocol_configuration_options.data = options;
+        req.protocol_configuration_options.len = sizeof(options);
+    }
+
+    cause = smf_s5c_handle_create_session_request(sess, &xact, &req);
+    smf_sess_remove(sess);
+    return cause;
 }
 
 /* === Join and leave =================================================== */
@@ -3332,6 +3442,95 @@ static void test_return_to_the_area_without_user_plane(void)
 
 /* === Configuration ==================================================== */
 
+/* TS 23.247 V19.3.0 clause 7.4.1: “For the PDU Session used also for MBS, the SMF+PGW-C removes the UE from the Multicast MBS session context(s), if it exists, upon receiving a Modify Bearer Request of the PDU Session from the SGW (i.e. step 14a of clause 4.11.1.2.1 of TS 23.502 [6]).”
+ *
+ * The UPF stops sending the MBS data to the SGW, the AMF no longer follows the UE, and nobody else is told. */
+static void test_move_to_eps_with_n26(void)
+{
+    smf_sess_t *sess = pdu_session(1), *other = pdu_session(2);
+    smf_mbs_sess_t *mbs_sess = mbs_session_in(SERVICE_ID, area_of(CELL_1), false);
+    const char *in[] = { "IN_AREA" };
+    uint8_t qfi[2], qfi_of_other[2];
+    n4_message_t *first = NULL;
+    int i;
+
+    located(sess, CELL_1);
+    located(other, CELL_1);
+    joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+    amf_answers_subscription(sess, evts.state, in, 1, NULL);
+    joined_without_mbs_in_ran(other, mbs_sess, qfi_of_other, SAME_TUNNEL);
+    forget_messages();
+
+    sgw_modifies_bearer(sess);
+    CHECK(!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id) && smf_mbs_sess_has_joined_ue(mbs_sess, other->id));
+    CHECK(ogs_list_empty(&sess->mbs_assoc_list) && !has_rules(sess) && has_rules(other));
+    CHECK(ogs_list_empty(&sess->mbs_location_list) && evts.deleted == 1);
+    CHECK(n1n2.count == 0);
+    /* the rules go before the FAR that they share is that of the SGW */
+    for (i = 0; i < num_of_n4 && !first; i++)
+        if (n4[i].seid == sess->upf_n4_seid)
+            first = &n4[i];
+    CHECK(num_of_n4 == 2 && first && (first->xact->modify_flags & OGS_PFCP_MODIFY_MBS_INDIVIDUAL));
+    CHECK(first && first->message->pfcp_session_modification_request.remove_pdr[1].presence);
+
+    /* in EPS already */
+    forget_messages();
+    sgw_modifies_bearer(sess);
+    CHECK(num_of_n4 == 1 && evts.deleted == 0 && n1n2.count == 0);
+
+    remove_pdu_session(sess);
+    remove_pdu_session(other);
+    end();
+}
+
+/* TS 23.247 V19.3.0 clause 7.4.1: “When 5GS to EPS mobility is complete, if there is pending request of removing a UE from a released MBS Session (see step 2 of clause 7.2.2.3), the pending request is also removed locally.” */
+static void test_pending_removal_of_a_ue_that_moves_to_eps(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    uint8_t qfi[2];
+
+    joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+    sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    smf_mbs_individual_update(sess);
+    forget_messages();
+    smf_nmbsmf_mbs_session_release_start(mbs_sess, NULL);
+    CHECK(!ogs_list_empty(&sess->mbs_removal_list) && n1n2.count == 0);
+
+    sgw_modifies_bearer(sess);
+    CHECK(ogs_list_empty(&sess->mbs_removal_list) && ogs_list_empty(&sess->mbs_assoc_list));
+    CHECK(n1n2.count == 0 && !has_rules(sess));
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* TS 23.247 V19.3.0 clause 7.4.1, without N26: the PDU session that the attach names leaves, and not another one */
+static void test_move_to_eps_without_n26(void)
+{
+    smf_sess_t *sess = NULL;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    uint8_t qfi[2];
+    int in_epco;
+
+    for (in_epco = 0; in_epco < 2; in_epco++) {
+        sess = pdu_session(1);
+        mbs_sess = mbs_session(SERVICE_ID);
+        joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+        forget_messages();
+
+        CHECK(ue_attaches(smf_ue_find_by_id(sess->smf_ue_id), PSI + 1, in_epco) == OGS_GTP2_CAUSE_REQUEST_ACCEPTED);
+        CHECK(smf_mbs_sess_has_joined_ue(mbs_sess, sess->id) && has_rules(sess));
+
+        CHECK(ue_attaches(smf_ue_find_by_id(sess->smf_ue_id), PSI, in_epco) == OGS_GTP2_CAUSE_REQUEST_ACCEPTED);
+        CHECK(!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id) && !has_rules(sess));
+        CHECK(rules_sent(sess).num_of_remove == 2 && n1n2.count == 0);
+
+        remove_pdu_session(sess);
+        end();
+    }
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.1.3: “Based on operator policy, the SMF may prepare for 5GC Individual MBS traffic delivery fall-back.” */
 static void test_without_the_policy_nothing_is_prepared(void)
 {
@@ -3995,6 +4194,9 @@ int main(void)
     test_location_without_the_subscription();
     test_subscription_of_another_amf_and_its_expiry();
     test_return_to_the_area_without_user_plane();
+    test_move_to_eps_with_n26();
+    test_pending_removal_of_a_ue_that_moves_to_eps();
+    test_move_to_eps_without_n26();
     test_without_the_policy_nothing_is_prepared();
     test_activation_tells_the_amf_where_to_page();
     test_charging_of_the_individual_delivery();

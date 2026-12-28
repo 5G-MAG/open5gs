@@ -261,6 +261,27 @@ void smf_mbs_individual_session_changed(smf_mbs_sess_t *mbs_sess)
     }
 }
 
+/* TS 23.247 V19.3.0 clause 7.4.1: “When 5GS to EPS mobility is complete, if there is pending request of removing a UE from a released MBS Session (see step 2 of clause 7.2.2.3), the pending request is also removed locally.” */
+void smf_mbs_individual_moved_to_eps(smf_sess_t *sess)
+{
+    smf_mbs_assoc_t *assoc = NULL;
+
+    ogs_assert(sess);
+
+    if (smf_mbs_num_sessions_joined_by(sess->id))
+        ogs_info("[%d] The UE moved to EPS: the PDU session leaves its MBS sessions", sess->psi);
+    smf_mbs_leave_all(sess->id);
+    smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
+    smf_mbs_nas_session_info_list_free(&sess->mbs_removal_list);
+    smf_mbs_nas_session_info_list_free(&sess->mbs_removal_sent_list);
+    sess->mbs_area_session_changed = false;
+    sess->mbs_individual_until_ran_answers = false;
+    sess->ran_mbs_support = SMF_RAN_MBS_UNKNOWN;
+    ogs_list_for_each(&sess->mbs_assoc_list, assoc)
+        smf_mbs_assoc_leave_locally(assoc);
+    smf_mbs_individual_update(sess);
+}
+
 static bool has_assistance_info(smf_sess_t *sess, smf_mbs_assoc_t *assoc)
 {
     smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);

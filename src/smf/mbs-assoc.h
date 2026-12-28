@@ -113,6 +113,9 @@ void smf_mbs_assoc_leave(smf_mbs_assoc_t *assoc);
 /* Every association is as the MBS sessions that the PDU session joined are now */
 void smf_mbs_assoc_sync(smf_sess_t *sess);
 
+/* The UE is no longer in 5GS: it and the NG-RAN hold nothing of the association, and the PDU session leaves the MBS session */
+void smf_mbs_assoc_leave_locally(smf_mbs_assoc_t *assoc);
+
 /* The NG-RAN is to have the QoS flow */
 bool smf_mbs_assoc_flow_wanted_in_ran(smf_sess_t *sess, const smf_mbs_assoc_t *assoc, const smf_mbs_assoc_flow_t *flow);
 /* What a PDU session modification is to tell the NG-RAN of the QoS flow */

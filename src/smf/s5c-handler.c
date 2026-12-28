@@ -24,6 +24,7 @@
 #include "s5c-build.h"
 #include "s5c-handler.h"
 #include "pfcp-path.h"
+#include "mbs-individual.h"
 
 #include "ipfw/ipfw2.h"
 
@@ -86,6 +87,26 @@ void smf_s5c_handle_echo_response(
         ogs_gtp_xact_t *xact, ogs_gtp2_echo_response_t *req)
 {
     /* Not Implemented */
+}
+
+/* TS 23.502 V19.10.0 clause 4.11.2.4.1: “The SMF+PGW-C uses the PDU Session ID received from the UE in PCO to correlate the transferred PDN connection with the PDU Session in 5GC.” */
+static smf_sess_t *pdu_session_transferred(smf_ue_t *smf_ue, ogs_tlv_octet_t *options)
+{
+    smf_sess_t *sess = NULL;
+    ogs_pco_t pco;
+    int i;
+
+    if (!options->presence || !options->len ||
+            ogs_pco_parse(&pco, options->data, options->len) != options->len)
+        return NULL;
+    for (i = 0; i < pco.num_of_id; i++) {
+        if (pco.ids[i].id != OGS_PCO_ID_PDU_SESSION_ID || pco.ids[i].len < 1)
+            continue;
+        ogs_list_for_each(&smf_ue->sess_list, sess)
+            if (!sess->epc && sess->psi == *(uint8_t *)pco.ids[i].data)
+                return sess;
+    }
+    return NULL;
 }
 
 uint8_t smf_s5c_handle_create_session_request(
@@ -469,6 +490,19 @@ uint8_t smf_s5c_handle_create_session_request(
                 &req->additional_protocol_configuration_options_apco);
     }
 
+    /* TS 23.247 V19.3.0 clause 7.4.1: “The SMF+PGW-C removes the UE from the Multicast MBS session context(s), if it exists, upon receiving a tracking area update from the UE.”
+     *
+     * [Implementation-defined] Jaime (UPV): without N26, what the SMF+PGW-C gets of the move is this request of the attach, that
+     * names the PDU session. The other PDU sessions of a UE in dual-registration mode go on in 5GS. */
+    if (sess->gtp_rat_type == OGS_GTP2_RAT_TYPE_EUTRAN) {
+        smf_sess_t *transferred = pdu_session_transferred(smf_ue, &req->extended_protocol_configuration_options);
+
+        if (!transferred)
+            transferred = pdu_session_transferred(smf_ue, &req->protocol_configuration_options);
+        if (transferred)
+            smf_mbs_individual_moved_to_eps(transferred);
+    }
+
     /* Set User Location Information */
     if (req->user_location_information.presence) {
         OGS_TLV_STORE_DATA(&sess->gtp.user_location_information,
@@ -630,6 +664,9 @@ void smf_s5c_handle_modify_bearer_request(
     ogs_assert(sess);
     smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
     ogs_assert(smf_ue);
+
+    /* TS 23.247 V19.3.0 clause 7.4.1: “For the PDU Session used also for MBS, the SMF+PGW-C removes the UE from the Multicast MBS session context(s), if it exists, upon receiving a Modify Bearer Request of the PDU Session from the SGW (i.e. step 14a of clause 4.11.1.2.1 of TS 23.502 [6]).” */
+    smf_mbs_individual_moved_to_eps(sess);
 
     /* Control Plane(DL) : SGW-S5C */
     if (req->sender_f_teid_for_control_plane.presence == 1) {

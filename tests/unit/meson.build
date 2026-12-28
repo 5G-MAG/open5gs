@@ -382,6 +382,7 @@ smf_individual_unit_exe = executable('smf-individual',
                  '-Wl,--wrap=smf_namf_comm_send_n1_n2_message_transfer',
                  '-Wl,--wrap=smf_sbi_discover_and_send',
                  '-Wl,--wrap=ogs_sbi_send_request_to_client',
+                 '-Wl,--wrap=ogs_diam_is_relay_or_app_advertised',
                  '-Wl,--wrap=ogs_sbi_stream_find_by_id'],
     dependencies : libsmf_dep)
 
