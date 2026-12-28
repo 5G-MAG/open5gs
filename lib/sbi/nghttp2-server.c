@@ -98,6 +98,8 @@ typedef struct ogs_sbi_stream_s {
     int32_t                 stream_id;
     ogs_sbi_request_t       *request;
     bool                    memory_overflow;
+    /* The request has been answered before its end (413), and the rest of it is not needed */
+    bool                    is_refused;
 
     /*
      * The Content-Length header field of the request, which the HTTP/2 library does not check (see the option of the session): whether
@@ -1481,6 +1483,7 @@ static int on_begin_frame(nghttp2_session *session,
 static int on_begin_headers(nghttp2_session *session,
                             const nghttp2_frame *frame,
                                      void *user_data);
+static void refuse_too_large(ogs_sbi_stream_t *stream);
 #if USE_SEND_DATA_WITH_NO_COPY
 static int on_send_data(nghttp2_session *session, nghttp2_frame *frame,
                         const uint8_t *framehd, size_t length,
@@ -1623,6 +1626,10 @@ static int on_frame_recv(nghttp2_session *session,
         /* HEADERS or DATA frame with +END_STREAM flag */
         if (frame->hd.flags & NGHTTP2_FLAG_END_STREAM) {
             ogs_log_level_e level = OGS_LOG_DEBUG;
+
+            /* It has already been answered */
+            if (stream->is_refused)
+                break;
 
             if (stream->memory_overflow == true)
                 level = OGS_LOG_ERROR;
@@ -1971,6 +1978,16 @@ static int on_header(nghttp2_session *session, const nghttp2_frame *frame,
     return 0;
 }
 
+static void refuse_too_large(ogs_sbi_stream_t *stream)
+{
+    stream->is_refused = true;
+    ogs_assert(true ==
+            ogs_sbi_server_send_too_large(stream, stream->request));
+    /* RFC 9113 section 8.1: the rest of the request is not needed */
+    nghttp2_submit_rst_stream(stream->session->session,
+            NGHTTP2_FLAG_NONE, stream->stream_id, NGHTTP2_NO_ERROR);
+}
+
 static int on_data_chunk_recv(nghttp2_session *session, uint8_t flags,
                               int32_t stream_id, const uint8_t *data,
                               size_t len, void *user_data)
@@ -2007,23 +2024,17 @@ static int on_data_chunk_recv(nghttp2_session *session, uint8_t flags,
         return 0;
     }
 
-#define MAX_HTTP_CONTENT_LEN (256 * 1024 * 1024) /* 256MB */
+    if (stream->is_refused)
+        return 0;
+
     /*
-     * Why: the content is kept with a terminating NUL, so a content of the whole maximum does not fit and is answered 413 as
-     * one past it is, not 503 for the allocation that fails.
-     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+     * The content is refused as soon as it is larger than the NF takes: a JSON of more than 16 million octets, or any
+     * content of the maximum of the NF (see ogs_sbi_request_is_too_large()).
      */
-    if (request->http.content_length + len >= MAX_HTTP_CONTENT_LEN) {
-        stream->memory_overflow = true;
-
-        ogs_error("Payload too large : Content-Length[%d], len[%d]",
-                    (int)request->http.content_length, (int)len);
-
-        ogs_sbi_server_send_error(stream,
-                OGS_SBI_HTTP_STATUS_PAYLOAD_TOO_LARGE,
-                NULL, "Payload too large", NULL, "MAX_JSON_SIZE_EXCEEDED");
-
-        return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+    if (ogs_sbi_request_is_too_large(
+                request, request->http.content_length + len)) {
+        refuse_too_large(stream);
+        return 0;
     }
 
     if (request->http.content == NULL) {
@@ -2156,6 +2167,18 @@ static int on_begin_frame(nghttp2_session *session, const nghttp2_frame_hd *hd,
                 OGS_ADDR(addr, buf), OGS_PORT(addr),
                 hd->stream_id, sbi_sess->last_stream_id);
         return NGHTTP2_ERR_CALLBACK_FAILURE;
+    }
+
+    /* The size of the content is known from the Content-Length: the request is answered before the content comes */
+    if (hd->type == NGHTTP2_DATA) {
+        ogs_sbi_stream_t *stream =
+            nghttp2_session_get_stream_user_data(session, hd->stream_id);
+
+        if (stream && !stream->is_refused && !stream->content_length_incorrect &&
+                stream->content_length_declared &&
+                ogs_sbi_request_is_too_large(
+                    stream->request, stream->content_length_value))
+            refuse_too_large(stream);
     }
 
     return 0;
