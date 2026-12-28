@@ -691,6 +691,30 @@ void ngap_handle_ng_setup_request(amf_gnb_t *gnb, ogs_ngap_message_t *message)
     amf_namf_handle_mbs_broadcast_ng_setup(gnb);
 }
 
+/* TS 23.501 V19.9.0 clause 5.35A.6: “The 'Additional ULI' is the ULI of the IAB-UE.” Without it the UE has left the MBSR.
+ */
+static void save_location_of_mbsr(ran_ue_t *ran_ue, const NGAP_UserLocationInformationNR_t *nr)
+{
+    const NGAP_ProtocolExtensionContainer_14713P459_t *extensions =
+        (const NGAP_ProtocolExtensionContainer_14713P459_t *)nr->iE_Extensions;
+    int i;
+
+    ran_ue->saved.has_mbsr = false;
+    for (i = 0; extensions && i < extensions->list.count; i++) {
+        const NGAP_UserLocationInformationNR_ExtIEs_t *ie = extensions->list.array[i];
+        const NGAP_MobileIAB_MTUserLocationInformation_t *location = NULL;
+
+        if (!ie || ie->id != NGAP_ProtocolIE_ID_id_MobileIAB_MTUserLocationInformation)
+            continue;
+        location = ie->extensionValue.choice.MobileIAB_MTUserLocationInformation;
+        if (!location || !location->nRCGI || !location->tAI)
+            continue;
+        ogs_ngap_ASN_to_nr_cgi(location->nRCGI, &ran_ue->saved.mbsr_nr_cgi);
+        ogs_ngap_ASN_to_5gs_tai(location->tAI, &ran_ue->saved.mbsr_nr_tai);
+        ran_ue->saved.has_mbsr = true;
+    }
+}
+
 void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
 {
     int i, r;
@@ -932,6 +956,7 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
     ran_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
     ogs_ngap_ASN_to_5gs_tai(
             UserLocationInformationNR->tAI, &ran_ue->saved.nr_tai);
+    save_location_of_mbsr(ran_ue, UserLocationInformationNR);
 
     ogs_info("    RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld] "
             "TAC[%d] CellID[0x%llx]",
@@ -1108,6 +1133,7 @@ void ngap_handle_uplink_nas_transport(
     ran_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
     ogs_ngap_ASN_to_5gs_tai(
             UserLocationInformationNR->tAI, &ran_ue->saved.nr_tai);
+    save_location_of_mbsr(ran_ue, UserLocationInformationNR);
 
     ogs_debug("    RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld] "
             "TAC[%d] CellID[0x%llx]",
@@ -1947,6 +1973,7 @@ static bool store_user_location(
     ogs_ngap_ASN_to_nr_cgi(nr->nR_CGI, &ran_ue->saved.nr_cgi);
     ran_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
     ogs_ngap_ASN_to_5gs_tai(nr->tAI, &ran_ue->saved.nr_tai);
+    save_location_of_mbsr(ran_ue, nr);
     amf_ue->nr_tai = ran_ue->saved.nr_tai;
     amf_ue->nr_cgi = ran_ue->saved.nr_cgi;
     amf_ue->nr_cgi_gnb_id_length = ran_ue->saved.nr_cgi_gnb_id_length;
@@ -3506,6 +3533,7 @@ void ngap_handle_path_switch_request(
     ran_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
     ogs_ngap_ASN_to_5gs_tai(
             UserLocationInformationNR->tAI, &ran_ue->saved.nr_tai);
+    save_location_of_mbsr(ran_ue, UserLocationInformationNR);
 
     /* Copy Stream-No/TAI/ECGI from ran_ue */
     amf_ue->gnb_ostream_id = ran_ue->gnb_ostream_id;
@@ -4966,6 +4994,7 @@ void ngap_handle_handover_notification(
     target_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
     ogs_ngap_ASN_to_5gs_tai(
             UserLocationInformationNR->tAI, &target_ue->saved.nr_tai);
+    save_location_of_mbsr(target_ue, UserLocationInformationNR);
 
     ogs_debug("    Source : RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld] ",
         (long long)source_ue->ran_ue_ngap_id,

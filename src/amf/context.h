@@ -165,6 +165,7 @@ typedef struct amf_context_s {
         bool        deregister_to_update;   /* a new authorization is told with a deregistration, or else in a command */
 #define AMF_MBSR_DEFAULT_RELEASE_TIME 10
         int         release_time;           /* for the NG-RAN node to move the UEs of an MBSR, in seconds */
+        bool        locates_its_ues;        /* a UE is also where the MBSR that serves it is */
 
         int         num_of_area_code;
         struct amf_mbsr_area_code_s {
@@ -321,6 +322,9 @@ struct ran_ue_s {
         ogs_5gs_tai_t   nr_tai;
         ogs_nr_cgi_t    nr_cgi;
         uint8_t         nr_cgi_gnb_id_length;
+        bool            has_mbsr;       /* an MBSR serves the UE, and this is where the MBSR is */
+        ogs_5gs_tai_t   mbsr_nr_tai;
+        ogs_nr_cgi_t    mbsr_nr_cgi;
     } saved;
 
     struct amf_location_reporting_s *location_reporting;    /* asked from the NG-RAN node, or NULL */

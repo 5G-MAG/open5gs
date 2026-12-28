@@ -1110,6 +1110,8 @@ static int parse_mbsr(ogs_yaml_iter_t *parent)
                 return OGS_ERROR;
             }
             self.mbsr.release_time = seconds;
+        } else if (!strcmp(key, "additional_location")) {
+            self.mbsr.locates_its_ues = ogs_yaml_iter_bool(&iter);
         } else if (!strcmp(key, "area_code")) {
             if (parse_mbsr_area_code(&iter) != OGS_OK)
                 return OGS_ERROR;

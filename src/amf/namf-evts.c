@@ -1144,22 +1144,36 @@ static bool aoi_has_tai(const amf_aoi_t *aoi, const ogs_5gs_tai_t *tai)
     return false;
 }
 
-static bool aoi_has_location(const amf_aoi_t *aoi, amf_ue_t *amf_ue)
+static bool aoi_has_location(const amf_aoi_t *aoi, const ogs_5gs_tai_t *nr_tai, const ogs_nr_cgi_t *nr_cgi)
 {
     int i;
 
-    if (aoi_has_tai(aoi, &amf_ue->nr_tai))
+    if (aoi_has_tai(aoi, nr_tai))
         return true;
     for (i = 0; i < aoi->num_of_nr_cgi; i++) {
-        if (memcmp(&aoi->nr_cgi[i], &amf_ue->nr_cgi, sizeof(amf_ue->nr_cgi)) == 0)
+        if (memcmp(&aoi->nr_cgi[i], nr_cgi, sizeof(*nr_cgi)) == 0)
             return true;
     }
     for (i = 0; i < aoi->num_of_gnb; i++) {
-        if (gnb_is(&aoi->gnb[i], &amf_ue->nr_cgi))
+        if (gnb_is(&aoi->gnb[i], nr_cgi))
             return true;
     }
 
     return false;
+}
+
+/*
+ * TS 23.502 V19.10.0 clause D.1: “In the case the UE is served by a MBSR, the AMF may consider the additional ULI provided by the NG-RAN node (as defined in clause 5.35A.6 of TS 23.501 [2]) when determining the UE presence in Area of Interest.”
+ *
+ * [Implementation-defined] Jaime (UPV): if the operator says so, the UE is also in the area when its MBSR is, whatever
+ * the NG-RAN reports of the cell of the UE.
+ */
+static bool aoi_has_mbsr_of(const amf_aoi_t *aoi, amf_ue_t *amf_ue)
+{
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+
+    return amf_self()->mbsr.locates_its_ues && ran_ue && ran_ue->saved.has_mbsr &&
+        aoi_has_location(aoi, &ran_ue->saved.mbsr_nr_tai, &ran_ue->saved.mbsr_nr_cgi);
 }
 
 /* A gNB that is not connected to this AMF may have cells in any TAI */
@@ -1208,6 +1222,8 @@ static OpenAPI_presence_state_e presence_of(const amf_aoi_t *aoi, amf_ue_t *amf_
         return OpenAPI_presence_state_UNKNOWN;
     if (!CM_CONNECTED(amf_ue))
         return presence_by_registration_area(aoi, amf_ue);
+    if (aoi_has_mbsr_of(aoi, amf_ue))
+        return OpenAPI_presence_state_IN_AREA;
 
     switch (amf_location_reporting_presence(amf_ue, aoi->id)) {
     case AMF_AOI_PRESENCE_IN:
@@ -1217,7 +1233,8 @@ static OpenAPI_presence_state_e presence_of(const amf_aoi_t *aoi, amf_ue_t *amf_
     case AMF_AOI_PRESENCE_UNKNOWN:
         return OpenAPI_presence_state_UNKNOWN;
     default:
-        return aoi_has_location(aoi, amf_ue) ? OpenAPI_presence_state_IN_AREA : OpenAPI_presence_state_OUT_OF_AREA;
+        return aoi_has_location(aoi, &amf_ue->nr_tai, &amf_ue->nr_cgi) ?
+            OpenAPI_presence_state_IN_AREA : OpenAPI_presence_state_OUT_OF_AREA;
     }
 }
 

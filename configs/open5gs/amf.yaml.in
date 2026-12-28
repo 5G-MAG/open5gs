@@ -415,10 +415,13 @@ amf:
 #      Update, or with a `deregistration`, after which it registers again (default: command)
 #    release_time: seconds, from 1 to 3600, that the NG-RAN has to move the UEs of an authorized one before the AMF
 #      deregisters it (default: 10)
+#    additional_location: the AMF also takes the location of the MBSR that serves a UE, when the NG-RAN gives it, for the
+#      presence of the UE in an Area of Interest (TS 23.502 clause D.1, optional; default: false)
 #    area_code: the TACs of each Area Code that a subscription may have in place of TAIs (mbsrLocationAreas). An MBSR is
 #      not authorized in the codes that are not here (default: none)
 #  mbsr:
 #    supported: true
+#    additional_location: true
 #    area_code:
 #      - code: harbour
 #        plmn_id:

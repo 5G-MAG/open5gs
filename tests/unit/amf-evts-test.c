@@ -428,6 +428,31 @@ static bool paging_sent(amf_gnb_t *gnb)
     return paging;
 }
 
+/* Where the MBSR that serves the UE is, in the next LOCATION REPORT: its TAC and cell; 0: no MBSR */
+static uint32_t mbsr_tac;
+static uint64_t mbsr_cell;
+
+static void add_location_of_mbsr(NGAP_UserLocationInformationNR_t *nr, ogs_5gs_tai_t tai, ogs_nr_cgi_t cgi)
+{
+    NGAP_ProtocolExtensionContainer_14713P459_t *extensions = CALLOC(1, sizeof(*extensions));
+    NGAP_UserLocationInformationNR_ExtIEs_t *ie = CALLOC(1, sizeof(*ie));
+    NGAP_MobileIAB_MTUserLocationInformation_t *location = CALLOC(1, sizeof(*location));
+
+    tai.tac.v = mbsr_tac;
+    cgi.cell_id = mbsr_cell;
+    location->nRCGI = CALLOC(1, sizeof(*location->nRCGI));
+    ogs_ngap_nr_cgi_to_ASN(&cgi, location->nRCGI);
+    location->tAI = CALLOC(1, sizeof(*location->tAI));
+    ogs_ngap_5gs_tai_to_ASN(&tai, location->tAI);
+    ie->id = NGAP_ProtocolIE_ID_id_MobileIAB_MTUserLocationInformation;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->extensionValue.present =
+        NGAP_UserLocationInformationNR_ExtIEs__extensionValue_PR_MobileIAB_MTUserLocationInformation;
+    ie->extensionValue.choice.MobileIAB_MTUserLocationInformation = location;
+    ASN_SEQUENCE_ADD(&extensions->list, ie);
+    nr->iE_Extensions = (struct NGAP_ProtocolExtensionContainer *)extensions;
+}
+
 /* A LOCATION REPORT of the gNB, with the presence \p presence in the area \p ref_id if this is not 0 */
 static void location_report(amf_gnb_t *gnb, amf_ue_t *amf_ue, uint32_t tac, uint64_t cell, long ref_id, long presence)
 {
@@ -472,6 +497,8 @@ static void location_report(amf_gnb_t *gnb, amf_ue_t *amf_ue, uint32_t tac, uint
     ogs_ngap_nr_cgi_to_ASN(&cgi, nr->nR_CGI);
     nr->tAI = CALLOC(1, sizeof(*nr->tAI));
     ogs_ngap_5gs_tai_to_ASN(&tai, nr->tAI);
+    if (mbsr_tac)
+        add_location_of_mbsr(nr, tai, cgi);
     if (ref_id) {
         NGAP_UEPresenceInAreaOfInterestItem_t *item = CALLOC(1, sizeof(*item));
 
@@ -846,6 +873,49 @@ static void test_ng_ran_reports_the_presence(amf_gnb_t *gnb)
     remove_ue(amf_ue);
 }
 
+/* TS 23.502 V19.10.0 clause D.1: “In the case the UE is served by a MBSR, the AMF may consider the additional ULI provided by the NG-RAN node (as defined in clause 5.35A.6 of TS 23.501 [2]) when determining the UE presence in Area of Interest.” */
+static void test_presence_of_a_ue_that_an_mbsr_serves(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 1, SUPI_1, 1, 0x100);
+    int of_the_mbsr;
+
+    for (of_the_mbsr = 0; of_the_mbsr < 2; of_the_mbsr++) {
+        amf_self()->mbsr.locates_its_ues = of_the_mbsr;
+        location_report(gnb, amf_ue, 1, 0x100, 0, 0);
+        CHECK(subscribe(ONE(SUPI_1), "{\"type\":\"PRESENCE_IN_AOI_REPORT\"," NOW "\"areaList\":[" AREA(TAC_2) ","
+                    "{\"presenceInfo\":{\"ncgiList\":[" NCGI("000000200") "]}}," AREA(TAC_1) "]}", CONTINUOUS) ==
+                OGS_SBI_HTTP_STATUS_CREATED);
+        CHECK(presence_is(report(answer, 0), 0, "OUT_OF_AREA") && presence_is(report(answer, 0), 1, "OUT_OF_AREA"));
+        CHECK(presence_is(report(answer, 0), 2, "IN_AREA"));
+
+        /* the MBSR gets into the TA of the first area, and into the cell of the second one */
+        num_notified = 0;
+        mbsr_tac = 2;
+        mbsr_cell = 0x300;
+        location_report(gnb, amf_ue, 1, 0x100, 0, 0);
+        CHECK(num_notified == of_the_mbsr);
+        CHECK(!of_the_mbsr || (presence_is(report(notified, 0), 0, "IN_AREA") &&
+                    cJSON_GetArraySize(cJSON_GetObjectItem(report(notified, 0), "areaList")) == 1));
+        mbsr_tac = 3;
+        mbsr_cell = 0x200;
+        location_report(gnb, amf_ue, 1, 0x100, 0, 0);
+        CHECK(num_notified == 2 * of_the_mbsr);
+        CHECK(!of_the_mbsr || (presence_is(report(notified, 0), 0, "OUT_OF_AREA") &&
+                    presence_is(report(notified, 0), 1, "IN_AREA")));
+
+        /* the UE leaves the MBSR */
+        mbsr_tac = 0;
+        location_report(gnb, amf_ue, 1, 0x100, 0, 0);
+        CHECK(num_notified == 3 * of_the_mbsr);
+        CHECK(!of_the_mbsr || presence_is(report(notified, 0), 0, "OUT_OF_AREA"));
+        CHECK(unsubscribe() == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    }
+    amf_self()->mbsr.locates_its_ues = false;
+    while (next_location_request(gnb) >= 0)
+        ;
+    remove_ue(amf_ue);
+}
+
 /* TS 29.518 V19.8.0 clause 5.3.2.2.2: the immediate report has the last known location; without the immediateFlag the
  * current one is notified, asked from the gNB or, in CM-IDLE, with paging */
 static void test_location_of_a_ue(amf_gnb_t *gnb)
@@ -1214,6 +1284,7 @@ int main(void)
     test_presence_of_several_ues(gnb);
     test_update(gnb);
     test_ng_ran_reports_the_presence(gnb);
+    test_presence_of_a_ue_that_an_mbsr_serves(gnb);
     test_location_of_a_ue(gnb);
     test_location_at_the_release(gnb);
     test_periodic_location(gnb);
