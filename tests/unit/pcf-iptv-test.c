@@ -605,6 +605,7 @@ static OpenAPI_application_data_change_notif_t *notif_of(const char *json)
 
 #define RES_C1 "http://udr.example/nudr-dr/v1/application-data/iptvConfigData/c1"
 #define RES_C2 "http://udr.example/nudr-dr/v1/application-data/iptvConfigData/c2"
+#define RES_C3 "http://udr.example/nudr-dr/v1/application-data/iptvConfigData/c3"
 #define CHANNEL(group, status) "\"a\":{\"multicastV4Addr\":\"" group "\",\"accStatus\":\"" status "\"}"
 #define UPDATE(who, res, entries) "{\"resUri\":\"" res "\",\"iptvConfigData\":{" who ",\"afAppId\":\"iptv\",\"multiAccCtrls\":{" entries "}}}"
 #define OF_USER "\"supi\":\"imsi-001010000000001\""
@@ -737,6 +738,82 @@ static void test_notification_7f3fde23f542(void)
 }
 
 /*
+ * TS 29.512 V19.7.0 clause C.3.6.1: “receives the notification of the Multicast Access Control information from the UDR as defined in 3GPP TS 29.519 [15] applicable for a SUPI(s) and/or Internal Group Id(s) and/or DNN/S-NSSAI combination(s) during the PDU session modification, the PCF authorizes the Multicast Access Control information.”
+ * TS 29.512 V19.7.0 clause C.3.3.2: “If the PCF fetches the Multicast Access Control information from the UDR as defined in 3GPP TS 29.519 [15], for each impacted PDU session, the PCF shall authorize a PCC rule as defined in Annex C.3.6.1 and provision it to the SMF in the HTTP POST message.”
+ * A change that the UDR notifies while the response to the creation of the association is not sent yet (the configurations are
+ * still fetched, or the registration at the BSF is made) is not dropped: the response has the rules of the information that
+ * results, so the session does not start with the rules of an older fetch.
+ */
+static void test_notification_during_establishment_7f3fde23f542_0687bfce040f(void)
+{
+    pcf_sess_t *sess;
+    OpenAPI_list_t *configs;
+    OpenAPI_sm_policy_decision_t decision;
+    OpenAPI_list_t *pcc_rules, *triggers;
+    OpenAPI_lnode_t *node = NULL;
+    cJSON *json;
+    int i;
+
+    /* the notification comes after the subscription and before the answer to the query: the fetched data is the older, the change goes over it */
+    sess = make_session("imsi-001010000000001", true);
+    CHECK(!change_of(sess, UPDATE(OF_USER, RES_C1, CHANNEL("232.1.1.1", "NO_ALLOWED")), NULL));
+    CHECK(!change_of(sess, UPDATE(OF_USER, RES_C2, CHANNEL("232.2.2.2", "FULLY_ALLOWED")), NULL));
+    configs = configs_from("[{\"supi\":\"imsi-001010000000001\",\"afAppId\":\"iptv\",\"resUri\":\"" RES_C1 "\","
+            "\"multiAccCtrls\":{" CHANNEL("232.1.1.1", "FULLY_ALLOWED") "}}]");
+    pcf_iptv_sess_add_configs(sess, configs);
+    configs_free(configs);
+    pcf_iptv_sess_make_rules(sess);
+
+    /* 232.1.1.1 is not allowed any more, 232.2.2.2 is allowed: one rule of each kind, and the allowed rule is the one of 232.2.2.2 */
+    CHECK_INT(2, sess->iptv.rules.num_of_rule);
+    i = rule_index(&sess->iptv.rules, true, 0);
+    CHECK(i >= 0 && sess->iptv.rules.rule[i].num_of_flow == 1 && strstr(sess->iptv.rules.rule[i].flow[0], "232.2.2.2"));
+    i = rule_index(&sess->iptv.rules, false, 0);
+    CHECK(i >= 0 && sess->iptv.rules.rule[i].num_of_flow == 1 && strstr(sess->iptv.rules.rule[i].flow[0], "232.1.1.1"));
+
+    /* a change while the registration at the BSF is made, before the response: the rules are made again, nothing is sent */
+    CHECK(!change_of(sess, "{\"resUri\":\"" RES_C2 "\"}", NULL));
+    CHECK_INT(1, sess->iptv.rules.num_of_rule);
+    CHECK(rule_index(&sess->iptv.rules, true, 0) < 0);
+
+    /* the response to the creation gives the rules of the information that resulted */
+    memset(&decision, 0, sizeof(decision));
+    pcc_rules = OpenAPI_list_create();
+    triggers = OpenAPI_list_create();
+    pcf_iptv_sess_to_decision(sess, pcc_rules, &decision, triggers);
+    CHECK_INT(1, pcc_rules->count);
+    CHECK_INT(2, triggers->count);
+    json = decision_json(&sess->iptv.rules, NULL);
+    CHECK(json && cJSON_IsObject(pcc_rule_of(json, "iptv-notallowed-1")));
+    if (json) cJSON_Delete(json);
+    OpenAPI_list_for_each(pcc_rules, node) {
+        OpenAPI_map_t *map = node->data;
+
+        if (map->value)
+            ogs_sbi_free_pcc_rule(map->value);
+        ogs_free(map);
+    }
+    OpenAPI_list_free(pcc_rules);
+    OpenAPI_list_free(triggers);
+    ogs_sbi_decision_free_traffic_control(&decision);
+
+    /* from now on the session is told, as before */
+    CHECK(change_of(sess, UPDATE(OF_USER, RES_C3, CHANNEL("232.3.3.3", "FULLY_ALLOWED")), NULL));
+    pcf_sess_remove(sess);
+
+    /* a deletion before the answer to the query removes what that answer then returns */
+    sess = make_session("imsi-001010000000001", true);
+    CHECK(!change_of(sess, "{\"resUri\":\"" RES_C1 "\"}", NULL));
+    configs = configs_from("[{\"supi\":\"imsi-001010000000001\",\"afAppId\":\"iptv\",\"resUri\":\"" RES_C1 "\","
+            "\"multiAccCtrls\":{" CHANNEL("232.1.1.1", "FULLY_ALLOWED") "}}]");
+    pcf_iptv_sess_add_configs(sess, configs);
+    configs_free(configs);
+    pcf_iptv_sess_make_rules(sess);
+    CHECK_INT(0, sess->iptv.rules.num_of_rule);
+    pcf_sess_remove(sess);
+}
+
+/*
  * TS 29.519 V19.9.0 clause 6.2.13.3.1: “ApplicationDataSubs | M | 1 | Identifies the subscription to notification of application data modification.”
  * TS 29.519 V19.9.0 clause 6.4.2.10: “URI provided by the NF service consumer indicating where to receive the subscribed notifications from the UDR.”
  * TS 29.519 V19.9.0 clause 6.4.2.12: “Indicate the type of application data.”
@@ -848,6 +925,7 @@ int main(void)
     test_reports_30970a21aa0e_a3215d6fdbca_24e8a3c3fc24_609d84cfb49f_0ea970d349a4();
     test_refused_reports_dbe478b01730();
     test_notification_7f3fde23f542();
+    test_notification_during_establishment_7f3fde23f542_0687bfce040f();
     test_subscription_0687bfce040f();
 
     pcf_context_final();

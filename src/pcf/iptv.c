@@ -356,6 +356,8 @@ static bool config_applies(const pcf_sess_t *sess, const OpenAPI_iptv_config_dat
     return true;
 }
 
+static bool apply_change(pcf_sess_t *sess, const char *supi, const OpenAPI_application_data_change_notif_t *notif);
+
 /*
  * The Multicast Access Control information of the configurations for the SUPI and the Internal Group Ids of the PDU session is
  * authorized when the session is established; a configuration that names a DNN or an S-NSSAI is for the sessions of that one only.
@@ -382,6 +384,22 @@ void pcf_iptv_sess_make_rules(pcf_sess_t *sess)
     if (sess->iptv.configs)
         OpenAPI_list_free(sess->iptv.configs);
     sess->iptv.configs = NULL;
+
+    /* Why: a change that the UDR notified while the configurations were fetched is newer than, or the same as, what the fetch returned,
+     * so it goes over the fetched information before the rules are made; the response to the creation then has the rules of now.
+     * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1. */
+    sess->iptv.rules_made = true;
+    if (sess->iptv.pending) {
+        pcf_ue_sm_t *pcf_ue_sm = pcf_ue_sm_find_by_id(sess->pcf_ue_sm_id);
+
+        OpenAPI_list_for_each(sess->iptv.pending, node) {
+            if (pcf_ue_sm)
+                apply_change(sess, pcf_ue_sm->supi, node->data);
+            OpenAPI_application_data_change_notif_free(node->data);
+        }
+        OpenAPI_list_free(sess->iptv.pending);
+        sess->iptv.pending = NULL;
+    }
     pcf_iptv_rules_from_config(&sess->iptv.rules, sess->iptv.kept);
 }
 
@@ -466,30 +484,13 @@ static bool rules_equal(const pcf_iptv_rules_t *a, const pcf_iptv_rules_t *b)
     return true;
 }
 
-/*
- * The notification of the UDR that Multicast Access Control information changed is authorized again for each impacted PDU session:
- * the configuration of the change replaces the one of the same resUri in the information of the session, or is taken out of it for
- * a deletion, and the PCC rules are those of the information that remains.
- * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1.
- */
-bool pcf_iptv_sess_change(pcf_sess_t *sess, const OpenAPI_application_data_change_notif_t *notif, pcf_iptv_rules_t *old)
+/* The configuration of the resource that changed is taken out of the information of the session, and the new data, when the session is
+ * one that it is for, comes in; true when the information of the session is not what it was */
+static bool apply_change(pcf_sess_t *sess, const char *supi, const OpenAPI_application_data_change_notif_t *notif)
 {
-    pcf_ue_sm_t *pcf_ue_sm = NULL;
     OpenAPI_lnode_t *node = NULL;
     bool changed = false;
 
-    ogs_assert(sess);
-    ogs_assert(notif);
-    ogs_assert(old);
-    memset(old, 0, sizeof(*old));
-
-    if (!sess->iptv.established || !notif->res_uri)
-        return false;
-    pcf_ue_sm = pcf_ue_sm_find_by_id(sess->pcf_ue_sm_id);
-    if (!pcf_ue_sm)
-        return false;
-
-    /* the configuration of the resource that changed is taken out; the new data, when the session is one that it is for, comes in */
     OpenAPI_list_for_each(sess->iptv.kept, node) {
         OpenAPI_iptv_config_data_t *config = node->data;
 
@@ -500,7 +501,7 @@ bool pcf_iptv_sess_change(pcf_sess_t *sess, const OpenAPI_application_data_chang
             break;
         }
     }
-    if (notif->iptv_config_data && config_is_for(sess, pcf_ue_sm->supi, notif->iptv_config_data)) {
+    if (notif->iptv_config_data && config_is_for(sess, supi, notif->iptv_config_data)) {
         cJSON *json = OpenAPI_iptv_config_data_convertToJSON(notif->iptv_config_data);
         OpenAPI_iptv_config_data_t *copy = json ? OpenAPI_iptv_config_data_parseFromJSON(json) : NULL;
 
@@ -518,7 +519,58 @@ bool pcf_iptv_sess_change(pcf_sess_t *sess, const OpenAPI_application_data_chang
         OpenAPI_list_add(sess->iptv.kept, copy);
         changed = true;
     }
-    if (!changed)
+    return changed;
+}
+
+/* A change that arrives while the configurations of the session are still fetched is kept, in the order it came, for pcf_iptv_sess_make_rules() */
+static void keep_change(pcf_sess_t *sess, const OpenAPI_application_data_change_notif_t *notif)
+{
+    cJSON *json = OpenAPI_application_data_change_notif_convertToJSON((OpenAPI_application_data_change_notif_t *)notif);
+    OpenAPI_application_data_change_notif_t *copy = json ? OpenAPI_application_data_change_notif_parseFromJSON(json) : NULL;
+
+    if (json)
+        cJSON_Delete(json);
+    ogs_assert(copy);
+    if (!sess->iptv.pending) {
+        sess->iptv.pending = OpenAPI_list_create();
+        ogs_assert(sess->iptv.pending);
+    }
+    OpenAPI_list_add(sess->iptv.pending, copy);
+}
+
+/*
+ * The notification of the UDR that Multicast Access Control information changed is authorized again for each impacted PDU session:
+ * the configuration of the change replaces the one of the same resUri in the information of the session, or is taken out of it for
+ * a deletion, and the PCC rules are those of the information that remains. A session whose response to the creation is not sent yet
+ * is not told: the change goes into its information (when the configurations are still fetched, once they are in) and the response has
+ * the rules of the information that results.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1.
+ */
+bool pcf_iptv_sess_change(pcf_sess_t *sess, const OpenAPI_application_data_change_notif_t *notif, pcf_iptv_rules_t *old)
+{
+    pcf_ue_sm_t *pcf_ue_sm = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(notif);
+    ogs_assert(old);
+    memset(old, 0, sizeof(*old));
+
+    if (!notif->res_uri || !pcf_iptv_is_wanted(sess))
+        return false;
+    pcf_ue_sm = pcf_ue_sm_find_by_id(sess->pcf_ue_sm_id);
+    if (!pcf_ue_sm)
+        return false;
+
+    if (!sess->iptv.established) {
+        if (!sess->iptv.rules_made) {
+            keep_change(sess, notif);
+        } else if (apply_change(sess, pcf_ue_sm->supi, notif)) {
+            pcf_iptv_rules_from_config(&sess->iptv.rules, sess->iptv.kept);
+        }
+        return false;
+    }
+
+    if (!apply_change(sess, pcf_ue_sm->supi, notif))
         return false;
 
     *old = sess->iptv.rules;
@@ -747,6 +799,10 @@ void pcf_iptv_sess_clear(pcf_sess_t *sess)
         OpenAPI_iptv_config_data_free(node->data);
     if (sess->iptv.kept)
         OpenAPI_list_free(sess->iptv.kept);
+    OpenAPI_list_for_each(sess->iptv.pending, node)
+        OpenAPI_application_data_change_notif_free(node->data);
+    if (sess->iptv.pending)
+        OpenAPI_list_free(sess->iptv.pending);
     if (sess->iptv.inter_grp_ids)
         ogs_free(sess->iptv.inter_grp_ids);
     memset(&sess->iptv, 0, sizeof(sess->iptv));
