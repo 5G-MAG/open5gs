@@ -434,9 +434,12 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
                     ogs_uint64_from_string_hexadecimal(val);
         } else if (!strncasecmp(key, OGS_SBI_CUSTOM_DISCOVERY_COMMON,
                     strlen(OGS_SBI_CUSTOM_DISCOVERY_COMMON)) &&
-                ogs_sbi_discovery_option_parse_mbs_param(discovery_option,
+                (ogs_sbi_discovery_option_parse_mbs_param(discovery_option,
                     key + strlen(OGS_SBI_CUSTOM_DISCOVERY_COMMON), val,
-                    &mbs_param_is_valid)) {
+                    &mbs_param_is_valid) ||
+                 ogs_sbi_discovery_option_parse_more_param(discovery_option,
+                    key + strlen(OGS_SBI_CUSTOM_DISCOVERY_COMMON), val,
+                    &mbs_param_is_valid))) {
             if (!mbs_param_is_valid) {
                 ogs_error("Invalid %s [%s]", key, val);
                 scp_assoc_remove(assoc);
@@ -446,6 +449,10 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
                         "Invalid discovery header", key, NULL));
                 return OGS_OK;
             }
+        } else if (!strncasecmp(key, OGS_SBI_CUSTOM_DISCOVERY_COMMON,
+                    strlen(OGS_SBI_CUSTOM_DISCOVERY_COMMON))) {
+            ogs_sbi_discovery_option_add_other_param(discovery_option,
+                    key + strlen(OGS_SBI_CUSTOM_DISCOVERY_COMMON), val);
         } else {
             /* ':scheme' and ':authority' will be automatically filled in later */
         }
@@ -897,6 +904,24 @@ static int discovery_error(
     return message->res_status;
 }
 
+static void keep_returned_nf_instances(
+        ogs_sbi_discovery_option_t *discovery_option,
+        const OpenAPI_search_result_t *SearchResult)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    ogs_assert(!discovery_option->returned_nf_instances);
+    discovery_option->returned_nf_instances = OpenAPI_list_create();
+    ogs_assert(discovery_option->returned_nf_instances);
+    OpenAPI_list_for_each(SearchResult->nf_instances, node) {
+        OpenAPI_nf_profile_t *NFProfile = node->data;
+
+        if (NFProfile && NFProfile->nf_instance_id)
+            OpenAPI_list_add(discovery_option->returned_nf_instances,
+                    ogs_strdup(NFProfile->nf_instance_id));
+    }
+}
+
 static int nf_discover_handler(
         int status, ogs_sbi_response_t *response, void *data)
 {
@@ -996,6 +1021,10 @@ static int nf_discover_handler(
     }
 
     ogs_nnrf_disc_handle_nf_discover_search_result(message.SearchResult);
+
+    /* Only the NRF knows which ones match the parameters unknown to the SCP */
+    if (discovery_option->other_params)
+        keep_returned_nf_instances(discovery_option, message.SearchResult);
 
     nf_instance = ogs_sbi_nf_instance_find_by_discovery_param(
             target_nf_type, requester_nf_type, discovery_option);

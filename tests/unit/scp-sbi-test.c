@@ -59,6 +59,7 @@ static struct {
     const char *token_body;
     int discovery_status;
     const char *discovery_body;     /* NULL: the producer */
+    char other_params[256];         /* "a", "preferred-locality" and "limit" of the query */
 } nrf;
 
 static struct {
@@ -93,6 +94,13 @@ static void answer(ogs_sbi_stream_t *stream, int status, const char *type, const
     ogs_assert(ogs_sbi_server_from_stream(stream)->actions->send_response(stream, response));
 }
 
+static const char *param_of(const ogs_sbi_request_t *request, const char *name)
+{
+    const char *value = ogs_sbi_header_find(request->http.params, name);
+
+    return value ? value : "";
+}
+
 static int nrf_cb(ogs_sbi_request_t *request, void *data)
 {
     ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
@@ -111,6 +119,8 @@ static int nrf_cb(ogs_sbi_request_t *request, void *data)
                 "\"nfServiceStatus\":\"REGISTERED\",\"ipEndPoints\":[{\"ipv4Address\":\"127.0.0.1\",\"port\":%d}]}]}]}", SMF_ID, PRODUCER_PORT);
 
         GET_HEADER(nrf.discovery_assertion, request, OGS_SBI_CUSTOM_CLIENT_CREDENTIALS);
+        snprintf(nrf.other_params, sizeof(nrf.other_params), "%s|%s|%s", param_of(request, "a"),
+                param_of(request, OGS_SBI_PARAM_PREFERRED_LOCALITY), param_of(request, OGS_SBI_PARAM_LIMIT));
         answer(stream, nrf.discovery_status, nrf.discovery_status == 200 ? OGS_SBI_CONTENT_JSON_TYPE : OGS_SBI_CONTENT_PROBLEM_TYPE, body, NULL, NULL);
         ogs_free(body);
     } else
@@ -271,6 +281,28 @@ static void test_access_token(void)
     clear();
     ogs_sbi_oauth2_config()->enabled = false;
     CHECK(ask(NULL) == 200 && nrf.num_of_token == 0 && !producer.authorization[0] && !received.token[0]);
+}
+
+/* A discovery that returns only this SMF, at the producer */
+#define ANOTHER_SMF_ID "3cb58eca-4e84-41ed-aa10-9f892634b770"
+#define ANOTHER_SMF "{\"validityPeriod\":30,\"nfInstances\":[{\"nfInstanceId\":\"" ANOTHER_SMF_ID "\",\"nfType\":\"SMF\"," \
+    "\"nfStatus\":\"REGISTERED\",\"priority\":9,\"ipv4Addresses\":[\"127.0.0.1\"],\"nfServices\":[{\"serviceInstanceId\":\"1\"," \
+    "\"serviceName\":\"nsmf-pdusession\",\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\"," \
+    "\"nfServiceStatus\":\"REGISTERED\",\"ipEndPoints\":[{\"ipv4Address\":\"127.0.0.1\",\"port\":18092}]}]}]}"
+
+static void test_discovery_parameters(void)
+{
+    clear();
+    CHECK(ask(OGS_SBI_CUSTOM_DISCOVERY_COMMON "preferred-locality", "north", OGS_SBI_CUSTOM_DISCOVERY_COMMON "limit", "1", NULL) == 200);
+    CHECK(!strcmp(nrf.other_params, "|north|") && !strcmp(received.producer_id, SMF_ID));
+    CHECK(ask(OGS_SBI_CUSTOM_DISCOVERY_COMMON "supported-features", "xyz", NULL) == 400 && producer.num == 0);
+
+    /* The other SMF, that the SCP knows, would be before by its priority, but the NRF does not return it for "a" */
+    nrf.discovery_body = ANOTHER_SMF;
+    CHECK(ask(OGS_SBI_CUSTOM_DISCOVERY_COMMON "a", "b%2Cc", NULL) == 200);
+    CHECK(!strcmp(nrf.other_params, "b,c||") && !strcmp(received.producer_id, ANOTHER_SMF_ID));
+    CHECK(ask(NULL) == 200 && !strcmp(nrf.other_params, "||") && !strcmp(received.producer_id, SMF_ID));
+    ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_find((char *)ANOTHER_SMF_ID));
 }
 
 static void test_errors(ogs_sbi_server_t *nrf_server, ogs_sbi_server_t *producer_server)
@@ -447,6 +479,7 @@ int main(void)
     ogs_freeaddrinfo(addr);
 
     test_access_token();
+    test_discovery_parameters();
     test_errors(nrf_server, producer_server);
     test_certificate_of_the_consumer();
 
