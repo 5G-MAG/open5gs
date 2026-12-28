@@ -151,6 +151,11 @@ void smf_mbs_mobility_path_switch_acknowledged(smf_sess_t *sess)
         info->mbs_sess_found = true;
         info->accepted = true;
         info->tmgi = *mbs_sess->tmgi;
+        /* Why: the target node is given the Area Session ID of the part of a location dependent session that the UE is joined to, the
+         * new one if the move changed it, as it is for a session of another MB-SMF below.
+         * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.4.2.3. */
+        info->has_area_session_id = mbs_sess->location_dependent;
+        info->area_session_id = mbs_sess->area_session_id;
         ogs_list_add(&list, &info->lnode);
     }
     for (cons = smf_mbs_ctx_cons_first(); cons; cons = smf_mbs_ctx_cons_next(cons)) {

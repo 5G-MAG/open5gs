@@ -429,6 +429,41 @@ static bool modify_request_names(ogs_pkbuf_t *pkbuf, const ogs_tmgi_t *tmgi)
     return found;
 }
 
+/* The Area Session ID that the PDU Session Resource Modify Request Transfer gives for the MBS session \p tmgi, in its MBS Session Setup or
+ * Modify Request List: -1 for an item without one, -2 for no item of the session */
+static int modify_request_area_session_id(ogs_pkbuf_t *pkbuf, const ogs_tmgi_t *tmgi)
+{
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    int found = -2;
+    int i, j;
+
+    if (!pkbuf)
+        return -2;
+    memset(&message, 0, sizeof(message));
+    if (ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message, sizeof(message), pkbuf) != OGS_OK)
+        return -2;
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+        NGAP_MBSSessionSetuporModifyRequestList_t *list = NULL;
+
+        if (ie->id != NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList)
+            continue;
+        list = ie->value.choice.MBSSessionSetuporModifyRequestList;
+        for (j = 0; j < list->list.count; j++) {
+            ogs_tmgi_t named;
+
+            memset(&named, 0, sizeof(named));
+            ogs_ngap_ASN_to_5gs_tmgi(&list->list.array[j]->mBS_SessionID->tMGI, &named);
+            if (named.mbs_service_id && strcasecmp(named.mbs_service_id, tmgi->mbs_service_id) == 0)
+                found = list->list.array[j]->mBS_AreaSessionID ? (int)*list->list.array[j]->mBS_AreaSessionID : -1;
+            ogs_free(named.mbs_service_id);
+        }
+    }
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+    return found;
+}
+
 static smf_mbs_join_t *join_of(fixture_t *f)
 {
     return smf_mbs_sess_find_join(f->mbs_sess, f->sess->id);
@@ -1445,6 +1480,50 @@ static void test_1d23616b361e_the_move_between_ngran_nodes_tells_the_delivery_me
     fixture_final(&f);
 }
 
+/*
+ * Cases 7fd4f3edd817 and 68fb0ceafe23: the Xn handover to a node that supports MBS, for a UE that is joined to a location dependent multicast MBS session of
+ * this MB-SMF: the modification of the PDU session names the Area Session ID of the part of the session the UE is joined to, and not the
+ * session alone; a session that is not location dependent is named without one.
+ * TS 23.247 V19.3.0 clause 7.2.4.2.3: “If the target NG-RAN node support MBS after the completion of the handover procedure, the SMF provides the MBS session related information including the new Area session ID to NG-RAN via the PDU Session Modification procedure.”
+ */
+static void test_7fd4f3edd817_68fb0ceafe23_the_xn_handover_to_an_mbs_node_names_the_area_session_id_of_the_session(void)
+{
+    fixture_t f;
+    ogs_pkbuf_t *transfer;
+    ogs_pfcp_xact_t *xact;
+
+    /* a location dependent session: its part for the area of the UE has the Area Session ID 7 */
+    fixture_init(&f);
+    individual_delivery_in_use(&f);
+    f.mbs_sess->location_dependent = true;
+    f.mbs_sess->area_session_id = 7;
+
+    transfer = path_switch_request_transfer(f.qos_flow, "10.9.9.3", 0x1003, true);
+    CHECK(transfer != NULL);
+    CHECK(ngap_handle_path_switch_request_transfer(f.sess, (ogs_sbi_stream_t *)&stream_marker, transfer) == OGS_OK);
+    xact = xact_with(&f, OGS_PFCP_MODIFY_XN_HANDOVER);
+    CHECK(xact != NULL);
+    if (xact)
+        upf_accepts(&f, xact);
+    CHECK(pushed.count == 1);
+    CHECK(modify_request_area_session_id(pushed.n2smbuf, f.mbs_sess->tmgi) == 7);
+    fixture_final(&f);
+
+    /* a session that is not location dependent has no Area Session ID */
+    fixture_init(&f);
+    individual_delivery_in_use(&f);
+    transfer = path_switch_request_transfer(f.qos_flow, "10.9.9.4", 0x1004, true);
+    CHECK(transfer != NULL);
+    CHECK(ngap_handle_path_switch_request_transfer(f.sess, (ogs_sbi_stream_t *)&stream_marker, transfer) == OGS_OK);
+    xact = xact_with(&f, OGS_PFCP_MODIFY_XN_HANDOVER);
+    CHECK(xact != NULL);
+    if (xact)
+        upf_accepts(&f, xact);
+    CHECK(pushed.count == 1);
+    CHECK(modify_request_area_session_id(pushed.n2smbuf, f.mbs_sess->tmgi) == -1);
+    fixture_final(&f);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -1472,6 +1551,7 @@ int main(void)
     test_xn_handover_a570585c0609_without_assistance_information_or_rrc_inactive_reception_triggers_no_modification();
     test_1d23616b361e_the_charging_knows_the_join_before_the_delivery_method();
     test_1d23616b361e_the_move_between_ngran_nodes_tells_the_delivery_method();
+    test_7fd4f3edd817_68fb0ceafe23_the_xn_handover_to_an_mbs_node_names_the_area_session_id_of_the_session();
 
     printf("smf-mbs-mobility: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
