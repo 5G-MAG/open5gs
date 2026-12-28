@@ -74,6 +74,16 @@ static const char *test_config =
     "  amf_name: open5gs-amf-test\n"
     "  mbsr:\n"
     "    supported: true\n"
+    "    area_code:\n"
+    "      - code: harbour\n"
+    "        plmn_id: { mcc: 999, mnc: 70 }\n"
+    "        tac: [1, 2]\n"
+    "      - code: bridge\n"
+    "        plmn_id: { mcc: 999, mnc: 70 }\n"
+    "        tac: 3\n"
+    "      - code: abroad\n"
+    "        plmn_id: { mcc: 001, mnc: 01 }\n"
+    "        tac: 1\n"
     "  time:\n"
     "    t3512:\n"
     "      value: 540\n";
@@ -227,6 +237,9 @@ static int deregistration_sent(amf_gnb_t *gnb, ogs_nas_5gmm_cause_t *cause)
 #define ALLOWED_IN_TAC_1_AND_2 "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocation\":[" \
     "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}," \
     "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000002\"}]}}"
+
+#define ALLOWED_IN_AREAS(__codes) \
+    "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocationAreas\":[" __codes "]}}"
 
 static OpenAPI_mbsr_operation_allowed_t *subscription_of(const char *text)
 {
@@ -461,6 +474,13 @@ static void test_registration_tells_the_authorization(amf_gnb_t *gnb)
         { true, ALLOWED_IN_TAC_1_AND_2, 1, MBSR_AUTHORIZED, 2 },
         { true, ALLOWED_IN_TAC_1_AND_2, 3, MBSR_NOT_AUTHORIZED, 2 },
         { false, ALLOWED_IN_TAC_1_AND_2, 1, MBSR_NONE, 4 },
+        /* in the TAIs that the operator gives to the Area Codes */
+        { true, ALLOWED_IN_AREAS("\"harbour\""), 2, MBSR_AUTHORIZED, 2 },
+        { true, ALLOWED_IN_AREAS("\"harbour\""), 3, MBSR_NOT_AUTHORIZED, 2 },
+        { true, ALLOWED_IN_AREAS("\"bridge\",\"harbour\""), 3, MBSR_AUTHORIZED, 3 },
+        { true, ALLOWED_IN_AREAS("\"bridge\",\"harbour\""), 4, MBSR_NOT_AUTHORIZED, 1 },
+        { true, ALLOWED_IN_AREAS("\"abroad\""), 1, MBSR_NOT_AUTHORIZED, 4 },
+        { true, ALLOWED_IN_AREAS("\"unknown\""), 1, MBSR_NOT_AUTHORIZED, 4 },
     };
     mbsr_state_e node, ue;
     int i;
@@ -604,6 +624,50 @@ static void test_time_restrictions(void)
         CHECK(change == (cases[i].change ? time_of(cases[i].change) : 0));
         OpenAPI_mbsr_operation_allowed_free(subscription);
     }
+}
+
+static void test_an_invalid_area_code_is_refused(void)
+{
+#define PLMN_ID "plmn_id: { mcc: 999, mnc: 70 }"
+    static const struct {
+        const char *area_code;
+        int rv;
+    } cases[] = {
+        { "north", OGS_ERROR },
+        { "[{ " PLMN_ID ", tac: 1 }]", OGS_ERROR },
+        { "[{ code: north, tac: 1 }]", OGS_ERROR },
+        { "[{ code: north, plmn_id: { mcc: 999 }, tac: 1 }]", OGS_ERROR },
+        { "[{ code: north, plmn_id: { mcc: 99, mnc: 70 }, tac: 1 }]", OGS_ERROR },
+        { "[{ code: north, " PLMN_ID " }]", OGS_ERROR },
+        { "[{ code: north, " PLMN_ID ", tac: [] }]", OGS_ERROR },
+        { "[{ code: north, " PLMN_ID ", tac: 0 }]", OGS_ERROR },
+        { "[{ code: north, " PLMN_ID ", tac: [1, 0x1000000] }]", OGS_ERROR },
+        { "[{ code: north, " PLMN_ID ", tac: 1, cell: 1 }]", OGS_ERROR },
+        { "{ code: north, " PLMN_ID ", tac: [1, 2] }", OGS_OK },
+    };
+    int i, num = amf_self()->mbsr.num_of_area_code;
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(cases); i++) {
+        char yaml[256];
+        yaml_document_t document, *saved = ogs_app()->document;
+        yaml_parser_t parser;
+        int rv;
+
+        snprintf(yaml, sizeof(yaml), "amf: { mbsr: { area_code: %s } }", cases[i].area_code);
+        ogs_assert(yaml_parser_initialize(&parser));
+        yaml_parser_set_input_string(&parser, (const unsigned char *)yaml, strlen(yaml));
+        ogs_assert(yaml_parser_load(&parser, &document));
+        ogs_app()->document = &document;
+        rv = amf_context_parse_config();
+        ogs_app()->document = saved;
+        yaml_document_delete(&document);
+        yaml_parser_delete(&parser);
+        if (rv != cases[i].rv)
+            fprintf(stderr, "case %d: %s\n", i, yaml);
+        CHECK(rv == cases[i].rv);
+        CHECK(amf_self()->mbsr.num_of_area_code == num + (rv == OGS_OK ? 2 : 0));
+    }
+#undef PLMN_ID
 }
 
 /* === Change of the authorization === */
@@ -1232,6 +1296,7 @@ int main(void)
     test_registration_tells_the_authorization(gnb);
     test_registration_is_rejected_if_configured(gnb);
     test_time_restrictions();
+    test_an_invalid_area_code_is_refused();
     test_change_is_told_with_a_command(gnb);
     test_change_waits_for_the_ue(gnb);
     test_change_with_a_time_restriction(gnb);

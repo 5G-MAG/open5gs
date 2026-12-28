@@ -29,6 +29,7 @@
 #define MAX_DAYS_OF_RECURRENCE 366
 
 static bool allowed_in(const OpenAPI_mbsr_location_info_t *location, const ogs_5gs_tai_t *tai);
+static bool area_code_has(const char *code, const ogs_5gs_tai_t *tai);
 static bool allowed_at(const OpenAPI_mbsr_time_info_t *time_info, ogs_time_t now, ogs_time_t *change);
 static bool in_window(const OpenAPI_valid_time_period_t *window, ogs_time_t now, ogs_time_t *change);
 static bool in_recurrence(const OpenAPI_recur_time_t *recurrence, ogs_time_t now, ogs_time_t *change);
@@ -73,11 +74,36 @@ static bool allowed_in(const OpenAPI_mbsr_location_info_t *location, const ogs_5
             return true;
     }
 
-    /* [Not implemented] Jaime (UPV): the Area Codes (mbsrLocationAreas), "Area Codes that can be interpreted by AMF
-     * into TAIs" (TS 29.503 V19.7.0 clause 6.1.6.2.109). The AMF has no table of the operator with them, and does not
-     * authorize an MBSR in an area that it does not know. */
-    if (location->mbsr_location_areas)
-        ogs_warn("MBSR operation restricted to Area Codes, which are not known");
+    OpenAPI_list_for_each(location->mbsr_location_areas, node)
+        if (node->data && area_code_has(node->data, tai))
+            return true;
+    return false;
+}
+
+/*
+ * TS 29.503 V19.7.0 table 6.1.6.2.109-1: “Area Codes that can be interpreted by AMF into TAIs”
+ *
+ * TS 29.571 V19.8.0 table 5.4.2-1: “Values are operator specific.”
+ *
+ * [Implementation-defined] Jaime (UPV): their TAIs are configured. An MBSR is not authorized in a code without them.
+ */
+static bool area_code_has(const char *code, const ogs_5gs_tai_t *tai)
+{
+    bool known = false;
+    int i;
+
+    for (i = 0; i < amf_self()->mbsr.num_of_area_code; i++) {
+        const struct amf_mbsr_area_code_s *area_code = &amf_self()->mbsr.area_code[i];
+
+        if (strcmp(area_code->code, code))
+            continue;
+        known = true;
+        if (area_code->tai.tac.v == tai->tac.v &&
+                memcmp(&area_code->tai.plmn_id, &tai->plmn_id, OGS_PLMN_ID_LEN) == 0)
+            return true;
+    }
+    if (!known)
+        ogs_warn("MBSR operation restricted to the Area Code `%s`, which is not configured", code);
     return false;
 }
 

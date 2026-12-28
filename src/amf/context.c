@@ -689,6 +689,8 @@ void amf_context_init(void)
 
 void amf_context_final(void)
 {
+    int i;
+
     ogs_assert(context_initialized == 1);
 
     amf_evts_final();
@@ -703,6 +705,10 @@ void amf_context_final(void)
         ogs_free(self.gnb_without_mbs);
     if (self.mbs_paging_strategy)
         ogs_free(self.mbs_paging_strategy);
+    for (i = 0; i < self.mbsr.num_of_area_code; i++)
+        ogs_free(self.mbsr.area_code[i].code);
+    if (self.mbsr.area_code)
+        ogs_free(self.mbsr.area_code);
 
     ogs_assert(self.gnb_addr_hash);
     ogs_hash_destroy(self.gnb_addr_hash);
@@ -965,15 +971,119 @@ static int parse_mbs_paging_strategy(ogs_yaml_iter_t *parent)
     return OGS_OK;
 }
 
+static bool parse_plmn_id(ogs_yaml_iter_t *parent, ogs_plmn_id_t *plmn_id)
+{
+    ogs_yaml_iter_t iter;
+    const char *mcc = NULL, *mnc = NULL;
+
+    ogs_yaml_iter_recurse(parent, &iter);
+    if (ogs_yaml_iter_type(&iter) != YAML_MAPPING_NODE)
+        return false;
+    while (ogs_yaml_iter_next(&iter)) {
+        const char *key = ogs_yaml_iter_key(&iter);
+
+        ogs_assert(key);
+        if (!strcmp(key, "mcc"))
+            mcc = ogs_yaml_iter_value(&iter);
+        else if (!strcmp(key, "mnc"))
+            mnc = ogs_yaml_iter_value(&iter);
+    }
+    if (!mcc || strlen(mcc) != 3 || strspn(mcc, "0123456789") != 3 ||
+            !mnc || (strlen(mnc) != 2 && strlen(mnc) != 3) || strspn(mnc, "0123456789") != strlen(mnc))
+        return false;
+    ogs_plmn_id_build(plmn_id, atoi(mcc), atoi(mnc), strlen(mnc));
+    return true;
+}
+
+/* amf.mbsr.area_code: one Area Code or a list of them, each with the TACs that it has in a PLMN */
+static int parse_mbsr_area_code(ogs_yaml_iter_t *parent)
+{
+    ogs_yaml_iter_t array, iter;
+
+    ogs_yaml_iter_recurse(parent, &array);
+    if (ogs_yaml_iter_type(&array) == YAML_SCALAR_NODE) {
+        ogs_error("Invalid amf.mbsr.area_code in '%s': a list of `code`, `plmn_id` and `tac`", ogs_app()->file);
+        return OGS_ERROR;
+    }
+    do {
+        const char *code = NULL;
+        ogs_plmn_id_t plmn_id;
+        bool valid = true, has_plmn_id = false;
+        int first = self.mbsr.num_of_area_code, i;
+
+        if (ogs_yaml_iter_type(&array) == YAML_MAPPING_NODE) {
+            memcpy(&iter, &array, sizeof(iter));
+        } else {
+            if (!ogs_yaml_iter_next(&array))
+                break;
+            ogs_yaml_iter_recurse(&array, &iter);
+        }
+
+        while (ogs_yaml_iter_next(&iter)) {
+            const char *key = ogs_yaml_iter_key(&iter);
+
+            ogs_assert(key);
+            if (!strcmp(key, "code")) {
+                code = ogs_yaml_iter_value(&iter);
+            } else if (!strcmp(key, "plmn_id")) {
+                has_plmn_id = parse_plmn_id(&iter, &plmn_id);
+            } else if (!strcmp(key, "tac")) {
+                ogs_yaml_iter_t tac_iter;
+
+                ogs_yaml_iter_recurse(&iter, &tac_iter);
+                if (ogs_yaml_iter_type(&tac_iter) == YAML_MAPPING_NODE) {
+                    valid = false;
+                    break;
+                }
+                do {
+                    struct amf_mbsr_area_code_s *area_code = NULL;
+                    uint32_t tac;
+
+                    if (ogs_yaml_iter_type(&tac_iter) == YAML_SEQUENCE_NODE && !ogs_yaml_iter_next(&tac_iter))
+                        break;
+                    /* 0x000000 and 0xfffffe are reserved, TS 23.003 V19.9.0 clause 28.6 */
+                    if (!parse_uint32(ogs_yaml_iter_value(&tac_iter), 1, 0xffffff, &tac) || tac == 0xfffffe) {
+                        valid = false;
+                        break;
+                    }
+                    self.mbsr.area_code = ogs_realloc(self.mbsr.area_code,
+                            (self.mbsr.num_of_area_code + 1) * sizeof(*self.mbsr.area_code));
+                    ogs_assert(self.mbsr.area_code);
+                    area_code = &self.mbsr.area_code[self.mbsr.num_of_area_code++];
+                    memset(area_code, 0, sizeof(*area_code));
+                    area_code->tai.tac.v = tac;
+                } while (ogs_yaml_iter_type(&tac_iter) == YAML_SEQUENCE_NODE);
+            } else {
+                valid = false;
+            }
+        }
+        if (!valid || !code || !*code || !has_plmn_id || first == self.mbsr.num_of_area_code) {
+            ogs_error("Invalid amf.mbsr.area_code `%s` in '%s': `code`, `plmn_id` and `tac`",
+                    code ? code : "", ogs_app()->file);
+            self.mbsr.num_of_area_code = first;
+            return OGS_ERROR;
+        }
+        for (i = first; i < self.mbsr.num_of_area_code; i++) {
+            self.mbsr.area_code[i].code = ogs_strdup(code);
+            ogs_assert(self.mbsr.area_code[i].code);
+            self.mbsr.area_code[i].tai.plmn_id = plmn_id;
+        }
+    } while (ogs_yaml_iter_type(&array) == YAML_SEQUENCE_NODE);
+
+    return OGS_OK;
+}
+
 static int parse_mbsr(ogs_yaml_iter_t *parent)
 {
     ogs_yaml_iter_t iter;
 
     ogs_yaml_iter_recurse(parent, &iter);
     while (ogs_yaml_iter_next(&iter)) {
-        const char *key = ogs_yaml_iter_key(&iter), *v = ogs_yaml_iter_value(&iter);
+        const char *key = ogs_yaml_iter_key(&iter), *v = NULL;
 
         ogs_assert(key);
+        if (strcmp(key, "area_code"))
+            v = ogs_yaml_iter_value(&iter);
         if (!strcmp(key, "supported")) {
             self.mbsr.supported = ogs_yaml_iter_bool(&iter);
         } else if (!strcmp(key, "unauthorized")) {
@@ -1000,6 +1110,9 @@ static int parse_mbsr(ogs_yaml_iter_t *parent)
                 return OGS_ERROR;
             }
             self.mbsr.release_time = seconds;
+        } else if (!strcmp(key, "area_code")) {
+            if (parse_mbsr_area_code(&iter) != OGS_OK)
+                return OGS_ERROR;
         } else
             ogs_warn("unknown key `%s`", key);
     }

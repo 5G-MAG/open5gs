@@ -165,6 +165,12 @@ typedef struct amf_context_s {
         bool        deregister_to_update;   /* a new authorization is told with a deregistration, or else in a command */
 #define AMF_MBSR_DEFAULT_RELEASE_TIME 10
         int         release_time;           /* for the NG-RAN node to move the UEs of an MBSR, in seconds */
+
+        int         num_of_area_code;
+        struct amf_mbsr_area_code_s {
+            char            *code;
+            ogs_5gs_tai_t   tai;
+        } *area_code;                       /* one for each TAI of each Area Code; none unless configured */
     } mbsr;
 
     /* Generator for unique identification */
