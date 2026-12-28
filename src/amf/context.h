@@ -1224,6 +1224,7 @@ typedef struct amf_mbs_context_s {
 
     uint32_t index;         /* An index of this node */
     char *mbs_context_ref;  /* mbsContextRef */
+    ogs_time_t created_at;
 
     ogs_tmgi_t tmgi; /* Only TMGI is needed */
     char *service_type; /* To differenciate between BROADCAST and MULTICAST sessions */

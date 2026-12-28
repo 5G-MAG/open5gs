@@ -22,6 +22,7 @@
 #include "namf-evts.h"
 #include "nmbsmf-build.h"
 #include "namf-build.h"
+#include "namf-handler.h"
 #include "sbi-path.h"
 #include "mbsr.h"
 #include "backup-guami.h"
@@ -681,6 +682,7 @@ void amf_context_init(void)
     ogs_assert(self.supi_hash);
 
     amf_evts_init();
+    ogs_sbi_restart_set_cb(amf_namf_nf_restarted);
 
     context_initialized = 1;
 }
@@ -4239,6 +4241,7 @@ static amf_mbs_context_t *amf_mbs_context_add(void)
     ogs_uuid_format(ref, &uuid);
     amf_mbs_context->mbs_context_ref = ogs_strdup(ref);
     ogs_assert(amf_mbs_context->mbs_context_ref);
+    amf_mbs_context->created_at = ogs_time_now();
 
     ogs_list_add(&self.amf_mbs_context_list, amf_mbs_context);
 

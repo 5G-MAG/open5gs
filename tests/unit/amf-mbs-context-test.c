@@ -3567,6 +3567,54 @@ static void test_context_ref_of_before_a_restart(void)
     amf_context_final();
 }
 
+static void nf_status(const char *id, const char *type, const char *address, const char *recovery_time)
+{
+    char *text = ogs_msprintf("{\"event\":\"NF_PROFILE_CHANGED\",\"nfInstanceUri\":\"http://127.0.0.10:7777/nnrf-nfm/v1/nf-instances/%s\","
+            "\"nfProfile\":{\"nfInstanceId\":\"%s\",\"nfType\":\"%s\",\"nfStatus\":\"REGISTERED\",\"recoveryTime\":\"%s\",\"ipv4Addresses\":"
+            "[\"%s\"],\"nfServiceList\":{\"1\":{\"serviceInstanceId\":\"1\",\"serviceName\":\"nmbsmf-mbssession\",\"versions\":[{"
+            "\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\","
+            "\"ipEndPoints\":[{\"ipv4Address\":\"%s\",\"port\":9999}]}}}}", id, id, type, recovery_time, address, address);
+    cJSON *json = cJSON_Parse(text);
+    ogs_sbi_message_t message;
+
+    bc_reply[7].status = 0;
+    memset(&message, 0, sizeof(message));
+    message.NotificationData = OpenAPI_notification_data_parseFromJSON(json);
+    CHECK(message.NotificationData && ogs_nnrf_nfm_handle_nf_status_notify(bc_stream_of(7), &message));
+    OpenAPI_notification_data_free(message.NotificationData);
+    cJSON_Delete(json);
+    ogs_free(text);
+}
+
+/* TS 23.527 V19.5.0 clause 6.2.3: “NF A may consider that all the resources created in the NF B before the NF B recovery time as
+ * have been lost.” The notifications of the contexts are for 127.0.0.30:9999. */
+static void test_restarted_mb_smf_leaves_no_session(void)
+{
+#define ID(digit) "00000000-cccc-41ed-8000-00000000000" digit
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1);
+
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED);
+
+    nf_status(ID("1"), "MB_SMF", "127.0.0.30", "2020-01-01T00:00:00Z");
+    nf_status(ID("2"), "MB_SMF", "127.0.0.31", "2099-01-01T00:00:00Z");
+    nf_status(ID("3"), "SMF", "127.0.0.30", "2099-01-01T00:00:00Z");
+    CHECK(amf_mbs_context_find_by_ref(bc_reply[0].ref) && !bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+
+    nf_status(ID("1"), "MB_SMF", "127.0.0.30", "2099-01-01T00:00:00Z");
+    CHECK(!amf_mbs_context_find_by_ref(bc_reply[0].ref) && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_find((char *)ID("1")));
+    ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_find((char *)ID("2")));
+    ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_find((char *)ID("3")));
+    amf_gnb_remove(a);
+#undef ID
+}
+
 static bool is_guami(const cJSON *list, int i, const char *amf_id)
 {
     const cJSON *guami = cJSON_GetArrayItem(list, i);
@@ -3652,6 +3700,7 @@ int main(void)
     test_gnb_id_finds_the_last_association();
     test_gnb_connects_anew_before_its_loss_is_noticed();
     test_gnb_that_adds_a_tracking_area_gets_the_session();
+    test_restarted_mb_smf_leaves_no_session();
     test_guamis_of_the_backup_are_registered();
     test_final_frees_contexts();
     test_context_ref_of_before_a_restart();

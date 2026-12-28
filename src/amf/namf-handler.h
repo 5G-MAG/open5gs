@@ -74,6 +74,9 @@ bool amf_namf_notify_uri_is_valid(const char *notify_uri);
 bool amf_namf_set_mbs_context_notify_client(
         amf_mbs_context_t *mbs_context, const char *notify_uri, const char *op_name);
 
+/* When an MB-SMF starts again, the broadcast sessions that it had before are released (ogs_sbi_restart_set_cb()) */
+void amf_namf_nf_restarted(ogs_sbi_nf_instance_t *nf_instance);
+
 /* What a ContextUpdate request asks for (amf_namf_mbs_update_req_kind()) */
 typedef enum {
     AMF_MBS_UPDATE_REQ_EMPTY,           /* nothing: no notifyUri, no service area, no N2 MBS SM information */

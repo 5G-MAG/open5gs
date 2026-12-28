@@ -4358,6 +4358,44 @@ static void amf_mbs_context_release(amf_mbs_context_t *mbs_context)
     amf_mbs_context_remove(mbs_context);
 }
 
+static bool has_client(const ogs_sbi_nf_instance_t *nf_instance, const ogs_sbi_client_t *client);
+
+/*
+ * [Implementation-defined] Jaime (UPV): TS 23.527 V19.5.0 clause 6.2.3: “NF A triggers then appropriate restoration or clean-up
+ * actions.” Nobody else can release these sessions in the NG-RANs, and the MB-SMF can give their TMGIs to other ones.
+ */
+void amf_namf_nf_restarted(ogs_sbi_nf_instance_t *nf_instance)
+{
+    amf_mbs_context_t *mbs_context = NULL, *next = NULL;
+
+    ogs_assert(nf_instance);
+    if (nf_instance->nf_type != OpenAPI_nf_type_MB_SMF)
+        return;
+
+    ogs_list_for_each_safe(&amf_self()->amf_mbs_context_list, next, mbs_context) {
+        if (mbs_context->created_at >= nf_instance->recovery_time ||
+                !has_client(nf_instance, mbs_context->notify_client))
+            continue;
+        ogs_warn("MBS Broadcast [%s]: the MB-SMF [%s] restarted and has lost the session, released",
+                mbs_context->mbs_context_ref, nf_instance->id);
+        amf_mbs_context_release(mbs_context);
+    }
+}
+
+static bool has_client(const ogs_sbi_nf_instance_t *nf_instance, const ogs_sbi_client_t *client)
+{
+    ogs_sbi_nf_service_t *nf_service = NULL;
+
+    if (!client)
+        return false;
+    if (nf_instance->client == client)
+        return true;
+    ogs_list_for_each(&nf_instance->nf_service_list, nf_service)
+        if (nf_service->client == client)
+            return true;
+    return false;
+}
+
 /*
  * An NG-RAN has answered the release that the ContextRelease sent it (ngap_handle_broadcast_session_release_response()),
  * or it is lost and never will. TS 38.413 V18.8.0 cl. 8.17.3.2: "Upon reception of the BROADCAST SESSION RELEASE RESPONSE
