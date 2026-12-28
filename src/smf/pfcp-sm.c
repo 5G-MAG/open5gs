@@ -30,6 +30,7 @@
 #include "mbs-subsc.h"
 #include "mbs-n19mb.h"
 #include "mbs-upf-group.h"
+#include "mbs-upf-nrf.h"
 #include "iptv.h"
 
 static void pfcp_restoration(ogs_pfcp_node_t *node);
@@ -88,7 +89,7 @@ void smf_pfcp_state_will_associate(ogs_fsm_t *s, smf_event_t *e)
 
     switch (e->h.id) {
     case OGS_FSM_ENTRY_SIG:
-        if (node->t_association) {
+        if (node->t_association && smf_mbs_upf_nrf_is_to_associate(node)) {
             ogs_timer_start(node->t_association,
                     ogs_local_conf()->time.message.pfcp.association_interval);
 
@@ -107,6 +108,9 @@ void smf_pfcp_state_will_associate(ogs_fsm_t *s, smf_event_t *e)
         case SMF_TIMER_PFCP_ASSOCIATION:
             node = e->pfcp_node;
             ogs_assert(node);
+
+            if (!smf_mbs_upf_nrf_is_to_associate(node))
+                break;
 
             ogs_warn("Retry association with peer failed %s",
                     ogs_sockaddr_to_string_static(node->addr_list));

@@ -19,6 +19,7 @@
 
 #include "mbs-upf.h"
 #include "mbs-charging.h"
+#include "mbs-upf-nrf.h"
 #include "smf-sm.h"
 
 /* An MB-UPF of `smf.mbUpf`. What it does not say is not restricted. */
@@ -261,6 +262,7 @@ static const mb_upf_t *configured(const ogs_pfcp_node_t *node)
 
 /* The TAIs that the MB-UPFs of an MBS session are to serve */
 typedef struct cover_s {
+    const smf_mbs_sess_t *mbs_sess;
     ogs_5gs_tai_t *tai;
     bool *covered;
     int num, max;
@@ -276,18 +278,13 @@ static void cover_free(cover_t *cover)
         ogs_free(cover->covered);
 }
 
-static void cover_add(cover_t *cover, const ogs_tai_t *tai)
+static void cover_add_tai(void *data, const ogs_5gs_tai_t *tai)
 {
-    ogs_5gs_tai_t added;
+    cover_t *cover = data;
     int i;
 
-    if (!tai->tac)
-        return;
-    memset(&added, 0, sizeof(added));
-    added.plmn_id = tai->plmn_id;
-    added.tac = ogs_uint24_from_string_hexadecimal(tai->tac);
     for (i = 0; i < cover->num; i++)
-        if (memcmp(&cover->tai[i].plmn_id, &added.plmn_id, OGS_PLMN_ID_LEN) == 0 && cover->tai[i].tac.v == added.tac.v)
+        if (memcmp(&cover->tai[i].plmn_id, &tai->plmn_id, OGS_PLMN_ID_LEN) == 0 && cover->tai[i].tac.v == tai->tac.v)
             return;
     if (cover->num == cover->max) {
         cover->max = cover->max ? cover->max * 2 : 16;
@@ -295,8 +292,20 @@ static void cover_add(cover_t *cover, const ogs_tai_t *tai)
         cover->covered = ogs_realloc(cover->covered, cover->max * sizeof(*cover->covered));
         ogs_assert(cover->tai && cover->covered);
     }
-    cover->tai[cover->num] = added;
+    cover->tai[cover->num] = *tai;
     cover->covered[cover->num++] = false;
+}
+
+static void cover_add(cover_t *cover, const ogs_tai_t *tai)
+{
+    ogs_5gs_tai_t added;
+
+    if (!tai->tac)
+        return;
+    memset(&added, 0, sizeof(added));
+    added.plmn_id = tai->plmn_id;
+    added.tac = ogs_uint24_from_string_hexadecimal(tai->tac);
+    cover_add_tai(cover, &added);
 }
 
 static void cover_add_area(cover_t *cover, const ogs_mbs_service_area_t *area)
@@ -312,12 +321,17 @@ static void cover_add_area(cover_t *cover, const ogs_mbs_service_area_t *area)
             cover_add(cover, &ncgi_tai->tai);
 }
 
-static bool serves_tai(const ogs_pfcp_node_t *node, const ogs_5gs_tai_t *tai)
+static bool serves_tai(const smf_mbs_sess_t *mbs_sess, const ogs_pfcp_node_t *node, const ogs_5gs_tai_t *tai)
 {
     const mb_upf_t *mb_upf = configured(node);
     ogs_tai_t *own = NULL;
 
-    if (!mb_upf || !mb_upf->area)
+    if (!mb_upf) {
+        ogs_sbi_nf_instance_t *nf_instance = smf_mbs_upf_nrf_find(node);
+
+        return !nf_instance || smf_mbs_upf_nrf_serves(nf_instance, mbs_sess, tai, NULL);
+    }
+    if (!mb_upf->area)
         return true;
     ogs_list_for_each(mb_upf->area->tai_list, own)
         if (memcmp(&tai->plmn_id, &own->plmn_id, OGS_PLMN_ID_LEN) == 0 && own->tac &&
@@ -332,7 +346,7 @@ static int num_of_gained(const cover_t *cover, const ogs_pfcp_node_t *node)
     int i, n = 0;
 
     for (i = 0; i < cover->num; i++)
-        if (!cover->covered[i] && serves_tai(node, &cover->tai[i]))
+        if (!cover->covered[i] && serves_tai(cover->mbs_sess, node, &cover->tai[i]))
             n++;
     return n;
 }
@@ -352,7 +366,7 @@ static void cover_with(cover_t *cover, const ogs_pfcp_node_t *node)
     int i;
 
     for (i = 0; i < cover->num; i++)
-        if (serves_tai(node, &cover->tai[i]))
+        if (serves_tai(cover->mbs_sess, node, &cover->tai[i]))
             cover->covered[i] = true;
 }
 
@@ -396,17 +410,35 @@ static bool peer_has_dnn(const ogs_pfcp_node_t *node, const smf_mbs_sess_t *mbs_
  * With `smf.mbUpf` only its MB-UPFs are used, and only those that serve the S-NSSAI and the DNN of the MBS session. One that
  * serves the whole MBS service area is preferred, and without it the fewest that serve it together, each time the one that
  * serves the most of what is left. Among them, and among all the peers without `smf.mbUpf`, the peers of the DNN go first, then
- * those that can charge when the MBS sessions are charged, and then it is by turns. -1: not for this session. */
-static int suitability(const ogs_pfcp_node_t *node, const smf_mbs_sess_t *mbs_sess)
+ * those that can charge when the MBS sessions are charged, then the priority in the NRF, and then it is by turns. With
+ * `smf.mbUpfDiscovery` the MB-UPFs that the NRF has are used too; what `smf.mbUpf` says of one prevails over its NF profile. One
+ * that leaves the NRF, or no longer serves the area, gets no other MBS sessions and keeps those it has. -1: not for this
+ * session. */
+static int64_t suitability(const ogs_pfcp_node_t *node, const smf_mbs_sess_t *mbs_sess)
 {
     const mb_upf_t *mb_upf = configured(node);
+    ogs_sbi_nf_instance_t *nf_instance = smf_mbs_upf_nrf_find(node);
+    uint32_t priority = 0;
+    int preference;
 
     if (!OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated))
         return -1;
-    if (mb_upf ? !serves_s_nssai(mb_upf, mbs_sess) || !serves_dnn(mb_upf, mbs_sess) : !ogs_list_empty(&mb_upf_list))
+    /* TS 29.510 V19.8.0 clause 6.1.6.3.7: “An NF instance cannot be discovered by other NFs if the NF status is set to "SUSPENDED"
+     * or "UNDISCOVERABLE".” (NOTE 1). The selectionConditions of "CANARY_RELEASE" are not supported. */
+    if (nf_instance && nf_instance->nf_status != OpenAPI_nf_status_REGISTERED)
         return -1;
-    return (peer_has_dnn(node, mbs_sess) ? 2 : 0) +
+    if (mb_upf) {
+        if (!serves_s_nssai(mb_upf, mbs_sess) || !serves_dnn(mb_upf, mbs_sess))
+            return -1;
+    } else if (nf_instance) {
+        if (!smf_mbs_upf_nrf_serves(nf_instance, mbs_sess, NULL, &priority))
+            return -1;
+    } else if (!ogs_list_empty(&mb_upf_list) || smf_mbs_upf_nrf_enabled()) {
+        return -1;
+    }
+    preference = (peer_has_dnn(node, mbs_sess) ? 2 : 0) +
         (smf_mbs_charging_enabled(NULL, NULL) && node->up_function_features.mbsch ? 1 : 0);
+    return ((int64_t)preference << 32) + (UINT32_MAX - priority);
 }
 
 /* [Implementation-defined] Jaime (UPV): an MBS session without an MBS service area is for that of the MB-SMF, if it is
@@ -417,20 +449,23 @@ static void cover_init(cover_t *cover, const smf_mbs_sess_t *mbs_sess, const ogs
     ogs_pfcp_node_t *node = NULL;
 
     memset(cover, 0, sizeof(*cover));
+    cover->mbs_sess = mbs_sess;
     if (area || smf_self()->mbs_service_area) {
         cover_add_area(cover, area ? area : smf_self()->mbs_service_area);
         return;
     }
     ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node) {
         const mb_upf_t *mb_upf = configured(node);
+        ogs_sbi_nf_instance_t *nf_instance = mb_upf ? NULL : smf_mbs_upf_nrf_find(node);
 
         if (suitability(node, mbs_sess) < 0)
             continue;
-        if (!mb_upf || !mb_upf->area) {
+        if (mb_upf && mb_upf->area) {
+            cover_add_area(cover, mb_upf->area);
+        } else if (!nf_instance || !smf_mbs_upf_nrf_for_each_tai(nf_instance, mbs_sess, cover_add_tai, cover)) {
             cover->num = 0;
             return;
         }
-        cover_add_area(cover, mb_upf->area);
     }
 }
 
@@ -450,12 +485,14 @@ static ogs_pfcp_node_t *next_upf(const smf_mbs_sess_t *mbs_sess, const cover_t *
 {
     ogs_list_t *peers = &ogs_pfcp_self()->pfcp_peer_list;
     ogs_pfcp_node_t *node = NULL, *selected = NULL, *last = ogs_pfcp_self()->pfcp_node;
-    int uncovered = num_of_uncovered(cover), most = 0, best = -1, i, n = ogs_list_count(peers);
+    int uncovered = num_of_uncovered(cover), most = 0, i, n = ogs_list_count(peers);
+    int64_t best = -1;
 
     /* round the list from the one after the last selected; from the first with parameter.no_pfcp_rr_select */
     node = last && !ogs_global_conf()->parameter.no_pfcp_rr_select ? ogs_list_next(last) : NULL;
     for (i = 0; i < n; i++, node = ogs_list_next(node)) {
-        int value, gained;
+        int64_t value;
+        int gained;
 
         if (!node)
             node = ogs_list_first(peers);
@@ -548,7 +585,7 @@ int smf_mbs_upf_num_of_tais(const smf_mbs_sess_t *mbs_sess, const ogs_pfcp_node_
 
     cover_init(&cover, mbs_sess, mbs_sess->mbs_service_area);
     for (i = 0; i < cover.num; i++)
-        if ((!node || serves_tai(node, &cover.tai[i])) && ogs_sbi_amf_serves_tai(amf, &cover.tai[i]))
+        if ((!node || serves_tai(mbs_sess, node, &cover.tai[i])) && ogs_sbi_amf_serves_tai(amf, &cover.tai[i]))
             n++;
     cover_free(&cover);
     return n;

@@ -400,6 +400,7 @@ typedef struct pfcp_request_s {
 
 static pfcp_request_t pfcp_sent[128];
 static int num_of_pfcp_sent = 0;
+static ogs_pfcp_node_t *association_asked_to = NULL;    /* by the last PFCP Association Setup Request */
 static uint8_t mb_upf_report_cause = 0;     /* of the answer to its last PFCP Session Report Request */
 #define MB_UPF_INGRESS_PORT 5000             /* of the ingress tunnel address of its sessions, if they are asked for one */
 static uint32_t mb_upf_c_teid = 0x100;      /* the Common TEID of the last session the MB-UPF took in */
@@ -413,6 +414,8 @@ int ogs_pfcp_sendto(ogs_pfcp_node_t *node, ogs_pkbuf_t *pkbuf)
     ogs_assert(copy);
     message = ogs_pfcp_parse_msg(copy);
     ogs_assert(message);
+    if (message->h.type == OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE)
+        association_asked_to = node;
     if (message->h.type == OGS_PFCP_HEARTBEAT_REQUEST_TYPE ||
             message->h.type == OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE) {
         ogs_pfcp_message_free(message);

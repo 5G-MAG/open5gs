@@ -82,6 +82,7 @@ libsmf_sources = files('''
     mbs-amf.h
     mbs-upf.h
     mbs-upf-group.h
+    mbs-upf-nrf.h
     mbs-security.h
     mbs-shared-amf.h
     mbs-nrf.h
@@ -158,6 +159,7 @@ libsmf_sources = files('''
     mbs-amf.c
     mbs-upf.c
     mbs-upf-group.c
+    mbs-upf-nrf.c
     mbs-security.c
     mbs-shared-amf.c
     mbs-nrf.c

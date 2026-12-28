@@ -100,6 +100,17 @@ static void pfcp_node_fsm_fini(ogs_pfcp_node_t *node)
         ogs_timer_delete(node->t_association);
 }
 
+void smf_pfcp_node_associate(ogs_pfcp_node_t *node)
+{
+    pfcp_node_fsm_init(node, true);
+}
+
+void smf_pfcp_node_associate_again(ogs_pfcp_node_t *node)
+{
+    pfcp_node_fsm_fini(node);
+    pfcp_node_fsm_init(node, true);
+}
+
 static void pfcp_recv_cb(short when, ogs_socket_t fd, void *data)
 {
     int rv;

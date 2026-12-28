@@ -39,6 +39,7 @@
 #include "mbs-subsc-copy.h"
 #include "mbs-sbi.h"
 #include "mbs-restore.h"
+#include "mbs-upf-nrf.h"
 #include "mbs-shared-amf.h"
 #include "mbs-amf.h"
 #include "mbs-tmgi.h"
@@ -575,6 +576,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         bool handled = ogs_nnrf_nfm_handle_nf_status_notify(stream, &sbi_message);
                         OpenAPI_notification_data_t *notification = sbi_message.NotificationData;
 
+                        smf_mbs_upf_nrf_sync();
                         if (handled && notification &&
                                 notification->event == OpenAPI_notification_event_type_NF_REGISTERED &&
                                 notification->nf_profile &&
@@ -1259,6 +1261,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 if (OGS_FSM_STATE(&nf_instance->sm)) {
                     e->h.sbi.message = &sbi_message;
                     ogs_fsm_dispatch(&nf_instance->sm, e);
+                    smf_mbs_upf_nrf_sync();
                 } else
                     ogs_error("NF instance FSM has been finalized");
 

@@ -24,6 +24,7 @@
 #include "namf-build.h"
 #include "mbs-join.h"
 #include "mbs-nrf.h"
+#include "mbs-upf-nrf.h"
 #include "mbs-upf-group.h"
 
 int smf_sbi_open(void)
@@ -80,6 +81,7 @@ int smf_sbi_open(void)
             OpenAPI_nf_type_NULL, OpenAPI_service_name_nudm_sdm);
     ogs_sbi_subscription_spec_add(
             OpenAPI_nf_type_NULL, OpenAPI_service_name_nudm_uecm);
+    smf_mbs_upf_nrf_open();
 
     if (ogs_sbi_server_start_all(ogs_sbi_server_handler) != OGS_OK)
         return OGS_ERROR;

@@ -30,6 +30,10 @@ extern "C" {
 int smf_pfcp_open(void);
 void smf_pfcp_close(void);
 
+/* A PFCP peer that is not of the configuration. Again: after its association was given up. */
+void smf_pfcp_node_associate(ogs_pfcp_node_t *node);
+void smf_pfcp_node_associate_again(ogs_pfcp_node_t *node);
+
 int smf_pfcp_send_modify_list(
         smf_sess_t *sess,
         ogs_pkbuf_t *(*modify_list)(

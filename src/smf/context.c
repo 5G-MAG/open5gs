@@ -39,6 +39,7 @@
 #include "mbs-nrf.h"
 #include "mbs-upf.h"
 #include "mbs-upf-group.h"
+#include "mbs-upf-nrf.h"
 #include "mbs-activity.h"
 #include "mbs-subsc-context.h"
 #include "mbs-subsc-copy.h"
@@ -212,6 +213,7 @@ void smf_context_final(void)
     smf_tmgi_expiry_final();
     smf_mbs_nrf_final();
     smf_mbs_upf_final();
+    smf_mbs_upf_nrf_final();
     smf_pdu_charging_final();
     ogs_mbs_service_area_free(self.mbs_service_area);
     self.mbs_service_area = NULL;
@@ -1271,6 +1273,12 @@ int smf_context_parse_config(void)
                     }
                 } else if (!strcmp(smf_key, "mbsDeleteInactiveTunnels")) {
                     self.mbs_delete_inactive_tunnels = ogs_yaml_iter_bool(&smf_iter);
+                } else if (!strcmp(smf_key, "mbUpfDiscovery")) {
+                    ogs_yaml_iter_t discovery_iter;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &discovery_iter);
+                    if (!smf_mbs_upf_nrf_parse_config(&discovery_iter))
+                        return OGS_ERROR;
                 } else if (!strcmp(smf_key, "mbUpf")) {
                     ogs_yaml_iter_t mb_upf_iter;
 
@@ -2001,6 +2009,7 @@ static bool compare_ue_info(ogs_pfcp_node_t *node, smf_sess_t *sess)
 static bool is_candidate(ogs_pfcp_node_t *node, bool iptv)
 {
     return OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) &&
+        !smf_mbs_upf_nrf_is_learnt(node) &&
         (!iptv || node->up_function_features.iptv);
 }
 

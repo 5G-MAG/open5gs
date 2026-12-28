@@ -36,6 +36,12 @@ smf:
 #            mcc: 999
 #            mnc: 70
 #          tac: 000001
+#  # The MB-UPFs are also found in the NRF, where they register what they serve (TS 23.247 clause 7.1.3, optional), and get
+#  # their PFCP association when they do; what mbUpf says of one prevails. Off when absent. servingArea is the MB-SMF
+#  # serving area of this MB-SMF: without it, the MB-UPFs that name theirs are not used.
+#  mbUpfDiscovery:
+#    enabled: true
+#    servingArea: north
 #  # What the MB-SMF registers in the NRF as its MbSmfInfo (TS 29.510 clause 6.1.6.2.85), besides its service area
 #  # (mbsServiceArea) and the multicast MBS sessions it serves. tmgiRange: the MBS Service IDs that it allocates, for
 #  # several MB-SMFs of a PLMN to allocate different ones and to be found by the TMGI; any when absent, and then no range
