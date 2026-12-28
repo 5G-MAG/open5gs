@@ -1121,7 +1121,10 @@ typedef struct smf_mbs_dl_tunnel_s {
     ogs_ip_t addr;              /* transport layer address of the tunnel */
     uint32_t teid;
     uint16_t unicast_params_id; /* MBS Unicast Parameters ID, from 1: the same for the nodes with the same tunnel */
-    ogs_pool_id_t stream_id;    /* the ContextUpdate of the setup of the tunnel, while it waits for the MB-UPF */
+    ogs_pool_id_t setup_id;     /* the ContextUpdate for which the MB-UPF was asked to set the tunnel up */
+#define SMF_MBS_MAX_NUM_OF_WAITING 8
+    ogs_pool_id_t waiting[SMF_MBS_MAX_NUM_OF_WAITING];  /* the ContextUpdates that wait for that */
+    int num_of_waiting;
     bool n19mb;                 /* the N19mb DL tunnel of a UPF, which ran_id names, and not one of an NG-RAN node */
     smf_mbs_upf_t *upf;         /* the MB-UPF of the MBS session that sends to it */
 } smf_mbs_dl_tunnel_t;

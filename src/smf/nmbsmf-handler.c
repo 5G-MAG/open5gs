@@ -2402,18 +2402,18 @@ static void send_no_content(ogs_sbi_stream_t *stream)
     ogs_assert(true == ogs_sbi_server_send_response(stream, response));
 }
 
-/* The answer to the ContextUpdate that set up \p tunnel, NULL when nobody waits for it any more */
-static void answer_tunnel_setup(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunnel, int error)
+/* The answer to a ContextUpdate that set up \p tunnel */
+static void answer_tunnel_setup(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunnel, ogs_pool_id_t stream_id, int error)
 {
-    ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(tunnel->stream_id);
+    ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(stream_id);
 
-    tunnel->stream_id = OGS_INVALID_POOL_ID;
     if (!stream)
         ogs_warn("MBS session mbsSessionRef[%s]: nobody waits for the answer of the ContextUpdate of [%s] any more",
                 mbs_sess->mbs_session_ref, tunnel->ran_id);
     else if (error)
         ogs_sbi_server_send_error(stream, error, NULL,
-                error == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT ? "Gateway Timeout" : "Internal Server Error",
+                error == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT ? "Gateway Timeout" :
+                error == OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE ? "Service Unavailable" : "Internal Server Error",
                 "Requested ContextUpdate failed, the MB-UPF did not take the DL tunnel", NULL);
     else if (tunnel->n19mb)
         send_no_content(stream);
@@ -2426,15 +2426,20 @@ static void answer_tunnel_setups(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t stream_
 {
     smf_mbs_dl_tunnel_t *tunnel = NULL;
     uint16_t id = 0;
+    int i;
 
     ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel)
-        if (tunnel->stream_id == stream_id)
+        if (tunnel->num_of_waiting && tunnel->setup_id == stream_id)
             id = tunnel->unicast_params_id;
     if (!id)
         return;
-    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel)
-        if (tunnel->unicast_params_id == id && tunnel->stream_id != OGS_INVALID_POOL_ID)
-            answer_tunnel_setup(mbs_sess, tunnel, error);
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
+        if (tunnel->unicast_params_id != id)
+            continue;
+        for (i = 0; i < tunnel->num_of_waiting; i++)
+            answer_tunnel_setup(mbs_sess, tunnel, tunnel->waiting[i], error);
+        tunnel->num_of_waiting = 0;
+    }
     if (error)
         smf_mbs_sess_forget_refused_tunnel(mbs_sess, id);
 }
@@ -2489,8 +2494,7 @@ static bool tunnel_is_being_set_up(smf_mbs_sess_t *mbs_sess, const smf_mbs_dl_tu
     smf_mbs_dl_tunnel_t *other = NULL;
 
     ogs_list_for_each(&mbs_sess->dl_tunnel_list, other)
-        if (other != tunnel && other->unicast_params_id == tunnel->unicast_params_id &&
-                other->stream_id != OGS_INVALID_POOL_ID)
+        if (other != tunnel && other->unicast_params_id == tunnel->unicast_params_id && other->num_of_waiting)
             return true;
     return false;
 }
@@ -2504,25 +2508,31 @@ static bool set_up_unicast_tunnel(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *st
 
     ogs_assert(tunnel);
 
-    if (changes->count || tunnel_is_being_set_up(mbs_sess, tunnel))
-        tunnel->stream_id = ogs_sbi_id_from_stream(stream);
-    if (!changes->count && tunnel->stream_id != OGS_INVALID_POOL_ID)
-        return true;
+    /* the same one may be asked for again, by the same consumer or by another SMF whose PDU sessions have the same UPF */
+    if (changes->count || tunnel->num_of_waiting || tunnel_is_being_set_up(mbs_sess, tunnel)) {
+        if (tunnel->num_of_waiting == SMF_MBS_MAX_NUM_OF_WAITING) {
+            /* the first one is the one that has waited the longest */
+            answer_tunnel_setup(mbs_sess, tunnel, tunnel->waiting[0], OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE);
+            memmove(&tunnel->waiting[0], &tunnel->waiting[1], --tunnel->num_of_waiting * sizeof(tunnel->waiting[0]));
+        }
+        tunnel->waiting[tunnel->num_of_waiting++] = ogs_sbi_id_from_stream(stream);
+        if (!changes->count)
+            return true;
+        tunnel->setup_id = ogs_sbi_id_from_stream(stream);
+    }
     if (wait_for_tunnel_changes(mbs_sess, stream, OGS_PFCP_MODIFY_MBS_SHARED_SETUP, changes, &failed))
         return true;
     if (failed) {
-        smf_mbs_sess_forget_refused_tunnel(mbs_sess, tunnel->unicast_params_id);
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE,
-                message, "Service Unavailable",
-                "Requested ContextUpdate failed, the MB-UPF cannot be told of the DL tunnel", NULL);
+        answer_tunnel_setups(mbs_sess, tunnel->setup_id, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE);
         return false;
     }
-    tunnel->stream_id = OGS_INVALID_POOL_ID;
-    if (tunnel->n19mb) {
+    if (tunnel->num_of_waiting)
+        answer_tunnel_setups(mbs_sess, tunnel->setup_id, 0);
+    else if (tunnel->n19mb)
         send_no_content(stream);
-        return true;
-    }
-    return send_shared_delivery_answer(stream, message, tunnel->upf, true);
+    else
+        return send_shared_delivery_answer(stream, message, tunnel->upf, true);
+    return true;
 }
 
 bool smf_nmbsmf_change_upf_tunnel(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, smf_mbs_sess_t *mbs_sess,

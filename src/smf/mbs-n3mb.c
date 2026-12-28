@@ -400,10 +400,12 @@ void smf_mbs_sess_move_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tun
     ogs_assert(was.ran_id);
     set_dl_tunnel(mbs_sess, was.amf_id ? smf_mbs_sess_amf_find(mbs_sess, was.amf_id) : NULL, was.ran_id, was.n19mb, &was.addr,
             was.teid, tunnel_changes);
-    /* the ContextUpdate that set it up is still to be answered */
+    /* the ContextUpdates that set it up are still to be answered */
     tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, was.ran_id);
     ogs_assert(tunnel);
-    tunnel->stream_id = was.stream_id;
+    tunnel->setup_id = was.setup_id;
+    memcpy(tunnel->waiting, was.waiting, sizeof(tunnel->waiting));
+    tunnel->num_of_waiting = was.num_of_waiting;
     ogs_free(was.ran_id);
 }
 

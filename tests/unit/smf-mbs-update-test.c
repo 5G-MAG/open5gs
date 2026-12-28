@@ -146,6 +146,36 @@ static void test_unicast_transport(void)
     release_session();
 }
 
+/* The same tunnel is asked for again before the MB-UPF answers, e.g. by another SMF with the same UPF: everyone gets the answer */
+static void test_setup_asked_for_twice(void)
+{
+    static const char start[] = ",\"requestedAction\":\"START\",\"dlTunnelInfo\":\"" F_TEID_V4 "\"";
+    int count, i;
+
+    create_session("MULTICAST");
+    count = answer.count;
+    CHECK(context_update(service_id, start) == 0 && context_update(service_id, start) == 0);
+    CHECK(num_of_pfcp_sent == 1 && answer.count == count);
+    mb_upf_accept_all();
+    CHECK(answer.count == count + 2 && answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(context_update(service_id, start) == OGS_SBI_HTTP_STATUS_NO_CONTENT && num_of_pfcp_sent == 0);
+    release_session();
+
+    /* more than those that can wait: the oldest one is refused */
+    create_session("MULTICAST");
+    count = answer.count;
+    for (i = 0; i < SMF_MBS_MAX_NUM_OF_WAITING; i++)
+        CHECK(context_update(service_id, start) == 0);
+    context_update(service_id, start);
+    CHECK(answer.count == count + 1 && answer.status == OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE);
+    ogs_assert(num_of_pfcp_sent == 1);
+    mb_upf_answer(&pfcp_sent[0], OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE);
+    forget_pfcp_sent();
+    CHECK(answer.count == count + 1 + SMF_MBS_MAX_NUM_OF_WAITING &&
+            answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    release_session();
+}
+
 /* The MB-UPF does not take the tunnel: the SMF is told, and may ask again */
 static void test_the_mb_upf_refuses(void)
 {
@@ -302,6 +332,7 @@ int main(void)
     }
 
     test_unicast_transport();
+    test_setup_asked_for_twice();
     test_the_mb_upf_refuses();
     test_multicast_transport();
     test_requests_that_are_refused();
