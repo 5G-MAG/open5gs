@@ -221,10 +221,12 @@ int __wrap_smf_sbi_discover_and_send(OpenAPI_service_name_e service_name, ogs_sb
 }
 
 static int http_status;
+static char http_body[200];
 
 static bool send_response(ogs_sbi_stream_t *to, ogs_sbi_response_t *response)
 {
     http_status = response->status;
+    snprintf(http_body, sizeof(http_body), "%s", response->http.content ? response->http.content : "");
     ogs_sbi_response_free(response);
     return true;
 }
@@ -825,6 +827,24 @@ static void test_decisions_about_a_waiting_rule(void)
     end(sess);
 }
 
+/* Without room for the rules of a decision, the PCF is told that it has to wait */
+static void test_no_room_for_waiting_rules(void)
+{
+    smf_sess_t *sess = session_with_flows();
+
+    decide(sess, "{'pccRules':{'old':null," QOS_FLOW("a1", "q1", "1") "," QOS_FLOW("a2", "q1", "2") "," QOS_FLOW("a3", "q1", "3") ","
+            QOS_FLOW("a4", "q1", "4") "," QOS_FLOW("a5", "q1", "5") "," QOS_FLOW("a6", "q1", "6") "," QOS_FLOW("a7", "q1", "7") "},"
+            QOS_DECS "}");
+    CHECK(sess->policy.num_of_pcc_rule == 7);
+    CHECK(notify(sess, "{'pccRules':{" QOS_FLOW("b1", "q1", "1") "," QOS_FLOW("b2", "q1", "2") "}," QOS_DECS "}") ==
+            OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    IS(http_body, "{\"error\":{\"status\":400,\"cause\":\"PENDING_TRANSACTION\"}}");
+    CHECK(sess->policy.num_of_pcc_rule == 7);
+    decide(sess, "{'pccRules':{" QOS_FLOW("b1", "q1", "1") "}," QOS_DECS "}");
+    CHECK(sess->policy.num_of_pcc_rule == 8);
+    end(sess);
+}
+
 /* The rules from \p first to \p last, each with a channel */
 static void decide_channels(smf_sess_t *sess, int first, int last)
 {
@@ -1142,6 +1162,7 @@ int main(void)
     test_removal_with_a_change();
     test_waiting_rules_without_an_answer();
     test_decisions_about_a_waiting_rule();
+    test_no_room_for_waiting_rules();
     test_more_rules_than_pdrs();
     test_upf_without_iptv();
     test_qos_of_a_rule();

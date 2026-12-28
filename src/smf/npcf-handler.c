@@ -1098,6 +1098,27 @@ bool smf_npcf_smpolicycontrol_handle_create(
     return true;
 }
 
+/* Whether the rules of the decision fit with those that wait to be bound */
+static bool has_room_for_rules(smf_sess_t *sess, OpenAPI_sm_policy_decision_t *SmPolicyDecision)
+{
+    return !SmPolicyDecision->pcc_rules || !sess->policy.num_of_pcc_rule ||
+        sess->policy.num_of_pcc_rule + SmPolicyDecision->pcc_rules->count <= OGS_MAX_NUM_OF_PCC_RULE;
+}
+
+/*
+ * TS 29.512 V19.8.0 clause 4.2.3.2: “the SMF shall include in an HTTP "400 Bad Request" response message the "error" attribute containing
+ * the "cause" attribute of the ProblemDetails data structure set to "PENDING_TRANSACTION".”
+ */
+static void send_pending_transaction(ogs_sbi_stream_t *stream)
+{
+    cJSON *report = cJSON_CreateObject(), *error = cJSON_AddObjectToObject(report, "error");
+
+    cJSON_AddNumberToObject(error, "status", OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    cJSON_AddStringToObject(error, "cause", "PENDING_TRANSACTION");
+    ogs_assert(true == ogs_sbi_server_send_json(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_SBI_CONTENT_JSON_TYPE, NULL, report));
+    cJSON_Delete(report);
+}
+
 bool smf_npcf_smpolicycontrol_handle_update_notify(
         smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -1126,6 +1147,12 @@ bool smf_npcf_smpolicycontrol_handle_update_notify(
         strerror = ogs_msprintf("[%s:%d] No SmPolicyDecision",
                 smf_ue->supi, sess->psi);
         goto cleanup;
+    }
+
+    if (!has_room_for_rules(sess, SmPolicyDecision)) {
+        ogs_error("[%s:%d] No room for the PCC rules, others wait for the answer of the UPF", smf_ue->supi, sess->psi);
+        send_pending_transaction(stream);
+        return false;
     }
 
     /* Update authorized PCC rule & QoS */
