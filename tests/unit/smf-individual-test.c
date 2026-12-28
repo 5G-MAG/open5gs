@@ -2118,7 +2118,7 @@ static void test_n2_handover_refused_for_the_pdu_session(void)
     forget_messages();
     amf_relays(sess, OpenAPI_n2_sm_info_type_SECONDARY_RAT_USAGE,
             allocation_unsuccessful(NGAP_CauseRadioNetwork_unspecified));
-    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN);
     garbage = ogs_pkbuf_alloc(NULL, 1);
     ogs_pkbuf_put_u8(garbage, 0xff);
     forget_messages();
@@ -2126,6 +2126,113 @@ static void test_n2_handover_refused_for_the_pdu_session(void)
     CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
 
     remove_pdu_session(sess);
+    end();
+}
+
+/* The AMF relays the 5GSM message of the UE, or N2 SM information of \p type; \p sess_id may be of a PDU session that is gone */
+static void smf_gets(ogs_pool_id_t sess_id, const char *n1, OpenAPI_n2_sm_info_type_e type)
+{
+    static ogs_fsm_t fsm;
+    smf_event_t e;
+
+    memset(&e, 0, sizeof(e));
+    e.h.id = n1 ? SMF_EVT_5GSM_MESSAGE : SMF_EVT_NGAP_MESSAGE;
+    e.h.sbi.data = OGS_UINT_TO_POINTER(stream.common.id);
+    e.sess_id = sess_id;
+    e.ngap.type = type;
+    e.pkbuf = ogs_pkbuf_alloc(NULL, OGS_MAX_SDU_LEN);
+    if (n1)
+        ogs_pkbuf_put_data(e.pkbuf, n1, strlen(n1));
+    smf_state_operational(&fsm, &e);
+}
+
+/* A request of the AMF or of the V-SMF to the PDU session */
+static void session_gets(smf_sess_t *sess, const char *resource, const char *operation, OpenAPI_hsmf_update_data_t *data)
+{
+    ogs_sbi_message_t message;
+    smf_event_t e;
+
+    memset(&message, 0, sizeof(message));
+    message.h.service.name = OpenAPI_service_name_ToString(OpenAPI_service_name_nsmf_pdusession);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)resource;
+    message.h.resource.component[1] = (char *)"1";
+    message.h.resource.component[2] = (char *)operation;
+    message.HsmfUpdateData = data;
+    memset(&e, 0, sizeof(e));
+    e.h.id = OGS_EVENT_SBI_SERVER;
+    e.h.sbi.data = OGS_UINT_TO_POINTER(stream.common.id);
+    e.h.sbi.message = &message;
+    e.sess_id = sess->id;
+    forget_messages();
+    ogs_fsm_dispatch(&sess->sm, &e);
+}
+
+#define RELEASE_COMPLETE "\x2e\x05\x01\xd4"
+#define CUT_SHORT "\x2e\x05"
+
+/* Every request gets its answer, also in the states that have no use for it. TS 29.502 V19.8.0 clause 5.2.2.3.1: “On failure or
+ * redirection, one of the HTTP status codes listed in Table 6.1.3.3.4.2.2-2 shall be returned.” */
+static void test_requests_that_are_not_handled(void)
+{
+    static const ogs_fsm_handler_t busy[] = {
+        (ogs_fsm_handler_t)smf_gsm_state_wait_5gc_sm_policy_association,
+        (ogs_fsm_handler_t)smf_gsm_state_wait_pfcp_establishment,
+        (ogs_fsm_handler_t)smf_gsm_state_wait_pfcp_deletion,
+    };
+    smf_sess_t *sess = pdu_session(1);
+    OpenAPI_hsmf_update_data_t data;
+    ogs_pool_id_t sess_id = sess->id;
+    int i;
+
+    sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_wait_5gc_n1_n2_release;
+    forget_messages();
+    smf_gets(sess_id, NULL, OpenAPI_n2_sm_info_type_SECONDARY_RAT_USAGE);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN && answer.cause == OGS_SBI_APP_ERRNO_N2_SM_ERRNO);
+
+    for (i = 0; i < OGS_ARRAY_SIZE(busy); i++) {
+        sess->sm.state = busy[i];
+        session_gets(sess, OGS_SBI_RESOURCE_NAME_SM_CONTEXTS, OGS_SBI_RESOURCE_NAME_RELEASE, NULL);
+        CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+        CHECK(sess->sm.state == busy[i]);
+    }
+
+    /* what came before the release, and is taken after it began */
+    sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_5gc_session_will_deregister;
+    forget_messages();
+    smf_gets(sess_id, RELEASE_COMPLETE, 0);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN && answer.cause == OGS_SBI_APP_ERRNO_N1_SM_ERRNO);
+    sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_wait_pfcp_deletion;
+    forget_messages();
+    smf_gets(sess_id, NULL, OpenAPI_n2_sm_info_type_PDU_RES_MOD_RSP);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN && answer.cause == OGS_SBI_APP_ERRNO_N2_SM_ERRNO);
+
+    sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_operational;
+    forget_messages();
+    smf_gets(sess_id, CUT_SHORT, 0);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN && answer.cause == OGS_SBI_APP_ERRNO_N1_SM_ERRNO);
+
+    /* the V-SMF asks for something that the H-SMF does not do */
+    memset(&data, 0, sizeof(data));
+    data.request_indication = OpenAPI_request_indication_NW_REQ_PDU_SES_AUTH;
+    session_gets(sess, OGS_SBI_RESOURCE_NAME_PDU_SESSIONS, OGS_SBI_RESOURCE_NAME_MODIFY, &data);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+
+    remove_pdu_session(sess);
+    forget_messages();
+    smf_gets(sess_id, RELEASE_COMPLETE, 0);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_NOT_FOUND && answer.cause == OGS_SBI_APP_ERRNO_CONTEXT_NOT_FOUND);
+    forget_messages();
+    smf_gets(sess_id, NULL, OpenAPI_n2_sm_info_type_PDU_RES_MOD_RSP);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_NOT_FOUND && answer.cause == OGS_SBI_APP_ERRNO_CONTEXT_NOT_FOUND);
+
+    /* the state that rejects the establishment ends then */
+    sess = pdu_session(1);
+    sess_id = sess->id;
+    sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_5gc_n1_n2_reject;
+    session_gets(sess, OGS_SBI_RESOURCE_NAME_SM_CONTEXTS, OGS_SBI_RESOURCE_NAME_RELEASE, NULL);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(smf_sess_find_by_id(sess_id) == NULL);
     end();
 }
 
@@ -3781,6 +3888,7 @@ int main(void)
     test_xn_handover_between_nodes_with_mbs();
     test_n2_handover();
     test_n2_handover_refused_for_the_pdu_session();
+    test_requests_that_are_not_handled();
     test_indirect_data_forwarding_without_pdrs();
     test_data_forwarding_is_of_one_handover();
     test_s5u_address_replaced();

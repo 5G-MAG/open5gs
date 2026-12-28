@@ -823,6 +823,22 @@ void smf_sbi_send_sm_context_update_error(
         ogs_pkbuf_free(n2smbuf);
 }
 
+void smf_sbi_refuse_sm_information(smf_event_t *e, int status, ogs_sbi_app_errno_e err)
+{
+    ogs_sbi_stream_t *stream = NULL;
+    ogs_pool_id_t stream_id = OGS_INVALID_POOL_ID;
+
+    ogs_assert(e);
+
+    /* without a stream, the consumer was answered before */
+    stream_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+    if (stream_id >= OGS_MIN_POOL_ID && stream_id <= OGS_MAX_POOL_ID)
+        stream = ogs_sbi_stream_find_by_id(stream_id);
+    if (stream)
+        smf_sbi_send_sm_context_update_error(stream, status, err, "The SM information is not handled", NULL,
+                NULL, NULL, OpenAPI_n2_sm_info_type_NULL, OpenAPI_up_cnx_state_NULL);
+}
+
 static int client_notify_cb(
         int status, ogs_sbi_response_t *response, void *data)
 {

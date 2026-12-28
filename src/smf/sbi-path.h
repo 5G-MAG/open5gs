@@ -206,6 +206,8 @@ void smf_sbi_send_sm_context_update_error(
         ogs_pkbuf_t *n1smbuf, ogs_pkbuf_t *n2smbuf,
         OpenAPI_n2_sm_info_type_e n2_sm_info_type,
         OpenAPI_up_cnx_state_e up_cnx_state);
+/* Refuses the update of the SM context that \p e, an SMF_EVT_5GSM_MESSAGE or SMF_EVT_NGAP_MESSAGE, comes from */
+void smf_sbi_refuse_sm_information(smf_event_t *e, int status, ogs_sbi_app_errno_e err);
 
 /* Cleanup modes for session resources via SBI */
 typedef enum {
