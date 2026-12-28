@@ -1272,6 +1272,7 @@ typedef struct smf_mbs_sess_s {
     OpenAPI_mbs_session_activity_status_e activity_status;
     OpenAPI_mbs_security_context_t *mbs_security_context;   /* NULL: the session is not protected (mbs-security.h) */
     bool inactive_by_traffic;               /* INACTIVE for want of MBS data: the MB-UPF buffers it and reports it */
+    bool without_smfs;                      /* the last SMF with joined UEs has gone: the MB-UPF does not forward (mbs-activity.h) */
     const char *state;
 
     ogs_pfcp_sess_t pfcp;   /* the rules of the PFCP sessions at the MB-UPFs */

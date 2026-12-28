@@ -34,6 +34,17 @@ extern "C" {
 void smf_mbs_sess_set_activity_status(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_session_activity_status_e status,
         bool by_traffic);
 
+/* TS 23.247 V19.3.0 clause 7.2.2.2: “For multicast transport between MB-UPF and content provider, if the SMF is the last remaining
+ * SMF that is subscribed for the MBS Session notification from the MB-SMF, i.e. if it is the last UE leaving the MBS session, the
+ * MB-SMF requests the MB-UPF to stop forwarding the multicast MBS session data” (step 12). To be called when an SMF
+ * subscribes to the context of the MBS session or unsubscribes, and when a UE of this SMF joins or leaves: the MB-UPF forwards
+ * again with the next one.
+ * [Not implemented] Jaime (UPV): the MB-UPF does not leave the multicast tree meanwhile, which the step allows and does not
+ * require: joining it again would delay the data of the next UE. */
+void smf_mbs_sess_smfs_changed(smf_mbs_sess_t *mbs_sess);
+/* A new part of a location dependent MBS session is as the others */
+void smf_mbs_sess_part_added(smf_mbs_sess_t *mbs_sess);
+
 /* The configuration smf.mbsInactivityTime, in seconds. Returns false when it is not a positive number. */
 bool smf_mbs_inactivity_time_configure(const char *value);
 

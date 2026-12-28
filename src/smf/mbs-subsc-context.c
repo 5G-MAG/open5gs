@@ -18,6 +18,7 @@
  */
 
 #include "mbs-subsc-context.h"
+#include "mbs-activity.h"
 #include "mbs-sbi.h"
 #include "mbs-update.h"
 #include "nmbsmf-handler.h"
@@ -35,6 +36,8 @@ typedef struct context_subsc_s {
 
 static OGS_LIST(subsc_list);
 static uint32_t next_subsc_id = 0;
+
+static void unsubscribe(context_subsc_t *subsc);
 
 static void subsc_remove(context_subsc_t *subsc)
 {
@@ -60,7 +63,17 @@ static void remove_expired(void)
 
     ogs_list_for_each_safe(&subsc_list, next, subsc)
         if (subsc_is_expired(subsc))
-            subsc_remove(subsc);
+            unsubscribe(subsc);
+}
+
+/* The SMF is subscribed no more to an MBS session that goes on */
+static void unsubscribe(context_subsc_t *subsc)
+{
+    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_id(subsc->mbs_sess_id);
+
+    subsc_remove(subsc);
+    if (mbs_sess)
+        smf_mbs_sess_smfs_changed(mbs_sess);
 }
 
 static context_subsc_t *subsc_find(const char *id)
@@ -89,6 +102,21 @@ static bool is_same_mbs_session(const smf_mbs_sess_t *a, const smf_mbs_sess_t *b
 static bool is_in_service(const smf_mbs_sess_t *mbs_sess)
 {
     return mbs_sess->served && !mbs_sess->release_triggered;
+}
+
+bool smf_mbs_context_is_subscribed(const smf_mbs_sess_t *mbs_sess)
+{
+    context_subsc_t *subsc = NULL;
+
+    ogs_assert(mbs_sess);
+
+    ogs_list_for_each(&subsc_list, subsc) {
+        smf_mbs_sess_t *subscribed = smf_mbs_sess_find_by_id(subsc->mbs_sess_id);
+
+        if (subscribed && is_same_mbs_session(subscribed, mbs_sess))
+            return true;
+    }
+    return false;
 }
 
 /* A part of the MBS session of \p mbs_sess in service, other than \p except */
@@ -574,6 +602,7 @@ static void handle_subscribe(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
     ogs_free(sendmsg.http.location);
     free_reports(rsp.report_list);
     OpenAPI_mbs_context_info_free(rsp.mbs_context_info);
+    smf_mbs_sess_smfs_changed(mbs_sess);
 }
 
 /* Clause 5.3.2.9.3 step 1 lists what a consumer may modify: its NF Instance ID, the notification URI and correlation ID,
@@ -673,6 +702,6 @@ void smf_nmbsmf_handle_context_status_subscriptions(ogs_sbi_stream_t *stream, og
         handle_modify(subsc, stream, message);
         return;
     }
-    subsc_remove(subsc);
+    unsubscribe(subsc);
     ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
 }

@@ -20,6 +20,7 @@
 /* The multicast MBS session context: ContextStatusSubscribe, Unsubscribe and Notify of the MB-SMF */
 
 #include "smf-mbs-harness.h"
+#include "mbs-join.h"
 #include "mbs-subsc.h"
 
 static const char *test_config =
@@ -566,6 +567,85 @@ static void test_a_status_subscriber_redirects(void)
     forget_sent();
 }
 
+/* The Apply Action that the only request to the MB-UPF gives, 0 without a request */
+static uint16_t apply_action_asked(void)
+{
+    ogs_pfcp_tlv_update_far_t *far = NULL;
+    uint16_t action = 0;
+
+    CHECK(num_of_pfcp_sent <= 1);
+    if (num_of_pfcp_sent && pfcp_sent[0].message->h.type == OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE) {
+        far = &pfcp_sent[0].message->pfcp_session_modification_request.update_far[0];
+        action = far->presence && far->apply_action.presence ? far->apply_action.u16 : 0;
+    }
+    mb_upf_accept_all();
+    return action;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.2.2: “if the SMF is the last remaining SMF that is subscribed for the MBS Session
+ * notification from the MB-SMF, i.e. if it is the last UE leaving the MBS session, the MB-SMF requests the MB-UPF to stop
+ * forwarding the multicast MBS session data” (step 12) */
+static void test_the_last_smf_unsubscribes(void)
+{
+#define SSM_SESSION(more) "{\"mbsSession\":{\"tmgiAllocReq\":true,\"serviceType\":\"MULTICAST\",\"mbsSessionId\":{\"ssm\":" \
+    "{\"sourceIpAddr\":{\"ipv4Addr\":\"192.0.2.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}}" more "}}"
+    const char *events = "{\"eventType\":\"STATUS_INFO\",\"reportingMode\":\"CONTINUOUS\"}";
+    char uri[128], first[128] = "", second[128] = "", tmgi[8] = "";
+    smf_mbs_sess_t *mbs_sess = NULL;
+    cJSON *json = NULL;
+    int tunnel;
+
+    for (tunnel = 0; tunnel < 2; tunnel++) {
+        receive_request("POST", MBS_SESSIONS, tunnel ? SSM_SESSION(",\"ingressTunAddrReq\":true") : SSM_SESSION(""), NULL);
+        mb_upf_accept_all();
+        CHECK(answer.status == OGS_SBI_HTTP_STATUS_CREATED && answer.location);
+        ogs_assert(answer.location);
+        ogs_cpystrn(uri, strstr(answer.location, MBS_SESSIONS), sizeof(uri));
+        json = answer_json();
+        ogs_assert(jpath(json, "mbsSession.tmgi.mbsServiceId"));
+        ogs_cpystrn(tmgi, jpath(json, "mbsSession.tmgi.mbsServiceId")->valuestring, sizeof(tmgi));
+        cJSON_Delete(json);
+        mbs_sess = smf_mbs_sess_find_by_mbs_session_ref(strrchr(uri, '/') + 1);
+        ogs_assert(mbs_sess);
+
+        CHECK(subscribe(tmgi, events, "", first, sizeof(first)) == OGS_SBI_HTTP_STATUS_CREATED);
+        CHECK(subscribe(tmgi, events, "", second, sizeof(second)) == OGS_SBI_HTTP_STATUS_CREATED);
+        CHECK(receive_request("DELETE", first, NULL, NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT && num_of_pfcp_sent == 0);
+        CHECK(receive_request("DELETE", second, NULL, NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        if (tunnel) {
+            /* unicast transport from the content provider: nothing is asked */
+            CHECK(num_of_pfcp_sent == 0);
+            receive_request("DELETE", uri, NULL, NULL);
+            mb_upf_accept_all();
+            forget_sent();
+            break;
+        }
+        CHECK(apply_action_asked() == OGS_PFCP_APPLY_ACTION_DROP);
+
+        /* an activation does not make it forward; the next SMF does */
+        CHECK(patch(uri, "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"INACTIVE\"}]") ==
+                OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        receive_request("PATCH", uri, "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"ACTIVE\"}]",
+                OGS_SBI_CONTENT_PATCH_TYPE);
+        CHECK(apply_action_asked() == 0);
+        CHECK(subscribe(tmgi, events, "", first, sizeof(first)) == OGS_SBI_HTTP_STATUS_CREATED);
+        CHECK(apply_action_asked() == OGS_PFCP_APPLY_ACTION_FSSM);
+
+        /* a joined UE of this SMF counts as one */
+        smf_mbs_sess_add_joined_ue(mbs_sess, 77);
+        CHECK(receive_request("DELETE", first, NULL, NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT && num_of_pfcp_sent == 0);
+        smf_mbs_sess_remove_joined_ue(mbs_sess, 77);
+        CHECK(apply_action_asked() == OGS_PFCP_APPLY_ACTION_DROP);
+        smf_mbs_sess_add_joined_ue(mbs_sess, 77);
+        CHECK(apply_action_asked() == OGS_PFCP_APPLY_ACTION_FSSM);
+        smf_mbs_sess_remove_joined_ue(mbs_sess, 77);
+        mb_upf_accept_all();
+        receive_request("DELETE", uri, NULL, NULL);
+        mb_upf_accept_all();
+        forget_sent();
+    }
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -585,6 +665,7 @@ int main(void)
     test_session_of_an_snpn();
     test_the_consumer_redirects();
     test_a_status_subscriber_redirects();
+    test_the_last_smf_unsubscribes();
 
     printf("smf-mbs-context: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

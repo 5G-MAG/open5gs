@@ -94,6 +94,7 @@ void smf_mbs_sess_establish_upfs(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *str
     ogs_assert(mbs_sess);
     ogs_assert(stream);
 
+    smf_mbs_sess_part_added(mbs_sess);
     ogs_list_for_each(&mbs_sess->upf_list, upf) {
         upf->establishing = true;
         if (smf_5gc_pfcp_n4mb_send_session_establishment_request(upf, 0, stream) != OGS_OK) {

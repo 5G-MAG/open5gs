@@ -35,6 +35,9 @@ extern "C" {
 /* Subscriptions collection: POST, and Individual subscription \p id: PATCH and DELETE */
 void smf_nmbsmf_handle_context_status_subscriptions(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);
 
+/* Whether an SMF is subscribed to the MBS session, or to a part of it */
+bool smf_mbs_context_is_subscribed(const smf_mbs_sess_t *mbs_sess);
+
 /* Notifies the subscribers of \p events (a mask of SMF_MBS_CONTEXT_EVENT()) of the MBS session, in one notification each.
  * \p flows gives the QoS flows of QOS_INFO: with NULL, all those of the session. */
 void smf_mbs_context_report(smf_mbs_sess_t *mbs_sess, uint32_t events, const smf_mbs_flow_change_t *flows);

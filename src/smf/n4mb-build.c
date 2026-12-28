@@ -539,7 +539,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
                  * "BUFF and NOCP"", "if the activation of the MBS session is to be triggered upon receiving DL data
                  * report from the MB-UPF" */
                 req->update_far[i].apply_action.u16 = !smf_mbs_sess_forwarding_stopped(mbs_sess) ? upf->apply_action :
-                    mbs_sess->inactive_by_traffic ? OGS_PFCP_APPLY_ACTION_BUFF | OGS_PFCP_APPLY_ACTION_NOCP :
+                    mbs_sess->inactive_by_traffic && !mbs_sess->without_smfs ? OGS_PFCP_APPLY_ACTION_BUFF | OGS_PFCP_APPLY_ACTION_NOCP :
                     OGS_PFCP_APPLY_ACTION_DROP;
             }
             if (mod->tunnel && mod->tunnel->has_add) {

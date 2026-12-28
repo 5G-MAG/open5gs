@@ -20,6 +20,7 @@
 #include "mbs-activity.h"
 #include "mbs-chf.h"
 #include "mbs-individual.h"
+#include "mbs-join.h"
 #include "mbs-n3mb.h"
 #include "mbs-subsc-context.h"
 #include "mbs-upf-group.h"
@@ -113,6 +114,58 @@ void smf_mbs_sess_set_activity_status(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_sess
         smf_mbs_activate_joined_ues(mbs_sess);
     if (activation_started || deactivation_started)
         smf_mbs_individual_session_changed(mbs_sess);
+}
+
+/* === By the SMFs === */
+
+static smf_mbs_sess_t *next_part(smf_mbs_sess_t *mbs_sess, smf_mbs_sess_t *other);
+static bool has_smfs(smf_mbs_sess_t *mbs_sess);
+
+void smf_mbs_sess_smfs_changed(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_sess_t *part = NULL;
+    bool without_smfs = false;
+
+    ogs_assert(mbs_sess);
+
+    if (mbs_sess->context_copy_id || !mbs_sess->service_type || strcmp(mbs_sess->service_type, "MULTICAST"))
+        return;
+    without_smfs = !has_smfs(mbs_sess);
+    for (part = next_part(mbs_sess, NULL); part; part = next_part(mbs_sess, part)) {
+        bool stopped = smf_mbs_sess_forwarding_stopped(part);
+
+        if (part->release_triggered || part->without_smfs == without_smfs || part->ingress_tun_addr_req || !part->ssm)
+            continue;
+        part->without_smfs = without_smfs;
+        ogs_info("MBS Session mbsSessionRef[%s]: %s", part->mbs_session_ref,
+                without_smfs ? "no SMF has UEs in it any more" : "an SMF has UEs in it again");
+        /* the MB-UPF does not buffer the data of a session without SMFs either */
+        if (stopped != smf_mbs_sess_forwarding_stopped(part) || part->inactive_by_traffic)
+            smf_mbs_sess_send_apply_actions(part);
+    }
+}
+
+static bool has_smfs(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_sess_t *part = NULL;
+
+    if (smf_mbs_context_is_subscribed(mbs_sess))
+        return true;
+    for (part = next_part(mbs_sess, NULL); part; part = next_part(mbs_sess, part))
+        if (smf_mbs_sess_num_joined_ues(part))
+            return true;
+    return false;
+}
+
+void smf_mbs_sess_part_added(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_sess_t *part = NULL;
+
+    ogs_assert(mbs_sess);
+
+    for (part = next_part(mbs_sess, NULL); part; part = next_part(mbs_sess, part))
+        if (part->without_smfs)
+            mbs_sess->without_smfs = true;
 }
 
 /* === By the traffic === */

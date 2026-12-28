@@ -20,6 +20,7 @@
 #include "core/abts.h"
 
 #include "mbs-join.h"
+#include "mbs-activity.h"
 #include "mbs-subsc-copy.h"
 
 /* src/smf/context.h redefines OGS_LOG_DOMAIN to __smf_log_domain (normally
@@ -35,6 +36,12 @@ int __smf_log_domain;
 void smf_mbs_context_copy_joins_changed(smf_mbs_sess_t *mbs_sess)
 {
     ogs_assert(mbs_sess && !mbs_sess->context_copy_id);
+}
+
+/* That of mbs-activity.c, which is not linked either: no MB-UPF forwards the data of an MBS session here */
+void smf_mbs_sess_smfs_changed(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
 }
 
 /*
