@@ -185,6 +185,14 @@ scp_sbi_unit_exe = executable('scp-sbi',
 
 test('scp-sbi', scp_sbi_unit_exe, is_parallel : false, suite: 'unit')
 
+scp_tls_unit_exe = executable('scp-tls',
+    sources : files('scp-tls-test.c'),
+    include_directories : include_directories('../../src/scp'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libscp_dep)
+
+test('scp-tls', scp_tls_unit_exe, is_parallel : false, suite: 'unit')
+
 nrf_access_token_unit_exe = executable('nrf-access-token',
     sources : files('nrf-access-token-test.c'),
     include_directories : include_directories('../../src/nrf'),
