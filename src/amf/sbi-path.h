@@ -137,6 +137,7 @@ bool amf_sbi_send_event_notify(const char *notify_uri, ogs_sbi_request_t *reques
 bool amf_sbi_send_mbs_comm_notify(const char *notify_uri, ogs_sbi_request_t *request);
 
 /* A ContextStatusNotify that reports the NG-RAN \p ngran_gnb as \p indication in the operation event */
+bool amf_sbi_send_mbs_broadcast_amf_change(amf_mbs_context_t *mbs_context);
 bool amf_sbi_send_mbs_broadcast_ngran_event(
         amf_mbs_context_t *mbs_context, const amf_gnb_t *ngran_gnb, OpenAPI_ngran_failure_indication_e indication);
 

@@ -129,6 +129,7 @@ typedef struct amf_context_s {
      * re-establish. */
     bool            mbs_reestablish;
     uint32_t        mbs_reestablish_after;
+    char            *mbs_shared_contexts;   /* amf.mbs.shared_contexts (mbs-share.h); NULL: they are not shared */
 
     /* amf.mbs.report_ng_ran_failure: report an NG-RAN whose association is lost to the MB-SMF for each Broadcast MBS
      * session it served (TS 23.527 V18.6.0 cl. 8.3.3, optional to support); false unless configured. */
@@ -1365,6 +1366,7 @@ typedef struct amf_mbs_context_s {
     ogs_time_t response_deadline;
     uint32_t response_operation;
 
+    bool shared;        /* the other AMFs of the set can see it (mbs-share.h) */
 } amf_mbs_context_t;
 
 /*

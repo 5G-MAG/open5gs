@@ -389,7 +389,11 @@ amf:
 #    UEs have to answer each time, by the most demanding 5QI and ARP priority level of the session (TS 23.247 clause
 #    6.12). The first entry that has them applies; one without `5qi`, or without `arp`, is for any (default: 3 attempts
 #    of 5 seconds)
+#  o Broadcast MBS sessions: a directory that all the AMFs of the AMF set see, where each one shares the contexts of its
+#    sessions. When the NRF says that one is gone, another one goes on with them and tells the MB-SMF (TS 23.527 clause
+#    8.3.2.4, optional; default: they are not shared, and the MB-SMF chooses another AMF)
 #  mbs:
+#    shared_contexts: /var/lib/open5gs/amf-set
 #    report_required_release: true
 #    restoration: amf
 #    reestablish_after: 60    # an example, not a default

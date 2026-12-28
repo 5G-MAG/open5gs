@@ -18,6 +18,8 @@
  */
 
 #include "sbi-path.h"
+#include "mbs-share.h"
+#include "namf-handler.h"
 #include "nas-path.h"
 #include "ngap-path.h"
 #include "nnrf-handler.h"
@@ -132,6 +134,11 @@ int amf_sbi_open(void)
             OpenAPI_nf_type_NULL, OpenAPI_service_name_nnssf_nsselection);
     ogs_sbi_subscription_spec_add(
             OpenAPI_nf_type_NULL, OpenAPI_service_name_nmbsmf_mbssession);
+    /* those that share their contexts with this one */
+    if (amf_self()->mbs_shared_contexts) {
+        ogs_sbi_subscription_spec_add(OpenAPI_nf_type_AMF, OpenAPI_service_name_NULL);
+        amf_mbs_share_start();
+    }
 
     if (ogs_sbi_server_start_all(ogs_sbi_server_handler) != OGS_OK)
         return OGS_ERROR;
@@ -1006,6 +1013,66 @@ bool amf_sbi_send_mbs_broadcast_ngran_event(
     ogs_list_init(&n2_info_list);
     return send_mbs_broadcast_context_status_notify(
             mbs_context, &n2_info_list, OpenAPI_operation_status_NULL, false, ngran_gnb, indication);
+}
+
+static bool has_cause(const ogs_sbi_response_t *response, const char *cause)
+{
+    cJSON *json = response->http.content ? cJSON_Parse(response->http.content) : NULL;
+    const char *its_cause = json ? ogs_sbi_json_get_string(json, "cause") : NULL;
+    bool found = its_cause && strcmp(its_cause, cause) == 0;
+
+    cJSON_Delete(json);
+    return found;
+}
+
+/* The answer of the MB-SMF to the AMF that took a context over; data is its mbsContextRef */
+static int client_amf_change_cb(int status, ogs_sbi_response_t *response, void *data)
+{
+    char *mbs_context_ref = data;
+    int res_status = 0;
+    bool is_replaced = false;
+
+    ogs_assert(mbs_context_ref);
+
+    if (status == OGS_OK && response) {
+        res_status = response->status;
+        is_replaced = has_cause(response, "RESOURCE_CONTEXT_NOT_FOUND");
+    }
+    if (response)
+        ogs_sbi_response_free(response);
+    /* TS 29.500 V19.7.1 table 5.2.7.2-1: “The notification request is rejected because the callback URI still exists in the receiver
+     * of the notification, but the specific resource context identified within the notification content is not found in the NF
+     * service consumer.” */
+    if (res_status == OGS_SBI_HTTP_STATUS_NOT_FOUND || is_replaced)
+        amf_namf_handle_mbs_broadcast_amf_change_refused(mbs_context_ref, is_replaced);
+    else if (res_status < 200 || res_status >= 300)
+        ogs_warn("MBS Broadcast [%s]: the MB-SMF has not taken the change of AMF [%d]", mbs_context_ref, res_status);
+
+    ogs_free(mbs_context_ref);
+    return OGS_OK;
+}
+
+bool amf_sbi_send_mbs_broadcast_amf_change(amf_mbs_context_t *mbs_context)
+{
+    ogs_sbi_request_t *request = NULL;
+    char *mbs_context_ref = NULL;
+    bool rc;
+
+    ogs_assert(mbs_context);
+    ogs_assert(mbs_context->notify_client);
+
+    request = amf_namf_build_mbs_broadcast_amf_change_notify(mbs_context);
+    if (!request)
+        return false;
+    mbs_context_ref = ogs_strdup(mbs_context->mbs_context_ref);
+    ogs_assert(mbs_context_ref);
+
+    rc = ogs_sbi_send_request_to_client(mbs_context->notify_client, client_amf_change_cb, request, mbs_context_ref);
+    ogs_expect(rc == true);
+    if (!rc)
+        ogs_free(mbs_context_ref);
+    ogs_sbi_request_free(request);
+    return rc;
 }
 
 /* The answer to a Namf_MBSCommunication_Notify: TS 29.518 V19.8.0 table 6.6.5.2.3.1-3 gives "204 No Content" */

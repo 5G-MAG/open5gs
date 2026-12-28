@@ -173,6 +173,15 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
                 SWITCH(sbi_message.h.method)
                 CASE(OGS_SBI_HTTP_METHOD_POST)
                     ogs_nnrf_nfm_handle_nf_status_notify(stream, &sbi_message);
+                    if (sbi_message.NotificationData &&
+                            sbi_message.NotificationData->event == OpenAPI_notification_event_type_NF_DEREGISTERED &&
+                            sbi_message.NotificationData->nf_instance_uri) {
+                        const char *last = strrchr(sbi_message.NotificationData->nf_instance_uri, '/');
+
+                        /* also when the instance is not known here any more */
+                        if (last && last[1])
+                            amf_namf_handle_mbs_broadcast_amf_lost(last + 1);
+                    }
                     break;
 
                 DEFAULT

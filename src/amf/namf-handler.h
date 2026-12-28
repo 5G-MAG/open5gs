@@ -170,6 +170,12 @@ void amf_namf_handle_mbs_broadcast_supported_ta_change(amf_gnb_t *gnb);
  */
 void amf_namf_handle_mbs_broadcast_gnb_lost(amf_gnb_t *gnb);
 
+/* An AMF has left the NRF: this one goes on with the broadcast contexts that it shared (mbs-share.h) */
+void amf_namf_handle_mbs_broadcast_amf_lost(const char *nf_instance_id);
+/* The MB-SMF does not have the session of a context that was taken over */
+/* The MB-SMF does not take the AMF_CHANGE of a context: it has not the session, or it has it without that context */
+void amf_namf_handle_mbs_broadcast_amf_change_refused(const char *mbs_context_ref, bool has_session);
+
 /* BROADCAST SESSION RELEASE RESPONSE of \p gnb for the session \p tmgi, with its Broadcast Session Release Response Transfer */
 void amf_namf_handle_mbs_broadcast_release_response(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const OCTET_STRING_t *transfer);
 bool amf_namf_handle_mbs_broadcast_area_release_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb,

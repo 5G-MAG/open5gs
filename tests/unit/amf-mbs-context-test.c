@@ -21,6 +21,10 @@
 #include "sbi-path.h"
 #include "ngap-path.h"
 #include "metrics.h"
+#include "mbs-share.h"
+
+#include <dirent.h>
+#include <unistd.h>
 
 static int checks, failures;
 
@@ -3165,6 +3169,245 @@ static void test_context_of_a_failed_amf_is_taken_over(void)
     amf_gnb_remove(a);
 }
 
+/* The changes of AMF that the MB-SMF is told: how many, the last one, and what waits for its answer */
+static int num_amf_changes;
+static cJSON *amf_change;
+static char amf_change_uri[128];
+static ogs_sbi_client_cb_f amf_change_cb;
+static void *amf_change_data;
+
+bool __real_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
+        ogs_sbi_request_t *request, void *data);
+bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
+        ogs_sbi_request_t *request, void *data);
+bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
+        ogs_sbi_request_t *request, void *data)
+{
+    if (!request->http.content || !strstr(request->http.content, "AMF_CHANGE"))
+        return __real_ogs_sbi_send_request_to_client(client, client_cb, request, data);
+
+    num_amf_changes++;
+    cJSON_Delete(amf_change);
+    amf_change = cJSON_Parse(request->http.content);
+    ogs_cpystrn(amf_change_uri, request->h.uri, sizeof(amf_change_uri));
+    ogs_free(amf_change_data);
+    amf_change_cb = client_cb;
+    amf_change_data = data;
+    return true;
+}
+
+static void mb_smf_answers_change(int status, const char *cause)
+{
+    ogs_sbi_response_t *response = ogs_sbi_response_new();
+
+    response->status = status;
+    if (cause)
+        response->http.content = ogs_msprintf("{\"status\":%d,\"cause\":\"%s\"}", status, cause);
+    CHECK(amf_change_data != NULL);
+    amf_change_cb(OGS_OK, response, amf_change_data);
+    amf_change_data = NULL;
+}
+
+#define AMF_A "aaaaaaaa-0000-4000-8000-000000000001"
+#define AMF_B "bbbbbbbb-0000-4000-8000-000000000002"
+#define AMF_C "cccccccc-0000-4000-8000-000000000003"
+
+/* The process is this AMF of the set from now on, with no context if the earlier one is lost */
+static void become_amf(const char *id, bool is_lost)
+{
+    char *directory = amf_self()->mbs_shared_contexts;
+
+    if (is_lost) {
+        amf_self()->mbs_shared_contexts = NULL;
+        remove_broadcast_contexts();
+        amf_self()->mbs_shared_contexts = directory;
+    }
+    ogs_free(ogs_sbi_self()->nf_instance->id);
+    ogs_sbi_self()->nf_instance->id = ogs_strdup(id);
+}
+
+/* The files of the directory for the contexts of an AMF, NULL for all of them */
+static int num_shared_by(const char *id)
+{
+    DIR *directory = opendir(amf_self()->mbs_shared_contexts);
+    struct dirent *entry;
+    int num = 0;
+
+    while ((entry = readdir(directory)))
+        if (entry->d_name[0] != '.' && (!id || (strchr(entry->d_name, '.') && strcmp(strchr(entry->d_name, '.') + 1, id) == 0)))
+            num++;
+    closedir(directory);
+    return num;
+}
+
+static void create_shared_context(amf_gnb_t *gnb, const char *area, char *ref, size_t size)
+{
+    bc_start();
+    num_amf_changes = 0;
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, area);
+    CHECK(num_shared_by(NULL) == 0);
+    bc_answer(gnb, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED && num_shared_by(AMF_A) == 1 && num_shared_by(NULL) == 1);
+    ogs_cpystrn(ref, bc_reply[0].ref, size);
+}
+
+/* TS 23.527 V19.5.0 clause 8.3.2.4: “another AMF is selected in the same AMF set by an AMF implementation specific mechanism, and this AMF sends a Namf_MBSBroadcast_ContextStatusNotify Request message to the MB-SMF to notify this optionally containing an updated binding indication; or” */
+static void test_another_amf_of_the_set_takes_the_contexts(void)
+{
+    static const char *const areas[] = {
+        "\"mbsServiceArea\":{\"taiList\":[" BC_TAI("000001") "],\"intendedServAreaList\":[\"AQID\",\"BAUG\"]},"
+            "\"associatedSessionId\":\"together\"",
+        BC_AREAS(BC_AREA_ITEM("7", "000001") "," BC_AREA_ITEM("9", "000002")),
+    };
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1);
+    ogs_sbi_nf_instance_t *instance = ogs_sbi_nf_instance_add(), *earlier = ogs_sbi_self()->nf_instance;
+    ogs_amf_id_t amf_id = amf_self()->served_guami[0].amf_id;
+    char directory[] = "amf-set-XXXXXX", ref[100], from[200], to[200];
+    amf_mbs_context_t *ctx;
+    cJSON *event;
+    int i;
+
+    CHECK(!amf_mbs_share_is_usable("amf-set-none"));
+    CHECK(mkdtemp(directory) && amf_mbs_share_is_usable(directory));
+    ogs_sbi_nf_instance_set_id(instance, (char *)AMF_A);
+    ogs_sbi_self()->nf_instance = instance;
+    amf_self()->mbs_shared_contexts = directory;
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(areas); i++) {
+        become_amf(AMF_A, false);
+        create_shared_context(a, areas[i], ref, sizeof(ref));
+
+        /* the update counts once a node takes it */
+        bc_request(1, OGS_SBI_HTTP_METHOD_POST, ref, OGS_SBI_RESOURCE_NAME_UPDATE, "\"notifyUri\":\"http://127.0.0.31:9999/new\"");
+        bc_answer(a, BC_MODIFICATION_RESPONSE);
+        CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_OK);
+        bc_request(2, OGS_SBI_HTTP_METHOD_POST, ref, OGS_SBI_RESOURCE_NAME_UPDATE, "\"notifyUri\":\"http://127.0.0.32:9999/newer\"");
+
+        become_amf(AMF_B, true);
+        num_bc_sent = 0;
+        amf_namf_handle_mbs_broadcast_amf_lost(AMF_C);
+        CHECK(ogs_list_empty(&amf_self()->amf_mbs_context_list) && num_shared_by(AMF_A) == 1);
+        amf_self()->served_guami[0].amf_id.set2 ^= 1;
+        amf_namf_handle_mbs_broadcast_amf_lost(AMF_A);
+        CHECK(ogs_list_empty(&amf_self()->amf_mbs_context_list) && num_shared_by(AMF_A) == 1);
+        amf_self()->served_guami[0].amf_id = amf_id;
+
+        amf_namf_handle_mbs_broadcast_amf_lost(AMF_A);
+        ctx = amf_mbs_context_find_by_ref(ref);
+        CHECK(ctx && ogs_list_count(&amf_self()->amf_mbs_context_list) == 1 && num_shared_by(AMF_B) == 1 && num_shared_by(NULL) == 1);
+        if (!ctx)
+            break;
+        CHECK(ctx->notify_uri && strcmp(ctx->notify_uri, "http://127.0.0.31:9999/new") == 0);
+        CHECK(ctx->n2_mbs_sm_request->len == 4 && memcmp(ctx->n2_mbs_sm_request->data, bc_container, 4) == 0);
+        CHECK(ctx->location_dependent == (i == 1) && ogs_list_count(&ctx->area_items) == 2 * i);
+        CHECK(ogs_mbs_service_area_intended_count(ctx->mbs_service_area) == (i ? 0 : 2));
+        CHECK(ctx->associated_session_id_len == (i ? 0 : strlen("\"together\"")));
+        CHECK(num_bc_sent == 0 && amf_mbs_context_find_involved_gnb(ctx, a));
+
+        /* the MB-SMF is told */
+        event = cJSON_GetArrayItem(cJSON_GetObjectItem(amf_change, "operationEvents"), 0);
+        CHECK(num_amf_changes == 1 && event && strcmp(cJSON_GetObjectItem(event, "opEventType")->valuestring, "AMF_CHANGE") == 0);
+        CHECK(event && strcmp(cJSON_GetObjectItem(event, "amfId")->valuestring, AMF_B) == 0);
+        CHECK(strcmp(amf_change_uri, "http://127.0.0.31:9999/new") == 0);
+        CHECK(cJSON_GetObjectItem(amf_change, "mbsSessionId") && !cJSON_GetObjectItem(amf_change, "n2MbsSmInfoList"));
+
+        /* a third AMF, or the same one, does not take it again */
+        amf_namf_handle_mbs_broadcast_amf_lost(AMF_A);
+        become_amf(AMF_C, false);
+        amf_namf_handle_mbs_broadcast_amf_lost(AMF_A);
+        CHECK(num_amf_changes == 1 && num_shared_by(AMF_B) == 1 && num_shared_by(NULL) == 1);
+
+        /* nor does the first one when it is back */
+        become_amf(AMF_A, false);
+        amf_mbs_share_start();
+        CHECK(num_shared_by(AMF_B) == 1);
+        become_amf(AMF_B, false);
+        mb_smf_answers_change(OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL);
+        CHECK(amf_mbs_context_find_by_ref(ref) != NULL);
+
+        /* the session goes on */
+        bc_request(3, OGS_SBI_HTTP_METHOD_POST, ref, OGS_SBI_RESOURCE_NAME_UPDATE, "");
+        CHECK(bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionModification));
+        bc_answer(a, BC_MODIFICATION_RESPONSE);
+        CHECK(bc_reply[3].status == OGS_SBI_HTTP_STATUS_OK && num_shared_by(AMF_B) == 1);
+
+        if (i == 0) {
+            /* the NRF loses this AMF, which is running, and another one takes the context: it does nothing more with it */
+            snprintf(from, sizeof(from), "%s/%s." AMF_B, directory, ref);
+            snprintf(to, sizeof(to), "%s/%s." AMF_C, directory, ref);
+            CHECK(rename(from, to) == 0);
+            num_bc_sent = 0;
+            CHECK(bc_request(4, OGS_SBI_HTTP_METHOD_DELETE, ref, NULL, NULL) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+            CHECK(num_bc_sent == 0 && ogs_list_empty(&amf_self()->amf_mbs_context_list) && num_shared_by(AMF_C) == 1);
+
+            /* it takes it back, but the session had ended */
+            amf_namf_handle_mbs_broadcast_amf_lost(AMF_C);
+            CHECK(num_amf_changes == 2 && amf_mbs_context_find_by_ref(ref));
+            mb_smf_answers_change(OGS_SBI_HTTP_STATUS_NOT_FOUND, NULL);
+            CHECK(bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+        } else {
+            CHECK(bc_request(4, OGS_SBI_HTTP_METHOD_DELETE, ref, NULL, NULL) == 0 && num_shared_by(AMF_B) == 1);
+            bc_answer(a, BC_RELEASE_RESPONSE);
+            CHECK(bc_reply[4].status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        }
+        CHECK(ogs_list_empty(&amf_self()->amf_mbs_context_list) && num_shared_by(NULL) == 0);
+    }
+
+    /* the MB-SMF chooses the AMF before this one hears that the other is lost: there is one context */
+    become_amf(AMF_A, true);
+    create_shared_context(a, areas[1], ref, sizeof(ref));
+    become_amf(AMF_B, true);
+    CHECK(bc_request(1, OGS_SBI_HTTP_METHOD_POST, ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+                "\"noNgapSignallingInd\":true,\"notifyUri\":\"http://127.0.0.31:9999/notify\","
+                BC_AREAS(BC_AREA_ITEM("7", "000001"))) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(num_shared_by(AMF_B) == 1 && num_shared_by(NULL) == 1 && num_amf_changes == 1);
+    amf_namf_handle_mbs_broadcast_amf_lost(AMF_A);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_context_list) == 1 && num_amf_changes == 1);
+
+    /* an AMF that starts again has no context, and nobody takes the ones it had */
+    become_amf(AMF_B, true);
+    amf_mbs_share_start();
+    CHECK(num_shared_by(NULL) == 0);
+
+    /* the MB-SMF has already created the session again in this AMF: the earlier context is of no use */
+    become_amf(AMF_A, true);
+    create_shared_context(a, areas[1], ref, sizeof(ref));
+    become_amf(AMF_B, true);
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, areas[1]);
+    bc_answer(a, BC_SETUP_RESPONSE);
+    CHECK(num_shared_by(AMF_A) == 1 && num_shared_by(AMF_B) == 1);
+    amf_namf_handle_mbs_broadcast_amf_lost(AMF_A);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_context_list) == 1 && !amf_mbs_context_find_by_ref(ref));
+    CHECK(num_shared_by(AMF_B) == 1 && num_amf_changes == 0);
+    become_amf(AMF_B, true);
+    amf_mbs_share_start();
+
+    /* It is for a third AMF, if both of them had the session. This one knows the AMF set by another of its GUAMIs. */
+    CHECK(num_shared_by(AMF_A) == 1 && num_shared_by(NULL) == 1);
+    become_amf(AMF_C, true);
+    num_bc_sent = 0;
+    amf_self()->served_guami[1] = amf_self()->served_guami[0];
+    amf_self()->served_guami[0].amf_id.set2 ^= 1;
+    amf_self()->num_of_served_guami = 2;
+    amf_namf_handle_mbs_broadcast_amf_lost(AMF_A);
+    amf_self()->served_guami[0].amf_id = amf_id;
+    amf_self()->num_of_served_guami = 1;
+    CHECK(num_amf_changes == 1 && amf_mbs_context_find_by_ref(ref) && num_shared_by(AMF_C) == 1 && num_shared_by(NULL) == 1);
+
+    /* The MB-SMF has the session in another AMF, where the NG-RAN nodes have it from: they are not told */
+    mb_smf_answers_change(OGS_SBI_HTTP_STATUS_BAD_REQUEST, "RESOURCE_CONTEXT_NOT_FOUND");
+    CHECK(!amf_mbs_context_find_by_ref(ref) && num_bc_sent == 0 && num_shared_by(NULL) == 0);
+
+    CHECK(rmdir(directory) == 0);
+    amf_self()->mbs_shared_contexts = NULL;
+    cJSON_Delete(amf_change);
+    amf_change = NULL;
+    bc_recording = false;
+    ogs_sbi_nf_instance_remove(instance);
+    ogs_sbi_self()->nf_instance = earlier;
+    amf_gnb_remove(a);
+}
+
 /* A ContextCreate with the Area Session IDs of two contexts, or for the session as a whole, replaces both */
 static void test_context_create_replaces_every_context_with_its_areas(void)
 {
@@ -3759,6 +4002,59 @@ static void test_restarted_mb_smf_leaves_no_session(void)
 #undef ID
 }
 
+/* The MB-SMF restarts and the AMF fails: the one that takes the context, whenever it does, sees that the MB-SMF has lost the session. An
+ * AMF that lost its contexts to another one has no say in them. */
+static void test_restarted_mb_smf_and_the_shared_contexts(void)
+{
+#define MB_SMF_ID "00000000-cccc-41ed-8000-000000000004"
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1);
+    ogs_sbi_nf_instance_t *instance = ogs_sbi_nf_instance_add(), *earlier = ogs_sbi_self()->nf_instance;
+    char directory[] = "amf-set-XXXXXX", ref[100], from[200], to[200];
+    char *restart = NULL;
+
+    CHECK(mkdtemp(directory) != NULL);
+    ogs_sbi_nf_instance_set_id(instance, (char *)AMF_A);
+    ogs_sbi_self()->nf_instance = instance;
+    amf_self()->mbs_shared_contexts = directory;
+
+    create_shared_context(a, BC_AREA(BC_TAI("000001")), ref, sizeof(ref));
+    ogs_usleep(2000);
+    restart = ogs_sbi_gmtime_string(ogs_time_now());
+    ogs_usleep(2000);
+    become_amf(AMF_B, true);
+    amf_namf_handle_mbs_broadcast_amf_lost(AMF_A);
+    CHECK(num_amf_changes == 1 && amf_mbs_context_find_by_ref(ref));
+    num_bc_sent = 0;
+    nf_status(MB_SMF_ID, "MB_SMF", "127.0.0.30", restart);
+    CHECK(!amf_mbs_context_find_by_ref(ref) && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+    CHECK(num_shared_by(NULL) == 0);
+    ogs_free(restart);
+
+    become_amf(AMF_A, false);
+    create_shared_context(a, BC_AREA(BC_TAI("000001")), ref, sizeof(ref));
+    snprintf(from, sizeof(from), "%s/%s." AMF_A, directory, ref);
+    snprintf(to, sizeof(to), "%s/%s." AMF_B, directory, ref);
+    CHECK(rename(from, to) == 0);
+    num_bc_sent = 0;
+    nf_status(MB_SMF_ID, "MB_SMF", "127.0.0.30", "2099-01-01T00:00:00Z");
+    CHECK(!amf_mbs_context_find_by_ref(ref) && num_bc_sent == 0 && num_shared_by(AMF_B) == 1);
+
+    become_amf(AMF_B, false);
+    amf_mbs_share_start();
+    CHECK(rmdir(directory) == 0);
+    amf_self()->mbs_shared_contexts = NULL;
+    cJSON_Delete(amf_change);
+    amf_change = NULL;
+    ogs_free(amf_change_data);
+    amf_change_data = NULL;
+    bc_recording = false;
+    ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_find((char *)MB_SMF_ID));
+    ogs_sbi_nf_instance_remove(instance);
+    ogs_sbi_self()->nf_instance = earlier;
+    amf_gnb_remove(a);
+#undef MB_SMF_ID
+}
+
 static bool is_guami(const cJSON *list, int i, const char *amf_id)
 {
     const cJSON *guami = cJSON_GetArrayItem(list, i);
@@ -3834,6 +4130,7 @@ int main(void)
     test_area_is_added_to_the_session_of_a_node();
     test_session_of_an_snpn();
     test_context_of_a_failed_amf_is_taken_over();
+    test_another_amf_of_the_set_takes_the_contexts();
     test_context_create_replaces_every_context_with_its_areas();
     test_node_asks_for_the_release_of_every_context();
     test_node_asks_for_the_release_of_an_unknown_session();
@@ -3846,6 +4143,7 @@ int main(void)
     test_gnb_connects_anew_before_its_loss_is_noticed();
     test_gnb_that_adds_a_tracking_area_gets_the_session();
     test_restarted_mb_smf_leaves_no_session();
+    test_restarted_mb_smf_and_the_shared_contexts();
     test_guamis_of_the_backup_are_registered();
     test_final_frees_contexts();
     test_context_ref_of_before_a_restart();

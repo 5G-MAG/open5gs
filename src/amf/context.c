@@ -26,6 +26,7 @@
 #include "sbi-path.h"
 #include "mbsr.h"
 #include "backup-guami.h"
+#include "mbs-share.h"
 
 static amf_context_t self;
 
@@ -696,6 +697,10 @@ void amf_context_final(void)
     amf_evts_final();
     amf_gnb_remove_all();
     amf_ue_remove_all();
+    /* another AMF of the set goes on with them */
+    if (self.mbs_shared_contexts)
+        ogs_free(self.mbs_shared_contexts);
+    self.mbs_shared_contexts = NULL;
     amf_mbs_context_remove_all();
     amf_mbs_multicast_gnb_context_remove_all();
     amf_mbs_comm_pending_remove_all();
@@ -1183,6 +1188,18 @@ int amf_context_parse_config(void)
                             }
                             self.mbs_reestablish = true;
                             self.mbs_reestablish_after = (uint32_t)seconds;
+                        } else if (!strcmp(mbs_key, "shared_contexts")) {
+                            const char *v = ogs_yaml_iter_value(&mbs_iter);
+
+                            if (!v || !amf_mbs_share_is_usable(v)) {
+                                ogs_error("Invalid amf.mbs.shared_contexts `%s` in '%s': a directory where the AMF can write",
+                                        v ? v : "", ogs_app()->file);
+                                return OGS_ERROR;
+                            }
+                            if (self.mbs_shared_contexts)
+                                ogs_free(self.mbs_shared_contexts);
+                            self.mbs_shared_contexts = ogs_strdup(v);
+                            ogs_assert(self.mbs_shared_contexts);
                         } else if (!strcmp(mbs_key, "gnb_without_mbs")) {
                             if (parse_gnb_without_mbs(&mbs_iter) != OGS_OK)
                                 return OGS_ERROR;
@@ -4459,6 +4476,7 @@ void amf_mbs_context_remove(amf_mbs_context_t *amf_mbs_context)
     ogs_assert(amf_mbs_context);
 
     ogs_list_remove(&self.amf_mbs_context_list, amf_mbs_context);
+    amf_mbs_share_remove(amf_mbs_context);
 
         // Free the owned copies made in amf_mbs_context_create() (see the note on the copies there).
     if (amf_mbs_context->tmgi.mbs_service_id)

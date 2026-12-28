@@ -382,6 +382,49 @@ ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify(
 }
 
 /*
+ * TS 29.518 V19.8.0 table 6.5.6.2.8-1: “This IE shall be present to contain the NF Instance ID of the AMF sending the Context Status Notify Request message if the operation event type indicates an AMF change event.”
+ */
+ogs_sbi_request_t *amf_namf_build_mbs_broadcast_amf_change_notify(amf_mbs_context_t *mbs_context)
+{
+    OpenAPI_context_status_notification_t ContextStatusNotification;
+    OpenAPI_operation_event_t event;
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(mbs_context);
+    ogs_assert(mbs_context->notify_uri);
+    ogs_assert(ogs_sbi_self()->nf_instance);
+
+    memset(&event, 0, sizeof(event));
+    event.op_event_type = OpenAPI_op_event_type_AMF_CHANGE;
+    event.amf_id = ogs_sbi_self()->nf_instance->id;
+
+    memset(&ContextStatusNotification, 0, sizeof(ContextStatusNotification));
+    ContextStatusNotification.mbs_session_id = amf_namf_build_mbs_session_id(&mbs_context->tmgi);
+    ContextStatusNotification.operation_events = OpenAPI_list_create();
+    ogs_assert(ContextStatusNotification.operation_events);
+    OpenAPI_list_add(ContextStatusNotification.operation_events, &event);
+    /* one only, as in the other notifications */
+    if (mbs_context->location_dependent && ogs_list_count(&mbs_context->area_items) <= 1) {
+        ContextStatusNotification.is_area_session_id = true;
+        ContextStatusNotification.area_session_id = mbs_context->area_session_id;
+    }
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.h.uri = mbs_context->notify_uri;
+    message.ContextStatusNotification = &ContextStatusNotification;
+    message.http.accept = (char *)(OGS_SBI_CONTENT_JSON_TYPE "," OGS_SBI_CONTENT_PROBLEM_TYPE);
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    if (ContextStatusNotification.mbs_session_id)
+        OpenAPI_mbs_session_id_free(ContextStatusNotification.mbs_session_id);
+    OpenAPI_list_free(ContextStatusNotification.operation_events);
+    return request;
+}
+
+/*
  * As amf_namf_build_mbs_broadcast_context_status_notify(), with the NG-RAN event \p ngran_gnb reported as \p indication
  * (the operation event is NG_RAN_EVENT with one ngranFailureEvent, TS 29.518 V18.14.0 Table 6.5.6.2.9-1: "ngranId ...
  * The IE shall contain the gNB ID." and "ngranFailureIndication ... information related to the NG-RAN failure").

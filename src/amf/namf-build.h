@@ -47,6 +47,9 @@ ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_event(
 /* Whether the n2MbsSmInfo entry's ranId \p ran_id names \p gnb (the same GlobalRanNodeId the AMF builds for it) */
 bool amf_namf_ran_id_is_gnb(const amf_gnb_t *gnb, OpenAPI_global_ran_node_id_t *ran_id);
 
+/* A Namf_MBSBroadcast_ContextStatusNotify that says that this AMF controls the session now */
+ogs_sbi_request_t *amf_namf_build_mbs_broadcast_amf_change_notify(amf_mbs_context_t *mbs_context);
+
 /*
  * The failure of a multicast N2 message at the NG-RAN node \p ran_id, which it takes: with the NGAP \p cause of the node, or
  * with \p indication when \p cause is NULL (TS 29.518 V19.8.0 table 6.6.6.2.6-1: "Either the ranFailureCause IE or the

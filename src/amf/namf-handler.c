@@ -30,6 +30,7 @@
 #include "mbsr.h"
 #include "sbi-path.h"
 #include "namf-build.h"
+#include "mbs-share.h"
 
 static bool amf_namf_parse_tai(ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool amf_namf_parse_ncgi(ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -2784,6 +2785,9 @@ static int amf_mbs_context_set_up_in_gnb(amf_mbs_context_t *mbs_context, amf_gnb
 }
 
 static void amf_mbs_context_release_leaving(amf_mbs_context_t *mbs_context, const amf_mbs_update_plan_t *plan);
+static void amf_mbs_context_share(amf_mbs_context_t *mbs_context);
+static void amf_mbs_context_assume_gnbs(amf_mbs_context_t *mbs_context);
+static void amf_mbs_drop_lost_contexts(void);
 
 /*
  * Whether a context with the Area Session IDs of \p area_info_list, NULL for a session that is not location dependent, and
@@ -3258,6 +3262,7 @@ static void amf_namf_send_mbs_broadcast_context_create_response(amf_mbs_context_
 
     // What did not fit in the response follows in notifications, now that the consumer has the context's reference.
     amf_namf_notify_remaining_n2_info(mbs_context, &rest, operation_status);
+    amf_mbs_context_share(mbs_context);
 }
 
 /*
@@ -3363,6 +3368,9 @@ static void amf_mbs_update_taken(amf_mbs_context_t *mbs_context)
         amf_mbs_context_release_leaving(mbs_context, &plan);
     }
     amf_mbs_context_keep_update(mbs_context);
+    /* one that no consumer has a reference of is not shared yet */
+    if (mbs_context->shared)
+        amf_mbs_context_share(mbs_context);
 }
 
 /*
@@ -3388,8 +3396,6 @@ static void amf_mbs_update_refused(amf_mbs_context_t *mbs_context)
  * TS 23.527 V19.5.0 clause 8.3.2.4: "the MB-SMF may reselect an alternative AMF by sending a
  * Namf_MBSBroadcast_ContextUpdate Request message with an indication that the alternative AMF needs not trigger any NGAP
  * message to deliver the N2 container". The context that the failed AMF had, from its mbsContextRef and the request.
- * [Not implemented] Jaime (UPV): the other solution of the clause, an AMF that takes the contexts over by itself and tells the
- * MB-SMF. It needs the AMFs of the set to share their contexts, and they share nothing.
  */
 static amf_mbs_context_t *amf_mbs_context_of_a_failed_amf(
         const char *mbs_context_ref, const OpenAPI_context_update_req_data_t *request)
@@ -3422,6 +3428,260 @@ static void amf_mbs_context_assume_gnbs(amf_mbs_context_t *mbs_context)
     ogs_list_for_each(&amf_self()->gnb_list, gnb)
         if (amf_gnb_takes_mbs_session(gnb, mbs_context))
             amf_mbs_context_involve_gnb(mbs_context, gnb);
+}
+
+/* The AMF set of a GUAMI */
+static char *amf_set_text(const ogs_guami_t *guami)
+{
+    char plmn_id[OGS_PLMNIDSTRLEN], *text = NULL;
+
+    text = ogs_msprintf("%s-%d-%d", ogs_plmn_id_to_string(&guami->plmn_id, plmn_id),
+            ogs_amf_region_id(&guami->amf_id), ogs_amf_set_id(&guami->amf_id));
+    ogs_assert(text);
+    return text;
+}
+
+static bool amf_is_of_set(const char *set)
+{
+    bool found = false;
+    int i;
+
+    for (i = 0; set && !found && i < amf_self()->num_of_served_guami; i++) {
+        char *text = amf_set_text(&amf_self()->served_guami[i]);
+
+        found = strcmp(text, set) == 0;
+        ogs_free(text);
+    }
+    return found;
+}
+
+static cJSON *service_area_to_json(ogs_mbs_service_area_t *area)
+{
+    OpenAPI_mbs_service_area_t *api_area = ogs_sbi_build_mbs_service_area(area);
+    ogs_intended_service_area_t *intended = NULL;
+    cJSON *json = NULL, *list = NULL;
+
+    ogs_assert(api_area);
+    json = OpenAPI_mbs_service_area_convertToJSON(api_area);
+    ogs_assert(json);
+    OpenAPI_mbs_service_area_free(api_area);
+
+    if (area->intended_area_list) {
+        list = cJSON_AddArrayToObject(json, "intendedServAreaList");
+        ogs_assert(list);
+        ogs_list_for_each(area->intended_area_list, intended)
+            cJSON_AddItemToArray(list, cJSON_CreateString(intended->bytes));
+    }
+    return json;
+}
+
+/* What the other AMFs of the set need to go on with the context, as the attributes of its ContextCreate */
+static void amf_mbs_context_share(amf_mbs_context_t *mbs_context)
+{
+    cJSON *json = NULL, *list = NULL, *item = NULL;
+    amf_mbs_area_item_t *area_item = NULL;
+    char *text = NULL;
+    int size;
+
+    if (!amf_self()->mbs_shared_contexts || mbs_context->release_pending ||
+            !mbs_context->mbs_service_area || !mbs_context->n2_mbs_sm_request)
+        return;
+
+    json = cJSON_CreateObject();
+    ogs_assert(json);
+    text = amf_set_text(&amf_self()->served_guami[0]);
+    cJSON_AddStringToObject(json, "amfSet", text);
+    ogs_free(text);
+    cJSON_AddNumberToObject(json, "createdAt", mbs_context->created_at);
+    if (mbs_context->notify_uri)
+        cJSON_AddStringToObject(json, "notifyUri", mbs_context->notify_uri);
+    if (mbs_context->location_dependent) {
+        list = cJSON_AddArrayToObject(json, "mbsServiceAreaInfoList");
+        ogs_list_for_each(&mbs_context->area_items, area_item) {
+            item = cJSON_CreateObject();
+            ogs_assert(item);
+            cJSON_AddNumberToObject(item, "areaSessionId", area_item->area_session_id);
+            if (area_item->area)
+                cJSON_AddItemToObject(item, "mbsServiceArea", service_area_to_json(area_item->area));
+            cJSON_AddItemToArray(list, item);
+        }
+    } else {
+        cJSON_AddItemToObject(json, "mbsServiceArea", service_area_to_json(mbs_context->mbs_service_area));
+    }
+    if (mbs_context->associated_session_id)
+        cJSON_AddItemToObject(json, "associatedSessionId", cJSON_ParseWithLength(
+                    (const char *)mbs_context->associated_session_id, mbs_context->associated_session_id_len));
+
+    size = ogs_base64_encoded_size(mbs_context->n2_mbs_sm_request->len);
+    text = ogs_malloc(size);
+    ogs_assert(text);
+    ogs_base64_encode_from_buffer(text, size, mbs_context->n2_mbs_sm_request->data, mbs_context->n2_mbs_sm_request->len);
+    cJSON_AddStringToObject(json, "n2MbsSm", text);
+    ogs_free(text);
+
+    amf_mbs_share_write(mbs_context, json);
+}
+
+/* Fills a context with what amf_mbs_context_share() wrote */
+static bool amf_mbs_context_read_shared(amf_mbs_context_t *mbs_context, const cJSON *json, OpenAPI_list_t *info_list)
+{
+    const char *notify_uri = ogs_sbi_json_get_string(json, "notifyUri"), *n2_mbs_sm = ogs_sbi_json_get_string(json, "n2MbsSm");
+    cJSON *area = ogs_sbi_json_get(json, "mbsServiceArea"), *associated = ogs_sbi_json_get(json, "associatedSessionId");
+    cJSON *created_at = ogs_sbi_json_get(json, "createdAt");
+    ogs_pkbuf_t *container = NULL;
+    int size;
+
+    if (info_list->count) {
+        if (!amf_namf_area_info_list_is_valid(info_list))
+            return false;
+        amf_namf_parse_area_info_list(info_list, &mbs_context->area_items, &mbs_context->mbs_service_area);
+        mbs_context->location_dependent = true;
+        mbs_context->area_session_id =
+            ((amf_mbs_area_item_t *)ogs_list_first(&mbs_context->area_items))->area_session_id;
+    } else {
+        OpenAPI_mbs_service_area_t *api_area = area ? OpenAPI_mbs_service_area_parseFromJSON(area) : NULL;
+
+        if (api_area && amf_namf_service_area_is_valid(api_area))
+            amf_namf_parse_mbs_service_area(&mbs_context->mbs_service_area, api_area);
+        if (api_area)
+            OpenAPI_mbs_service_area_free(api_area);
+    }
+    if (!mbs_context->mbs_service_area || !n2_mbs_sm)
+        return false;
+
+    size = ogs_base64_decoded_size(n2_mbs_sm);
+    container = size > 0 ? ogs_pkbuf_alloc(NULL, size) : NULL;
+    if (!container)
+        return false;
+    size = ogs_base64_decode_to_buffer(container->data, size, n2_mbs_sm);
+    if (size > 0) {
+        ogs_pkbuf_put(container, size);
+        amf_mbs_context_store_n2_container(mbs_context, container);
+    }
+    ogs_pkbuf_free(container);
+    if (!mbs_context->n2_mbs_sm_request)
+        return false;
+
+    if (associated) {
+        OpenAPI_associated_session_id_t *id = OpenAPI_associated_session_id_parseFromJSON(associated);
+
+        if (id) {
+            amf_mbs_context_set_associated_session_id(mbs_context, id);
+            OpenAPI_associated_session_id_free(id);
+        }
+    }
+    if (notify_uri)
+        amf_namf_set_mbs_context_notify_client(mbs_context, notify_uri, "take over");
+    /* the MB-SMF may have restarted since */
+    if (cJSON_IsNumber(created_at))
+        mbs_context->created_at = created_at->valuedouble;
+    return true;
+}
+
+/* One context of an AMF that is lost: this AMF goes on with it, unless another one of the set does */
+static void amf_mbs_context_take_shared(const char *owner, const char *mbs_context_ref, const cJSON *json)
+{
+    amf_mbs_context_t *mbs_context = amf_mbs_context_find_by_ref(mbs_context_ref), *other = NULL;
+    OpenAPI_list_t *info_list = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    const cJSON *item = NULL;
+
+    if (!amf_is_of_set(ogs_sbi_json_get_string(json, "amfSet")))
+        return;
+    if (mbs_context) {
+        /* the MB-SMF has already given it to this AMF */
+        if (amf_mbs_share_take(mbs_context, owner))
+            amf_mbs_context_share(mbs_context);
+        return;
+    }
+
+    mbs_context = amf_mbs_context_take_over(mbs_context_ref);
+    if (!mbs_context)
+        return;
+
+    info_list = OpenAPI_list_create();
+    ogs_assert(info_list);
+    cJSON_ArrayForEach(item, ogs_sbi_json_get(json, "mbsServiceAreaInfoList")) {
+        OpenAPI_mbs_service_area_info_t *info = OpenAPI_mbs_service_area_info_parseFromJSON((cJSON *)item);
+
+        if (info)
+            OpenAPI_list_add(info_list, info);
+    }
+
+    /* The MB-SMF may have created it again in this AMF, or both AMFs had the session: it is for another AMF of the set, if any */
+    while ((other = amf_mbs_context_find_next_by_tmgi(&mbs_context->tmgi, other)))
+        if (other != mbs_context && amf_mbs_context_has_areas_of(other, info_list->count ? info_list : NULL))
+            break;
+
+    if (other || !amf_mbs_share_take(mbs_context, owner) || !amf_mbs_context_read_shared(mbs_context, json, info_list)) {
+        ogs_warn("MBS Broadcast [%s]: the context of the AMF [%s] is not taken over", mbs_context_ref, owner);
+        amf_mbs_context_remove(mbs_context);
+    } else {
+        mbs_context->operation = AMF_MBS_OPERATION_CREATE;
+        amf_mbs_context_assume_gnbs(mbs_context);
+        ogs_info("MBS Broadcast [%s]: the context of the AMF [%s] is taken over", mbs_context_ref, owner);
+        if (mbs_context->notify_client)
+            amf_sbi_send_mbs_broadcast_amf_change(mbs_context);
+    }
+
+    OpenAPI_list_for_each(info_list, node)
+        OpenAPI_mbs_service_area_info_free(node->data);
+    OpenAPI_list_free(info_list);
+}
+
+/*
+ * TS 23.527 V19.5.0 clause 8.3.2.4: “another AMF is selected in the same AMF set by an AMF implementation specific mechanism, and this AMF sends a Namf_MBSBroadcast_ContextStatusNotify Request message to the MB-SMF to notify this optionally containing an updated binding indication; or”
+ *
+ * [Implementation-defined] Jaime (UPV): it is the first one that takes the context when the NRF says that its AMF is no longer
+ * registered, whether it failed or it was removed. Nothing goes to the NG-RAN nodes, which keep the session.
+ */
+void amf_namf_handle_mbs_broadcast_amf_lost(const char *nf_instance_id)
+{
+    ogs_assert(nf_instance_id);
+
+    amf_mbs_share_for_each_of(nf_instance_id, amf_mbs_context_take_shared);
+}
+
+/* The session ended while its AMF failed: the NG-RAN nodes may still have it. If the MB-SMF has it, it created another context in
+ * its place, and what the NG-RAN nodes have is of that one. */
+void amf_namf_handle_mbs_broadcast_amf_change_refused(const char *mbs_context_ref, bool has_session)
+{
+    amf_mbs_context_t *mbs_context = NULL;
+
+    ogs_assert(mbs_context_ref);
+
+    mbs_context = amf_mbs_context_find_by_ref(mbs_context_ref);
+    if (!mbs_context || mbs_context->release_pending)
+        return;
+    if (has_session) {
+        ogs_warn("MBS Broadcast [%s]: the MB-SMF has replaced the context, it is forgotten", mbs_context_ref);
+        amf_mbs_context_remove(mbs_context);
+        return;
+    }
+    ogs_warn("MBS Broadcast [%s]: the MB-SMF does not have the session, it is released", mbs_context_ref);
+    amf_mbs_context_release(mbs_context);
+}
+
+/*
+ * The contexts that another AMF has taken, as the NRF lost this one while it was still running: the other AMF controls them, and this one
+ * forgets them without telling anyone.
+ */
+static void amf_mbs_drop_lost_contexts(void)
+{
+    amf_mbs_context_t *mbs_context = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&amf_self()->amf_mbs_context_list, next, mbs_context) {
+        ogs_sbi_stream_t *pending = NULL;
+
+        if (!amf_mbs_share_is_lost(mbs_context))
+            continue;
+        ogs_warn("MBS Broadcast [%s]: another AMF has taken the context over", mbs_context->mbs_context_ref);
+        pending = ogs_sbi_stream_find_by_id(mbs_context->stream_id);
+        if (pending)
+            ogs_sbi_server_send_error(pending, OGS_SBI_HTTP_STATUS_NOT_FOUND, NULL, "Not Found",
+                    "Another AMF of the set has the Broadcast MBS session context", NULL);
+        amf_mbs_context_remove(mbs_context);
+    }
 }
 
 /* Namf_MBSBroadcast_ContextUpdate (TS 29.518 V19.8.0 clause 5.6.2.3): POST on /mbs-contexts/{mbsContextRef}/update */
@@ -3628,6 +3888,8 @@ int amf_namf_handle_mbs_broadcast_context_update(
             rv = OGS_ERROR;
             goto cleanup;
         }
+        if (mbs_context->shared)
+            amf_mbs_context_share(mbs_context);
         memset(&sendmsg, 0, sizeof(sendmsg));
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
         ogs_assert(response);
@@ -3659,6 +3921,11 @@ int amf_namf_handle_mbs_broadcast_context_update(
             amf_mbs_context_assume_gnbs(mbs_context);
             ogs_info("MBS Broadcast [%s]: the context of another AMF is taken over", mbs_context->mbs_context_ref);
         }
+        /* the one of the set that the MB-SMF chooses has it, also if another one took it by itself */
+        if (taken_over && amf_mbs_share_take(mbs_context, NULL) && mbs_context->notify_client)
+            amf_sbi_send_mbs_broadcast_amf_change(mbs_context);
+        if (taken_over || mbs_context->shared)
+            amf_mbs_context_share(mbs_context);
         memset(&sendmsg, 0, sizeof(sendmsg));
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
         ogs_assert(response);
@@ -4049,6 +4316,8 @@ void amf_namf_handle_mbs_broadcast_gnb_lost(amf_gnb_t *gnb)
 
     ogs_assert(gnb);
 
+    amf_mbs_drop_lost_contexts();
+
     // The context may be removed while it is handled (a ContextCreate whose every NG-RAN has failed).
     ogs_list_for_each_safe(&amf_self()->amf_mbs_context_list, next, mbs_context) {
         amf_mbs_gnb_t *involved = amf_mbs_context_find_involved_gnb(mbs_context, gnb);
@@ -4215,6 +4484,8 @@ void amf_namf_handle_mbs_broadcast_ng_setup(amf_gnb_t *gnb)
 {
     amf_mbs_context_t *mbs_context = NULL;
 
+    amf_mbs_drop_lost_contexts();
+
     // The node starts anew: the first context of a session sets it up, whatever the others had in the node
     if (amf_self()->mbs_restoration == AMF_MBS_RESTORATION_BY_AMF) {
         ogs_list_for_each(&amf_self()->amf_mbs_context_list, mbs_context) {
@@ -4232,6 +4503,7 @@ void amf_namf_handle_mbs_broadcast_ng_setup(amf_gnb_t *gnb)
  * MBS service area of an existing MBS session." */
 void amf_namf_handle_mbs_broadcast_supported_ta_change(amf_gnb_t *gnb)
 {
+    amf_mbs_drop_lost_contexts();
     restore_sessions_in_gnb(gnb, true);
 }
 
@@ -4271,10 +4543,12 @@ static void amf_mbs_context_schedule_reestablish(amf_mbs_context_t *mbs_context,
  */
 void amf_namf_handle_mbs_broadcast_reestablish_timeout(uint32_t mbs_context_index)
 {
-    amf_mbs_context_t *mbs_context = amf_mbs_context_find_by_index(mbs_context_index);
+    amf_mbs_context_t *mbs_context = NULL;
     amf_mbs_gnb_t *involved = NULL;
     ogs_time_t now = ogs_get_monotonic_time(), next;
 
+    amf_mbs_drop_lost_contexts();
+    mbs_context = amf_mbs_context_find_by_index(mbs_context_index);
     if (!mbs_context) {
         ogs_debug("MBS Broadcast re-establishment: the context has been removed");
         return;
@@ -4381,6 +4655,8 @@ void amf_namf_nf_restarted(ogs_sbi_nf_instance_t *nf_instance)
     ogs_assert(nf_instance);
     if (nf_instance->nf_type != OpenAPI_nf_type_MB_SMF)
         return;
+
+    amf_mbs_drop_lost_contexts();
 
     ogs_list_for_each_safe(&amf_self()->amf_mbs_context_list, next, mbs_context) {
         if (mbs_context->created_at >= nf_instance->recovery_time ||
@@ -4742,6 +5018,7 @@ void amf_namf_handle_mbs_broadcast_request(ogs_sbi_stream_t *stream, ogs_sbi_mes
     ogs_assert(message);
     component = message->h.resource.component;
     method = message->h.method ? message->h.method : "";
+    amf_mbs_drop_lost_contexts();
 
     if (component[1] && component[2] &&
             (strcmp(component[2], OGS_SBI_RESOURCE_NAME_UPDATE) != 0 || component[3])) {
