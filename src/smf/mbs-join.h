@@ -61,7 +61,11 @@ uint32_t smf_mbs_join_back_off(const smf_mbs_sess_t *mbs_sess);
  * ExtMbsSession).
  *
  * [Not implemented] Jaime (UPV): the fetch of the subscription data at the join, which clause 6.4.2 also allows: the
- * join would have to wait for the UDM. A UE without subscription data by then is not authorized. */
+ * join would have to wait for the UDM. A UE without subscription data by then is not authorized.
+ *
+ * [Not implemented] Jaime (UPV): the removal of the UE when only the 3GPP access of its MA PDU session is released
+ * (maReleaseInd of Nsmf_PDUSession; TS 24.501 clause 5.5.1.3.4). There is no MA PDU session: neither the AMF supports
+ * ATSSS nor the SMF the feature MAPDU that the attribute belongs to. */
 bool smf_ue_mbs_join_authorized(
         smf_ue_t *smf_ue, ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm,
         bool any_ue_ind);
