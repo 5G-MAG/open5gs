@@ -591,6 +591,48 @@ static void test_configuration(void)
     delete(path);
 }
 
+/* TS 29.537 V19.4.0 table 6.1.6.2.8-1: “This attribute is applicable only when a value different from the standardized 5QI values, defined in table 5.7.4-1 3GPP TS 23.501 [2], is provided.” (NOTE 1) */
+static void test_changed_standardized_qos(void)
+{
+    char path[200];
+
+    CHECK(parse_mbs("mbs:\n  standardized_qos:\n    - qos_index: 200\n      priority_level: 1\n") != OGS_OK);
+    CHECK(parse_mbs("mbs:\n  standardized_qos:\n    - qos_index: 9\n") != OGS_OK);
+    CHECK(parse_mbs("mbs:\n  standardized_qos:\n    - qos_index: 9\n      priority_level: 128\n") != OGS_OK);
+    CHECK(parse_mbs("mbs:\n  standardized_qos:\n    - qos_index: 9\n      averaging_window: 1000\n") != OGS_OK);
+    CHECK(parse_mbs("mbs:\n  standardized_qos:\n    - qos_index: 2\n      max_data_burst_volume: 1000\n") != OGS_OK);
+    CHECK(parse_mbs("mbs:\n  standardized_qos:\n"
+                "    - qos_index: 9\n      priority_level: 33\n"
+                "    - qos_index: 2\n      priority_level: 40\n      averaging_window: 1000\n"
+                "    - qos_index: 4\n      averaging_window: 2000\n"
+                "    - qos_index: 82\n      priority_level: 20\n      averaging_window: 500\n      max_data_burst_volume: 600\n"
+                "    - qos_index: 90\n      priority_level: 24\n      max_data_burst_volume: 63000\n") == OGS_OK);
+
+#define REQ(__n, __qos) COMP(#__n, FLOW("500" #__n) ",\"mbsQoSReq\":{" __qos "}")
+#define HAS_CHANGED(__n, __more) is_json(answer.body, DEC "qos-" #__n, "{\"mbsQosId\":\"qos-" #__n "\"," __more \
+        ",\"arp\":{\"priorityLevel\":9,\"preemptCap\":\"NOT_PREEMPT\",\"preemptVuln\":\"NOT_PREEMPTABLE\"}}")
+#define GBR ",\"mbrDl\":\"1 Mbps\",\"gbrDl\":\"1 Mbps\""
+    create("{" TMGI("00000d") "," SERV(REQ(1, "\"5qi\":9") "," REQ(2, "\"5qi\":2,\"guarBitRate\":\"1 Mbps\"") ","
+                REQ(3, "\"5qi\":2,\"guarBitRate\":\"1 Mbps\",\"averWindow\":2000") ","
+                REQ(4, "\"5qi\":2,\"guarBitRate\":\"1 Mbps\",\"averWindow\":700") ","
+                REQ(5, "\"5qi\":4,\"guarBitRate\":\"1 Mbps\"") "," REQ(6, "\"5qi\":82,\"guarBitRate\":\"1 Mbps\"") ","
+                REQ(7, "\"5qi\":90,\"guarBitRate\":\"1 Mbps\"") "," REQ(8, "\"5qi\":7")) "}", path);
+    CHECK(answer.status == 201);
+    CHECK(HAS_CHANGED(1, "\"5qi\":9,\"priorityLevel\":33"));
+    CHECK(HAS_CHANGED(2, "\"5qi\":2,\"averWindow\":1000" GBR));
+    CHECK(HAS_CHANGED(3, "\"5qi\":2" GBR));
+    CHECK(HAS_CHANGED(4, "\"5qi\":2,\"averWindow\":700" GBR));
+    CHECK(HAS_CHANGED(5, "\"5qi\":4" GBR));
+    CHECK(HAS_CHANGED(6, "\"5qi\":82,\"priorityLevel\":20,\"averWindow\":500,\"mbsMaxDataBurstVol\":600" GBR));
+    CHECK(HAS_CHANGED(7, "\"5qi\":90,\"priorityLevel\":24" GBR));
+    CHECK(HAS_CHANGED(8, "\"5qi\":7"));
+    CHECK(!at(answer.body, "mbsPolicies.mbsQosChars"));
+    delete(path);
+#undef REQ
+#undef HAS_CHANGED
+#undef GBR
+}
+
 #define BINDING "http://127.0.0.15:7777/nbsf-management/v1/pcf-mbs-bindings/9"
 
 /* TS 29.537 clause 5.2.2.2.2 and TS 29.521 clauses 4.2.2.4 and 4.2.3.4 */
@@ -809,6 +851,7 @@ int main(void)
     test_location_dependent();
     test_two_identities();
     test_configuration();
+    test_changed_standardized_qos();
     test_bsf();
     test_udr();
 

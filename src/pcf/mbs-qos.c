@@ -33,6 +33,7 @@ static struct {
     cJSON *default_arp;             /* Arp */
     cJSON *reservation_priority;    /* map(Arp), by ReservPriority */
     cJSON *qos_chars;               /* map(MbsQosChar), by 5QI */
+    cJSON *standardized_qos;        /* map(MbsQosDec), by 5QI: what the operator changes in the characteristics of a standardized one */
     cJSON *policy_data;             /* array of { mbsSessionId | afAppId, data: MbsSessPolCtrlData } */
     cJSON *charging;                /* MbsChargingData */
 } conf;
@@ -189,23 +190,88 @@ static bool read_reservation_priority(const cJSON *list)
 }
 
 typedef enum {
-    RESOURCE_UNKNOWN = 0,
     RESOURCE_NON_GBR,
     RESOURCE_GBR,           /* also the delay critical GBR */
 } resource_type_e;
 
+typedef struct standardized_5qi_s {
+    int five_qi;
+    resource_type_e type;
+    int priority_level;
+    int max_data_burst;     /* bytes, 0 if it is not a delay critical GBR 5QI */
+} standardized_5qi_t;
+
 /* TS 23.501 V19.9.0 table 5.7.4-1 */
-static resource_type_e standardized_resource_type(int five_qi)
+static const standardized_5qi_t standardized_5qis[] = {
+    { 1, RESOURCE_GBR, 20, 0 }, { 2, RESOURCE_GBR, 40, 0 }, { 3, RESOURCE_GBR, 30, 0 }, { 4, RESOURCE_GBR, 50, 0 },
+    { 65, RESOURCE_GBR, 7, 0 }, { 66, RESOURCE_GBR, 20, 0 }, { 67, RESOURCE_GBR, 15, 0 }, { 75, RESOURCE_GBR, 25, 0 },
+    { 71, RESOURCE_GBR, 56, 0 }, { 72, RESOURCE_GBR, 56, 0 }, { 73, RESOURCE_GBR, 56, 0 }, { 74, RESOURCE_GBR, 56, 0 }, { 76, RESOURCE_GBR, 56, 0 },
+    { 5, RESOURCE_NON_GBR, 10, 0 }, { 6, RESOURCE_NON_GBR, 60, 0 }, { 7, RESOURCE_NON_GBR, 70, 0 }, { 8, RESOURCE_NON_GBR, 80, 0 },
+    { 9, RESOURCE_NON_GBR, 90, 0 }, { 10, RESOURCE_NON_GBR, 90, 0 }, { 69, RESOURCE_NON_GBR, 5, 0 }, { 70, RESOURCE_NON_GBR, 55, 0 },
+    { 79, RESOURCE_NON_GBR, 65, 0 }, { 80, RESOURCE_NON_GBR, 68, 0 },
+    { 82, RESOURCE_GBR, 19, 255 }, { 83, RESOURCE_GBR, 22, 1354 }, { 84, RESOURCE_GBR, 24, 1354 }, { 85, RESOURCE_GBR, 21, 255 },
+    { 86, RESOURCE_GBR, 18, 1354 }, { 87, RESOURCE_GBR, 25, 500 }, { 88, RESOURCE_GBR, 25, 1125 }, { 89, RESOURCE_GBR, 25, 17000 },
+    { 90, RESOURCE_GBR, 25, 63000 },
+};
+
+static const standardized_5qi_t *standardized_5qi_find(int five_qi)
 {
-    switch (five_qi) {
-    case 1: case 2: case 3: case 4: case 65: case 66: case 67: case 71: case 72: case 73: case 74: case 75: case 76:
-    case 82: case 83: case 84: case 85: case 86: case 87: case 88: case 89: case 90:
-        return RESOURCE_GBR;
-    case 5: case 6: case 7: case 8: case 9: case 10: case 69: case 70: case 79: case 80:
-        return RESOURCE_NON_GBR;
-    default:
-        return RESOURCE_UNKNOWN;
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(standardized_5qis); i++)
+        if (standardized_5qis[i].five_qi == five_qi)
+            return &standardized_5qis[i];
+    return NULL;
+}
+
+/*
+ * TS 29.537 V19.4.0 clause 5.2.3.2.3: “when the PCF provisions a standardized 5QI value, but the Priority Level, the Averaging Window and/or the Maximum Data Burst Volume shall be different from the standardized values defined in the table 5.7.4-1 of 3GPP TS 23.501 [2], the PCF shall include within the corresponding MbsQosDec data structure the required Priority Level within the "priorityLevel" attribute, the Averaging Window within the "averWindow" attribute and/or the MBS Maximum Data Burst Volume within the "mbsMaxDataBurstVol" attribute;”
+ */
+static bool read_standardized_qos(const cJSON *list)
+{
+    const cJSON *item = NULL;
+
+    conf.standardized_qos = cJSON_CreateObject();
+    ogs_assert(conf.standardized_qos);
+    cJSON_ArrayForEach(item, list) {
+        const standardized_5qi_t *standardized;
+        uint64_t five_qi, priority, window, burst;
+        bool has_priority, has_window, has_burst;
+        cJSON *changed;
+        char name[8];
+
+        if (!HAS_ONLY(item, "standardized_qos", "qos_index", "priority_level", "averaging_window", "max_data_burst_volume") ||
+            !read_number(item, "qos_index", 1, 254, &five_qi, NULL) ||
+            !read_number(item, "priority_level", 1, 127, &priority, &has_priority) ||
+            !read_number(item, "averaging_window", 1, 4095, &window, &has_window) ||
+            !read_number(item, "max_data_burst_volume", 1, 2000000, &burst, &has_burst))
+            return false;
+        standardized = standardized_5qi_find(five_qi);
+        if (!standardized) {
+            ogs_error("pcf.mbs.standardized_qos: the 5QI %d is not a standardized one", (int)five_qi);
+            return false;
+        }
+        if (!has_priority && !has_window && !has_burst) {
+            ogs_error("pcf.mbs.standardized_qos: nothing changes in the 5QI %d", (int)five_qi);
+            return false;
+        }
+        if ((has_window && standardized->type != RESOURCE_GBR) || (has_burst && !standardized->max_data_burst)) {
+            ogs_error("pcf.mbs.standardized_qos: averaging_window is for a GBR 5QI, and max_data_burst_volume for a delay critical one");
+            return false;
+        }
+
+        changed = cJSON_CreateObject();
+        ogs_assert(changed);
+        if (has_priority && priority != standardized->priority_level)
+            cJSON_AddNumberToObject(changed, "priorityLevel", priority);
+        if (has_window)
+            cJSON_AddNumberToObject(changed, "averWindow", window);
+        if (has_burst && burst != standardized->max_data_burst)
+            cJSON_AddNumberToObject(changed, "mbsMaxDataBurstVol", burst);
+        ogs_snprintf(name, sizeof(name), "%d", (int)five_qi);
+        ogs_sbi_json_set(conf.standardized_qos, name, changed);
     }
+    return true;
 }
 
 /* TS 29.537 V19.4.0 table 6.1.6.2.9-1 */
@@ -230,7 +296,7 @@ static bool read_qos_characteristics(const cJSON *list)
             !read_number(item, "averaging_window", 1, 4095, &window, &has_window) ||
             !read_number(item, "max_data_burst_volume", 1, 2000000, &burst, NULL))
             return false;
-        if (standardized_resource_type(five_qi) != RESOURCE_UNKNOWN) {
+        if (standardized_5qi_find(five_qi)) {
             ogs_error("pcf.mbs.qos_characteristics: the 5QI %d is a standardized one", (int)five_qi);
             return false;
         }
@@ -417,7 +483,7 @@ static bool read_config(const cJSON *mbs)
     const cJSON *item;
 
     if (!HAS_ONLY(mbs, "", "bsf", "udr", "policy_data_required", "default_arp", "default_max_bit_rate", "reservation_priority",
-                "qos_characteristics", "policy_data", "charging") ||
+                "qos_characteristics", "standardized_qos", "policy_data", "charging") ||
         !read_bool(mbs, "bsf", &conf.bsf) || !read_bool(mbs, "udr", &conf.udr) ||
         !read_bool(mbs, "policy_data_required", &conf.policy_data_required))
         return false;
@@ -429,6 +495,8 @@ static bool read_config(const cJSON *mbs)
     if ((item = ogs_sbi_json_get(mbs, "reservation_priority")) && !read_reservation_priority(item))
         return false;
     if ((item = ogs_sbi_json_get(mbs, "qos_characteristics")) && !read_qos_characteristics(item))
+        return false;
+    if ((item = ogs_sbi_json_get(mbs, "standardized_qos")) && !read_standardized_qos(item))
         return false;
     if ((item = ogs_sbi_json_get(mbs, "policy_data")) && !read_policy_data(item))
         return false;
@@ -459,6 +527,7 @@ void pcf_mbs_config_final(void)
     cJSON_Delete(conf.default_arp);
     cJSON_Delete(conf.reservation_priority);
     cJSON_Delete(conf.qos_chars);
+    cJSON_Delete(conf.standardized_qos);
     cJSON_Delete(conf.policy_data);
     cJSON_Delete(conf.charging);
     memset(&conf, 0, sizeof(conf));
@@ -646,6 +715,7 @@ typedef struct mbs_qos_s {
     int aver_window;        /* 0 if the consumer asks for none */
     const cJSON *arp;       /* the requested one or that of the reference, NULL if none */
     const cJSON *qos_char;  /* of a 5QI that is not standardized */
+    const cJSON *changed;   /* conf.standardized_qos of one that is, or NULL */
 } mbs_qos_t;
 
 /* mbsMediaInfo: the 5QI of the media type of TS 29.513 V19.7.0 table 7.5.2-1 ("application" is 1 or 2 there) and the requested bandwidth */
@@ -710,13 +780,17 @@ static bool qos_of_reference(const cJSON *ref, mbs_qos_t *qos, cJSON **arp, pcf_
 /* What is common to the three ways of asking for QoS: the resource type of the 5QI and the bit rates of TS 29.513 V19.7.0 table 7.5.2-1 */
 static bool complete_qos(mbs_qos_t *qos, pcf_mbs_reject_t *reject)
 {
-    resource_type_e type = standardized_resource_type(qos->five_qi);
+    const standardized_5qi_t *standardized = standardized_5qi_find(qos->five_qi);
+    resource_type_e type;
     char name[8];
 
-    if (type == RESOURCE_UNKNOWN) {
+    ogs_snprintf(name, sizeof(name), "%d", qos->five_qi);
+    if (standardized) {
+        type = standardized->type;
+        qos->changed = ogs_sbi_json_get(conf.standardized_qos, name);
+    } else {
         const char *resource_type;
 
-        ogs_snprintf(name, sizeof(name), "%d", qos->five_qi);
         qos->qos_char = ogs_sbi_json_get(conf.qos_chars, name);
         if (!qos->qos_char)
             return fail_not_authorized(reject, "The 5QI is neither standardized nor configured");
@@ -878,10 +952,17 @@ static bool derive_component(cJSON *decision, const cJSON *component, const cJSO
     add_bitrate(dec, "mbrDl", qos.max_dl);
     add_bitrate(dec, "gbrDl", qos.gua_dl);
     cJSON_AddItemToObject(dec, "arp", arp ? cJSON_Duplicate(arp, 1) : build_arp(9, false, false));
-    /* TS 29.537 V19.4.0 table 6.1.6.2.8-1, NOTE 1: only a value other than that of the 5QI */
+    /* TS 29.537 V19.4.0 table 6.1.6.2.8-1, NOTE 1: only a value other than that of the 5QI. The averaging window that is asked for goes
+     * before that of the operator. */
+    if (!qos.aver_window && (item = ogs_sbi_json_get(qos.changed, "averWindow")))
+        qos.aver_window = item->valueint;
     item = ogs_sbi_json_get(qos.qos_char, "averWindow");
     if (qos.aver_window && qos.aver_window != (item ? item->valueint : MBS_STANDARDIZED_AVER_WINDOW))
         cJSON_AddNumberToObject(dec, "averWindow", qos.aver_window);
+    if ((item = ogs_sbi_json_get(qos.changed, "priorityLevel")))
+        cJSON_AddNumberToObject(dec, "priorityLevel", item->valueint);
+    if ((item = ogs_sbi_json_get(qos.changed, "mbsMaxDataBurstVol")))
+        cJSON_AddNumberToObject(dec, "mbsMaxDataBurstVol", item->valueint);
     cJSON_AddItemToObject(ogs_sbi_json_get(decision, "mbsQosDecs"), qos_id, dec);
     cJSON_Delete(ref_arp);
 

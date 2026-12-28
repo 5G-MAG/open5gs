@@ -115,6 +115,9 @@ pcf:
 # qos_characteristics  : the 5QIs that are not standardized and that an MBS session can use, all their keys are mandatory but
 #                        averaging_window (ms, only for a GBR resource type, 2000 by default).
 #                        resource_type is NON_GBR, NON_CRITICAL_GBR or CRITICAL_GBR.
+# standardized_qos     : the 5QIs of TS 23.501 table 5.7.4-1 that an MBS session has with another priority_level, averaging_window (ms,
+#                        only of a GBR 5QI) or max_data_burst_volume (bytes, only of a delay critical GBR 5QI) than those of the table;
+#                        none by default. The averaging window that the AF asks for goes before this one.
 # policy_data          : the MBS Session Policy Control Data: the allowed 5QIs, the highest ARP priority level, the maximum
 #                        Session-AMBR and the maximum sum of the guaranteed bit rates (bit/s) for an MBS session, for the MBS sessions of
 #                        an AF application, or, in an entry with neither, for any other. What is not in an entry is not limited.
@@ -144,6 +147,12 @@ pcf:
 #        packet_error_rate: 1E-4
 #        averaging_window: 1000
 #        max_data_burst_volume: 1500 # bytes
+#    standardized_qos:
+#      - qos_index: 2
+#        priority_level: 35
+#        averaging_window: 1000
+#      - qos_index: 82
+#        max_data_burst_volume: 500
 #    policy_data:
 #      - mbs_session_id:
 #          ssm:
