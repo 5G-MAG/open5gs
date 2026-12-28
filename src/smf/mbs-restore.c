@@ -307,6 +307,39 @@ int smf_mbs_amf_instance_lost(const char *nf_instance_id)
     return lost;
 }
 
+/* TS 23.527 V19.5.0 clause 6.2.3: “NF A may consider that all the resources created in the NF B before the NF B recovery time as
+ * have been lost. NF A triggers then appropriate restoration or clean-up actions.” */
+void smf_mbs_nf_restarted(ogs_sbi_nf_instance_t *nf_instance)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    int lost = 0;
+
+    ogs_assert(nf_instance);
+    if (nf_instance->nf_type != OpenAPI_nf_type_AMF)
+        return;
+
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
+        smf_mbs_amf_t *amf = NULL, *next = NULL;
+        bool dropped = false;
+
+        ogs_list_for_each_safe(&mbs_sess->amf_list, next, amf) {
+            if (!amf->mbs_context_ref || !amf->nf_instance_id || strcmp(amf->nf_instance_id, nf_instance->id) ||
+                    amf->created_at >= nf_instance->recovery_time)
+                continue;
+            ogs_warn("MBS session mbsSessionRef[%s]: the AMF instance [%s] restarted and lost the context mbsContextRef[%s]",
+                    mbs_sess->mbs_session_ref, nf_instance->id, amf->mbs_context_ref);
+            smf_mbs_sess_amf_remove(mbs_sess, amf);
+            dropped = true;
+        }
+        if (dropped) {
+            mbs_sess->broadcast_context_pending = true;
+            lost++;
+        }
+    }
+    if (lost)
+        smf_mbs_create_pending_contexts();
+}
+
 void smf_mbs_amf_takeover_answered(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, bool accepted)
 {
     ogs_assert(mbs_sess);

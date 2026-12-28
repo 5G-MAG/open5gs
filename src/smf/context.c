@@ -195,6 +195,8 @@ void smf_context_init(void)
     self.smf_mbs_sessions_by_tmgi = ogs_hash_make();
     ogs_assert(self.smf_mbs_sessions_by_tmgi);
 
+    ogs_sbi_restart_set_cb(smf_mbs_nf_restarted);
+
     context_initialized = 1;
 }
 

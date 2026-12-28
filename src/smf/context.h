@@ -1091,6 +1091,8 @@ typedef struct smf_mbs_amf_s {
      * from the address. */
     char *nf_instance_id;
 
+    ogs_time_t created_at;  /* when the AMF answered with mbs_context_ref */
+
     /* The AMF reported that the start of the broadcast MBS session is complete (TS 29.518 V18.14.0 table 6.5.6.2.3-1
      * operationStatus: MBS_SESSION_START_COMPLETE) */
     bool start_complete;

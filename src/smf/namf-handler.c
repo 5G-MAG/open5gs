@@ -424,6 +424,7 @@ bool smf_namf_handle_mbs_broadcast_context_create_response(
         ogs_free(amf->mbs_context_ref);
     amf->mbs_context_ref = ogs_strdup(location_message.h.resource.component[1]);
     ogs_assert(amf->mbs_context_ref);
+    amf->created_at = ogs_time_now();
 
     /* the context belongs to this AMF instance: later requests about it go to it and to no other AMF */
     {

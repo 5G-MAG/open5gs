@@ -94,6 +94,9 @@ void smf_mbs_ngran_restoration_expired(smf_mbs_ngran_restoration_t *restoration)
  * another AMF is registered and otherwise when one registers. Returns the number of sessions that lost a context. */
 int smf_mbs_amf_instance_lost(const char *nf_instance_id);
 
+/* When an AMF starts again, the contexts it had before are created again (ogs_sbi_restart_set_cb()) */
+void smf_mbs_nf_restarted(ogs_sbi_nf_instance_t *nf_instance);
+
 /* The restoration after an AMF failure when the AMF is in an AMF set (TS 29.518 V18.14.0 cl. 5.6.2.3: "During a
  * restoration procedure upon an AMF failure without restart, for an AMF deployed in an AMF set, the MB-SMF may set the
  * noNgapSignallingInd IE to "true" when the MB-SMF detects the original AMF has failed and then selects an alternative

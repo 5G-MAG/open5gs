@@ -509,6 +509,56 @@ static void test_n3mb_failures_broadcast(void)
     release_session(&session);
 }
 
+static void amf_starts_at(const char *time)
+{
+    static const char profile[] = AMF("1", "001");
+    char text[2048];
+
+    ogs_snprintf(text, sizeof(text), "{\"recoveryTime\":\"%s\",%s", time, profile + 1);
+    nf_status("NF_PROFILE_CHANGED", AMF_ID("1"), text);
+    if (find_sent("GET", "/nnrf-disc/v1/nf-instances"))
+        answer_sent(find_sent("GET", "/nnrf-disc/v1/nf-instances"), OGS_SBI_HTTP_STATUS_OK, NULL,
+                "{\"validityPeriod\":3600,\"nfInstances\":[" AMF("1", "001") "]}");
+}
+
+/* TS 23.527 V19.5.0 clause 6.2.3: “NF A may consider that all the resources created in the NF B before the NF B recovery time as
+ * have been lost.” */
+static void test_amf_restart_broadcast(void)
+{
+    test_session_t session;
+    sent_request_t *context = NULL;
+    char body[512];
+    int i;
+
+    create_session(&session, "BROADCAST", ",\"mbsServiceArea\":{\"taiList\":[{" PLMN ",\"tac\":\"000001\"}]}");
+    context = find_sent("GET", "/nnrf-disc/v1/nf-instances");
+    if (context)
+        answer_sent(context, OGS_SBI_HTTP_STATUS_OK, NULL, "{\"validityPeriod\":3600,\"nfInstances\":[" AMF("1", "001") "]}");
+    ogs_snprintf(body, sizeof(body), "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"999\","
+            "\"mnc\":\"70\"}}},\"operationStatus\":\"MBS_SESSION_START_COMPLETE\"}", session.service_id);
+
+    for (i = 0; i < 2; i++) {
+        context = find_sent("POST", CONTEXTS);
+        CHECK(context != NULL);
+        if (!context)
+            return;
+        answer_sent(context, OGS_SBI_HTTP_STATUS_CREATED, i ? "http://127.0.1.1:7777" CONTEXTS "/c2" :
+                "http://127.0.1.1:7777" CONTEXTS "/c1", body);
+        mb_upf_accept_all();
+        forget_sent();
+
+        /* It started before the context was created */
+        amf_starts_at("2020-01-01T00:00:00Z");
+        CHECK(num_of_sent == 0);
+        if (!i)
+            amf_starts_at("2099-01-01T00:00:00Z");
+    }
+    receive_request("DELETE", session.uri, NULL, NULL);
+    CHECK(find_sent("DELETE", CONTEXTS "/c2") && !find_sent("DELETE", CONTEXTS "/c1"));
+    mb_upf_accept_all();
+    forget_sent();
+}
+
 /* TS 23.527 V19.5.0 clause 8.6 */
 static void test_path_failure_multicast(void)
 {
@@ -609,6 +659,7 @@ int main(void)
     test_mb_upf_restart_multicast();
     test_error_indication_multicast();
     test_n3mb_failures_broadcast();
+    test_amf_restart_broadcast();
     test_path_failure_multicast();
     test_amf_failure_multicast();
 
