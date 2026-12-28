@@ -148,6 +148,27 @@ static void keep_request(sent_t *sent, ogs_sbi_request_t *request)
     keep(sent, &request->http);
 }
 
+static cJSON *factors_of(const ogs_sbi_discovery_option_t *option)
+{
+    cJSON *factors = cJSON_CreateObject();
+    ogs_hash_t *hash = ogs_hash_make();
+    ogs_hash_index_t *hi;
+
+    ogs_sbi_discovery_option_set_mbs_params(option, hash, NULL);
+    ogs_sbi_discovery_option_set_more_params(option, hash, NULL);
+    for (hi = ogs_hash_first(hash); hi; hi = ogs_hash_next(hi)) {
+        cJSON *value = cJSON_Parse(ogs_hash_this_val(hi));
+
+        cJSON_AddItemToObject(factors, ogs_hash_this_key(hi), value ? value : cJSON_CreateString(ogs_hash_this_val(hi)));
+    }
+    ogs_sbi_http_hash_free(hash);
+    if (option->num_of_snssais)
+        cJSON_AddNumberToObject(factors, "sst", option->snssais[0].sst);
+    if (option->dnn)
+        cJSON_AddStringToObject(factors, "dnn", option->dnn);
+    return factors;
+}
+
 int __wrap_ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
 {
     sent_t *sent = &requests[num_of_request++];
@@ -157,6 +178,7 @@ int __wrap_ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
     sent->id = xact->id;
     if (xact->discovery_option->target_nf_instance_id)
         sent->target = strdup(xact->discovery_option->target_nf_instance_id);
+    sent->factors = factors_of(xact->discovery_option);
     return OGS_OK;
 }
 

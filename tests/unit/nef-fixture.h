@@ -50,6 +50,7 @@ typedef struct sent_s {
     size_t content_length;
     cJSON *json;
     char *target;               /* the NF instance that must receive a request */
+    cJSON *factors;             /* the other parameters to discover it */
     bool is_http1;              /* a request that does not start with HTTP/2 */
     ogs_pool_id_t id;           /* the stream of a response, the transaction of a request */
 } sent_t;

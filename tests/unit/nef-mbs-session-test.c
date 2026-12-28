@@ -730,6 +730,51 @@ static void test_deletion_of_a_session_with_a_subscription(void)
     free(path);
 }
 
+/* The MB-SMF with the lower value of priority is chosen, if the other does not have the features of the session. */
+static void test_mb_smf_with_the_features_of_the_session(void)
+{
+#define MB_SMF(id, priority, features) "{'nfInstanceId':'" id "','nfType':'MB_SMF','nfStatus':'REGISTERED'," \
+    "'priority':" priority ",'ipv4Addresses':['127.0.0.4'],'nfServices':[{'serviceInstanceId':'1'," \
+    "'serviceName':'nmbsmf-mbssession','versions':[{'apiVersionInUri':'v1','apiFullVersion':'1.0.0'}]," \
+    "'scheme':'http','nfServiceStatus':'REGISTERED','priority':" priority features "}]}"
+#define SMF_C "7a1f0c4e-0001-41f0-8000-00000000000c"
+#define SMF_D "7a1f0c4e-0001-41f0-8000-00000000000d"
+    static const struct { const char *attribute, *target; } cases[] = {
+        { "", SMF_C }, { ",'nrRedCapUeInfo':'NR_REDCAP_UE_ONLY'", SMF_D }, { ",'associatedSessionId':'x'", SMF_C },
+    };
+    ogs_sbi_nf_instance_t *nrf = ogs_sbi_self()->nrf_instance;
+    sent_t *r;
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        af_sends("POST", SESSIONS, fmt("{'afId':'af-1','mbsSession':{'tmgiAllocReq':true,'serviceType':'BROADCAST',"
+                "'mbsServiceArea':{'taiList':[" TAI("000001") "]}%s},'suppFeat':'3'}", cases[i].attribute));
+        answer(next_request_to("nnrf-disc"), 200, "{'validityPeriod':3600,'nfInstances':["
+                MB_SMF(SMF_C, "4", ",'supportedFeatures':'1'") "," MB_SMF(SMF_D, "5", ",'supportedFeatures':'2'") "]}", NULL);
+        r = next_request();
+        CHECK(r && r->target && !strcmp(r->target, cases[i].target));
+        CHECK(r && has(r, "/mbsSession/nrRedCapUeInfo", i == 1 ? "'NR_REDCAP_UE_ONLY'" : NULL));
+        answer(r, 400, "{'status':400}", NULL);
+    }
+
+    /* Without an NRF, the SCP chooses with the same criteria */
+    ogs_sbi_self()->nrf_instance = NULL;
+    af_sends("POST", SESSIONS, "{'afId':'af-1','mbsSession':{'tmgiAllocReq':true,'serviceType':'BROADCAST',"
+            "'snssai':{'sst':1},'dnn':'mbs','nrRedCapUeInfo':'NR_REDCAP_UE_ONLY','mbsServiceArea':{'taiList':[" TAI("000001") "],"
+            "'ncgiList':[{'tai':" TAI("000001") ",'cellList':[{'plmnId':" PLMN ",'nrCellId':'000000010'}]}]}},'suppFeat':'3'}");
+    r = next_request();
+    CHECK(r && !r->target && r->factors);
+    {
+        cJSON *expected = cJSON_Parse("{\"tai-list\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}],"
+                "\"preferred-features\":{\"nmbsmf-mbssession\":\"2\"},\"sst\":1,\"dnn\":\"mbs\"}");
+
+        CHECK(r && cJSON_Compare(r->factors, expected, true));
+        cJSON_Delete(expected);
+    }
+    answer(r, 400, "{'status':400}", NULL);
+    ogs_sbi_self()->nrf_instance = nrf;
+}
+
 int main(void)
 {
     fixture_setup(config);
@@ -740,6 +785,7 @@ int main(void)
     test_creation_that_the_mb_smf_refuses();
     test_requests_with_errors();
     test_place();
+    test_mb_smf_with_the_features_of_the_session();
     test_update();
     test_requests_that_cross();
     test_deletion_that_fails();

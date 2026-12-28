@@ -26,6 +26,10 @@
 extern "C" {
 #endif
 
+/* Features of Nmbsmf_MBSSession (TS 29.532 clause 6.2.8) */
+#define NMBSMF_MBSSESSION_MOCNS 1
+#define NMBSMF_MBSSESSION_REDCAP 2
+
 /* What the MB-SMF must serve; what is not known is NULL. */
 typedef struct nef_mb_smf_criteria_s {
     const cJSON *mbs_session_id;
@@ -33,6 +37,7 @@ typedef struct nef_mb_smf_criteria_s {
     const cJSON *external_area;     /* the one of the AF, if it sent this */
     const cJSON *s_nssai;
     const char *dnn;
+    uint64_t features;              /* of Nmbsmf_MBSSession, if possible */
 } nef_mb_smf_criteria_t;
 
 /*
@@ -42,6 +47,10 @@ typedef struct nef_mb_smf_criteria_s {
  */
 void nef_mb_smf_select(nef_txn_t *txn,
         const nef_mb_smf_criteria_t *criteria, void (*next)(nef_txn_t *txn));
+
+/* For the SCP, that chooses when it discovers for the NEF */
+void nef_mb_smf_set_factors(
+        const nef_txn_t *txn, ogs_sbi_discovery_option_t *option);
 
 const char *nef_mb_smf_id(const nef_txn_t *txn);
 

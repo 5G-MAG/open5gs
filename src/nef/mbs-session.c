@@ -230,6 +230,10 @@ void nef_handle_mbs_session_create(nef_txn_t *txn)
     criteria.external_area = get(requested, "extMbsServiceArea");
     criteria.s_nssai = get(session, "snssai");
     criteria.dnn = nef_json_string(session, "dnn");
+    if (get(session, "associatedSessionId"))
+        OGS_SBI_FEATURES_SET(criteria.features, NMBSMF_MBSSESSION_MOCNS);
+    if (get(session, "nrRedCapUeInfo"))
+        OGS_SBI_FEATURES_SET(criteria.features, NMBSMF_MBSSESSION_REDCAP);
     nef_mb_smf_select(txn, &criteria, session_mb_smf_selected);
 }
 

@@ -65,6 +65,21 @@ void __wrap_ogs_log_printf(ogs_log_level_e level, int id, ogs_err_t err, const c
     va_end(ap);
 }
 
+static int num_of_services_with_features(const cJSON *list, const char *name, const char *features)
+{
+    const cJSON *service = NULL;
+    int num = 0;
+
+    cJSON_ArrayForEach(service, list) {
+        const char *value = cJSON_GetStringValue(cJSON_GetObjectItem(service, "supportedFeatures"));
+
+        if (!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(service, "serviceName")), name) &&
+                (features ? value && !strcmp(value, features) : !value))
+            num++;
+    }
+    return num;
+}
+
 /* Without a slice in smf.info, the default S-NSSAI is the first of smf.mbsInfo, and an MBS session is created with it */
 static void test_default_s_nssai_of_mbs_info(void)
 {
@@ -118,6 +133,8 @@ static void test_mb_smf_is_registered_as_an_nf_of_its_own(void)
     CHECK(jstr_is(json, "nfType", "MB_SMF"));
     CHECK(jstr_is(json, "collocatedNfInstances.0.nfInstanceId", self->id));
     CHECK(cJSON_GetArraySize(jpath(json, "nfServiceList")) == 2);
+    CHECK(num_of_services_with_features(jpath(json, "nfServiceList"), "nmbsmf-mbssession", "3") == 1);
+    CHECK(num_of_services_with_features(jpath(json, "nfServiceList"), "nmbsmf-tmgi", NULL) == 1);
     CHECK(jstr_is(json, "mbSmfInfoList.1.tmgiRangeList.1.mbsServiceIdStart", "000100"));
     CHECK(jstr_is(json, "mbSmfInfoList.1.tmgiRangeList.1.mbsServiceIdEnd", "000101"));
     CHECK(jnum_is(json, "mbSmfInfoList.1.sNssaiInfoList.1.sNssai.sst", 1));

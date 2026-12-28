@@ -19,6 +19,7 @@
 
 #include "context.h"
 #include "mbs-nrf.h"
+#include "nmbsmf-handler.h"
 
 /* mbSmfInfoList has one entry */
 #define MB_SMF_INFO_KEY "1"
@@ -190,7 +191,8 @@ const ogs_s_nssai_t *smf_mbs_nrf_first_s_nssai(void)
 
 /* === NF instance of the MB-SMF ==================================================================================== */
 
-static void add_service(ogs_sbi_nf_instance_t *nf_instance, OpenAPI_service_name_e name, bool for_smf_and_amf);
+static void add_service(ogs_sbi_nf_instance_t *nf_instance, OpenAPI_service_name_e name, bool for_smf_and_amf,
+        uint64_t features);
 static OpenAPI_mb_smf_info_t *build_mb_smf_info(void);
 
 void smf_mbs_nrf_open(void)
@@ -215,17 +217,18 @@ void smf_mbs_nrf_open(void)
     ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_MBSF);
     ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_AF);
 
-    add_service(nf_instance, OpenAPI_service_name_nmbsmf_tmgi, false);
+    add_service(nf_instance, OpenAPI_service_name_nmbsmf_tmgi, false, 0);
     /* The AMF and the SMF consume ContextUpdate: TS 29.532 V19.3.0 clause 5.3.2.5.1, "The NF Service Consumer
      * (e.g. AMF or SMF) shall update the MBS session context" */
-    add_service(nf_instance, OpenAPI_service_name_nmbsmf_mbssession, true);
+    add_service(nf_instance, OpenAPI_service_name_nmbsmf_mbssession, true, NMBSMF_MBSSESSION_FEATURES);
 
     info = build_mb_smf_info();
     ogs_assert(ogs_sbi_mb_smf_info_add(nf_instance, MB_SMF_INFO_KEY, info));
     OpenAPI_mb_smf_info_free(info);
 }
 
-static void add_service(ogs_sbi_nf_instance_t *nf_instance, OpenAPI_service_name_e name, bool for_smf_and_amf)
+static void add_service(ogs_sbi_nf_instance_t *nf_instance, OpenAPI_service_name_e name, bool for_smf_and_amf,
+        uint64_t features)
 {
     ogs_sbi_nf_service_t *service = NULL;
 
@@ -238,6 +241,8 @@ static void add_service(ogs_sbi_nf_instance_t *nf_instance, OpenAPI_service_name
     ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_NEF);
     ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MBSF);
     ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AF);
+    if (features)
+        service->supported_features = ogs_uint64_to_string(features);
     if (for_smf_and_amf) {
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AMF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);

@@ -39,6 +39,8 @@ static void refuse_area(nef_txn_t *txn, const cJSON *criteria,
 static void add_reduced_area(cJSON *problem, const cJSON *criteria,
         const cJSON *area, bool is_first);
 
+static void add_preferred_features(cJSON *criteria, uint64_t features);
+
 /*
  * TS 29.522 V19.8.0 clause 4.4.29.2.2: “the NEF shall determine the target MB-SMF either by querying the NRF to discover and select an MB-SMF (service) instance that can handle this request, or based on local configuration; and”
  */
@@ -54,21 +56,12 @@ void nef_mb_smf_select(nef_txn_t *txn,
     char *uri = NULL;
 
     cJSON_DeleteItemFromObject(txn->state, "mbSmfId");
+    cJSON_DeleteItemFromObject(txn->state, "criteria");
 
     tmgi = nef_tmgi_find(cJSON_GetObjectItemCaseSensitive(
                 criteria->mbs_session_id, "tmgi"));
     if (tmgi) {
         nef_json_set_string(txn->state, "mbSmfId", tmgi->mb_smf_id);
-        next(txn);
-        return;
-    }
-
-    /*
-     * Without anything to choose with, or if the SCP discovers for the NEF,
-     * the discovery of the library is enough.
-     */
-    if (!client || (!criteria->mbs_session_id && !criteria->area &&
-                !criteria->s_nssai && !criteria->dnn)) {
         next(txn);
         return;
     }
@@ -89,7 +82,19 @@ void nef_mb_smf_select(nef_txn_t *txn,
                 cJSON_Duplicate(criteria->s_nssai, true));
     if (criteria->dnn)
         cJSON_AddStringToObject(json, "dnn", criteria->dnn);
+    if (criteria->features)
+        add_preferred_features(json, criteria->features);
     nef_json_set(txn->state, "criteria", json);
+
+    /*
+     * Without anything to choose with, or if the SCP discovers for the NEF,
+     * the discovery of the library is enough.
+     */
+    if (!client || !json->child) {
+        next(txn);
+        return;
+    }
+
     txn->handler = next;
 
     memset(&h, 0, sizeof(h));
@@ -112,10 +117,109 @@ void nef_mb_smf_select(nef_txn_t *txn,
     ogs_free(uri);
 }
 
+static void add_preferred_features(cJSON *criteria, uint64_t features)
+{
+    char *v = ogs_uint64_to_string(features);
+
+    ogs_assert(v);
+    cJSON_AddStringToObject(criteria, "features", v);
+    ogs_free(v);
+}
+
+static void set_preferred_features(
+        ogs_sbi_discovery_option_t *option, const cJSON *criteria);
+static bool add_tai(const cJSON *tai, const void *data);
+
+/*
+ * TS 29.500 V19.7.1 clause 6.10.3.2: “it shall include in the HTTP/2 request
+ * message the necessary NF service discovery factors”
+ */
+void nef_mb_smf_set_factors(
+        const nef_txn_t *txn, ogs_sbi_discovery_option_t *option)
+{
+    const cJSON *criteria =
+        cJSON_GetObjectItemCaseSensitive(txn->state, "criteria");
+    const cJSON *id = cJSON_GetObjectItemCaseSensitive(
+            criteria, "mbsSessionId");
+    const cJSON *s_nssai = cJSON_GetObjectItemCaseSensitive(criteria, "sNssai");
+    const char *dnn = nef_json_string(criteria, "dnn");
+
+    if (!criteria)
+        return;
+
+    /* The MB-SMF of an SSM is the one that has the session, if any has it */
+    if (cJSON_GetObjectItemCaseSensitive(id, "tmgi")) {
+        OpenAPI_mbs_session_id_t *MbsSessionId =
+            OpenAPI_mbs_session_id_parseFromJSON((cJSON *)id);
+
+        if (MbsSessionId) {
+            ogs_sbi_discovery_option_add_mbs_session_id(option, MbsSessionId);
+            OpenAPI_mbs_session_id_free(MbsSessionId);
+        }
+    }
+    cJSON_Delete(nef_area_filter(
+                cJSON_GetObjectItemCaseSensitive(criteria, "area"),
+                add_tai, option));
+    if (s_nssai) {
+        const char *sd = nef_json_string(s_nssai, "sd");
+        ogs_s_nssai_t value;
+
+        value.sst = cJSON_GetNumberValue(
+                cJSON_GetObjectItemCaseSensitive(s_nssai, "sst"));
+        value.sd = ogs_s_nssai_sd_from_string(sd);
+        ogs_sbi_discovery_option_add_snssais(option, &value);
+    }
+    if (dnn)
+        ogs_sbi_discovery_option_set_dnn(option, (char *)dnn);
+    set_preferred_features(option, criteria);
+}
+
+/* TS 29.532 V19.3.0 table 6.2.8-1: “The NF service consumer may use the feature for selecting an MB-SMF supporting the NrRedCapUeInfo” */
+static void set_preferred_features(
+        ogs_sbi_discovery_option_t *option, const cJSON *criteria)
+{
+    const char *features = nef_json_string(criteria, "features");
+
+    if (features)
+        ogs_sbi_discovery_option_add_preferred_features(option,
+                OpenAPI_service_name_nmbsmf_mbssession, features);
+}
+
+static bool is_same_tai(const OpenAPI_tai_t *a, const OpenAPI_tai_t *b);
+
+/* Once, though the area has several cells of it */
+static bool add_tai(const cJSON *tai, const void *data)
+{
+    ogs_sbi_discovery_option_t *option = (ogs_sbi_discovery_option_t *)data;
+    OpenAPI_tai_t *Tai = OpenAPI_tai_parseFromJSON((cJSON *)tai);
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!Tai)
+        return false;
+    OpenAPI_list_for_each(option->tai_list, node)
+        if (is_same_tai(node->data, Tai))
+            break;
+    if (!node)
+        ogs_sbi_discovery_option_add_tai(option, Tai);
+    OpenAPI_tai_free(Tai);
+    return true;
+}
+
+static bool is_same_tai(const OpenAPI_tai_t *a, const OpenAPI_tai_t *b)
+{
+    return !strcmp(a->plmn_id->mcc, b->plmn_id->mcc) &&
+        !strcmp(a->plmn_id->mnc, b->plmn_id->mnc) &&
+        !ogs_strcasecmp(a->tac, b->tac) &&
+        !ogs_strcasecmp(a->nid ? a->nid : "", b->nid ? b->nid : "");
+}
+
 const char *nef_mb_smf_id(const nef_txn_t *txn)
 {
     return nef_json_string(txn->state, "mbSmfId");
 }
+
+static const char *choose(const cJSON *nf_instances, const cJSON *criteria);
+static bool serves_area(const cJSON *nf_instance, const cJSON *area);
 
 static void discovered(nef_txn_t *txn, nef_answer_t *answer)
 {
@@ -124,7 +228,8 @@ static void discovered(nef_txn_t *txn, nef_answer_t *answer)
     const cJSON *area = cJSON_GetObjectItemCaseSensitive(criteria, "area");
     const cJSON *nf_instances = cJSON_GetObjectItemCaseSensitive(
             answer->json, "nfInstances");
-    const cJSON *nf_instance = NULL, *chosen = NULL, *best = NULL;
+    const cJSON *nf_instance = NULL, *best = NULL;
+    const char *chosen = NULL;
     OpenAPI_search_result_t *SearchResult = NULL;
     int best_count = 0;
 
@@ -158,23 +263,81 @@ static void discovered(nef_txn_t *txn, nef_answer_t *answer)
             best = nf_instance;
             best_count = count;
         }
-        if (count < nef_area_count(area))
-            continue;
-        if (!chosen || serves_session(nf_instance, criteria))
-            chosen = nf_instance;
     }
 
-    if (area && !chosen && cJSON_GetArraySize(nf_instances)) {
+    chosen = choose(nf_instances, criteria);
+    if (area && !chosen && best_count < nef_area_count(area) && cJSON_GetArraySize(nf_instances)) {
         refuse_area(txn, criteria, best, nf_instances);
         cJSON_Delete(criteria);
         return;
     }
 
     if (chosen)
-        nef_json_set_string(txn->state, "mbSmfId",
-                nef_json_string(chosen, "nfInstanceId"));
+        nef_json_set_string(txn->state, "mbSmfId", chosen);
     cJSON_Delete(criteria);
     txn->handler(txn);
+}
+
+/*
+ * The one that has the session, if any has it, and then the one with what is
+ * preferred, and by priority and capacity
+ */
+static const char *choose(const cJSON *nf_instances, const cJSON *criteria)
+{
+    const cJSON *area = cJSON_GetObjectItemCaseSensitive(criteria, "area");
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    ogs_sbi_candidate_t *candidates = NULL;
+    const cJSON *nf_instance = NULL;
+    ogs_sbi_nf_instance_t *chosen = NULL;
+    bool has_session = false;
+    int num = 0;
+
+    candidates = ogs_calloc(
+            cJSON_GetArraySize(nf_instances) + 1, sizeof(*candidates));
+    ogs_assert(candidates);
+    ogs_sbi_discovery_option_add_service_names(
+            option, OpenAPI_service_name_nmbsmf_mbssession);
+    set_preferred_features(option, criteria);
+    if (ogs_sbi_self()->nf_profile.locality)
+        ogs_sbi_discovery_option_set_preferred_locality(
+                option, ogs_sbi_self()->nf_profile.locality);
+
+    cJSON_ArrayForEach(nf_instance, nf_instances) {
+        const char *id = nef_json_string(nf_instance, "nfInstanceId");
+        ogs_sbi_nf_instance_t *known =
+            id ? ogs_sbi_nf_instance_find((char *)id) : NULL;
+
+        if (!known || !can_serve(nf_instance, criteria) ||
+            !serves_area(nf_instance, area))
+            continue;
+        if (serves_session(nf_instance, criteria) != has_session) {
+            if (has_session)
+                continue;
+            has_session = true;
+            num = 0;
+        }
+        ogs_sbi_candidate_from_nf_instance(&candidates[num++], known, option);
+    }
+
+    num = ogs_sbi_candidate_prefer(
+            candidates, num, option, OGS_SBI_PREFERENCE_LOCALITY);
+    chosen = ogs_sbi_candidate_select(candidates, num, ogs_random32());
+    ogs_free(candidates);
+    ogs_sbi_discovery_option_free(option);
+    return chosen ? chosen->id : NULL;
+}
+
+static bool serves_area(const cJSON *nf_instance, const cJSON *area)
+{
+    cJSON *part = NULL;
+    int count;
+
+    if (!area)
+        return true;
+    part = nef_area_filter(area, serves_tai, nf_instance);
+    count = nef_area_count(part);
+    cJSON_Delete(part);
+    return count == nef_area_count(area);
 }
 
 /* === mbSmfInfoList ======================================================== */

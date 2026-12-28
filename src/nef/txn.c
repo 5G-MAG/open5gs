@@ -19,6 +19,7 @@
 
 #include "txn.h"
 #include "event.h"
+#include "mb-smf.h"
 #include "resource.h"
 #include "sbi-path.h"
 
@@ -129,7 +130,9 @@ void nef_txn_send(nef_txn_t *txn, nef_request_t *request, nef_next_f next)
                 option, (char *)request->nf_instance_id);
         nf_instance =
             ogs_sbi_nf_instance_find((char *)request->nf_instance_id);
-    }
+    } else if (ogs_sbi_service_name_to_nf_type(request->service_name) ==
+            OpenAPI_nf_type_MB_SMF)
+        nef_mb_smf_set_factors(txn, option);
     if (request->tai)
         ogs_sbi_discovery_option_set_tai(option, (ogs_5gs_tai_t *)request->tai);
 
