@@ -75,9 +75,11 @@ smf:
 #  # creates, updates and deletes an MBS Policy Association at a PCF discovered through the NRF
 #  # (Npcf_MBSPolicyControl, TS 29.537). Off when absent. failureAction is what the MB-SMF does with an MBS session
 #  # the PCF answers MBS_POLICY_CONTEXT_DENIED ("may reject or allow"): reject or allow; it is required with enabled.
+#  # uri is the apiRoot of the PCF for all the MBS sessions, that is then used without asking the NRF.
 #  mbsPolicyControl:
 #    enabled: true
 #    failureAction: reject
+#    uri: http://127.0.0.13:7777
 #  # QoS parameters of the MBS QoS flows that neither the AF nor the PCF give. arp: the ARP of a flow without PCF and without
 #  # reqMbsArp in its MBS service information, by its reservation priority (mbsSdfResPrio, PRIO_1 to PRIO_16); the entry
 #  # without mbsSdfResPrio is for the other flows. priorityLevel is 1 to 15, and mayPreempt and preemptable are false when

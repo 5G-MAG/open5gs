@@ -51,6 +51,10 @@ typedef struct smf_mbs_pcf_answer_s {
     const char *title;
 } smf_mbs_pcf_answer_t;
 
+/* The PCF of `smf.mbsPolicyControl.uri`, its apiRoot, that is used without the NRF. Returns false when \p uri is not one. */
+bool smf_mbs_pcf_configure(const char *uri);
+void smf_mbs_pcf_final(void);
+
 /* What the MB-SMF does with the answer of the PCF to an operation (TS 29.532 V18.6.0 tables 6.2.3.2.3.1-3 and
  * 6.2.3.3.3.1-3, the cause "e.g. if the PCF rejected the creation or update of an MBS Policy Association with the
  * same error"). \p pcf_status is the HTTP status, \p pcf_cause the cause of its problem details (or NULL). */

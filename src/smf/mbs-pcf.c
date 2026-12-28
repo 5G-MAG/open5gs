@@ -18,6 +18,7 @@
  */
 
 #include "mbs-pcf.h"
+#include "mbs-config.h"
 #include "mbs-pcc.h"
 #include "mbs-chf.h"
 #include "mbs-sbi.h"
@@ -265,6 +266,27 @@ ogs_sbi_request_t *smf_npcf_mbspolicycontrol_build_delete(smf_mbs_sess_t *mbs_se
     return request;
 }
 
+/* The PCF of the configuration */
+
+static char *configured_pcf;
+
+bool smf_mbs_pcf_configure(const char *uri)
+{
+    if (!smf_mbs_config_is_api_root(uri))
+        return false;
+    smf_mbs_pcf_final();
+    configured_pcf = ogs_strdup(uri);
+    ogs_assert(configured_pcf);
+    return true;
+}
+
+void smf_mbs_pcf_final(void)
+{
+    if (configured_pcf)
+        ogs_free(configured_pcf);
+    configured_pcf = NULL;
+}
+
 /* The exchange in flight */
 
 static void pcf_timeout_cb(void *data)
@@ -339,8 +361,11 @@ static void redirected_answered(uint32_t key, ogs_sbi_message_t *message, const 
     }
 
     if (mbs_sess->pcf_pending == SMF_MBS_PCF_OP_CREATE) {
-        if (message->res_status == OGS_SBI_HTTP_STATUS_CREATED && message->http.location)
-            mbs_sess->pcf_client = ogs_sbi_client_from_uri(message->http.location);
+        ogs_sbi_client_t *client = message->res_status == OGS_SBI_HTTP_STATUS_CREATED && message->http.location ?
+            ogs_sbi_client_from_uri(message->http.location) : NULL;
+
+        if (client)
+            mbs_sess->pcf_client = client;
     } else if (location && take_policy_id(mbs_sess, location)) {
         mbs_sess->pcf_client = ogs_sbi_client_from_uri(location);
     }
@@ -385,6 +410,10 @@ static bool pcf_send(smf_mbs_sess_t *mbs_sess, smf_mbs_pcf_op_e op, ogs_sbi_stre
 
     mbs_sess->pcf_pending = op;
     mbs_sess->pcf_stream_id = stream ? ogs_sbi_id_from_stream(stream) : 0;
+
+    /* TS 29.513 V19.7.0 clause 8.6.1: “In addition, PCF information may also be locally configured in the MB-SMF.” */
+    if (configured_pcf && op == SMF_MBS_PCF_OP_CREATE)
+        mbs_sess->pcf_client = ogs_sbi_client_from_uri(configured_pcf);
 
     if (mbs_sess->pcf_client) {
         ogs_sbi_request_t *request = build(mbs_sess, data);

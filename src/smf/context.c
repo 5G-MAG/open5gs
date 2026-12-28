@@ -221,6 +221,7 @@ void smf_context_final(void)
     smf_mbs_nrf_final();
     smf_mbs_redirect_final();
     smf_mbs_qos_final();
+    smf_mbs_pcf_final();
     smf_mbs_upf_final();
     smf_mbs_upf_nrf_final();
     smf_pdu_charging_final();
@@ -1324,7 +1325,7 @@ int smf_context_parse_config(void)
                     /* TS 23.247 V19.3.0 clause 7.1.1.3: “Deployment of dynamic PCC is optional.” Off unless enabled is
                      * true; failureAction (reject or allow) is required with it, no clause gives a default. */
                     ogs_yaml_iter_t pcf_iter;
-                    const char *enabled = NULL, *failure_action = NULL;
+                    const char *enabled = NULL, *failure_action = NULL, *uri = NULL;
 
                     ogs_yaml_iter_recurse(&smf_iter, &pcf_iter);
                     while (ogs_yaml_iter_next(&pcf_iter)) {
@@ -1334,6 +1335,8 @@ int smf_context_parse_config(void)
                             enabled = ogs_yaml_iter_value(&pcf_iter);
                         } else if (!strcmp(pcf_key, "failureAction")) {
                             failure_action = ogs_yaml_iter_value(&pcf_iter);
+                        } else if (!strcmp(pcf_key, "uri")) {
+                            uri = ogs_yaml_iter_value(&pcf_iter);
                         } else {
                             ogs_error("unknown key `smf.mbsPolicyControl.%s`", pcf_key);
                             return OGS_ERROR;
@@ -1343,6 +1346,10 @@ int smf_context_parse_config(void)
                         ogs_error("`smf.mbsPolicyControl` [enabled: %s, failureAction: %s] is not acceptable: "
                                 "enabled is true or false; with true, failureAction is reject or allow",
                                 enabled ? enabled : "", failure_action ? failure_action : "");
+                        return OGS_ERROR;
+                    }
+                    if (uri && !smf_mbs_pcf_configure(uri)) {
+                        ogs_error("`smf.mbsPolicyControl.uri` [%s] is not acceptable: http(s)://authority", uri);
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "mbsOutOfAreaGracePeriod")) {

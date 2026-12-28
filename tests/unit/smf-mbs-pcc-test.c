@@ -18,6 +18,7 @@
  */
 
 #include "smf-mbs-harness.h"
+#include "mbs-pcf.h"
 #include "ngap-build.h"
 #include "mbs-pcc.h"
 
@@ -678,6 +679,40 @@ static void test_another_pcf_serves_the_session(void)
     forget_sent();
 }
 
+/* TS 29.513 V19.7.0 clause 8.6.1: “In addition, PCF information may also be locally configured in the MB-SMF.” */
+static void test_the_pcf_of_the_configuration(void)
+{
+    sent_request_t *request = NULL;
+
+    CHECK(!smf_mbs_pcf_configure("127.0.0.13:7777") && !smf_mbs_pcf_configure("http://127.0.0.13/a"));
+    CHECK(!smf_mbs_pcf_configure("http://"));
+    CHECK(smf_mbs_pcf_configure(PCF("7")));
+
+    receive_request("POST", MBS_SESSIONS, CREATE_WITH(COMPONENT("1", "\"mbsQoSReq\":{\"5qi\":7}")), NULL);
+    CHECK(!find_sent("GET", "/nnrf-disc/v1/nf-instances"));
+    request = find_sent("POST", PCF("7") POLICIES);
+    CHECK(request != NULL);
+    ogs_assert(request);
+    answer_sent(request, OGS_SBI_HTTP_STATUS_CREATED, PCF("7") POLICIES "/42", NO_DECISION);
+    session_established();
+    CHECK(receive_request("PATCH", session_uri(), UPDATE_5QI("8"), OGS_SBI_CONTENT_PATCH_TYPE) == 0);
+    answer_sent(find_sent("POST", PCF("7") POLICIES "/42/update"), OGS_SBI_HTTP_STATUS_OK, NULL, NO_DECISION);
+    mb_upf_accept_all();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    release_session();
+
+    /* nobody is there */
+    receive_request("POST", MBS_SESSIONS, CREATE_WITH(COMPONENT("1", "\"mbsQoSReq\":{\"5qi\":7}")), NULL);
+    request = find_sent("POST", PCF("7") POLICIES);
+    CHECK(request != NULL);
+    ogs_assert(request);
+    request->cb(OGS_TIMEUP, NULL, request->data);
+    handle_events();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT && !the_session());
+    forget_sent();
+    smf_mbs_pcf_final();
+}
+
 /* The NF that was selected for a service of the session is kept in the session, and goes with it */
 static void test_nothing_is_left_of_a_session(void)
 {
@@ -717,6 +752,7 @@ int main(void)
     test_a_session_ambr_of_several_flows();
     test_charging_data();
     test_another_pcf_serves_the_session();
+    test_the_pcf_of_the_configuration();
     test_nothing_is_left_of_a_session();
 
     printf("smf-mbs-pcc: %d checks, %d failed\n", checks, failures);
