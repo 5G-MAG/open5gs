@@ -477,7 +477,7 @@ static void test_a1a2a6ce3af6_dnn_snssai(void)
         CHECK(dnn->len == 4 && memcmp(dnn->data, "\x03mbs", 4) == 0);
         CHECK(nssai->presence);
         CHECK(nssai->len == 4 && ((uint8_t *)nssai->data)[0] == 3);
-        /* TS 29.244 V18.10.0 clause 8.2.176, TS 23.003 clause 28.4.2: the SD most significant octet first */
+        /* TS 29.244 V19.6.0 clause 8.2.176, TS 23.003 clause 28.4.2: the SD most significant octet first */
         CHECK(nssai->len == 4 && memcmp(nssai->data, "\x03\x00\x00\xab", 4) == 0);
     }
     snssai = smf_mbs_sess_build_snssai(mbs_sess);
@@ -930,8 +930,8 @@ static void test_ee006c1217ed_location_dependent_parts_use_different_ssm(void)
 /* TS 29.532 V18.6.0 cl. 5.3.2.2.1: "If the MBS service area received in the request cannot be entirely covered by
  * the MB-SMF service area, the MB-SMF shall reduce the MBS service area to be within the MB-SMF service area and
  * continue the Create service operation using the reduced MBS service area." */
-/* TS 29.518 V18.14.0 table 6.5.6.2.2-1 NOTE 1: "Either the mbsServiceAreaInfoList IE or the mbsServiceArea IE shall be
- * present." A broadcast session requested without an MBS service area takes the MB-SMF service area; an MB-SMF with none
+/* TS 29.518 V19.8.0 table 6.5.6.2.2-1: “Either the mbsServiceAreaInfoList IE or the mbsServiceArea IE shall be
+ * present.” A broadcast session requested without an MBS service area takes the MB-SMF service area; an MB-SMF with none
  * configured has none to give. */
 static void test_own_service_area(void)
 {

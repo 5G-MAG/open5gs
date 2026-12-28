@@ -71,7 +71,7 @@ static void multicast_transport_information_func(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, -1, ogs_pfcp_parse_multicast_transport_information(&mti, &octet));
 }
 
-/* TS 29.244 V18.10.0 clause 7.1: a field of several octets goes most significant octet first, so the C-TEID is in
+/* TS 29.244 V19.6.0 clause 7.1: a field of several octets goes most significant octet first, so the C-TEID is in
  * octets 6 to 9 of the Multicast Transport Information as on the N3mb G-PDUs; the structure keeps it as received,
  * like the addresses beside it. */
 static void multicast_transport_information_c_teid_func(abts_case *tc, void *data)
