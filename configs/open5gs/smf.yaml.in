@@ -15,6 +15,10 @@ smf:
 #  # Validity of the TMGIs that the MB-SMF allocates or refreshes, in seconds (TS 29.532 clause 5.2.2.2.1, the
 #  # expiration time of the TMGIs); 7200 when absent.
 #  mbsTmgiValidity: 7200
+#  # Whether a location dependent broadcast MBS session can be created with a TMGI that another MB-SMF allocated (TS 23.247
+#  # clause 7.3.4, TS 29.532 clause 5.3.2.2.1, an operator's policy): true or false; true when absent. With mbsInfo.tmgiRange,
+#  # a TMGI of this range is not of another MB-SMF.
+#  mbsAcceptForeignTmgi: true
 #  # Seconds without MBS data after which a multicast MBS session is deactivated; the MB-UPF then buffers the data that comes,
 #  # which activates it again (TS 23.247 clause 7.2.5). When absent, only the AF activates and deactivates it.
 #  mbsInactivityTime: 60

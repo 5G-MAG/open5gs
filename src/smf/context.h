@@ -227,7 +227,7 @@ typedef struct smf_context_s {
     ogs_list_t mbs_fsa_id_list;
 
     /* Operator policy (smf.yaml `mbsAcceptForeignTmgi`): the MB-SMF accepts, for a location dependent broadcast MBS
-     * session, a TMGI that another MB-SMF allocated. Off unless configured. */
+     * session, a TMGI that another MB-SMF allocated. On unless configured. */
     bool mbs_accept_foreign_tmgi;
 
     /* Seconds a TMGI stays allocated from its allocation or refresh (smf.yaml `mbsTmgiValidity`) */

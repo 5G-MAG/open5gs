@@ -184,6 +184,18 @@ void smf_mbs_nrf_tmgi_range(uint32_t *first, uint32_t *last)
     *last = config.has_tmgi_range ? config.tmgi_last : OGS_MAX_MBS_SERVICE_ID;
 }
 
+bool smf_mbs_nrf_tmgi_is_of_own_range(const ogs_tmgi_t *tmgi)
+{
+    ogs_plmn_id_t plmn_id;
+    uint32_t id = 0;
+
+    ogs_assert(tmgi);
+
+    return config.has_tmgi_range && smf_tmgi_own_plmn(&plmn_id) &&
+        !memcmp(&plmn_id, &tmgi->plmn_id, OGS_PLMN_ID_LEN) &&
+        parse_mbs_service_id(tmgi->mbs_service_id, &id) && id >= config.tmgi_first && id <= config.tmgi_last;
+}
+
 const ogs_s_nssai_t *smf_mbs_nrf_first_s_nssai(void)
 {
     return config.has_first_s_nssai ? &config.first_s_nssai : NULL;

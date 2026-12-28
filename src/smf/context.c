@@ -140,6 +140,7 @@ void smf_context_init(void)
     /* Initialize SMF context */
     memset(&self, 0, sizeof(smf_context_t));
     smf_ctf_config_init(&self.ctf_config);
+    self.mbs_accept_foreign_tmgi = true;
     self.mbs_tmgi_validity = OGS_DEFAULT_EXPIRATION_TIME_VALIDITY;
     self.diam_config = &g_diam_conf;
     ogs_cpystrn(self.iptv.mld_rule, "mld", sizeof(self.iptv.mld_rule));
@@ -1247,9 +1248,8 @@ int smf_context_parse_config(void)
                         }
                     } while (ogs_yaml_iter_type(&ids_iter) == YAML_SEQUENCE_NODE);
                 } else if (!strcmp(smf_key, "mbsAcceptForeignTmgi")) {
-                    /* TS 29.532 V18.6.0 cl. 5.3.2.2.1: "For a location dependent broadcast MBS session, based on
-                     * operator's policy, the MB-SMF shall accept a TMGI value allocated by another MB-SMF." The
-                     * policy is this key, `true` or `false`; with none the MB-SMF accepts only TMGIs it allocated. */
+                    /* TS 23.247 V19.3.0 clause 7.3.4: “an MB-SMF shall accept TMGIs allocated by other MB-SMF.” and TS 29.532 V19.3.0 clause 5.3.2.2.1: “For a location dependent broadcast MBS session, based on operator's policy, the MB-SMF shall accept a TMGI value allocated by another MB-SMF.”
+                     * [Implementation-defined] Jaime (UPV): the policy is to accept them unless this key is `false`. */
                     const char *value = ogs_yaml_iter_value(&smf_iter);
 
                     if (!smf_mbs_foreign_tmgi_configure(value)) {

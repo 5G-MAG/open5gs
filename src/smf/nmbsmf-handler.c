@@ -37,6 +37,7 @@
 #include "mbs-subsc.h"
 #include "mbs-subsc-context.h"
 #include "mbs-n3mb.h"
+#include "mbs-nrf.h"
 #include "mbs-tmgi.h"
 #include "namf-handler.h"
 #include "mbs-individual.h"
@@ -725,7 +726,9 @@ void smf_nmbsmf_take_associated_session_id(smf_mbs_sess_t *mbs_sess, const OpenA
 }
 
 /* Whether the Create request names a TMGI that this MB-SMF did not allocate and is to accept (adding it to its TMGIs,
- * *tmgi): a location dependent broadcast MBS session, and the operator's policy (smf.mbsAcceptForeignTmgi) says so. */
+ * *tmgi): a location dependent broadcast MBS session, and the operator's policy (smf.mbsAcceptForeignTmgi) says so.
+ * [Implementation-defined] Jaime (UPV): one of the tmgiRange of this MB-SMF is not of another: it was deallocated or it
+ * expired. */
 smf_nmbsmf_foreign_tmgi_e smf_nmbsmf_accept_foreign_tmgi(const OpenAPI_ext_mbs_session_t *session,
         const ogs_tmgi_t *received, bool is_multicast, ogs_tmgi_t **tmgi)
 {
@@ -736,7 +739,7 @@ smf_nmbsmf_foreign_tmgi_e smf_nmbsmf_accept_foreign_tmgi(const OpenAPI_ext_mbs_s
     ogs_assert(tmgi);
 
     if (is_multicast || !(session->is_location_dependent && session->location_dependent) ||
-            !smf_mbs_accepts_foreign_tmgi())
+            !smf_mbs_accepts_foreign_tmgi() || smf_mbs_nrf_tmgi_is_of_own_range(received))
         return SMF_NMBSMF_FOREIGN_TMGI_NOT_ACCEPTED;
 
     *tmgi = smf_tmgi_add_foreign(received, &invalid);

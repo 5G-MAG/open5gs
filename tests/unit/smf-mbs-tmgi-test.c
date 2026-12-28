@@ -27,6 +27,7 @@ static const char *test_config =
     "smf:\n"
     "  mbsServiceArea:\n    taiList:\n"
     "      - plmn_id:\n          mcc: 999\n          mnc: 70\n        tac: \"000001\"\n"
+    "  mbsInfo:\n    tmgiRange:\n      start: \"100000\"\n      end: \"1fffff\"\n"
     "  sbi:\n    server:\n      - address: 127.0.0.4\n        port: 7777\n"
     "    client:\n      nrf:\n        - uri: http://127.0.0.10:7777\n"
     "  pfcp:\n    server:\n      - address: 127.0.0.4\n    client:\n      upf:\n        - address: 127.0.0.7\n"
@@ -149,6 +150,45 @@ static void test_the_tmgi_of_a_failed_create_is_given_up(void)
     CHECK(smf_tmgi_count() == 0);
 }
 
+#define OF_ANOTHER_MB_SMF "\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"0dEaD1\"," \
+    "\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}}"
+#define LOCATION_DEPENDENT ",\"locationDependent\":true,\"mbsServiceArea\":{\"taiList\":[" \
+    "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}]}"
+
+/* TS 23.247 V19.3.0 clause 7.3.4: “an MB-SMF shall accept TMGIs allocated by other MB-SMF.” */
+static void test_the_tmgi_of_another_mb_smf(void)
+{
+    /* it goes with the session: the other MB-SMF is the one that can give it again */
+    CHECK(create_session(OF_ANOTHER_MB_SMF, "BROADCAST", LOCATION_DEPENDENT, OGS_PFCP_CAUSE_REQUEST_ACCEPTED) == 201);
+    CHECK(smf_tmgi_count() == 1);
+    release_session();
+    CHECK(smf_tmgi_count() == 0);
+
+    /* only for a location dependent broadcast session */
+    CHECK(create_session(OF_ANOTHER_MB_SMF, "BROADCAST", "", OGS_PFCP_CAUSE_REQUEST_ACCEPTED) == 404);
+    CHECK(create_session(OF_ANOTHER_MB_SMF, "MULTICAST", LOCATION_DEPENDENT, OGS_PFCP_CAUSE_REQUEST_ACCEPTED) == 404);
+
+    /* the operator's policy */
+    CHECK(smf_mbs_foreign_tmgi_configure("false"));
+    CHECK(create_session(OF_ANOTHER_MB_SMF, "BROADCAST", LOCATION_DEPENDENT, OGS_PFCP_CAUSE_REQUEST_ACCEPTED) == 404);
+    CHECK(smf_mbs_foreign_tmgi_configure("true"));
+    CHECK(smf_tmgi_count() == 0);
+}
+
+/* One of the MBS Service IDs that this MB-SMF allocates is not of another MB-SMF: it was deallocated, or it expired */
+static void test_an_own_tmgi_that_is_no_longer_allocated(void)
+{
+    char id[256];
+
+    CHECK(create_session("\"tmgiAllocReq\":true", "BROADCAST", "", OGS_PFCP_CAUSE_REQUEST_ACCEPTED) == 201);
+    take_tmgi(id, sizeof(id));
+    release_session();
+    CHECK(create_session(id, "BROADCAST", LOCATION_DEPENDENT, OGS_PFCP_CAUSE_REQUEST_ACCEPTED) == 201);
+    release_session();
+    CHECK(deallocate(id) == 204);
+    CHECK(create_session(id, "BROADCAST", LOCATION_DEPENDENT, OGS_PFCP_CAUSE_REQUEST_ACCEPTED) == 404);
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -161,6 +201,8 @@ int main(void)
     test_the_tmgi_outlives_the_session_it_was_allocated_with();
     test_the_tmgi_without_session_expires();
     test_the_tmgi_of_a_failed_create_is_given_up();
+    test_the_tmgi_of_another_mb_smf();
+    test_an_own_tmgi_that_is_no_longer_allocated();
 
     printf("smf-mbs-tmgi: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
