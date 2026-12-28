@@ -108,6 +108,7 @@ void ogs_sbi_context_final(void)
     ogs_pool_final(&xact_pool);
 
     ogs_sbi_overload_final();
+    ogs_sbi_availability_final();
 
     ogs_sbi_nf_instance_remove_all();
 
@@ -414,6 +415,13 @@ int ogs_sbi_context_parse_config(
                             if (rv != OGS_OK) {
                                 ogs_error("ogs_sbi_context_parse_server_"
                                         "config() failed");
+                                return rv;
+                            }
+                        } else if (!strcmp(sbi_key, "availability")) {
+                            rv = ogs_sbi_availability_parse_config(&sbi_iter);
+                            if (rv != OGS_OK) {
+                                ogs_error("ogs_sbi_availability_parse_config()"
+                                        " failed");
                                 return rv;
                             }
                         } else if (!strcmp(sbi_key, "client")) {

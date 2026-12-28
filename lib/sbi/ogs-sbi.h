@@ -204,6 +204,7 @@
 
 #include "sbi/server.h"
 #include "sbi/client.h"
+#include "sbi/availability.h"
 #include "sbi/redirect.h"
 #include "sbi/context.h"
 #include "sbi/json-body.h"

@@ -212,6 +212,20 @@ nef:
 #      # No 'delegated' section; defaults to AUTO delegation
 #
 ################################################################################
+# Requests that this instance does not take, none without this section
+################################################################################
+#  o out_of_service: true to answer all the requests with a 500 NF_FAILOVER, or
+#    a list of services for a 500 NF_SERVICE_FAILOVER, so that the consumer
+#    chooses another instance
+#  o requests_per_second: the ones of each consumer; the others are answered
+#    with a 429, but the DELETEs and the ones with a priority over the default
+#  sbi:
+#    availability:
+#      out_of_service: false
+#      requests_per_second: 100  # 1 to 100000
+#      retry_after: 5  # seconds, 1 to 3600, of the 429; not sent if absent
+#
+################################################################################
 # HTTPS scheme with TLS
 ################################################################################
 #  o Set as default if not individually set
