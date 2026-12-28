@@ -40,6 +40,9 @@ int upf_pfcp_send_session_modification_response(
 int upf_pfcp_send_session_deletion_response(ogs_pfcp_xact_t *xact,
         upf_sess_t *sess, upf_n19mb_answer_t *mbs);
 
+/* \p n4buf holds the IEs of the PFCP Session Report Request, and is freed */
+int upf_pfcp_send_session_report(upf_sess_t *sess, ogs_pkbuf_t *n4buf);
+int upf_pfcp_n4mb_send_session_report(upf_mbs_sess_t *mbs_sess, ogs_pkbuf_t *n4buf);
 int upf_pfcp_send_session_report_request(
         upf_sess_t *sess, ogs_pfcp_user_plane_report_t *report);
 

@@ -22,6 +22,7 @@
 #include "pfcp-path.h"
 #include "n4-build.h"
 #include "n4mb-build.h"
+#include "smf-set.h"
 
 static void pfcp_node_fsm_init(ogs_pfcp_node_t *node, bool try_to_associate)
 {
@@ -337,36 +338,52 @@ int upf_pfcp_send_session_deletion_response(ogs_pfcp_xact_t *xact,
 
 static void mbs_report_timeout(ogs_pfcp_xact_t *xact, void *data)
 {
+    upf_mbs_sess_t *mbs_sess = upf_mbs_sess_find_by_seid((uintptr_t)data);
+
     ogs_error("No PFCP Session Report Response of the CP function (MBS session)");
+    if (mbs_sess)
+        upf_smf_set_report_not_answered(NULL, mbs_sess, xact);
 }
 
 /* A PFCP Session Report Request of an MBS session: to the MB-SMF, with its SEID */
 int upf_pfcp_n4mb_send_session_report_request(
         upf_mbs_sess_t *mbs_sess, ogs_pfcp_user_plane_report_t *report)
 {
-    int rv;
     ogs_pkbuf_t *n4buf = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(report);
+
+    n4buf = ogs_pfcp_build_session_report_request(OGS_PFCP_SESSION_REPORT_REQUEST_TYPE, report);
+    if (!n4buf) {
+        ogs_error("ogs_pfcp_build_session_report_request() failed");
+        return OGS_ERROR;
+    }
+    if (mbs_sess->smf_control.moved)
+        n4buf = upf_smf_set_add_old_f_seid(NULL, mbs_sess, n4buf);
+    return upf_pfcp_n4mb_send_session_report(mbs_sess, n4buf);
+}
+
+int upf_pfcp_n4mb_send_session_report(upf_mbs_sess_t *mbs_sess, ogs_pkbuf_t *n4buf)
+{
+    int rv;
     ogs_pfcp_header_t h;
     ogs_pfcp_xact_t *xact = NULL;
 
     ogs_assert(mbs_sess);
-    ogs_assert(report);
     ogs_assert(mbs_sess->pfcp_node);
+    ogs_assert(n4buf);
 
     memset(&h, 0, sizeof(ogs_pfcp_header_t));
     h.type = OGS_PFCP_SESSION_REPORT_REQUEST_TYPE;
-    h.seid = mbs_sess->smf_n4mb_f_seid.seid;
+    /* TS 29.244 V19.6.0 clause 5.22.3: “the UPF shall set the SEID field to zero in the PFCP header of the PFCP request and
+     * include the CP F-SEID assigned by the previous SMF in the request” */
+    h.seid = mbs_sess->smf_control.moved ? 0 : mbs_sess->smf_n4mb_f_seid.seid;
 
-    xact = ogs_pfcp_xact_local_create(mbs_sess->pfcp_node, mbs_report_timeout, NULL);
+    xact = ogs_pfcp_xact_local_create(mbs_sess->pfcp_node, mbs_report_timeout, (void *)(uintptr_t)mbs_sess->upf_n4mb_seid);
     if (!xact) {
         ogs_error("ogs_pfcp_xact_local_create() failed");
-        return OGS_ERROR;
-    }
-
-    n4buf = ogs_pfcp_build_session_report_request(h.type, report);
-    if (!n4buf) {
-        ogs_error("ogs_pfcp_build_session_report_request() failed");
-        ogs_pfcp_xact_delete(xact);
+        ogs_pkbuf_free(n4buf);
         return OGS_ERROR;
     }
 
@@ -476,6 +493,7 @@ static void sess_timeout(ogs_pfcp_xact_t *xact, void *data)
     switch (type) {
     case OGS_PFCP_SESSION_REPORT_REQUEST_TYPE:
         ogs_error("No PFCP session report response");
+        upf_smf_set_report_not_answered(sess, NULL, xact);
         break;
     default:
         ogs_error("Not implemented [type:%d]", type);
@@ -486,30 +504,41 @@ static void sess_timeout(ogs_pfcp_xact_t *xact, void *data)
 int upf_pfcp_send_session_report_request(
         upf_sess_t *sess, ogs_pfcp_user_plane_report_t *report)
 {
-    int rv;
     ogs_pkbuf_t *n4buf = NULL;
-    ogs_pfcp_header_t h;
-    ogs_pfcp_xact_t *xact = NULL;
-
-    upf_metrics_inst_global_inc(UPF_METR_GLOB_CTR_SM_N4SESSIONREPORT);
 
     ogs_assert(sess);
     ogs_assert(report);
 
+    n4buf = ogs_pfcp_build_session_report_request(OGS_PFCP_SESSION_REPORT_REQUEST_TYPE, report);
+    if (!n4buf) {
+        ogs_error("ogs_pfcp_build_session_report_request() failed");
+        return OGS_ERROR;
+    }
+    if (sess->smf_control.moved)
+        n4buf = upf_smf_set_add_old_f_seid(sess, NULL, n4buf);
+    return upf_pfcp_send_session_report(sess, n4buf);
+}
+
+int upf_pfcp_send_session_report(upf_sess_t *sess, ogs_pkbuf_t *n4buf)
+{
+    int rv;
+    ogs_pfcp_header_t h;
+    ogs_pfcp_xact_t *xact = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(n4buf);
+
+    upf_metrics_inst_global_inc(UPF_METR_GLOB_CTR_SM_N4SESSIONREPORT);
+
     memset(&h, 0, sizeof(ogs_pfcp_header_t));
     h.type = OGS_PFCP_SESSION_REPORT_REQUEST_TYPE;
-    h.seid = sess->smf_n4_f_seid.seid;
+    h.seid = sess->smf_control.moved ? 0 : sess->smf_n4_f_seid.seid;
 
     xact = ogs_pfcp_xact_local_create(
             sess->pfcp_node, sess_timeout, OGS_UINT_TO_POINTER(sess->id));
     if (!xact) {
         ogs_error("ogs_pfcp_xact_local_create() failed");
-        return OGS_ERROR;
-    }
-
-    n4buf = ogs_pfcp_build_session_report_request(h.type, report);
-    if (!n4buf) {
-        ogs_error("ogs_pfcp_build_session_report_request() failed");
+        ogs_pkbuf_free(n4buf);
         return OGS_ERROR;
     }
 
@@ -518,7 +547,6 @@ int upf_pfcp_send_session_report_request(
         ogs_error("ogs_pfcp_xact_update_tx() failed");
         return OGS_ERROR;
     }
-
 
     rv = ogs_pfcp_xact_commit(xact);
     ogs_expect(rv == OGS_OK);

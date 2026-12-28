@@ -28,6 +28,8 @@
 #include "path-management.h"
 #include "smf-set.h"
 
+static void learn_from_request(ogs_pfcp_node_t *node, const ogs_pfcp_association_setup_request_t *req);
+static void learn_from_response(ogs_pfcp_node_t *node, const ogs_pfcp_association_setup_response_t *rsp);
 static void pfcp_restoration(ogs_pfcp_node_t *node);
 static void node_timeout(ogs_pfcp_xact_t *xact, void *data);
 
@@ -133,11 +135,13 @@ void upf_pfcp_state_will_associate(ogs_fsm_t *s, upf_event_t *e)
         case OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE:
             ogs_pfcp_up_handle_association_setup_request(node, xact,
                     &message->pfcp_association_setup_request);
+            learn_from_request(node, &message->pfcp_association_setup_request);
             OGS_FSM_TRAN(s, upf_pfcp_state_associated);
             break;
         case OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE:
             ogs_pfcp_up_handle_association_setup_response(node, xact,
                     &message->pfcp_association_setup_response);
+            learn_from_response(node, &message->pfcp_association_setup_response);
             OGS_FSM_TRAN(s, upf_pfcp_state_associated);
             break;
         case OGS_PFCP_ASSOCIATION_UPDATE_REQUEST_TYPE:
@@ -280,12 +284,14 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
                     ogs_sockaddr_to_string_static(node->addr_list));
             ogs_pfcp_up_handle_association_setup_request(node, xact,
                     &message->pfcp_association_setup_request);
+            learn_from_request(node, &message->pfcp_association_setup_request);
             break;
         case OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE:
             ogs_warn("PFCP[RSP] has already been associated %s",
                     ogs_sockaddr_to_string_static(node->addr_list));
             ogs_pfcp_up_handle_association_setup_response(node, xact,
                     &message->pfcp_association_setup_response);
+            learn_from_response(node, &message->pfcp_association_setup_response);
             break;
         case OGS_PFCP_ASSOCIATION_UPDATE_REQUEST_TYPE:
             upf_smf_set_handle_association_update_request(node, xact, &message->pfcp_association_update_request, true);
@@ -293,8 +299,8 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
         case OGS_PFCP_ASSOCIATION_RELEASE_REQUEST_TYPE:
             ogs_info("PFCP association released by %s", ogs_sockaddr_to_string_static(node->addr_list));
             ogs_expect(OGS_OK == upf_smf_set_send_association_release_response(xact));
-            /* TS 29.244 V19.6.0 clause 6.2.8.3: “shall delete all the PFCP sessions related to that PFCP association locally” */
-            pfcp_restoration(node);
+            if (upf_smf_set_association_released(node))
+                pfcp_restoration(node);
             node->association_released = true;
             OGS_FSM_TRAN(s, upf_pfcp_state_will_associate);
             break;
@@ -349,6 +355,11 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
             }
             break;
         case OGS_PFCP_SESSION_REPORT_RESPONSE_TYPE:
+            if ((sess || mbs_sess) && upf_smf_set_handle_report_response(
+                        sess, mbs_sess, node, xact, &message->pfcp_session_report_response)) {
+                ogs_pfcp_xact_commit(xact);
+                break;
+            }
             if (mbs_sess) {
                 /* the answer to a report of an MBS session */
                 ogs_assert(xact);
@@ -399,6 +410,8 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
     case UPF_EVT_N4_NO_HEARTBEAT:
         ogs_warn("No Heartbeat from SMF %s",
                 ogs_sockaddr_to_string_static(node->addr_list));
+        if (upf_smf_set_association_failed(node))
+            pfcp_restoration(node);
         OGS_FSM_TRAN(s, upf_pfcp_state_will_associate);
         break;
     default:
@@ -423,6 +436,16 @@ void upf_pfcp_state_exception(ogs_fsm_t *s, upf_event_t *e)
         ogs_error("Unknown event %s", upf_event_get_name(e));
         break;
     }
+}
+
+static void learn_from_request(ogs_pfcp_node_t *node, const ogs_pfcp_association_setup_request_t *req)
+{
+    upf_smf_set_learn(node, &req->cp_function_features, &req->smf_set_id, &req->alternative_smf_ip_address);
+}
+
+static void learn_from_response(ogs_pfcp_node_t *node, const ogs_pfcp_association_setup_response_t *rsp)
+{
+    upf_smf_set_learn(node, &rsp->cp_function_features, &rsp->smf_set_id, &rsp->alternative_smf_ip_address);
 }
 
 static void pfcp_restoration(ogs_pfcp_node_t *node)

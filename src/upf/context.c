@@ -243,6 +243,17 @@ int upf_context_parse_config(void)
                         self.qer_averaging_window = atoi(v);
                     else
                         ogs_warn("upf.averaging_window must be a number of milliseconds greater than 0");
+                } else if (!strcmp(upf_key, "smf_set")) {
+                    const char *v = ogs_yaml_iter_value(&upf_iter);
+                    if (!v || (strcmp(v, "true") && strcmp(v, "false"))) {
+                        ogs_error("`upf.smf_set` [%s] is not true or false", v ? v : "");
+                        return OGS_ERROR;
+                    }
+                    self.smf_set = !strcmp(v, "true");
+                    /* TS 29.244 V19.6.0 clause 5.22.3: “A UPF supporting the MPAS feature shall support UE IP address/prefix
+                     * allocation in the UP function (see clause 5.21).” */
+                    ogs_pfcp_self()->up_function_features.mpas = self.smf_set;
+                    ogs_pfcp_self()->up_function_features.ueip = self.smf_set;
                 } else if (!strcmp(upf_key, "iptv")) {
                     if (upf_iptv_parse_config(&upf_iter) != OGS_OK)
                         return OGS_ERROR;
@@ -643,6 +654,36 @@ void upf_sess_remove_all(void)
     ogs_list_for_each_safe(&self.sess_list, next, sess) {
         upf_sess_remove(sess);
     }
+}
+
+static void set_smf_f_seid(void *sess, uint64_t *seid, ogs_ip_t *ip, void *key, size_t len, const ogs_pfcp_f_seid_t *f_seid)
+{
+    ogs_pfcp_f_seid_t copy = *f_seid;
+
+    /* another SMF may have given the same SEID */
+    if (ogs_hash_get(self.smf_n4_seid_hash, seid, sizeof(*seid)) == sess)
+        ogs_hash_set(self.smf_n4_seid_hash, seid, sizeof(*seid), NULL);
+    ogs_hash_set(self.smf_n4_f_seid_hash, key, len, NULL);
+    *seid = f_seid->seid;
+    ogs_assert(OGS_OK == ogs_pfcp_f_seid_to_ip(&copy, ip));
+    ogs_hash_set(self.smf_n4_f_seid_hash, key, len, sess);
+    ogs_hash_set(self.smf_n4_seid_hash, seid, sizeof(*seid), sess);
+}
+
+void upf_sess_set_smf_n4_f_seid(upf_sess_t *sess, const ogs_pfcp_f_seid_t *f_seid)
+{
+    ogs_assert(sess);
+    ogs_assert(f_seid);
+    set_smf_f_seid(sess, &sess->smf_n4_f_seid.seid, &sess->smf_n4_f_seid.ip, &sess->smf_n4_f_seid, sizeof(sess->smf_n4_f_seid),
+            f_seid);
+}
+
+void upf_mbs_sess_set_smf_n4mb_f_seid(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_f_seid_t *f_seid)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(f_seid);
+    set_smf_f_seid(mbs_sess, &mbs_sess->smf_n4mb_f_seid.seid, &mbs_sess->smf_n4mb_f_seid.ip, &mbs_sess->smf_n4mb_f_seid,
+            sizeof(mbs_sess->smf_n4mb_f_seid), f_seid);
 }
 
 upf_sess_t *upf_sess_find_by_smf_n4_seid(uint64_t seid)

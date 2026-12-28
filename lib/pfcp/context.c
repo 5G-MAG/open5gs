@@ -935,6 +935,8 @@ void ogs_pfcp_node_free(ogs_pfcp_node_t *node)
 
     ogs_freeaddrinfo(node->config_addr);
     ogs_freeaddrinfo(node->addr_list);
+    if (node->smf_set_id)
+        ogs_free(node->smf_set_id);
 
     ogs_pool_free(&ogs_pfcp_node_pool, node);
 }

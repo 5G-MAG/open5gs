@@ -129,6 +129,11 @@ typedef struct ogs_pfcp_node_s {
     int up_function_features_len;
 
     bool            association_released;   /* by the peer: it is not asked for another one at once */
+
+    /* Of an SMF that supports the MPAS feature (TS 29.244 V19.6.0 clause 5.22.3) */
+    char            *smf_set_id;        /* FQDN of its SMF set, NULL for none */
+    ogs_ip_t        alternative_smf;    /* Alternative SMF IP Address, without address for none */
+    bool            alternative_smf_preferred;  /* its PPE flag */
 } ogs_pfcp_node_t;
 
 typedef enum {

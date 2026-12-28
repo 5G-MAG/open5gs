@@ -36,6 +36,7 @@
 #include "timer.h"
 #include "upf-sm.h"
 #include "metrics.h"
+#include "smf-set.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -81,6 +82,9 @@ typedef struct upf_context_s {
      */
     uint32_t qer_averaging_window;
     ogs_list_t upf_mbs_sess_list;
+
+    /* PFCP sessions controlled by any SMF of an SMF set, each with its association (upf.smf_set) */
+    bool smf_set;
 
     /* TTL of the N3mb multicast G-PDUs (upf.mbs.n3mb.ttl) */
     uint8_t n3mb_ttl;
@@ -164,6 +168,7 @@ typedef struct upf_sess_s {
 
     char            *gx_sid;            /* Gx Session ID */
     ogs_pfcp_node_t *pfcp_node;
+    upf_smf_control_t smf_control;
 
     /* Accounting: */
     upf_sess_urr_acc_t urr_acc[OGS_MAX_NUM_OF_URR]; /* FIXME: This probably needs to be mved to a hashtable or alike */
@@ -245,6 +250,7 @@ typedef struct upf_mbs_sess_s {
     uint8_t mc_group[16];
 
     ogs_pfcp_node_t *pfcp_node;
+    upf_smf_control_t smf_control;
 
     ogs_pfcp_mbsn4mbreq_flags_t mbs_flags;
 
@@ -286,6 +292,8 @@ int upf_sess_remove(upf_sess_t *sess);
 void upf_sess_remove_all(void);
 upf_sess_t *upf_sess_find_by_smf_n4_seid(uint64_t seid);
 upf_sess_t *upf_sess_find_by_smf_n4_f_seid(ogs_pfcp_f_seid_t *f_seid);
+/* The SMF gives another CP F-SEID, with the SEID in host order */
+void upf_sess_set_smf_n4_f_seid(upf_sess_t *sess, const ogs_pfcp_f_seid_t *f_seid);
 upf_sess_t *upf_sess_find_by_upf_n4_seid(uint64_t seid);
 upf_sess_t *upf_sess_find_by_ipv4(uint32_t addr);
 upf_sess_t *upf_sess_find_by_ipv6(uint32_t *addr6);
@@ -308,6 +316,7 @@ void upf_sess_urr_acc_snapshot(upf_sess_t *sess, ogs_pfcp_urr_t *urr);
 void upf_sess_urr_acc_timers_setup(upf_sess_t *sess, ogs_pfcp_urr_t *urr);
 
 upf_mbs_sess_t *upf_mbs_sess_find_by_smf_n4mb_f_seid(ogs_pfcp_f_seid_t *f_seid);
+void upf_mbs_sess_set_smf_n4mb_f_seid(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_f_seid_t *f_seid);
 upf_mbs_sess_t *upf_mbs_sess_find_by_seid(uint64_t seid);
 upf_mbs_sess_t *upf_mbs_sess_add_by_message(ogs_pfcp_message_t *message);
 upf_mbs_sess_t *upf_mbs_sess_find_by_ipv4(uint32_t addr);

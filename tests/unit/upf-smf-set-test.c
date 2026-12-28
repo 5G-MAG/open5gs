@@ -1,5 +1,5 @@
 /*
- * Unit test of the PFCP associations of the UPF with several SMFs. The SMFs
+ * Unit test of the PFCP associations of the UPF with the SMFs of an SMF set (TS 29.244 V19.6.0 clause 5.22.3, MPAS). The SMFs
  * are sockets of the loopback, and the UPF runs its state machines with what they send.
  * Runs on its own with `meson test upf-smf-set`.
  */
@@ -18,6 +18,7 @@
 #include "gtp-path.h"
 #include "n19mb.h"
 #include "pfcp-path.h"
+#include "smf-set.h"
 
 static int checks, failures;
 
@@ -31,11 +32,14 @@ static int checks, failures;
 
 #define PFCP_PORT 32153
 #define UPF_ADDR "127.0.0.7"
+#define SET_1 "smfset1.example"
+#define SET_2 "smfset2.example"
 
 static const char *test_config =
     "logger:\n  level: fatal\n"
     "global:\n  max:\n    ue: 64\n"
     "upf:\n"
+    "  smf_set: true\n"
     "  pfcp:\n    server:\n      - address: 127.0.0.7\n        port: 32153\n"
     "  gtpu:\n    server:\n      - address: 127.0.0.7\n"
     "  session:\n    - subnet: 10.45.0.0/16\n      gateway: 10.45.0.1\n    - subnet: 2001:db8:cafe::/48\n"
@@ -187,9 +191,15 @@ static void send_from(int n, ogs_pfcp_message_t *message, uint8_t type, uint64_t
     smfs_receive();
 }
 
+static uint32_t sqn_of(int n)
+{
+    return smf[n].message ? be32toh(smf[n].message->h.sqn) >> 8 : 0;
+}
+
 /* The octets that the IEs point to */
 static struct {
     ogs_pfcp_node_id_t node_id;
+    uint8_t set_id[64], alternative[5], features;
     ogs_pfcp_f_seid_t f_seid;
     ogs_pfcp_ue_ip_addr_t ue_ip;
 } ie;
@@ -204,6 +214,25 @@ static void put_node_id(ogs_pfcp_tlv_node_id_t *message, int n)
     message->len = 5;
 }
 
+static void put_set_id(ogs_pfcp_tlv_smf_set_id_t *message, const char *set_id)
+{
+    memset(ie.set_id, 0, sizeof(ie.set_id));
+    message->presence = 1;
+    message->data = ie.set_id;
+    message->len = 1 + ogs_fqdn_build((char *)ie.set_id + 1, set_id, strlen(set_id));
+}
+
+static void put_alternative(ogs_pfcp_tlv_alternative_smf_ip_address_t *message, int n, bool preferred)
+{
+    uint32_t addr = addr_of(n);
+
+    ie.alternative[0] = 0x02 | (preferred ? 0x04 : 0);
+    memcpy(ie.alternative + 1, &addr, 4);
+    message->presence = 1;
+    message->data = ie.alternative;
+    message->len = 5;
+}
+
 static void put_f_seid(ogs_pfcp_tlv_f_seid_t *message, int n, uint64_t seid)
 {
     memset(&ie.f_seid, 0, sizeof(ie.f_seid));
@@ -215,24 +244,36 @@ static void put_f_seid(ogs_pfcp_tlv_f_seid_t *message, int n, uint64_t seid)
     message->len = 13;
 }
 
-static void associate(int n)
+/* \p set_id NULL: without the MPAS feature. \p alternative 0: none */
+static void associate(int n, const char *set_id, int alternative)
 {
     ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
     ogs_pfcp_association_setup_request_t *req = &message->pfcp_association_setup_request;
+    ogs_pfcp_cp_function_features_t features;
 
     put_node_id(&req->node_id, n);
     req->recovery_time_stamp.presence = 1;
     req->recovery_time_stamp.u32 = 1;
+    memset(&features, 0, sizeof(features));
+    features.mpas = set_id != NULL;
+    req->cp_function_features.presence = 1;
+    req->cp_function_features.u8 = features.octet5;
+    if (set_id)
+        put_set_id(&req->smf_set_id, set_id);
+    if (alternative)
+        put_alternative(&req->alternative_smf_ip_address, alternative, true);
     send_from(n, message, OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE, 0, ++sequence_number);
 }
 
-static uint8_t update(int n)
+static uint8_t update(int n, const char *set_id)
 {
     ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
     ogs_pfcp_association_update_request_t *req = &message->pfcp_association_update_request;
 
     forget();
     put_node_id(&req->node_id, n);
+    if (set_id)
+        put_set_id(&req->smf_set_id, set_id);
     send_from(n, message, OGS_PFCP_ASSOCIATION_UPDATE_REQUEST_TYPE, 0, ++sequence_number);
     if (!smf[n].message || smf[n].message->h.type != OGS_PFCP_ASSOCIATION_UPDATE_RESPONSE_TYPE ||
             !smf[n].message->pfcp_association_update_response.node_id.presence)
@@ -272,6 +313,34 @@ static void fails(int n)
     ogs_assert(e->pfcp_node);
     upf_state_operational(&upf_sm, e);
     upf_event_free(e);
+    smfs_receive();
+}
+
+/* The reports that the SMF \p n has not answered */
+static int num_of_reports_to(int n)
+{
+    ogs_pfcp_xact_t *xact = NULL;
+    int num = 0;
+
+    ogs_list_for_each(&node_of(n)->local_list, xact)
+        if (xact->seq[0].type == OGS_PFCP_SESSION_REPORT_REQUEST_TYPE)
+            num++;
+    return num;
+}
+
+/* The SMF \p n does not answer the last report */
+static void does_not_answer(int n)
+{
+    ogs_pfcp_xact_t *xact = NULL, *last = NULL;
+
+    ogs_list_for_each(&node_of(n)->local_list, xact)
+        if (xact->seq[0].type == OGS_PFCP_SESSION_REPORT_REQUEST_TYPE)
+            last = xact;
+    CHECK(last != NULL);
+    if (!last)
+        return;
+    last->cb(last, last->data);
+    ogs_pfcp_xact_delete(last);
     smfs_receive();
 }
 
@@ -332,6 +401,86 @@ static upf_mbs_sess_t *mbs_session(int n, uint64_t seid)
     return mbs_sess;
 }
 
+/* A PFCP Session Modification Request with nothing but who controls the PFCP session: \p seid 0 for no CP F-SEID, \p address the
+ * SMF that has its address. Returns the cause of the response. */
+static uint8_t modify(int n, uint64_t up_seid, bool node_id, uint64_t seid, int address)
+{
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
+    ogs_pfcp_session_modification_request_t *req = &message->pfcp_session_modification_request;
+
+    if (node_id)
+        put_node_id(&req->node_id, n);
+    if (seid)
+        put_f_seid(&req->cp_f_seid, address, seid);
+    req->pfcpsmreq_flags.presence = 1;
+    forget();
+    send_from(n, message, OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE, up_seid, ++sequence_number);
+    if (!smf[n].message || smf[n].message->h.type != OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE)
+        return 0;
+    return smf[n].message->pfcp_session_modification_response.cause.u8;
+}
+
+/* The SMF \p n answers the last report. \p seid 0: no CP F-SEID. \p other: the SMF that took the session over, or the one to go to */
+static void answer_report(int n, int from, uint64_t up_seid, uint8_t cause, uint64_t seid, int other)
+{
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
+    ogs_pfcp_session_report_response_t *rsp = &message->pfcp_session_report_response;
+    uint32_t sqn = sqn_of(n);
+
+    rsp->cause.presence = 1;
+    rsp->cause.u8 = cause;
+    if (seid) {
+        put_f_seid(&rsp->cp_f_seid, other, seid);
+        put_node_id(&rsp->node_id, other);
+    }
+    if (cause == OGS_PFCP_CAUSE_REDIRECTION_REQUESTED && other)
+        put_alternative(&rsp->alternative_smf_ip_address, other, false);
+    forget();
+    send_from(from, message, OGS_PFCP_SESSION_REPORT_RESPONSE_TYPE, up_seid, sqn);
+}
+
+/* The only message that the SMF \p n got is a report with the SEID 0, the \p old CP F-SEID, of the SMF \p old_n, and \p reason */
+static bool asked_to_take_over(int n, int old_n, uint64_t old, int reason)
+{
+    ogs_pfcp_session_report_request_t *req = NULL;
+    ogs_pfcp_f_seid_t f_seid;
+
+    if (smf[n].num != 1 || smf[n].message->h.type != OGS_PFCP_SESSION_REPORT_REQUEST_TYPE)
+        return false;
+    req = &smf[n].message->pfcp_session_report_request;
+    if (smf[n].message->h.seid || !req->old_cp_f_seid.presence || req->old_cp_f_seid.len != 13)
+        return false;
+    memcpy(&f_seid, req->old_cp_f_seid.data, 13);
+    if (reason ? !req->smf_change_reason.presence || *(uint8_t *)req->smf_change_reason.data != reason :
+            req->smf_change_reason.presence)
+        return false;
+    return f_seid.ipv4 && f_seid.addr == addr_of(old_n) && be64toh(f_seid.seid) == old;
+}
+
+static bool only_asks_for_the_change(int n)
+{
+    return smf[n].message->pfcp_session_report_request.report_type.u8 == 0x40;     /* UISR */
+}
+
+static void report_downlink_data(upf_sess_t *sess, upf_mbs_sess_t *mbs_sess)
+{
+    ogs_pfcp_user_plane_report_t report;
+
+    memset(&report, 0, sizeof(report));
+    report.type.downlink_data_report = 1;
+    report.downlink_data.pdr_id = 1;
+    forget();
+    CHECK((sess ? upf_pfcp_send_session_report_request(sess, &report) :
+                upf_pfcp_n4mb_send_session_report_request(mbs_sess, &report)) == OGS_OK);
+    smfs_receive();
+}
+
+static bool has_downlink_data(int n)
+{
+    return smf[n].message && smf[n].message->h.type == OGS_PFCP_SESSION_REPORT_REQUEST_TYPE &&
+        smf[n].message->pfcp_session_report_request.downlink_data_report.pdr_id.u16 == 1;
+}
+
 /* === Tests ============================================================ */
 
 /* TS 29.244 V19.6.0 clause 6.2.7.2.2: the UP function “shall send a PFCP Association Update Response with an appropriate error
@@ -340,25 +489,31 @@ static upf_mbs_sess_t *mbs_session(int n, uint64_t seid)
  * TS 29.244 V19.6.0 clause 6.2.8.3: “shall delete all the PFCP sessions related to that PFCP association locally” */
 static void test_update_and_release_of_an_association(void)
 {
-    CHECK(update(1) == OGS_PFCP_CAUSE_NO_ESTABLISHED_PFCP_ASSOCIATION);
+    ogs_pfcp_up_function_features_t features;
+
+    CHECK(update(1, NULL) == OGS_PFCP_CAUSE_NO_ESTABLISHED_PFCP_ASSOCIATION);
     CHECK(release(1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
 
     forget();
-    associate(1);
+    associate(1, NULL, 0);
     CHECK(smf[1].message && smf[1].message->h.type == OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE);
-    CHECK(update(1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    memset(&features, 0, sizeof(features));
+    if (smf[1].message)
+        memcpy(&features, smf[1].message->pfcp_association_setup_response.up_function_features.data, 4);
+    CHECK(features.mpas && features.ueip && !features.sset);
+    CHECK(update(1, NULL) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
 
-    associate(2);
+    associate(2, NULL, 0);
     CHECK(establish(1, 11) && establish(2, 21));
     mbs_session(1, 12);
     CHECK(release(1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && smf[1].num == 1 && smf[2].num == 0);
     CHECK(ogs_list_count(&upf_self()->sess_list) == 1 && ogs_list_count(&upf_self()->upf_mbs_sess_list) == 0);
-    CHECK(update(1) == OGS_PFCP_CAUSE_NO_ESTABLISHED_PFCP_ASSOCIATION);
+    CHECK(update(1, NULL) == OGS_PFCP_CAUSE_NO_ESTABLISHED_PFCP_ASSOCIATION);
 
     /* without an SMF set, the PFCP sessions wait for the SMF that does not answer */
     fails(2);
     CHECK(ogs_list_count(&upf_self()->sess_list) == 1);
-    associate(2);
+    associate(2, NULL, 0);
     release(2);
     CHECK(ogs_list_count(&upf_self()->sess_list) == 0);
 }
@@ -371,7 +526,7 @@ static void test_ue_ip_address_that_the_upf_chooses(void)
     ogs_pfcp_ue_ip_addr_t first, second;
     upf_sess_t *sess = NULL, *other = NULL;
 
-    associate(1);
+    associate(1, NULL, 0);
     sess = establish(1, 11);
     CHECK(sess && sess->ipv4 && sess->ipv6);
     CHECK(smf[1].message && smf[1].message->h.type == OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE);
@@ -393,6 +548,180 @@ static void test_ue_ip_address_that_the_upf_chooses(void)
     release(1);
 }
 
+/* TS 29.244 V19.6.0 clause 5.22.3: “any PFCP sessions that were still served by this SMF shall be maintained by the SMF set and the
+ * UPF if there is at least one PFCP association remaining established between the UPF and another SMF of the SMF set” */
+static void test_release_in_a_set(void)
+{
+    upf_sess_t *sess = NULL;
+    upf_mbs_sess_t *mbs_sess = NULL;
+
+    associate(3, SET_2, 0);
+    associate(1, SET_1, 0);
+    associate(2, SET_1, 0);
+    sess = establish(1, 11);
+    ogs_assert(sess);
+    CHECK(release(1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(asked_to_take_over(2, 1, 11, 0) && only_asks_for_the_change(2) && smf[3].num == 0);
+    /* what there is to report meanwhile goes to the new one too */
+    answer_report(2, 2, sess->upf_n4_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 22, 2);
+    CHECK(sess->smf_n4_f_seid.seid == 22 && sess->smf_n4_f_seid.ip.addr == addr_of(2));
+    report_downlink_data(sess, NULL);
+    CHECK(smf[2].num == 1 && smf[2].message->h.seid == 22 && has_downlink_data(2));
+    CHECK(smf[2].message && !smf[2].message->pfcp_session_report_request.old_cp_f_seid.presence);
+
+    mbs_sess = mbs_session(2, 23);
+    associate(1, SET_1, 0);
+    CHECK(release(2) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && smf[1].num == 2);
+    CHECK(sess->pfcp_node == node_of(1) && mbs_sess->pfcp_node == node_of(1));
+    report_downlink_data(NULL, mbs_sess);
+    CHECK(asked_to_take_over(1, 2, 23, 0) && has_downlink_data(1));
+    answer_report(1, 1, mbs_sess->upf_n4mb_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 13, 1);
+    CHECK(mbs_sess->smf_n4mb_f_seid.seid == 13 && !mbs_sess->smf_control.moved);
+
+    /* the last one */
+    CHECK(release(1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && smf[2].num == 0 && smf[3].num == 0);
+    CHECK(ogs_list_count(&upf_self()->sess_list) == 0 && ogs_list_count(&upf_self()->upf_mbs_sess_list) == 0);
+    release(3);
+}
+
+/* TS 23.527 V19.5.0 clause 4.4.3.2: “When a UPF detects that none of the SMF of the SMF set is responsive for a preconfigured time,
+ * the UPF shall delete all the session contexts established by any SMF of the SMF set that it may have stored.” */
+static void test_failure_in_a_set(void)
+{
+    upf_mbs_sess_t *mbs_sess = NULL;
+
+    /* the preferred one is not the next one */
+    associate(1, SET_1, 3);
+    associate(2, SET_1, 0);
+    associate(3, SET_1, 0);
+    mbs_sess = mbs_session(1, 11);
+    forget();
+    fails(1);
+    CHECK(asked_to_take_over(3, 1, 11, 0x01) && only_asks_for_the_change(3) && smf[2].num == 0);
+
+    /* neither does that one */
+    forget();
+    does_not_answer(3);
+    CHECK(smf[3].num == 0 && asked_to_take_over(2, 1, 11, 0x01) && only_asks_for_the_change(2));
+    forget();
+    does_not_answer(2);
+    CHECK(smf[2].num == 0 && smf[3].num == 0 && mbs_sess->smf_control.moved);
+
+    fails(2);
+    CHECK(asked_to_take_over(3, 1, 11, 0x01));
+    fails(3);
+    CHECK(ogs_list_count(&upf_self()->upf_mbs_sess_list) == 0);
+}
+
+/* TS 29.244 V19.6.0 clause 5.22.3: “When sending the redirected request to another PFCP entity pertaining to the same SMF or to the
+ * new SMF, the UPF shall set the SEID field to zero in the header of the PFCP request and include the CP F-SEID assigned by the
+ * previous SMF in the request.” */
+static void test_answers_to_a_report(void)
+{
+    upf_mbs_sess_t *mbs_sess = NULL;
+    int num;
+
+    associate(1, SET_1, 0);
+    associate(2, SET_1, 0);
+    associate(3, SET_1, 0);
+    associate(4, SET_2, 0);
+    mbs_sess = mbs_session(1, 11);
+    report_downlink_data(NULL, mbs_sess);
+    CHECK(smf[1].num == 1 && smf[1].message->h.seid == 11);
+    answer_report(1, 1, mbs_sess->upf_n4mb_seid, OGS_PFCP_CAUSE_REDIRECTION_REQUESTED, 0, 3);
+    CHECK(smf[1].num == 0 && smf[2].num == 0 && asked_to_take_over(3, 1, 11, 0) && has_downlink_data(3));
+
+    /* it sends the request to another one, that answers */
+    num = num_of_reports_to(3);
+    answer_report(3, 2, mbs_sess->upf_n4mb_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 22, 2);
+    CHECK(mbs_sess->pfcp_node == node_of(2) && mbs_sess->smf_n4mb_f_seid.seid == 22 && !mbs_sess->smf_control.moved);
+    CHECK(num_of_reports_to(3) == num - 1);
+
+    /* not to an SMF of another set, nor without an address */
+    report_downlink_data(NULL, mbs_sess);
+    answer_report(2, 2, mbs_sess->upf_n4mb_seid, OGS_PFCP_CAUSE_REDIRECTION_REQUESTED, 0, 4);
+    CHECK(smf[4].num == 0 && mbs_sess->pfcp_node == node_of(2));
+    report_downlink_data(NULL, mbs_sess);
+    answer_report(2, 2, mbs_sess->upf_n4mb_seid, OGS_PFCP_CAUSE_REDIRECTION_REQUESTED, 0, 0);
+    CHECK(smf[1].num == 0 && smf[3].num == 0 && mbs_sess->pfcp_node == node_of(2));
+
+    /* the one that has the PFCP session does not answer */
+    report_downlink_data(NULL, mbs_sess);
+    CHECK(smf[2].num == 1 && smf[2].message->h.seid == 22);
+    forget();
+    does_not_answer(2);
+    CHECK(asked_to_take_over(3, 2, 22, 0x01) && has_downlink_data(3));
+
+    release(1);
+    release(2);
+    release(3);
+    release(4);
+    CHECK(ogs_list_count(&upf_self()->upf_mbs_sess_list) == 0);
+}
+
+/* TS 29.244 V19.6.0 clause 5.22.3: “The UPF shall allow the PFCP session modification or deletion request to come from any other PFCP
+ * association from the same SMF set.”
+ *
+ * TS 29.244 V19.6.0 clause 5.22.3: “the SMF that takes over the control of the PFCP session shall provide its own Node ID and may
+ * provide a new CP F-SEID” */
+static void test_another_smf_takes_over(bool mbs)
+{
+    upf_sess_t *sess = NULL;
+    upf_mbs_sess_t *mbs_sess = NULL;
+    uint64_t up_seid;
+
+    associate(1, SET_1, 0);
+    associate(2, SET_1, 0);
+    associate(3, SET_2, 0);
+    if (mbs)
+        mbs_sess = mbs_session(1, 11);
+    else
+        sess = establish(1, 11);
+    ogs_assert(sess || mbs_sess);
+    mbs_session(1, 12);
+    up_seid = sess ? sess->upf_n4_seid : mbs_sess->upf_n4mb_seid;
+#define CONTROLLER (sess ? sess->pfcp_node : mbs_sess->pfcp_node)
+#define CP_SEID (sess ? sess->smf_n4_f_seid.seid : mbs_sess->smf_n4mb_f_seid.seid)
+
+    /* a request of another SMF, that does not take it over */
+    CHECK(modify(2, up_seid, false, 0, 0) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && CONTROLLER == node_of(1));
+    /* another SEID of the same SMF */
+    CHECK(modify(1, up_seid, false, 13, 1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && CONTROLLER == node_of(1) && CP_SEID == 13);
+    CHECK(smf[1].message && smf[1].message->h.seid == 13);
+    /* that of another PFCP session, and an SMF of another set */
+    CHECK(modify(1, up_seid, false, 12, 1) == OGS_PFCP_CAUSE_REQUEST_REJECTED && CP_SEID == 13);
+    CHECK(modify(3, up_seid, true, 31, 3) == OGS_PFCP_CAUSE_REQUEST_REJECTED && CP_SEID == 13 && CONTROLLER == node_of(1));
+
+    CHECK(modify(2, up_seid, true, 21, 2) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && CONTROLLER == node_of(2) && CP_SEID == 21);
+    CHECK(smf[2].message && smf[2].message->h.seid == 21);
+    report_downlink_data(sess, mbs_sess);
+    CHECK(smf[1].num == 0 && smf[2].num == 1 && smf[2].message->h.seid == 21);
+    /* the old CP F-SEID is free */
+    CHECK(modify(2, up_seid, false, 13, 1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && CONTROLLER == node_of(1) && CP_SEID == 13);
+
+    /* an SMF that changes to another set keeps the PFCP sessions */
+    CHECK(update(1, SET_2) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && CONTROLLER == node_of(1));
+    CHECK(modify(2, up_seid, true, 0, 0) == OGS_PFCP_CAUSE_REQUEST_REJECTED);
+    CHECK(modify(3, up_seid, true, 0, 0) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && CONTROLLER == node_of(3) && CP_SEID == 13);
+    release(3);
+    CHECK(CONTROLLER == node_of(1));
+    release(1);
+    release(2);
+    CHECK(ogs_list_count(&upf_self()->sess_list) == 0 && ogs_list_count(&upf_self()->upf_mbs_sess_list) == 0);
+}
+
+/* Without the feature, the SMF Set ID changes nothing */
+static void test_without_the_feature(void)
+{
+    upf_self()->smf_set = false;
+    associate(1, SET_1, 0);
+    associate(2, SET_1, 0);
+    mbs_session(1, 11);
+    CHECK(release(1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && smf[2].num == 0);
+    CHECK(ogs_list_count(&upf_self()->upf_mbs_sess_list) == 0);
+    release(2);
+}
+
 int main(void)
 {
     int n;
@@ -406,6 +735,12 @@ int main(void)
 
     test_update_and_release_of_an_association();
     test_ue_ip_address_that_the_upf_chooses();
+    test_release_in_a_set();
+    test_failure_in_a_set();
+    test_answers_to_a_report();
+    test_another_smf_takes_over(false);
+    test_another_smf_takes_over(true);
+    test_without_the_feature();
 
     printf("upf-smf-set: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

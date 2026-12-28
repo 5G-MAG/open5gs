@@ -329,6 +329,7 @@ void upf_n4_handle_session_modification_request(
     ogs_pfcp_user_plane_report_t usage;
     ogs_pfcp_urr_t *queried = NULL;
     upf_n19mb_answer_t mbs_answer;
+    upf_smf_change_t smf_change;
 
     ogs_assert(xact);
     ogs_assert(req);
@@ -352,6 +353,13 @@ void upf_n4_handle_session_modification_request(
         ogs_pfcp_send_error_message_failed_pdr(xact, sess->smf_n4_f_seid.seid,
                 OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE,
                 OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, failed_pdr_id);
+        return;
+    }
+
+    cause_value = upf_smf_set_check_change(sess, NULL, &req->cp_f_seid, &req->node_id, &smf_change, &offending_ie_value);
+    if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+        ogs_pfcp_send_error_message(xact, sess->smf_n4_f_seid.seid,
+                OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE, cause_value, offending_ie_value);
         return;
     }
 
@@ -575,6 +583,7 @@ void upf_n4_handle_session_modification_request(
 
     upf_n19mb_update(sess, &mbs_answer);
 
+    upf_smf_set_apply_change(sess, NULL, &smf_change);
     if (ogs_pfcp_self()->up_function_features.ftup == 0)
         ogs_assert(OGS_OK ==
             upf_pfcp_send_session_modification_response(

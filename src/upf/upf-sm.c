@@ -70,6 +70,7 @@ void upf_state_operational(ogs_fsm_t *s, upf_event_t *e)
         ogs_assert(pfcp_message);
         node = e->pfcp_node;
         ogs_assert(node);
+        node = e->pfcp_node = upf_smf_set_node_of_report(node, &pfcp_message->h);
         ogs_assert(OGS_FSM_STATE(&node->sm));
 
         rv = ogs_pfcp_xact_receive(node, &pfcp_message->h, &xact);

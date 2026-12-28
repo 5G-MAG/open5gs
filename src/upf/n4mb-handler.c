@@ -1223,7 +1223,6 @@ cleanup:
 static bool _modification_ie_not_supported(const ogs_pfcp_session_modification_request_t *req, uint16_t *type)
 {
     static const struct { size_t offset; uint16_t type; } ies[] = {
-        { offsetof(ogs_pfcp_session_modification_request_t, cp_f_seid), OGS_PFCP_F_SEID_TYPE },
         { offsetof(ogs_pfcp_session_modification_request_t, remove_traffic_endpoint),
             OGS_PFCP_REMOVE_TRAFFIC_ENDPOINT_TYPE },
         { offsetof(ogs_pfcp_session_modification_request_t, create_traffic_endpoint),
@@ -1862,6 +1861,7 @@ void upf_n4mb_handle_session_modification_request(
     ogs_pfcp_far_t *far;
     bool delete_all_f_teids = false;
     bool query_all_urrs = false;
+    upf_smf_change_t smf_change;
     ogs_pfcp_user_plane_report_t *report = NULL;
 
     ogs_assert(xact);
@@ -1884,6 +1884,9 @@ void upf_n4mb_handle_session_modification_request(
         cause_value = OGS_PFCP_CAUSE_SERVICE_NOT_SUPPORTED;
         goto reject;
     }
+    cause_value = upf_smf_set_check_change(NULL, mbs_sess, &req->cp_f_seid, &req->node_id, &smf_change, &offending_ie_value);
+    if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+        goto reject;
 
     /* PFCPSMReq-Flags (TS 29.244 Table 7.5.4.1-1): of its flags, DETEID is the one of the MB-UPF's MBS procedures
      * (cl. 5.34.2.4); the others ask for what this handler does not do (buffered packets, usage reports) */
@@ -1988,6 +1991,7 @@ void upf_n4mb_handle_session_modification_request(
             req->remove_urr, OGS_ARRAY_SIZE(req->remove_urr), report);
     upf_mbs_urr_create(mbs_sess, req->create_urr, OGS_ARRAY_SIZE(req->create_urr));
 
+    upf_smf_set_apply_change(NULL, mbs_sess, &smf_change);
     ogs_assert(OGS_OK == upf_pfcp_n4mb_send_session_modification_response_report(xact, mbs_sess, report,
                 req->query_urr_reference.presence ? req->query_urr_reference.data : NULL,
                 req->query_urr_reference.presence ? req->query_urr_reference.len : 0));

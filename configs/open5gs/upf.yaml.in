@@ -106,6 +106,10 @@ upf:
 #      - dev: eth0
 #        advertise: open5gs-upf.svc.local
 #
+# o PFCP sessions controlled by any SMF or MB-SMF of an SMF set, each one with its own PFCP association (the MPAS feature of
+#   TS 29.244 clause 5.22.3, optional); false when absent
+#  smf_set: true
+#
 ################################################################################
 # GTP-U Server
 ################################################################################
