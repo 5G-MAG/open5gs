@@ -254,7 +254,7 @@ bool ogs_pfcp_up_handle_association_setup_response(
     ogs_pfcp_xact_commit(xact);
 
     store_cp_function_set(node, &rsp->cp_function_features, &rsp->smf_set_id);
-    store_alternative_smf(node, &rsp->alternative_smf_ip_address, 1);
+    store_alternative_smf(node, rsp->alternative_smf_ip_address, OGS_ARRAY_SIZE(rsp->alternative_smf_ip_address));
 
     if (rsp->cp_function_features.presence) {
         ogs_pfcp_self()->cp_function_features.octet5 =

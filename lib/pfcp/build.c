@@ -174,7 +174,7 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_response(uint8_t type,
 
     ogs_pfcp_node_id_t node_id;
     uint8_t smf_set_id[OGS_MAX_FQDN_LEN + 1];
-    uint8_t alternative_smf[1][1 + OGS_IPV6_LEN];
+    uint8_t alternative_smf[8][1 + OGS_IPV6_LEN];
     int node_id_len = 0, rv;
 
     ogs_debug("Association Setup Response");
@@ -206,8 +206,7 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_response(uint8_t type,
     rsp->cp_function_features.presence = 1;
     rsp->cp_function_features.u8 = ogs_pfcp_self()->cp_function_features.octet5;
 
-    /* the response of the Association Setup Response has the room for one of them */
-    build_alternative_smf(&rsp->alternative_smf_ip_address, 1, alternative_smf);
+    build_alternative_smf(rsp->alternative_smf_ip_address, OGS_ARRAY_SIZE(rsp->alternative_smf_ip_address), alternative_smf);
     build_smf_set_id(&rsp->smf_set_id, smf_set_id);
 
     pfcp_message->h.type = type;

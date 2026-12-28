@@ -203,6 +203,30 @@ static void test_f4e4819d6d48_the_alternative_pfcp_entities_are_given_in_the_ass
     }
 }
 
+/*
+ * The answer of the (MB-)SMF to the PFCP Association Setup Request of the UPF has the list too, and not only the first of it.
+ *
+ * TS 29.244 V19.6.0 clause 7.4.4.2: “Several IEs with the same IE type may be present to represent multiple alternative (MB-)SMF IP addresses.”
+ */
+static void test_the_alternative_pfcp_entities_are_given_in_the_association_response(void)
+{
+    ogs_pfcp_message_t *response;
+
+    response = parsed(ogs_pfcp_cp_build_association_setup_response(OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE,
+                OGS_PFCP_CAUSE_REQUEST_ACCEPTED), OGS_PFCP_ASSOCIATION_SETUP_RESPONSE_TYPE);
+    CHECK(response != NULL);
+    if (response) {
+        const ogs_pfcp_tlv_alternative_smf_ip_address_t *alt = response->pfcp_association_setup_response.alternative_smf_ip_address;
+        const uint8_t first[] = { 0x06, 127, 0, 0, 5 };         /* PPE and V4 */
+        const uint8_t second[] = { 0x02, 127, 0, 0, 6 };        /* V4 */
+
+        CHECK(alt[0].presence && alt[0].len == sizeof(first) && memcmp(alt[0].data, first, sizeof(first)) == 0);
+        CHECK(alt[1].presence && alt[1].len == sizeof(second) && memcmp(alt[1].data, second, sizeof(second)) == 0);
+        CHECK(!alt[2].presence);
+        ogs_pfcp_message_free(response);
+    }
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -214,6 +238,7 @@ int main(void)
     test_4363529bb324_a_combined_smf_mb_smf_in_a_set_gives_it_in_the_association_response_too();
     test_f4e4819d6d48_an_mb_smf_in_no_set_gives_no_smf_set_id_and_no_mpas();
     test_f4e4819d6d48_the_alternative_pfcp_entities_are_given_in_the_association_request();
+    test_the_alternative_pfcp_entities_are_given_in_the_association_response();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

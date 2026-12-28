@@ -5306,6 +5306,7 @@ ogs_tlv_desc_t ogs_pfcp_msg_desc_pfcp_association_setup_response =
         &ogs_pfcp_tlv_desc_up_function_features,
         &ogs_pfcp_tlv_desc_cp_function_features,
         &ogs_pfcp_tlv_desc_alternative_smf_ip_address,
+        &ogs_tlv_desc_more8,
         &ogs_pfcp_tlv_desc_smf_set_id,
         &ogs_pfcp_tlv_desc_pfcpasrsp_flags,
         &ogs_pfcp_tlv_desc_clock_drift_control_information,

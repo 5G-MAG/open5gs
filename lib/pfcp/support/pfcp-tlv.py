@@ -390,6 +390,9 @@ def get_cells(cells):
     # (the Source IP Address of the N4mb row of table 7.5.2.2-4 repeats the type of the N4 row, it is not a second member)
     if ie_type == 'Source IP Address' and comment.find('represent multiple source specific addresses') != -1:
         tlv_more = "7"
+    # TS 29.244 tables 7.4.4.1-1, 7.4.4.2-1 and 7.4.4.3-1: "Several IEs with the same IE type may be present to represent multiple alternative (MB-)SMF IP addresses"
+    if ie_type == 'Alternative SMF IP Address' and comment.find('represent multiple alternative') != -1:
+        tlv_more = "7"
     if ie_type == 'SDF Filter':
         tlv_more = "7"
     if (ie_type == 'Framed-Route' or
