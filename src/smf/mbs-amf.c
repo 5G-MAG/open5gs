@@ -166,11 +166,23 @@ static bool session_has_amf(const smf_mbs_sess_t *mbs_sess, const char *nf_insta
     return false;
 }
 
-/* The AMF that serves the most of the TAIs without one; the one of a lower priority value when two serve as many */
+/* [Implementation-defined] Jaime (UPV): no clause gives the order in which the AMFs of an MBS service area are chosen. First the one that
+ * serves the most of the TAIs without one, for the fewest contexts; among those that serve as many, by locality, and by the priority and the
+ * capacity of their Namf_MBSBroadcast service. */
 static ogs_sbi_nf_instance_t *best_amf(const smf_mbs_sess_t *mbs_sess, const area_tais_t *tais)
 {
+    ogs_sbi_discovery_option_t *option = NULL;
+    ogs_sbi_candidate_t *candidates = NULL;
     ogs_sbi_nf_instance_t *nf_instance = NULL, *best = NULL;
-    int i, most = 0;
+    int i, num = 0, most = 1;
+
+    candidates = ogs_calloc(ogs_list_count(&ogs_sbi_self()->nf_instance_list) + 1, sizeof(*candidates));
+    ogs_assert(candidates);
+    option = ogs_sbi_discovery_option_new();
+    ogs_assert(option);
+    ogs_sbi_discovery_option_add_service_names(option, OpenAPI_service_name_namf_mbs_bc);
+    if (ogs_sbi_self()->nf_profile.locality)
+        ogs_sbi_discovery_option_set_preferred_locality(option, ogs_sbi_self()->nf_profile.locality);
 
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
         int n = 0;
@@ -183,11 +195,18 @@ static ogs_sbi_nf_instance_t *best_amf(const smf_mbs_sess_t *mbs_sess, const are
         for (i = 0; i < tais->num; i++)
             if (!tais->covered[i] && ogs_sbi_amf_serves_tai(nf_instance, &tais->tai[i]))
                 n++;
-        if (n > most || (n && n == most && nf_instance->priority < best->priority)) {
-            most = n;
-            best = nf_instance;
-        }
+        if (n < most)
+            continue;
+        if (n > most)
+            num = 0;
+        most = n;
+        ogs_sbi_candidate_from_nf_instance(&candidates[num++], nf_instance, option);
     }
+
+    num = ogs_sbi_candidate_prefer(candidates, num, option, OGS_SBI_PREFERENCE_LOCALITY);
+    best = ogs_sbi_candidate_select(candidates, num, ogs_random32());
+    ogs_sbi_discovery_option_free(option);
+    ogs_free(candidates);
     return best;
 }
 

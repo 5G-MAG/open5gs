@@ -66,13 +66,16 @@ static const char *test_config =
 
 /* The AMF number n has the address 127.0.1.n */
 #define AMF_ID(n) "00000000-aaaa-41ed-8000-00000000000" n
-#define SERVICE(name, n) "\"" name "\":{\"serviceInstanceId\":\"" name "\",\"serviceName\":\"" name "\",\"versions\":[{" \
+#define SERVICE_WITH(name, n, more) "\"" name "\":{\"serviceInstanceId\":\"" name "\",\"serviceName\":\"" name "\"" more ",\"versions\":[{" \
     "\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\"," \
     "\"ipEndPoints\":[{\"ipv4Address\":\"127.0.1." n "\",\"port\":7777}]}"
-#define AMF(n, tais) "{\"nfInstanceId\":\"" AMF_ID(n) "\",\"nfType\":\"AMF\",\"nfStatus\":\"REGISTERED\"," \
+#define SERVICE(name, n) SERVICE_WITH(name, n, "")
+#define AMF_PROFILE(n, tais, more) "\"nfInstanceId\":\"" AMF_ID(n) "\",\"nfType\":\"AMF\",\"nfStatus\":\"REGISTERED\"," \
     "\"ipv4Addresses\":[\"127.0.1." n "\"],\"amfInfo\":{\"amfRegionId\":\"02\",\"amfSetId\":\"00" n "\",\"guamiList\":[{" \
-    PLMN ",\"amfId\":\"02004" n "\"}],\"taiList\":[" tais "]},\"nfServiceList\":{" SERVICE("namf-mbs-bc", n) "," \
-    SERVICE("namf-mbs-comm", n) "}}"
+    PLMN ",\"amfId\":\"02004" n "\"}],\"taiList\":[" tais "]},\"nfServiceList\":{" SERVICE_WITH("namf-mbs-bc", n, more) "," \
+    SERVICE("namf-mbs-comm", n) "}"
+#define AMF_WITH(n, tais, more) "{" AMF_PROFILE(n, tais, more) "}"
+#define AMF(n, tais) AMF_WITH(n, tais, "")
 #define SEARCH_RESULT(amfs) "{\"validityPeriod\":3600,\"nfInstances\":[" amfs "]}"
 #define AMF_1 AMF("1", TAI("1"))
 #define AMF_2 AMF("2", TAI("2") "," TAI("3"))
@@ -505,6 +508,46 @@ static uint32_t c_teid_of_update(const sent_request_t *s)
     }
     ogs_pkbuf_free(n2);
     return teid;
+}
+
+/* The broadcast MBS session of TAC 1 goes to one of the two AMFs that serve it: returns whether it is the AMF number 3 */
+static bool goes_to_amf_3(const char *search_result)
+{
+    bool third;
+
+    create_session("BROADCAST", AREA(TAI("1")));
+    amfs_found("namf-mbs-bc", search_result);
+    third = request_to_amf("POST", "3", CONTEXTS) != NULL;
+    CHECK(third != (request_to_amf("POST", "1", CONTEXTS) != NULL));
+    amf_accepts(third ? "3" : "1", RAN("000001"), 0);
+    release_session();
+    return third;
+}
+
+/* TS 29.510 V19.8.0 clause 6.1.6.2.2: “Priority in the nfServiceList has precedence over the priority in this attribute” */
+static void test_amfs_of_the_same_area(void)
+{
+    static const char *const by_priority = SEARCH_RESULT(AMF_WITH("1", TAI("1"), ",\"priority\":5") ","
+            AMF_WITH("3", TAI("1"), ",\"priority\":2,\"capacity\":1"));
+    static const char *const by_capacity = SEARCH_RESULT(AMF_WITH("1", TAI("1"), ",\"priority\":2,\"capacity\":100") ","
+            AMF_WITH("3", TAI("1"), ",\"priority\":2,\"capacity\":100"));
+    static const char *const by_locality = SEARCH_RESULT(AMF_WITH("1", TAI("1"), ",\"priority\":2") ","
+            "{\"locality\":\"north\"," AMF_PROFILE("3", TAI("1"), ",\"priority\":5") "}");
+    int i, third = 0;
+
+    for (i = 0; i < 5; i++)
+        CHECK(goes_to_amf_3(by_priority));
+    CHECK(!goes_to_amf_3(by_locality));
+    ogs_sbi_self()->nf_profile.locality = (char *)"north";
+    CHECK(goes_to_amf_3(by_locality));
+    ogs_sbi_self()->nf_profile.locality = NULL;
+    /* a thousand million to one that all go to the same one */
+    for (i = 0; i < 31; i++)
+        third += goes_to_amf_3(by_capacity) ? 1 : 0;
+    CHECK(third > 0 && third < 31);
+
+    ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_find((char *)AMF_ID("1")));
+    ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_find((char *)AMF_ID("3")));
 }
 
 /* The shared delivery of a multicast MBS session, and an AMF whose TAIs are known after it asked for it */
@@ -1225,6 +1268,7 @@ int main(void)
     test_create_and_release();
     test_refused_create();
     test_broadcast_transport_of_each_amf();
+    test_amfs_of_the_same_area();
     test_multicast_transport_of_each_amf();
     test_deactivation_before_the_release();
     test_mb_upf_that_does_not_answer();
