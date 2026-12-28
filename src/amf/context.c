@@ -4923,6 +4923,18 @@ amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const 
     return found;
 }
 
+amf_mbs_comm_pending_t *amf_mbs_comm_pending_find_by_gnb(const amf_gnb_t *gnb)
+{
+    amf_mbs_comm_pending_t *pending = NULL;
+
+    ogs_assert(gnb);
+
+    ogs_list_for_each(&self.amf_mbs_comm_pending_list, pending)
+        if (pending_is_node(pending, gnb))
+            return pending;
+    return NULL;
+}
+
 amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi,
         bool has_area_session_id, uint16_t area_session_id, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
 {
@@ -4971,6 +4983,7 @@ void amf_mbs_comm_transfer_remove(amf_mbs_comm_transfer_t *transfer)
     ogs_free(transfer->tmgi.mbs_service_id);
     if (transfer->awaited)
         ogs_free(transfer->awaited);
+    amf_namf_ran_failure_list_free(transfer->failure_list);
     ogs_free(transfer);
 }
 

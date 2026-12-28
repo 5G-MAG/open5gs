@@ -604,6 +604,50 @@ static void test_deactivation_before_the_release(void)
     CHECK(smf_mbs_deactivate_on_release_configure("false"));
 }
 
+static int id_of(const ogs_pfcp_tlv_mbs_unicast_parameters_id_t *id)
+{
+    const uint8_t *data = id->data;
+
+    return id->presence && id->len == 2 ? data[0] << 8 | data[1] : -1;
+}
+
+/* TS 23.527 V19.5.0 clause 8.4.1.2: the node leaves the MBS session, and its tunnel the MB-UPF that has it */
+static void test_node_that_the_amf_does_not_reach(void)
+{
+    sent_request_t *request = NULL;
+    int id = 0;
+
+    create_session("MULTICAST", AREA(TAI("1") "," TAI("2") "," TAI("3")));
+    amfs_found("namf-mbs-comm", SEARCH_RESULT(AMF_1 "," AMF_2));
+    distribution_setup(AMF_ID("1"), RAN("000001"), 0x11);
+    distribution_setup(AMF_ID("2"), RAN("000002"), 0x12);
+    mb_upf_accepts_all();
+    distribution_setup(AMF_ID("2"), RAN("000003"), 0x13);
+    CHECK(num_of_pfcp_sent == 1 && added_teid(MODIFICATION(8)) == 0x13);
+    if (MODIFICATION(8))
+        id = id_of(&MODIFICATION(8)->message->pfcp_session_modification_request.update_far[0].add_mbs_unicast_parameters[0].
+                mbs_unicast_parameters_id);
+    mb_upf_accepts_all();
+    forget_sent();
+
+    PATCH("/activityStatus", "\"INACTIVE\"");
+    mb_upf_accepts_all();
+    request = request_to_amf("POST", "2", TRANSFER);
+    CHECK(request != NULL);
+    if (request)
+        answer_sent(request, OGS_SBI_HTTP_STATUS_OK, NULL, "{\"result\":\"PARTIAL_N2_INFO_TRANSFER\",\"failureList\":[{\"ranId\":"
+                RAN("000003") ",\"ranFailureIndication\":\"NG_RAN_NOT_REACHABLE\"}]}");
+    CHECK(num_of_pfcp_sent == 1 && MODIFICATION(8));
+    if (MODIFICATION(8)) {
+        ogs_pfcp_tlv_remove_mbs_unicast_parameters_t *removed =
+            &MODIFICATION(8)->message->pfcp_session_modification_request.update_far[0].remove_mbs_unicast_parameters[0];
+
+        CHECK(removed->presence && id_of(&removed->mbs_unicast_parameters_id) == id);
+    }
+    mb_upf_accepts_all();
+    release_session();
+}
+
 /* Two NG-RAN nodes with a common user plane entity give the same tunnel, and the MB-UPF never answers: both ContextUpdates fail,
  * and the tunnel is not kept, so that the next one is sent */
 static void test_mb_upf_that_does_not_answer(void)
@@ -1271,6 +1315,7 @@ int main(void)
     test_amfs_of_the_same_area();
     test_multicast_transport_of_each_amf();
     test_deactivation_before_the_release();
+    test_node_that_the_amf_does_not_reach();
     test_mb_upf_that_does_not_answer();
     test_same_tunnel_that_one_leaves();
     test_mb_upf_that_changes_meanwhile();

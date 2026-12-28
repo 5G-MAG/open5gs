@@ -215,7 +215,8 @@ void amf_namf_mbs_comm_set_ngap_sender(int (*sender)(amf_gnb_t *gnb, ogs_pkbuf_t
  * when the feature is supported by the consumer and by the AMF (NULL or empty: none). Without it, the nodes of the
  * registry that have established shared delivery of the session (and area) are the targets. A NG-RAN node of a list that
  * has no association to the AMF is counted in not_connected and is sent nothing. The nodes handed the message are
- * awaited by \p transfer, if any.
+ * awaited by \p transfer, if any. The nodes it could not be delivered to are notified to \p notify_uri at once, or left in
+ * \p transfer for its response when the request has no notification URI.
  */
 void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
         OpenAPI_list_t *ran_node_id_list, const char *notify_uri, const char *notify_correlation_id, ogs_pkbuf_t *pdu,
@@ -253,11 +254,12 @@ void amf_namf_mbs_comm_transfer(ogs_pool_id_t stream_id, const OpenAPI_mbs_n2_me
         const ogs_tmgi_t *tmgi, ogs_pkbuf_t *pdu);
 
 /* Sends the response of an N2MessageTransfer, replaceable for a test that has no stream; the default answers the
- * stream, 200 OK with \p result and \p features, or else an error with \p status. */
+ * stream, 200 OK with \p result, \p features and \p failure_list (NULL for none), or else an error with \p status. */
 void amf_namf_mbs_comm_set_transfer_responder(void (*responder)(ogs_pool_id_t stream_id, int status,
-            OpenAPI_n2_information_transfer_result_e result, uint64_t features));
+            OpenAPI_n2_information_transfer_result_e result, uint64_t features, OpenAPI_list_t *failure_list));
 
-/* The association of \p gnb is gone: the N2MessageTransfer requests waiting for it count it as failed */
+/* The association of \p gnb is gone: the N2MessageTransfer requests waiting for it count it as failed, and the failure is
+ * notified to the consumers that gave a notification URI */
 void amf_namf_mbs_comm_gnb_lost(amf_gnb_t *gnb);
 /* The time to answer the transfer is over: the nodes that have not answered count as failed */
 void amf_namf_mbs_comm_transfer_timeout(uint32_t mbs_comm_transfer_id);

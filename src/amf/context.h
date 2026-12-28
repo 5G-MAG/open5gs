@@ -1425,10 +1425,10 @@ typedef struct amf_mbs_distribution_failure_s {
 
 /*
  * An N2 message of a multicast MBS session that was handed to an NG-RAN node for an N2MessageTransfer request that had a
- * notification URI: if the node answers with a failure, the AMF notifies it there (TS 23.527 V18.6.0 clause 8.4.1.2: "the
- * AMF shall notify a failure received from an NG RAN node towards the MB-SMF by sending an Namf_MBSCommunication_Notify
- * request to the notification URI that was received in the request."). One for each (session, area, NG-RAN node); a later
- * request for the same replaces it, an answer of the node removes it.
+ * notification URI: if the node answers with a failure, or is lost, the AMF notifies it there.
+ * TS 23.527 V19.5.0 clause 8.4.1.2: "the AMF shall notify a failure received from an NG RAN node towards the MB-SMF by
+ * sending an Namf_MBSCommunication_Notify request to the notification URI that was received in the request."
+ * One for each (session, area, NG-RAN node); a later request for the same replaces it, an answer of the node removes it.
  */
 typedef struct amf_mbs_comm_pending_s {
     ogs_lnode_t lnode;
@@ -1466,6 +1466,7 @@ typedef struct amf_mbs_comm_transfer_s {
     /* what the response says once it is sent */
     OpenAPI_n2_information_transfer_result_e result;
     uint64_t features;
+    OpenAPI_list_t *failure_list;       /* OpenAPI_ran_failure_t: the nodes it was not delivered to; NULL if notified */
     bool responded;
 
     /* the NG-RAN nodes (amf_gnb_t ids) that have not answered yet */
@@ -1754,6 +1755,8 @@ void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, bool has_area_session_id, 
         const amf_gnb_t *gnb, const char *notify_uri, const char *notify_correlation_id);
 /* The record of \p gnb for the session, the latest set when the node has several areas of it; NULL for none */
 amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const amf_gnb_t *gnb);
+/* A record of \p gnb for any session; NULL for none */
+amf_mbs_comm_pending_t *amf_mbs_comm_pending_find_by_gnb(const amf_gnb_t *gnb);
 void amf_mbs_comm_pending_remove(amf_mbs_comm_pending_t *pending);
 /* A transfer for the request on \p stream_id that can wait for each NG-RAN node connected now */
 amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi,

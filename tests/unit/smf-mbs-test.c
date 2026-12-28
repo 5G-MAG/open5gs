@@ -3327,6 +3327,52 @@ static void test_mbs_comm_notification(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* TS 29.518 V19.8.0 clause 5.7.2.2: “by including the failureList IE in the "200 OK" response or in a subsequent Notify
+ * request towards the notification URI received in the request.” The nodes of the response leave the context of the session as those of a Notify. */
+static void test_failure_list_of_the_n2_message_transfer_response(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    ogs_sbi_response_t *response;
+    ogs_sbi_message_t parsed;
+    char text[1200];
+    ogs_ip_t addr;
+    bool changed = false;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_a_text);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_b_text);
+    memset(&addr, 0, sizeof(addr));
+    addr.ipv4 = 1;
+    addr.len = OGS_IPV4_LEN;
+    addr.addr = htobe32(0x0a141e28);
+    smf_mbs_sess_dl_tunnel_set(mbs_sess, ran_a_text, &addr, 0x11, &changed);
+    smf_mbs_sess_dl_tunnel_set(mbs_sess, ran_b_text, &addr, 0x12, &changed);
+
+    snprintf(text, sizeof(text), "{\"result\":\"PARTIAL_N2_INFO_TRANSFER\",\"supportedFeatures\":\"1\","
+            "\"failureList\":[{\"ranId\":%s,\"ranFailureIndication\":\"NG_RAN_NOT_REACHABLE\"}]}", ran_b_text);
+    response = ogs_sbi_response_new();
+    response->status = OGS_SBI_HTTP_STATUS_OK;
+    response->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    response->h.uri = ogs_strdup("/namf-mbs-comm/v1/n2-messages/transfer");
+    response->http.content = ogs_strdup(text);
+    response->http.content_length = strlen(text);
+    ogs_sbi_header_set(response->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    memset(&parsed, 0, sizeof(parsed));
+    CHECK(ogs_sbi_parse_response(&parsed, response) == OGS_OK);
+    CHECK(parsed.MbsN2MessageTransferRspData != NULL);
+    smf_namf_handle_mbs_multicast_n2_message_transfer_response(mbs_sess, &parsed);
+    CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 1);
+    CHECK(smf_mbs_sess_shared_node_find(mbs_sess, "amf-1", ran_a_text) != NULL);
+    CHECK(smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_a_text) && !smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_b_text));
+
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_response_free(response);
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 29.518 V18.14.0 cl. 5.6.2.3: the ContextUpdate "shall send a POST request targeting the individual Broadcast
  * MBS session context resource", with "N2 MBS Session Management container", "updated MBS service area, for a
  * Local broadcast MBS session; updated list of Area Session ID and related MBS service area, for a Location
@@ -14104,6 +14150,7 @@ int main(void)
     test_activation_takes_the_part_where_the_ue_is();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
+    test_failure_list_of_the_n2_message_transfer_response();
     test_local_ingress_tunnel_choose();
     test_ip_multicast_addressing_info_layout();
     test_tmgi_octets();

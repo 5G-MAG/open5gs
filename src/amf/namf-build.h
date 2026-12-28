@@ -48,12 +48,24 @@ ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_event(
 bool amf_namf_ran_id_is_gnb(const amf_gnb_t *gnb, OpenAPI_global_ran_node_id_t *ran_id);
 
 /*
- * The Namf_MBSCommunication_Notify request for the failure of the N2 message of \p pending at \p gnb with the NGAP \p cause
- * (TS 29.518 V19.8.0 clause 5.7.2.3 and table 6.6.6.2.5-1, Notification: mbsSessionId, areaSessionId, failureList with the
- * ranId and the ranFailureCause of the failure, notifyCorrelationId). NULL when the node has no valid gNB ID.
+ * The failure of a multicast N2 message at the NG-RAN node \p ran_id, which it takes: with the NGAP \p cause of the node, or
+ * with \p indication when \p cause is NULL (TS 29.518 V19.8.0 table 6.6.6.2.6-1: "Either the ranFailureCause IE or the
+ * ranFailureIndication IE shall be present."). NULL without a node or with a cause of no known group.
  */
-ogs_sbi_request_t *amf_namf_build_mbs_comm_notify(
-        const amf_mbs_comm_pending_t *pending, const amf_gnb_t *gnb, const NGAP_Cause_t *cause);
+OpenAPI_ran_failure_t *amf_namf_build_ran_failure(OpenAPI_global_ran_node_id_t *ran_id, const NGAP_Cause_t *cause,
+        OpenAPI_ran_failure_indication_e indication);
+void amf_namf_ran_failure_list_free(OpenAPI_list_t *failure_list);
+
+/*
+ * The Namf_MBSCommunication_Notify request with the failures of \p failure_list, which stays with the caller (TS 29.518
+ * V19.8.0 clause 5.7.2.3 and table 6.6.6.2.5-1, Notification: mbsSessionId, areaSessionId, failureList, notifyCorrelationId).
+ */
+ogs_sbi_request_t *amf_namf_build_mbs_comm_notify(const ogs_tmgi_t *tmgi, bool has_area_session_id,
+        uint16_t area_session_id, const char *notify_uri, const char *notify_correlation_id, OpenAPI_list_t *failure_list);
+
+/* The 200 OK of an N2MessageTransfer; \p failure_list (NULL for none) stays with the caller */
+ogs_sbi_response_t *amf_namf_build_mbs_n2_message_transfer_response(
+        OpenAPI_n2_information_transfer_result_e result, uint64_t features, OpenAPI_list_t *failure_list);
 
 /* The GlobalRanNodeId of \p gnb, as the AMF writes it everywhere (NULL when the node has no gNB ID); free it with
  * OpenAPI_global_ran_node_id_free() */

@@ -523,26 +523,18 @@ ogs_sbi_request_t *amf_namf_mt_build_ue_reachability_info_notify(
     return request;
 }
 
-ogs_sbi_request_t *amf_namf_build_mbs_comm_notify(
-        const amf_mbs_comm_pending_t *pending, const amf_gnb_t *gnb, const NGAP_Cause_t *cause)
+OpenAPI_ran_failure_t *amf_namf_build_ran_failure(OpenAPI_global_ran_node_id_t *ran_id, const NGAP_Cause_t *cause,
+        OpenAPI_ran_failure_indication_e indication)
 {
-    ogs_sbi_message_t message;
-    ogs_sbi_request_t *request = NULL;
-    OpenAPI_notification_t Notification;
-    OpenAPI_global_ran_node_id_t *ran_id = NULL;
-    OpenAPI_list_t *failure_list = NULL;
     int group, value;
 
-    ogs_assert(pending);
-    ogs_assert(gnb);
-    ogs_assert(cause);
-
-    ran_id = amf_namf_build_gnb_ran_id(gnb);
     if (!ran_id) {
         /* ranId is mandatory in a RanFailure (table 6.6.6.2.6-1): no failure without it */
-        ogs_error("Namf_MBSCommunication Notify: the gNB ID of the NG-RAN node is not known, nothing to notify");
+        ogs_error("Namf_MBSCommunication: the gNB ID of the NG-RAN node is not known, its failure is not reported");
         return NULL;
     }
+    if (!cause)
+        return OpenAPI_ran_failure_create(ran_id, NULL, indication);
 
     /* TS 29.571 V18.12.0 table 5.4.4.12-1, NgApCause group: "The value of this IE shall equal to the ASN.1 value of the
      * specified NGAP cause group." with the values 0 radioNetwork, 1 transport, 2 nas, 3 protocol, 4 misc; value: "This IE
@@ -559,24 +551,44 @@ ogs_sbi_request_t *amf_namf_build_mbs_comm_notify(
         return NULL;
     }
 
+    return OpenAPI_ran_failure_create(ran_id, OpenAPI_ng_ap_cause_create(group, value), OpenAPI_ran_failure_indication_NULL);
+}
+
+void amf_namf_ran_failure_list_free(OpenAPI_list_t *failure_list)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!failure_list)
+        return;
+    OpenAPI_list_for_each(failure_list, node)
+        OpenAPI_ran_failure_free(node->data);
+    OpenAPI_list_free(failure_list);
+}
+
+ogs_sbi_request_t *amf_namf_build_mbs_comm_notify(const ogs_tmgi_t *tmgi, bool has_area_session_id,
+        uint16_t area_session_id, const char *notify_uri, const char *notify_correlation_id, OpenAPI_list_t *failure_list)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    OpenAPI_notification_t Notification;
+
+    ogs_assert(tmgi);
+    ogs_assert(notify_uri);
+    ogs_assert(failure_list && failure_list->count);
+
     memset(&message, 0, sizeof(message));
     message.h.method = (char *) OGS_SBI_HTTP_METHOD_POST;
-    message.h.uri = pending->notify_uri;
+    message.h.uri = (char *)notify_uri;
 
     /* table 6.6.6.2.5-1: mbsSessionId (M); areaSessionId: "This IE shall be present, if present in the N2Message Transfer
      * request."; failureList (M, 1..N); notifyCorrelationId: "This IE shall be present if the same IE is present in the
-     * N2Message Transfer request." Table 6.6.6.2.6-1, RanFailure: ranId (M), ranFailureCause (C): "When present, this IE
-     * shall contain the NGAP failure cause received from the NG-RAN." */
-    failure_list = OpenAPI_list_create();
-    OpenAPI_list_add(failure_list, OpenAPI_ran_failure_create(ran_id, OpenAPI_ng_ap_cause_create(group, value),
-                OpenAPI_ran_failure_indication_NULL));
-
+     * N2Message Transfer request." */
     memset(&Notification, 0, sizeof(Notification));
-    Notification.mbs_session_id = amf_namf_build_mbs_session_id(&pending->tmgi);
-    Notification.is_area_session_id = pending->has_area_session_id;
-    Notification.area_session_id = pending->area_session_id;
+    Notification.mbs_session_id = amf_namf_build_mbs_session_id(tmgi);
+    Notification.is_area_session_id = has_area_session_id;
+    Notification.area_session_id = area_session_id;
     Notification.failure_list = failure_list;
-    Notification.notify_correlation_id = pending->notify_correlation_id;
+    Notification.notify_correlation_id = (char *)notify_correlation_id;
     message.MbsCommNotification = &Notification;
 
     message.http.accept = (char *) (OGS_SBI_CONTENT_JSON_TYPE "," OGS_SBI_CONTENT_PROBLEM_TYPE);
@@ -586,13 +598,34 @@ ogs_sbi_request_t *amf_namf_build_mbs_comm_notify(
 
     if (Notification.mbs_session_id)
         OpenAPI_mbs_session_id_free(Notification.mbs_session_id);
-    {
-        OpenAPI_lnode_t *node = NULL;
-
-        OpenAPI_list_for_each(failure_list, node)
-            OpenAPI_ran_failure_free(node->data);
-        OpenAPI_list_free(failure_list);
-    }
 
     return request;
+}
+
+ogs_sbi_response_t *amf_namf_build_mbs_n2_message_transfer_response(
+        OpenAPI_n2_information_transfer_result_e result, uint64_t features, OpenAPI_list_t *failure_list)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_response_t *response = NULL;
+    OpenAPI_mbs_n2_message_transfer_rsp_data_t MbsN2MessageTransferRspData;
+
+    memset(&message, 0, sizeof(message));
+    memset(&MbsN2MessageTransferRspData, 0, sizeof(MbsN2MessageTransferRspData));
+
+    /* TS 29.518 V19.8.0 clause 5.7.2.2: “On success, the AMF shall respond with a "200 OK" status code with
+     * MbsN2MessageTransferRspData data structure.” and TS 29.500 V19.7.1 clause 6.6.2: "The server shall include the
+     * attribute of the SupportedFeatures data type defined in TS 29.571 [13] indicating those features in the
+     * successful response to the custom operation or notification." */
+    MbsN2MessageTransferRspData.result = result;
+    if (features)
+        MbsN2MessageTransferRspData.supported_features = ogs_uint64_to_string(features);
+    MbsN2MessageTransferRspData.failure_list = failure_list;
+    message.MbsN2MessageTransferRspData = &MbsN2MessageTransferRspData;
+
+    response = ogs_sbi_build_response(&message, OGS_SBI_HTTP_STATUS_OK);
+    ogs_expect(response);
+
+    if (MbsN2MessageTransferRspData.supported_features)
+        ogs_free(MbsN2MessageTransferRspData.supported_features);
+    return response;
 }
