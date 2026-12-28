@@ -329,6 +329,30 @@ static void test_a62ffb101689_and_db714e32e48f_multiaccctrls(void)
 }
 
 /*
+ * TS 29.522 V19.7.0 clause 5.9.2.3.4: “multiAccCtrls | map(MulticastAccessControl) | O | 1..N | Identifies a list of multicast address access control information. Any string value can be used as a key of the map.”
+ * The map of a patch that has it has one entry at least: an empty map is refused with 400 and MANDATORY_IE_INCORRECT (case
+ * db714e32e48f), like the map of the IptvConfigData.
+ */
+static void test_db714e32e48f_the_map_of_a_patch_has_one_entry_at_least(void)
+{
+    const char *detail, *cause;
+    cJSON *patch = json_of("{\"multiAccCtrls\":{}}");
+
+    CHECK_INT(400, nef_iptv_check_patch(patch, &detail, &cause));
+    CHECK_STR("multiAccCtrls", detail);
+    CHECK_STR("MANDATORY_IE_INCORRECT", cause);
+    cJSON_Delete(patch);
+
+    /* one entry, also a null one, is a map of the cardinality 1..N; no attribute at all is a patch that modifies nothing */
+    patch = json_of("{\"multiAccCtrls\":{\"c1\":null}}");
+    CHECK_INT(0, nef_iptv_check_patch(patch, &detail, &cause));
+    cJSON_Delete(patch);
+    patch = json_of("{}");
+    CHECK_INT(0, nef_iptv_check_patch(patch, &detail, &cause));
+    cJSON_Delete(patch);
+}
+
+/*
  * TS 29.522 V19.7.0 clause 5.9.2.3.3: “Identifies the source IPv4 address of IPTV multicast channel.” (case 30ffe3ec6a7f).
  * TS 29.522 V19.7.0 clause 5.9.2.3.3: “Identifies the source IPv6 address of IPTV multicast channel.” (case 4da542c71938).
  * Both are optional and, when given, are the addresses of their types.
@@ -756,6 +780,7 @@ int main(void)
             "\"intGroupId\":\"8d4f0c6c-0a3c-4e5c-8b6d-8c0f4f3a0b11\",\"allowedAfIds\":[\"af-1\"]}"));
 
     test_a62ffb101689_and_db714e32e48f_multiaccctrls();
+    test_db714e32e48f_the_map_of_a_patch_has_one_entry_at_least();
     test_30ffe3ec6a7f_and_4da542c71938_the_source_addresses();
     test_c7501750b8ba_2210fec630f4_and_435f298ea780_the_multicast_addresses();
     test_b0ab299b26ee_accstatus();

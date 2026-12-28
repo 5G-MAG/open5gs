@@ -238,8 +238,9 @@ int nef_iptv_check_patch(cJSON *patch, const char **detail, const char **cause)
     maps = member(patch, "multiAccCtrls");
     if (!maps)
         return 0;
-    /* a JSON Merge Patch takes an entry away with null */
-    if (!cJSON_IsObject(maps))
+    /* a JSON Merge Patch takes an entry away with null; the map the patch gives has one entry at least (cardinality 1..N)
+     * Basis: 3GPP TS 29.522 V19.7.0, clause 5.9.2.3.4. */
+    if (!cJSON_IsObject(maps) || !maps->child)
         return bad_request("multiAccCtrls", detail, cause, "MANDATORY_IE_INCORRECT");
     cJSON_ArrayForEach(entry, maps) {
         int status;
