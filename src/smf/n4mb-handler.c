@@ -494,7 +494,8 @@ uint8_t smf_n4mb_handle_session_modification_response(
     }
 
     smf_nmbsmf_shared_tunnel_answered(
-            mbs_sess, modify_flags, stream_id, cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+            mbs_sess, modify_flags, stream_id,
+            cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED ? 0 : OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
 
     /* [Implementation-defined] Jaime (UPV): what the CP function does when the UP function refuses a PFCP Session
      * Modification is not specified: TS 29.244 V19.6.0 clause 6.3.3.3 has the UP function keep its context "as if the

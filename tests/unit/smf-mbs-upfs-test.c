@@ -510,6 +510,30 @@ static void test_multicast_transport_of_each_amf(void)
     release_session();
 }
 
+/* Two NG-RAN nodes with a common user plane entity give the same tunnel, and the MB-UPF never answers: both ContextUpdates fail,
+ * and the tunnel is not kept, so that the next one is sent */
+static void test_mb_upf_that_does_not_answer(void)
+{
+    ogs_pfcp_xact_t *xact = NULL;
+    int count;
+
+    create_session("MULTICAST", AREA(TAI("1")));
+    CHECK(distribution_setup(AMF_ID("1"), RAN("000001"), 0x11) == 0 && added_teid(MODIFICATION(7)) == 0x11);
+    CHECK(distribution_setup(AMF_ID("1"), RAN("000002"), 0x11) == 0 && num_of_pfcp_sent == 1);
+    count = answer.count;
+    xact = ogs_list_last(&pfcp_sent[0].node->local_list);
+    ogs_assert(xact && xact->cb);
+    xact->cb(xact, xact->data);
+    ogs_pfcp_xact_delete(xact);
+    CHECK(answer.count == count + 2 && answer.status == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT);
+    forget_pfcp_sent();
+
+    CHECK(distribution_setup(AMF_ID("1"), RAN("000002"), 0x11) == 0 && added_teid(MODIFICATION(7)) == 0x11);
+    mb_upf_accepts_all();
+    CHECK(answer.count == count + 3 && answer.status == OGS_SBI_HTTP_STATUS_OK);
+    release_session();
+}
+
 /* === What goes to all the MB-UPFs === */
 
 #define PATCH(path, value) receive_request("PATCH", session_uri, "[{\"op\":\"replace\",\"path\":\"" path "\",\"value\":" value \
@@ -895,6 +919,7 @@ int main(void)
     test_refused_create();
     test_broadcast_transport_of_each_amf();
     test_multicast_transport_of_each_amf();
+    test_mb_upf_that_does_not_answer();
     test_updates_of_all();
     test_reports();
     test_area_that_needs_another_mb_upf();

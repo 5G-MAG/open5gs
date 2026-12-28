@@ -2403,7 +2403,7 @@ static void send_no_content(ogs_sbi_stream_t *stream)
 }
 
 /* The answer to the ContextUpdate that set up \p tunnel, NULL when nobody waits for it any more */
-static void answer_tunnel_setup(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunnel, bool accepted)
+static void answer_tunnel_setup(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunnel, int error)
 {
     ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(tunnel->stream_id);
 
@@ -2411,9 +2411,9 @@ static void answer_tunnel_setup(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *t
     if (!stream)
         ogs_warn("MBS session mbsSessionRef[%s]: nobody waits for the answer of the ContextUpdate of [%s] any more",
                 mbs_sess->mbs_session_ref, tunnel->ran_id);
-    else if (!accepted)
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
-                NULL, "Internal Server Error",
+    else if (error)
+        ogs_sbi_server_send_error(stream, error, NULL,
+                error == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT ? "Gateway Timeout" : "Internal Server Error",
                 "Requested ContextUpdate failed, the MB-UPF did not take the DL tunnel", NULL);
     else if (tunnel->n19mb)
         send_no_content(stream);
@@ -2422,7 +2422,7 @@ static void answer_tunnel_setup(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *t
 }
 
 /* The MB-UPF has answered the setup that the ContextUpdate of \p stream_id asked for: every node with that tunnel waits for it */
-static void answer_tunnel_setups(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t stream_id, bool accepted)
+static void answer_tunnel_setups(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t stream_id, int error)
 {
     smf_mbs_dl_tunnel_t *tunnel = NULL;
     uint16_t id = 0;
@@ -2434,13 +2434,13 @@ static void answer_tunnel_setups(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t stream_
         return;
     ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel)
         if (tunnel->unicast_params_id == id && tunnel->stream_id != OGS_INVALID_POOL_ID)
-            answer_tunnel_setup(mbs_sess, tunnel, accepted);
-    if (!accepted)
+            answer_tunnel_setup(mbs_sess, tunnel, error);
+    if (error)
         smf_mbs_sess_forget_refused_tunnel(mbs_sess, id);
 }
 
 void smf_nmbsmf_shared_tunnel_answered(
-        smf_mbs_sess_t *mbs_sess, uint64_t modify_flags, ogs_pool_id_t stream_id, bool accepted)
+        smf_mbs_sess_t *mbs_sess, uint64_t modify_flags, ogs_pool_id_t stream_id, int error)
 {
     ogs_sbi_stream_t *stream = NULL;
 
@@ -2449,7 +2449,7 @@ void smf_nmbsmf_shared_tunnel_answered(
     if (stream_id < OGS_MIN_POOL_ID || stream_id > OGS_MAX_POOL_ID)
         return;
     if (modify_flags & OGS_PFCP_MODIFY_MBS_SHARED_SETUP) {
-        answer_tunnel_setups(mbs_sess, stream_id, accepted);
+        answer_tunnel_setups(mbs_sess, stream_id, error);
     } else if (modify_flags & OGS_PFCP_MODIFY_MBS_SHARED_RELEASE) {
         stream = ogs_sbi_stream_find_by_id(stream_id);
         if (stream)
