@@ -1428,6 +1428,22 @@ static void test_create_with_an_mbs_session_id_without_tmgi_nor_ssm_is_refused(v
         "\"serviceType\":\"BROADCAST\",\"snssai\":{\"sst\":1}}}");
 }
 
+/*
+ * Case 7ba40fb27217: the Create request of an MBS session has the mbsSessionId or the tmgiAllocReq, and both only when the mbsSessionId has
+ * no TMGI; a request without either, with the tmgiAllocReq false alone, or with a TMGI and the request for another one is refused as an
+ * erroneous request, and nothing is created.
+ * TS 29.571 V19.8.0 clause 5.9.4.6: “NOTE 1: At least one of the mbsSessionId IE and tmgiAllocReq IE shall be present. Both may be present if the mbsSessionId IE does not contain a TMGI (i.e. if it only contains a SSM).”
+ */
+static void test_7ba40fb27217_note_1_one_of_the_session_id_and_the_tmgi_request_is_there_and_both_only_for_a_ssm(void)
+{
+    check_create_is_refused_as_erroneous("{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"snssai\":{\"sst\":1}}}");
+    check_create_is_refused_as_erroneous(
+        "{\"mbsSession\":{\"tmgiAllocReq\":false,\"serviceType\":\"BROADCAST\",\"snssai\":{\"sst\":1}}}");
+    check_create_is_refused_as_erroneous(
+        "{\"mbsSession\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"0000ff\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},"
+        "\"tmgiAllocReq\":true,\"serviceType\":\"BROADCAST\",\"snssai\":{\"sst\":1}}}");
+}
+
 /* TS 29.571 V18.12.0 DateTime (RFC 3339 date-time): the MBS start and termination times of a Create request */
 static void test_date_time(void)
 {
@@ -14076,6 +14092,7 @@ int main(void)
     test_ssm_addresses_are_ip_addresses();
     test_create_with_an_ssm_prefix_is_refused();
     test_create_with_an_mbs_session_id_without_tmgi_nor_ssm_is_refused();
+    test_7ba40fb27217_note_1_one_of_the_session_id_and_the_tmgi_request_is_there_and_both_only_for_a_ssm();
     test_status_subscription_to_a_location_dependent_session_names_its_area();
     test_mbs_session_found_by_its_ssm();
     test_service_info_validity();
