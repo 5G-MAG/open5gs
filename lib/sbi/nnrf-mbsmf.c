@@ -106,7 +106,8 @@ static OpenAPI_list_t *build_tmgi_range_list(const ogs_sbi_mb_smf_info_t *info)
         range = OpenAPI_tmgi_range_create(
                 ogs_uint24_to_0string(info->tmgi_range[i].start),
                 ogs_uint24_to_0string(info->tmgi_range[i].end),
-                ogs_sbi_build_plmn_id(&plmn_id), NULL);
+                ogs_sbi_build_plmn_id(&plmn_id),
+                info->tmgi_range[i].nid[0] ? ogs_strdup(info->tmgi_range[i].nid) : NULL);
         ogs_assert(range && range->mbs_service_id_start && range->mbs_service_id_end && range->plmn_id);
         entry = map_entry(i + 1, range);
         ogs_assert(entry);
@@ -576,6 +577,14 @@ bool ogs_nnrf_handle_mb_smf_info(
             continue;
         }
         ogs_sbi_parse_plmn_id(&nf_info->mb_smf.tmgi_range[n].plmn_id, range->plmn_id);
+        memset(nf_info->mb_smf.tmgi_range[n].nid, 0, sizeof(nf_info->mb_smf.tmgi_range[n].nid));
+        if (range->nid) {
+            if (strlen(range->nid) >= sizeof(nf_info->mb_smf.tmgi_range[n].nid)) {
+                ogs_error("Invalid NID in a TmgiRange");
+                continue;
+            }
+            ogs_cpystrn(nf_info->mb_smf.tmgi_range[n].nid, range->nid, sizeof(nf_info->mb_smf.tmgi_range[n].nid));
+        }
         nf_info->mb_smf.num_of_tmgi_range++;
     }
 

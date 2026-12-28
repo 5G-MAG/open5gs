@@ -57,6 +57,10 @@ bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_
 
 #define STREAM ((ogs_sbi_stream_t *)&checks)
 
+#define MB_SMF_ID "11111111-1111-4111-8111-111111111111"
+#define PLMN "{\"mcc\":\"001\",\"mnc\":\"01\"}"
+#define TMGI(id) "{\"tmgi\":{\"mbsServiceId\":\"" id "\",\"plmnId\":" PLMN "}}"
+
 static ogs_sbi_nf_instance_t *register_nf(const char *id, const char *type, const char *attributes)
 {
     char *json = ogs_msprintf("{\"nfInstanceId\":\"%s\",\"nfType\":\"%s\",\"nfStatus\":\"REGISTERED\","
@@ -110,6 +114,30 @@ static int discover(OpenAPI_nf_type_e target, const char *query)
 }
 
 /* --- Tests --- */
+
+/* TS 23.247 V19.3.0 clause 6.5.2: “In SNPN (Stand-alone Non-Public Network), TMGI is used together with NID (Network Identifier) defined in TS 23.003 [12]
+ * to identify an MBS Session.” */
+static void test_mb_smf_is_discovered_by_the_nid_of_the_session(void)
+{
+#define SNPN_ID(id, nid) "{\"tmgi\":{\"mbsServiceId\":\"" id "\",\"plmnId\":" PLMN "},\"nid\":\"" nid "\"}"
+#define BY(session) "{\"mbs-session-id-list\":[" session "]}"
+    ogs_sbi_nf_instance_t *mb_smf = register_nf(MB_SMF_ID, "MB_SMF",
+            "\"mbSmfInfoList\":{\"1\":{\"tmgiRangeList\":{\"1\":{\"mbsServiceIdStart\":\"000100\",\"mbsServiceIdEnd\":\"0001FF\","
+            "\"plmnId\":" PLMN ",\"nid\":\"123456789ab\"}},\"mbsSessionList\":{\"a\":{\"mbsSessionId\":" SNPN_ID("000001", "123456789ab") "}}}}");
+
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, BY(SNPN_ID("000150", "123456789AB"))) == 1 && discover(OpenAPI_nf_type_MB_SMF, BY(SNPN_ID("000001", "123456789AB"))) == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, BY(SNPN_ID("000150", "123456789ac"))) == 0 && discover(OpenAPI_nf_type_MB_SMF, BY(SNPN_ID("000001", "123456789ac"))) == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, BY(TMGI("000150"))) == 0 && discover(OpenAPI_nf_type_MB_SMF, BY(TMGI("000001"))) == 0);
+    ogs_sbi_nf_instance_remove(mb_smf);
+
+    /* The one of the PLMN does not have the sessions of an SNPN */
+    mb_smf = register_nf(MB_SMF_ID, "MB_SMF",
+            "\"mbSmfInfoList\":{\"1\":{\"tmgiRangeList\":{\"1\":{\"mbsServiceIdStart\":\"000100\",\"mbsServiceIdEnd\":\"0001FF\",\"plmnId\":" PLMN "}},"
+            "\"mbsSessionList\":{\"a\":{\"mbsSessionId\":" TMGI("000001") "}}}}");
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, BY(SNPN_ID("000150", "123456789ab"))) == 0 && discover(OpenAPI_nf_type_MB_SMF, BY(SNPN_ID("000001", "123456789ab"))) == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, BY(TMGI("000150"))) == 1 && discover(OpenAPI_nf_type_MB_SMF, BY(TMGI("000001"))) == 1);
+    ogs_sbi_nf_instance_remove(mb_smf);
+}
 
 /*
  * The profiles in the answer to a discovery do not carry the authorization attributes of the NF instances.
@@ -179,6 +207,7 @@ int main(void)
         return 2;
     }
 
+    test_mb_smf_is_discovered_by_the_nid_of_the_session();
     test_discovery_does_not_tell_the_authorization();
 
     printf("nrf-discovery-answer: %d checks, %d failed\n", checks, failed);

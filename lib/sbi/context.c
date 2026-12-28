@@ -2918,7 +2918,20 @@ static bool mb_upf_serves_area(const ogs_sbi_mb_upf_info_t *mb_upf, const char *
     return false;
 }
 
-/* The two MBS Session IDs name the same MBS session: the same TMGI (MBS Service ID and PLMN) or the same SSM address. */
+/* Both have no NID (a PLMN), or both have the same one: the NID is not case sensitive.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 6.5.2. */
+static bool same_nid(const char *a, const char *b)
+{
+    if (a && !*a)
+        a = NULL;
+    if (b && !*b)
+        b = NULL;
+    if (!a || !b)
+        return !a && !b;
+    return ogs_strcasecmp(a, b) == 0;
+}
+
+/* The two MBS Session IDs name the same MBS session: the same TMGI (MBS Service ID, PLMN and NID) or the same SSM address. */
 static bool same_mbs_session_id(const OpenAPI_mbs_session_id_t *a, const OpenAPI_mbs_session_id_t *b)
 {
     if (a->tmgi && b->tmgi) {
@@ -2931,7 +2944,7 @@ static bool same_mbs_session_id(const OpenAPI_mbs_session_id_t *a, const OpenAPI
             return false;
         if (!ogs_sbi_parse_plmn_id(&plmn_a, a->tmgi->plmn_id) || !ogs_sbi_parse_plmn_id(&plmn_b, b->tmgi->plmn_id))
             return false;
-        return memcmp(&plmn_a, &plmn_b, OGS_PLMN_ID_LEN) == 0;
+        return memcmp(&plmn_a, &plmn_b, OGS_PLMN_ID_LEN) == 0 && same_nid(a->nid, b->nid);
     }
     if (a->ssm && b->ssm) {
         ogs_ssm_t ssm_a, ssm_b;
@@ -3002,7 +3015,8 @@ static bool mb_smf_serves_mbs_session(
             uint32_t id = ogs_uint24_from_string_hexadecimal(wanted->tmgi->mbs_service_id).v;
 
             for (i = 0; i < mb_smf->num_of_tmgi_range; i++) {
-                if (memcmp(&plmn, &mb_smf->tmgi_range[i].plmn_id, OGS_PLMN_ID_LEN) != 0)
+                if (memcmp(&plmn, &mb_smf->tmgi_range[i].plmn_id, OGS_PLMN_ID_LEN) != 0 ||
+                        !same_nid(wanted->nid, mb_smf->tmgi_range[i].nid))
                     continue;
                 if (id < mb_smf->tmgi_range[i].start.v ||
                         id > mb_smf->tmgi_range[i].end.v)

@@ -613,6 +613,7 @@ typedef struct ogs_sbi_mb_smf_info_s {
     struct {
         ogs_uint24_t start, end;
         ogs_plmn_id_t plmn_id;
+        char nid[12];       /* the Network Identity of an SNPN (11 hexadecimal digits); empty for a PLMN */
     } tmgi_range[OGS_SBI_MAX_NUM_OF_TMGI_RANGE];
 } ogs_sbi_mb_smf_info_t;
 
