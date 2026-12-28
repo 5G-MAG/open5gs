@@ -304,6 +304,35 @@ static void test_too_large(void)
     ogs_free(text);
 }
 
+/* TS 29.501 V19.5.0 clause 6.2: “The occurrence of the same name (or key) twice within such a structure shall be an error and the message
+ * shall be rejected.” */
+static void test_repeated_name(void)
+{
+    static const struct { const char *text; int status; } cases[] = {
+        { "{\"a\":1,\"b\":{\"a\":1},\"c\":[{\"a\":1},{\"a\":1}],\"A\":2}", 204 },
+        { "{\"a\":1,\"b\":2,\"a\":1}", 400 }, { "{\"a\":{\"b\":{\"c\":1,\"c\":2}}}", 400 }, { "[{\"x\":1},{\"y\":1,\"y\":1}]", 400 },
+        { "{\"a\":1,\"\\u0061\":2}", 400 },
+    };
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        char *text = NULL, *headers = NULL;
+
+        CHECK(post(JSON, NULL, cases[i].text, strlen(cases[i].text)) == cases[i].status);
+        CHECK(num_of_handled == (cases[i].status == 204));
+        if (cases[i].status == 400)
+            CHECK(has_cause("INVALID_MSG_FORMAT"));
+
+        headers = ogs_msprintf("Content-Type: application/json\r\nContent-Length: %d\r\n", (int)strlen(cases[i].text));
+        CHECK(post_h1(headers, cases[i].text, strlen(cases[i].text)) == cases[i].status);
+        ogs_free(headers);
+
+        text = ogs_msprintf("--a\r\nContent-Type: application/json\r\n\r\n%s\r\n--a--\r\n", cases[i].text);
+        CHECK(post("multipart/related; boundary=a", NULL, text, strlen(text)) == cases[i].status);
+        ogs_free(text);
+    }
+}
+
 int main(void)
 {
     static char file[] = "/tmp/open5gs-test-XXXXXX";
@@ -327,6 +356,7 @@ int main(void)
 
     test_incorrect_length();
     test_too_large();
+    test_repeated_name();
 
     ogs_sbi_server_stop_all();
     ogs_sbi_context_final();

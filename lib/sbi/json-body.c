@@ -71,6 +71,37 @@ bool ogs_sbi_json_is_equal(const cJSON *a, const cJSON *b)
     return cJSON_Compare(a, b, true);
 }
 
+static int compare_names(const void *a, const void *b);
+
+bool ogs_sbi_json_has_repeated_name(const cJSON *item)
+{
+    const cJSON *member = NULL;
+    const char **names = NULL;
+    int i, num = 0;
+    bool found = false;
+
+    cJSON_ArrayForEach(member, item)
+        if (ogs_sbi_json_has_repeated_name(member))
+            return true;
+
+    if (!cJSON_IsObject(item) || !item->child || !item->child->next)
+        return false;
+    names = ogs_malloc(cJSON_GetArraySize(item) * sizeof(*names));
+    ogs_assert(names);
+    cJSON_ArrayForEach(member, item)
+        names[num++] = member->string;
+    qsort(names, num, sizeof(*names), compare_names);
+    for (i = 1; i < num && !found; i++)
+        found = !strcmp(names[i - 1], names[i]);
+    ogs_free(names);
+    return found;
+}
+
+static int compare_names(const void *a, const void *b)
+{
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
 void ogs_sbi_json_merge_patch(cJSON *target, const cJSON *patch)
 {
     const cJSON *item = NULL;
