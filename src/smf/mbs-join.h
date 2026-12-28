@@ -53,9 +53,9 @@ ogs_time_t smf_mbs_join_start_time(const smf_mbs_sess_t *mbs_sess);
 /* The seconds that a UE is to wait before it joins the MBS session, 0 when it can join now (smf.yaml `mbsJoinAhead`) */
 uint32_t smf_mbs_join_back_off(const smf_mbs_sess_t *mbs_sess);
 
-/* TS 23.247 V18.8.0 clause 7.2.1.3 step 4: "The SMF ... considers the UE as authorized to the Multicast MBS session if
+/* TS 23.247 V19.3.0 clause 7.2.1.3: “The SMF considers the UE as authorized to the Multicast MBS session if
  * the UE is authorized to use multicast MBS services, and if the MBS Session ID(s) in the PDU Session Modification
- * Request is included in the MBS subscription data or Any UE indication is received." The subscription data is what
+ * Request is included in the MBS subscription data or Any UE indication is received.” The subscription data is what
  * the UDM gave at the establishment of the PDU session (smf_ue->mbs_subscription_data); the MBS session is named by \p
  * tmgi and, when it has one, \p ssm (NULL otherwise); \p any_ue_ind is the anyUeInd of the MBS session (TS 29.532
  * ExtMbsSession).

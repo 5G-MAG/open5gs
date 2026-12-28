@@ -104,9 +104,9 @@ bool smf_n4mb_mbs_session_identifier(smf_mbs_sess_t *mbs_sess, ogs_pfcp_mbs_sess
             ogs_htobe24(ogs_uint24_from_string_hexadecimal((char *)mbs_sess->mbs_session_id.tmgi->mbs_service_id));
         memcpy(id->tmgi.mbs_service_id, &mbs_svc_id, sizeof(id->tmgi.mbs_service_id));
 
-        /* TS 24.008 V18.8.0 figure 10.5.154: octet 6 "MCC digit 2 | MCC digit 1", octet 7 "MNC digit 3 | MCC
-         * digit 3", octet 8 "MNC digit 2 | MNC digit 1" (TS 29.244 V18.10.0 cl. 8.2.206: "The TMGI field shall
-         * be encoded as octets 3 to octet 8 in the figure 10.5.154 of 3GPP TS 24.008"). The PLMN of the TMGI is an
+        /* TS 24.008 V19.5.0 clause 10.5.6.13, figure 10.5.154: MCC digits 2 and 1 in octet 6, MNC digit 3 and MCC
+         * digit 3 in octet 7, and MNC digits 2 and 1 in octet 8 (TS 29.244 V19.6.0 clause 8.2.206: “The TMGI field shall
+         * be encoded as octets 3 to octet 8 in the figure 10.5.154 of TS 24.008 [5].”). The PLMN of the TMGI is an
          * ogs_plmn_id_t, whose digit fields are not named as in that figure: it is converted to the NAS layout,
          * which is the figure's, instead of being copied field by field. */
         {

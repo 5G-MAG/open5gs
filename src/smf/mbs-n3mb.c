@@ -454,8 +454,8 @@ static bool clear_unicast_flag(smf_mbs_sess_t *mbs_sess)
         if (!(far->apply_action & OGS_PFCP_APPLY_ACTION_MBSU))
             continue;
         far->apply_action &= ~OGS_PFCP_APPLY_ACTION_MBSU;
-        /* TS 29.244 V18.10.0 clause 5.34.2.2: the Apply Action is "DROP", "if only unicast transport is used over N3mb
-         * or N19mb and N3mb/N19mb DL F-TEIDs are not known yet": no LL SSM was assigned to the session (the MB-UPF gave
+        /* The Apply Action is DROP, TS 29.244 V19.6.0 clause 5.34.2.2: “if only unicast transport is used over N3mb
+         * or N19mb and N3mb/N19mb DL F-TEIDs are not known yet”: no LL SSM was assigned to the session (the MB-UPF gave
          * none) and the last DL tunnel is gone */
         if (!mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6)
             far->apply_action = OGS_PFCP_APPLY_ACTION_DROP;

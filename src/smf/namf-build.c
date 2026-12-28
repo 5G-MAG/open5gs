@@ -283,8 +283,8 @@ static void smf_namf_build_mbs_service_area(smf_mbs_sess_t *mbs_sess, const char
 }
 
 /* The notification URI of the broadcast MBS session context at \p amf, if any: its id is the last segment of the URI (the
- * URI is the provider's own, TS 29.518 V18.14.0 table 6.5.6.2.2-1: "the notification URI where to be notified about the
- * status change"), so that the notification tells which AMF it comes from. To be freed. */
+ * URI is the provider's own, TS 29.518 V19.8.0 table 6.5.6.2.2-1: “the notification URI where to be notified about the
+ * status change”), so that the notification tells which AMF it comes from. To be freed. */
 static char *mbs_context_notify_uri(const smf_mbs_amf_t *amf)
 {
     char *notify_uri = NULL, *amf_id_string = NULL;

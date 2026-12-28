@@ -66,9 +66,9 @@ void smf_mbs_sess_set_activity_status(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_sess
         smf_mbs_context_report(mbs_sess, SMF_MBS_CONTEXT_EVENT(STATUS_INFO), NULL);
 
     /* Only the transition into ACTIVE starts the activation procedure, not every PATCH
-     * naming activityStatus. TS 23.247 V18.8.0 clause 7.2.5.1 describes it as the state
-     * change: "The multicast session state transits from Inactive to Active after MBS
-     * Session activation procedure". Acting on an ACTIVE-to-ACTIVE write would page the
+     * naming activityStatus, as it is the state change.
+     * TS 23.247 V19.3.0 clause 7.2.5.1: “The multicast session state transits from Inactive to Active after MBS
+     * Session activation procedure”. Acting on an ACTIVE-to-ACTIVE write would page the
      * UEs again for a session that is already active. */
     activation_started = status == OpenAPI_mbs_session_activity_status_ACTIVE &&
         was != OpenAPI_mbs_session_activity_status_ACTIVE;

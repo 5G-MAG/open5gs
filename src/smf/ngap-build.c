@@ -1851,8 +1851,8 @@ static NGAP_MBS_SessionID_t *mbs_session_id_to_ASN(const ogs_tmgi_t *tmgi, const
 }
 
 /*
- * Broadcast Transport Response Transfer, TS 38.413 V18.8.0 clause 9.3.5.16: "MBS Session ID | M |  | 9.3.1.206"; the
- * MB-SMF sends it in a ContextStatusNotificationResponse (TS 29.518 V18.14.0 clause 5.6.2.5 step 2a). \p nid is
+ * Broadcast Transport Response Transfer (TS 38.413 V19.4.0 clause 9.3.5.16), whose only mandatory IE is the MBS Session ID; the
+ * MB-SMF sends it in a ContextStatusNotificationResponse (TS 29.518 V19.8.0 clause 5.6.2.5 step 2a). \p nid is
  * that of an SNPN.
  */
 ogs_pkbuf_t *ngap_build_broadcast_transport_response_transfer(const ogs_tmgi_t *tmgi, const char *nid)

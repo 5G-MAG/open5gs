@@ -62,11 +62,11 @@ bool smf_n4mb_local_ingress_tunnel_is_valid(const ogs_tlv_octet_t *ie);
  * when the IE is malformed. */
 bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs_tlv_octet_t *octet);
 
-/* A PFCP Session Report Request of the MB-UPF for the MBS session \p mbs_sess (TS 29.244 V18.10.0 clause 5.34.2.3: a
- * Downlink Data Report, report type DLDR, "identifying the PDR(s) for which downlink packets have been received", and
- * "User plane inactivity detection and reporting for an MBS session shall be supported as specified in clause 5.11",
- * report type UPIR), which may activate and deactivate a multicast MBS session (mbs-activity.h). Returns the cause of the
- * Session Report Response; *offending_ie is set with a refusal. */
+/* A PFCP Session Report Request of the MB-UPF for the MBS session \p mbs_sess: a Downlink Data Report,
+ * report type DLDR, TS 29.244 V19.6.0 clause 5.34.2.3: “identifying the PDR(s) for which downlink packets have been received”; or a
+ * report type UPIR, TS 29.244 V19.6.0 clause 5.34.2.3: “User plane inactivity detection and reporting for an MBS session shall be
+ * supported as specified in clause 5.11”. It may activate and deactivate a multicast MBS session (mbs-activity.h). Returns the
+ * cause of the Session Report Response; *offending_ie is set with a refusal. */
 uint8_t smf_n4mb_handle_session_report_request(
         smf_mbs_sess_t *mbs_sess, ogs_pfcp_session_report_request_t *req, uint16_t *offending_ie);
 

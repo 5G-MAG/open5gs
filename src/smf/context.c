@@ -1194,8 +1194,8 @@ int smf_context_parse_config(void)
                     self.nid = ogs_strdup(nid);
                     ogs_assert(self.nid);
                 } else if (!strcmp(smf_key, "maxResponseTime")) {
-                    /* The maximum response time of a Namf_MBSBroadcast ContextCreate, which the MB-SMF "may include"
-                     * (TS 29.518 V18.14.0 clause 5.6.2.2). No clause gives a default: it is the operator's, in seconds
+                    /* The maximum response time of a Namf_MBSBroadcast ContextCreate, which the MB-SMF may include
+                     * (TS 29.518 V19.8.0 clause 5.6.2.2). No clause gives a default: it is the operator's, in seconds
                      * (DurationSec of TS 29.571). */
                     const char *value = ogs_yaml_iter_value(&smf_iter);
                     char *end = NULL;
@@ -1276,7 +1276,7 @@ int smf_context_parse_config(void)
                     if (!smf_mbs_nrf_parse_config(&mbs_info_iter))
                         return OGS_ERROR;
                 } else if (!strcmp(smf_key, "mbsPolicyControl")) {
-                    /* TS 23.247 V18.8.0 clause 7.1.1.3: "Deployment of dynamic PCC is optional." Off unless enabled is
+                    /* TS 23.247 V19.3.0 clause 7.1.1.3: “Deployment of dynamic PCC is optional.” Off unless enabled is
                      * true; failureAction (reject or allow) is required with it, no clause gives a default. */
                     ogs_yaml_iter_t pcf_iter;
                     const char *enabled = NULL, *failure_action = NULL;
@@ -1365,7 +1365,7 @@ int smf_context_parse_config(void)
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "mbsCharging")) {
-                    /* TS 29.244 V18.10.0 clause 5.34.2.5: MBS charging is optional ("the MB-SMF may request"). Off
+                    /* MBS charging is optional, TS 29.244 V19.6.0 clause 5.34.2.5: “the MB-SMF may request”. Off
                      * unless enabled is true; the volume threshold (octets) and the period (seconds) of the URR are
                      * the operator's and required with it: no clause gives a value. */
                     ogs_yaml_iter_t charging_iter;
@@ -1432,9 +1432,9 @@ int smf_context_parse_config(void)
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "ngranRestoreDelay")) {
-                    /* TS 29.518 V18.14.0 clause 5.6.2.5: on a report of the release required by NG-RANs "the MB-SMF
+                    /* On a report of the release required by NG-RANs, TS 29.518 V19.8.0 clause 5.6.2.5: “the MB-SMF
                      * may attempt to re-establish the MBS session after some operator configurable time in these
-                     * NG-RANs". In seconds; with none configured the MB-SMF does not re-establish the session. */
+                     * NG-RANs”. In seconds; with none configured the MB-SMF does not re-establish the session. */
                     const char *value = ogs_yaml_iter_value(&smf_iter);
                     char *end = NULL;
                     long seconds = value ? strtol(value, &end, 10) : 0;
@@ -1447,7 +1447,7 @@ int smf_context_parse_config(void)
                     self.has_mbs_ngran_restore_delay = true;
                     self.mbs_ngran_restore_delay = (int)seconds;
                 } else if (!strcmp(smf_key, "mbsContextRetryDelay")) {
-                    /* TS 29.518 V18.14.0 clause 5.6.2.2 defines no failure code for a ContextCreate that finds no
+                    /* TS 29.518 V19.8.0 clause 5.6.2.2 defines no failure code for a ContextCreate that finds no
                      * NG-RAN to carry it, so the AMF answers with the mandatory 500 (TS 29.500 table 5.2.7.1-1). When
                      * the MB-SMF creates a context again after the AMF of the session was lost, it asks again after
                      * this time, in seconds: no clause gives a default. */
@@ -1463,7 +1463,7 @@ int smf_context_parse_config(void)
                     self.has_mbs_context_retry_delay = true;
                     self.mbs_context_retry_delay = (int)seconds;
                 } else if (!strcmp(smf_key, "mbsServiceArea")) {
-                    /* The service area of this MB-SMF (TS 29.532 V18.6.0 clauses 5.3.2.2.1 and 5.3.2.3.1 step 2b,
+                    /* The service area of this MB-SMF (TS 29.532 V19.3.0 clauses 5.3.2.2.1 and 5.3.2.3.1 step 2b,
                      * smf_mbs_service_area_reduce()): a list of TAIs, with plmn_id and tac as the tai of the AMF,
                      * without its ranges */
                     ogs_yaml_iter_t area_iter;
@@ -6777,10 +6777,11 @@ static bool smf_mbs_sess_service_areas_overlap(smf_mbs_sess_t *a, smf_mbs_sess_t
     return false;
 }
 
-/* TS 29.532 V18.6.0 clause 5.3.2.2.1 (Create) and clause 5.3.2.3.1 (Update), step 2b: "If the MBS service area
+/* TS 29.532 V19.3.0 clause 5.3.2.3.1: “If the MBS service area
  * received in the request cannot be entirely covered by the MB-SMF service area, the MB-SMF shall reduce the MBS
  * service area to be within the MB-SMF service area and continue the Update service operation using the reduced MBS
- * service area." The reduced area is reported in redMbsServArea. The MB-SMF service area is the one of the
+ * service area.” Clause 5.3.2.2.1 has the same for the Create service operation. The reduced area is reported in
+ * redMbsServArea. The MB-SMF service area is the one of the
  * configuration (smf.mbsServiceArea.taiList); without one, nothing is restricted.
  *
  * It is a TAI list. An NcgiTai of the requested area (TS 29.571 NcgiTai: "tai" and "cellList") names the TAI its cells
@@ -6939,9 +6940,9 @@ smf_mbs_service_area_result_e smf_mbs_service_area_complete(ogs_mbs_service_area
         return SMF_MBS_SERVICE_AREA_ERRONEOUS;
     }
 
-    /* TS 29.518 V18.14.0 table 6.5.6.2.2-1 NOTE 1: "Either the mbsServiceAreaInfoList IE or the mbsServiceArea IE shall
-     * be present." The MBS service area is requested for a location dependent or a local MBS service (TS 29.532 V18.6.0
-     * cl. 5.3.2.2.1); a broadcast session requested without one is delivered in the MB-SMF service area, and an MB-SMF
+    /* TS 29.518 V19.8.0 table 6.5.6.2.2-1: “Either the mbsServiceAreaInfoList IE or the mbsServiceArea IE shall
+     * be present.” The MBS service area is requested for a location dependent or a local MBS service (TS 29.532 V19.3.0
+     * clause 5.3.2.2.1); a broadcast session requested without one is delivered in the MB-SMF service area, and an MB-SMF
      * that has none configured cannot deliver it (Table 6.2.7.3-1, MBS_POLICY_CONTEXT_DENIED: "rejected due to operator
      * policies and/or local configuration"). */
     if (ogs_strcasecmp(service_type, "BROADCAST") == 0) {

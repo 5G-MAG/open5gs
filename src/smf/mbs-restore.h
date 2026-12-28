@@ -197,11 +197,11 @@ int smf_mbs_node_report_path_failure(ogs_pfcp_node_t *node, const ogs_ip_t *peer
  * NG-RAN node of a multicast one is forgotten. Returns the number of nodes that had the tunnel. */
 int smf_mbs_sess_take_error_indication(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *addr, uint32_t teid);
 
-/* The restoration of the PFCP sessions of the MBS sessions of an MB-UPF that restarted (TS 23.527 V18.6.0
- * clause 8.2.2): "Immediately after the re-establishment of a PFCP association between the MB-SMF and the MB-UPF,
+/* The restoration of the PFCP sessions of the MBS sessions of an MB-UPF that restarted.
+ * TS 23.527 V19.5.0 clause 8.2.2: “Immediately after the re-establishment of a PFCP association between the MB-SMF and the MB-UPF,
  * the MB-SMF may start restoring the PFCP sessions of the affected MBS sessions in the MB-UPF, by following PFCP
  * requirements for establishing a PFCP session over N4mb as specified in clause 5.34.2 of 3GPP TS 29.244 [4], with
- * the following modifications" (the MBS RESTI flag, the LL SSM and C-TEID, the ingress tunnel of the session, see
+ * the following modifications” (the MBS RESTI flag, the LL SSM and C-TEID, the ingress tunnel of the session, see
  * smf_n4mb_build_session_establishment_request()). Sends the N4mb Session Establishment Request of \p mbs_sess.
  * Returns OGS_OK when it was sent. */
 int smf_mbs_sess_restore_n4mb(smf_mbs_sess_t *mbs_sess);

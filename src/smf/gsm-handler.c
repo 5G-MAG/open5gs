@@ -1178,7 +1178,7 @@ int gsm_handle_pdu_session_modification_request(
             OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT)) {
         /* Joins and leaves alone, without QoS rules or QoS flow descriptions: the path below wants one QoS flow to
          * modify and would refuse the request. The answer goes with the N2 SM information that lists the MBS sessions
-         * (TS 23.247 V18.8.0 clause 7.2.1.3 step 5).
+         * (TS 23.247 V19.3.0 clause 7.2.1.3 step 5).
          * TS 24.501 V19.8.0 clause 6.3.2.2: the COMMAND answers each TMGI, the joined ones and "multicast MBS session
          * IDs that the UE is rejected to join", so that a refused join does not take the others with it. */
         ogs_pkbuf_t *n2smbuf = NULL;

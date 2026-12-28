@@ -344,7 +344,7 @@ uint8_t smf_n4mb_handle_session_establishment_response(
         }
     }
 
-    /* TS 29.532 V18.6.0 clause 5.3.2.2.1 step 2b: the area requested is not within the service area of this MB-SMF,
+    /* TS 29.532 V19.3.0 clause 5.3.2.2.1 step 2a: the area requested is not within the service area of this MB-SMF,
      * and the part of it that is goes in redMbsServArea */
     OpenAPI_mbs_service_area_t *Red_mbs_service_area = NULL;
     if (mbs_sess->service_area_reduced && mbs_sess->mbs_service_area)
