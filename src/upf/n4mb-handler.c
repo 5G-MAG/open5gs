@@ -1413,6 +1413,8 @@ static int _check_flow_changes(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_session_
         for (j = 0; j < i; j++)
             if (req->update_pdr[j].pdr_id.u16 == u->pdr_id.u16)
                 FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_PDR_ID_TYPE);
+        if (ogs_pfcp_check_outer_header_removal(&u->outer_header_removal) != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+            FAIL(ogs_pfcp_check_outer_header_removal(&u->outer_header_removal), OGS_PFCP_OUTER_HEADER_REMOVAL_TYPE);
         if (u->far_id.presence &&
                 !(ogs_pfcp_far_find(&mbs_sess->pfcp, u->far_id.u32) && !_removes_far(req, u->far_id.u32)) &&
                 !_creates_far(req, u->far_id.u32))

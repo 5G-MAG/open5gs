@@ -45,6 +45,9 @@ bool ogs_pfcp_up_handle_association_setup_response(
         ogs_pfcp_node_t *node, ogs_pfcp_xact_t *xact,
         ogs_pfcp_association_setup_response_t *req);
 
+/* The cause for an Outer Header Removal that is not valid, or OGS_PFCP_CAUSE_REQUEST_ACCEPTED */
+uint8_t ogs_pfcp_check_outer_header_removal(const ogs_pfcp_tlv_outer_header_removal_t *message);
+
 bool ogs_pfcp_up_handle_pdr(
         ogs_pfcp_pdr_t *pdr, uint8_t type, int len,
         ogs_gtp2_header_desc_t *recvhdr, ogs_pkbuf_t *recvbuf,

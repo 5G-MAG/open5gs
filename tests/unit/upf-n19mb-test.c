@@ -810,6 +810,144 @@ static void test_n6_does_not_match(void)
     delete(sess);
 }
 
+/* The packet that the UPF makes with \p pdr of one with a PDU Session Container of QFI 9 and MBS QFI SN 7: its header */
+static ogs_gtp2_header_desc_t header_made(ogs_pfcp_pdr_t *pdr, uint8_t pdu_type)
+{
+    ogs_gtp2_header_desc_t received, made;
+    ogs_pfcp_user_plane_report_t report;
+    ogs_pkbuf_t *pkbuf = ogs_pkbuf_alloc(NULL, 200);
+
+    ogs_pkbuf_reserve(pkbuf, 100);
+    ogs_pkbuf_put(pkbuf, 40);
+    memset(&received, 0, sizeof(received));
+    received.type = OGS_GTPU_MSGTYPE_GPDU;
+    received.pdu_type = pdu_type;
+    received.qos_flow_identifier = 9;
+    received.mbs_sequence_number_presence = true;
+    received.mbs_sequence_number = 7;
+    memset(&made, 0, sizeof(made));
+    CHECK(ogs_pfcp_up_handle_pdr(pdr, OGS_GTPU_MSGTYPE_GPDU, 0, &received, pkbuf, &report));
+    CHECK(pdr->far->num_of_buffered_gtpu == 1);
+    if (pdr->far->num_of_buffered_gtpu == 1) {
+        CHECK(ogs_gtpu_parse_header(&made, pdr->far->buffered_gtpu[0]) > 0);
+        ogs_pkbuf_free(pdr->far->buffered_gtpu[0]);
+        pdr->far->num_of_buffered_gtpu = 0;
+    }
+    return made;
+}
+
+/* Clause 8.2.64: the PDU Session Container that is not requested to be deleted is forwarded (NOTE 1 and NOTE 8 of table 8.2.64-1),
+ * and “6/1”, “PDU Session Container” deletes it (table 8.2.64-2) */
+static void test_extension_header_deletion(void)
+{
+    const uint8_t ul = OGS_GTP2_EXTENSION_HEADER_PDU_TYPE_UL_PDU_SESSION_INFORMATION;
+    const uint8_t dl = OGS_GTP2_EXTENSION_HEADER_PDU_TYPE_DL_PDU_SESSION_INFORMATION;
+    upf_sess_t *sess = establish(1, NULL, NULL);
+    ogs_pfcp_pdr_t *pdr = ogs_pfcp_pdr_find(&sess->pfcp, 1);
+    ogs_pfcp_qer_t *qer = NULL;
+    ogs_gtp2_header_desc_t made;
+
+    ogs_assert(pdr && pdr->far);
+    qer = pdr->qer;
+    pdr->outer_header_removal.description = OGS_PFCP_OUTER_HEADER_REMOVAL_GTPU_UDP_IP;
+    pdr->outer_header_removal.gtpu_extheader_deletion = 0xff;
+
+    /* data forwarding: from the source NG-RAN node to the target, or to an SGW in EPS */
+    pdr->qer = NULL;
+    pdr->src_if = OGS_PFCP_INTERFACE_ACCESS;
+    pdr->far->dst_if = OGS_PFCP_INTERFACE_ACCESS;
+    pdr->outer_header_removal_len = 1;
+    made = header_made(pdr, ul);
+    CHECK(made.qos_flow_identifier == 9 && made.pdu_type == dl);
+    pdr->outer_header_removal_len = 2;
+    CHECK(header_made(pdr, ul).qos_flow_identifier == 0);
+    /* “Spare bits shall be ignored by the receiver.” */
+    pdr->outer_header_removal.gtpu_extheader_deletion = 0xfe;
+    CHECK(header_made(pdr, ul).qos_flow_identifier == 9);
+    pdr->outer_header_removal.gtpu_extheader_deletion = 1;
+
+    /* an intermediate UPF, uplink */
+    pdr->far->dst_if = OGS_PFCP_INTERFACE_CORE;
+    pdr->far->dst_if_type_presence = true;
+    pdr->far->dst_if_type = OGS_PFCP_3GPP_INTERFACE_TYPE_N9;
+    CHECK(header_made(pdr, ul).qos_flow_identifier == 0);
+    pdr->outer_header_removal_len = 1;
+    made = header_made(pdr, ul);
+    CHECK(made.qos_flow_identifier == 9 && made.pdu_type == ul);
+    /* home routed roaming, whose header goes on as it came unless a part of it is to be deleted */
+    pdr->far->dst_if_type = OGS_PFCP_3GPP_INTERFACE_TYPE_N9_FOR_ROAMING;
+    pdr->outer_header_removal_len = 2;
+    made = header_made(pdr, ul);
+    CHECK(made.type == OGS_GTPU_MSGTYPE_GPDU && made.qos_flow_identifier == 0);
+    pdr->outer_header_removal_len = 1;
+    /* towards the data network or a PGW there is none */
+    pdr->far->dst_if_type_presence = false;
+    CHECK(header_made(pdr, ul).qos_flow_identifier == 0);
+
+    /* MBS data over N19mb, with and without a QER that modifies the QFI */
+    pdr->src_if = OGS_PFCP_INTERFACE_CORE;
+    pdr->far->dst_if = OGS_PFCP_INTERFACE_ACCESS;
+    pdr->mbs = ref_of(0x111111, -1);
+    made = header_made(pdr, dl);
+    CHECK(made.qos_flow_identifier == 9 && made.pdu_type == dl && made.mbs_sequence_number_presence &&
+            made.mbs_sequence_number == 7);
+    pdr->qer = qer;
+    made = header_made(pdr, dl);
+    CHECK(made.qos_flow_identifier == DEFAULT_QFI && made.mbs_sequence_number_presence);
+    pdr->outer_header_removal_len = 2;
+    made = header_made(pdr, dl);
+    CHECK(made.qos_flow_identifier == DEFAULT_QFI && !made.mbs_sequence_number_presence);
+
+    memset(&pdr->mbs, 0, sizeof(pdr->mbs));
+    delete(sess);
+}
+
+/* NOTE 7 of table 8.2.64-1: “If the UP function receives an unknown value, it shall reject the request message with the cause
+ * set to "Mandatory IE incorrect" together with the Offending IE set to the IE type of Outer Header Removal IE.” */
+static void test_unknown_outer_header_removal(void)
+{
+    static uint8_t values[] = { 6, 8, 9, 255 };
+    upf_sess_t *sess = NULL;
+    size_t i;
+    int update;
+
+    for (update = 0; update < 2; update++) {
+        for (i = 0; i < OGS_ARRAY_SIZE(values); i++) {
+            ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
+            ogs_pfcp_session_modification_request_t *req = &message->pfcp_session_modification_request;
+            ogs_pfcp_tlv_outer_header_removal_t *removal = NULL;
+
+            sess = establish(1, "127.0.0.2", NULL);
+            if (update) {
+                req->update_pdr[0].presence = 1;
+                req->update_pdr[0].pdr_id.presence = 1;
+                req->update_pdr[0].pdr_id.u16 = 1;
+                removal = &req->update_pdr[0].outer_header_removal;
+            } else {
+                req->create_pdr[0].presence = 1;
+                req->create_pdr[0].pdr_id.presence = 1;
+                req->create_pdr[0].pdr_id.u16 = 3;
+                req->create_pdr[0].pdi.presence = 1;
+                req->create_pdr[0].pdi.source_interface.presence = 1;
+                req->create_pdr[0].pdi.source_interface.u8 = OGS_PFCP_INTERFACE_ACCESS;
+                req->create_pdr[0].far_id.presence = 1;
+                req->create_pdr[0].far_id.u32 = 1;
+                removal = &req->create_pdr[0].outer_header_removal;
+            }
+            removal->presence = 1;
+            removal->data = &values[i];
+            removal->len = 1;
+            send_to_upf(sess, message, OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE);
+            if (values[i] <= 8)
+                CHECK(response && !error_cause);
+            else
+                CHECK(error_cause == OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT &&
+                        error_ie == OGS_PFCP_OUTER_HEADER_REMOVAL_TYPE);
+            delete(sess);
+        }
+    }
+}
+
 int main(void)
 {
     if (upf_context_setup() != OGS_OK) {
@@ -827,6 +965,8 @@ int main(void)
     test_buffering_and_volume();
     test_volume_of_a_removed_urr();
     test_n6_does_not_match();
+    test_extension_header_deletion();
+    test_unknown_outer_header_removal();
 
     clear_response();
     printf("upf-n19mb: %d checks, %d failures\n", checks, failures);

@@ -175,6 +175,59 @@ bool ogs_pfcp_up_handle_association_setup_response(
     return true;
 }
 
+uint8_t ogs_pfcp_check_outer_header_removal(const ogs_pfcp_tlv_outer_header_removal_t *message)
+{
+    ogs_assert(message);
+
+    if (!message->presence)
+        return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    if (!message->data || message->len < 1) {
+        ogs_error("Empty Outer Header Removal");
+        return OGS_PFCP_CAUSE_INVALID_LENGTH;
+    }
+    /* TS 29.244 V19.6.0 clause 8.2.64: “If the UP function receives an unknown value, it shall reject the request message with
+     * the cause set to "Mandatory IE incorrect" together with the Offending IE set to the IE type of Outer Header Removal
+     * IE.” (NOTE 7) */
+    if (*(const uint8_t *)message->data > OGS_PFCP_OUTER_HEADER_REMOVAL_SLAN_CTAG) {
+        ogs_error("Unknown Outer Header Removal Description [%d]", *(const uint8_t *)message->data);
+        return OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+    }
+    return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+}
+
+static bool outer_header_removal_is_valid(const ogs_pfcp_tlv_outer_header_removal_t *message,
+        uint8_t *cause_value, uint16_t *offending_ie_value)
+{
+    uint8_t cause = ogs_pfcp_check_outer_header_removal(message);
+
+    if (cause == OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+        return true;
+    *cause_value = cause;
+    *offending_ie_value = OGS_PFCP_OUTER_HEADER_REMOVAL_TYPE;
+    return false;
+}
+
+/* TS 29.244 V19.6.0 clause 8.2.64: “Octet 6 shall be absent if all GTP-U extension headers required to be forwarded shall be
+ * stored” */
+static bool deletes_pdu_session_container(const ogs_pfcp_pdr_t *pdr)
+{
+    return pdr->outer_header_removal_len > 1 &&
+        (pdr->outer_header_removal.gtpu_extheader_deletion & OGS_PFCP_PDU_SESSION_CONTAINER_TO_BE_DELETED);
+}
+
+/* The PDU Session Container of the received packet goes on in the one that is sent, without a QER that gives the QFI: that of the
+ * MBS data over N19mb (NOTE 8 of table 8.2.64-1), and that of an intermediate UPF (NOTE 1). The interfaces of a session of EPC
+ * are not of these types. */
+static bool forwards_pdu_session_container(const ogs_pfcp_pdr_t *pdr, const ogs_pfcp_far_t *far,
+        const ogs_gtp2_header_desc_t *recvhdr)
+{
+    if (!recvhdr || !recvhdr->qos_flow_identifier || deletes_pdu_session_container(pdr))
+        return false;
+    return pdr->mbs.presence ||
+        (pdr->src_if_type_presence && pdr->src_if_type == OGS_PFCP_3GPP_INTERFACE_TYPE_N9) ||
+        (far->dst_if_type_presence && far->dst_if_type == OGS_PFCP_3GPP_INTERFACE_TYPE_N9);
+}
+
 bool ogs_pfcp_up_handle_pdr(
         ogs_pfcp_pdr_t *pdr, uint8_t type, int len,
         ogs_gtp2_header_desc_t *recvhdr, ogs_pkbuf_t *sendbuf,
@@ -197,14 +250,15 @@ bool ogs_pfcp_up_handle_pdr(
 
     memset(report, 0, sizeof(*report));
 
-    if ((pdr->src_if == OGS_PFCP_INTERFACE_CORE &&
+    if (((pdr->src_if == OGS_PFCP_INTERFACE_CORE &&
          pdr->src_if_type_presence == true &&
          pdr->src_if_type ==
              OGS_PFCP_3GPP_INTERFACE_TYPE_N9_FOR_ROAMING) ||
         (far->dst_if == OGS_PFCP_INTERFACE_CORE &&
          far->dst_if_type_presence == true &&
          far->dst_if_type ==
-             OGS_PFCP_3GPP_INTERFACE_TYPE_N9_FOR_ROAMING)) {
+             OGS_PFCP_3GPP_INTERFACE_TYPE_N9_FOR_ROAMING)) &&
+        !deletes_pdu_session_container(pdr)) {
     /*
      * <Home Routed Roaming>
      * - VPLMN
@@ -283,7 +337,7 @@ bool ogs_pfcp_up_handle_pdr(
             }
         } else if (pdr->src_if == OGS_PFCP_INTERFACE_ACCESS &&
                 far->dst_if == OGS_PFCP_INTERFACE_ACCESS &&
-                recvhdr->qos_flow_identifier) {
+                recvhdr && recvhdr->qos_flow_identifier && !deletes_pdu_session_container(pdr)) {
 /*
  * HR Indirect Forwarding (source gNB -> V-UPF -> target gNB)
  *
@@ -314,11 +368,14 @@ bool ogs_pfcp_up_handle_pdr(
             sendhdr.pdu_type =
                 OGS_GTP2_EXTENSION_HEADER_PDU_TYPE_DL_PDU_SESSION_INFORMATION;
             sendhdr.qos_flow_identifier = recvhdr->qos_flow_identifier;
+        } else if (forwards_pdu_session_container(pdr, far, recvhdr)) {
+            sendhdr.pdu_type = recvhdr->pdu_type;
+            sendhdr.qos_flow_identifier = recvhdr->qos_flow_identifier;
         }
 
         if (recvhdr) {
             /* TS 29.244 V19.6.0 clause 5.34.3.2: “The UPF shall forward the MBS DL QFI Sequence Number in the PDU Session Container (see TS 38.415 [34]) of MBS data packets received from the MB-UPF unmodified.” */
-            if (pdr->mbs.presence && recvhdr->mbs_sequence_number_presence) {
+            if (pdr->mbs.presence && recvhdr->mbs_sequence_number_presence && !deletes_pdu_session_container(pdr)) {
                 sendhdr.mbs_sequence_number_presence = true;
                 sendhdr.mbs_sequence_number = recvhdr->mbs_sequence_number;
             }
@@ -570,6 +627,9 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
         *offending_ie_value = OGS_PFCP_SOURCE_INTERFACE_TYPE;
         return NULL;
     }
+
+    if (!outer_header_removal_is_valid(&message->outer_header_removal, cause_value, offending_ie_value))
+        return NULL;
 
     if (message->pdi.local_f_teid.presence) {
         ogs_pfcp_f_teid_t f_teid;
@@ -1028,6 +1088,9 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
         return NULL;
     }
 
+    if (!outer_header_removal_is_valid(&message->outer_header_removal, cause_value, offending_ie_value))
+        return NULL;
+
     if (message->pdi.presence) {
         if (message->pdi.source_interface.presence == 0) {
             ogs_error("No Source Interface in PDI");
@@ -1215,6 +1278,7 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
         return NULL;
 
     if (message->outer_header_removal.presence) {
+        memset(&pdr->outer_header_removal, 0, sizeof(pdr->outer_header_removal));
         pdr->outer_header_removal_len =
             ogs_min(message->outer_header_removal.len,
                     sizeof(pdr->outer_header_removal));
