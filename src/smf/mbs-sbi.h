@@ -27,8 +27,8 @@
 extern "C" {
 #endif
 
-/* The answer of a request. \p message is NULL when nobody answered, and has only the status (res_status) when \p parse was
- * not asked for. \p location is the URI that a 308 Permanent Redirect gave for the resource, NULL without one. */
+/* The answer of a request. \p message is NULL when nobody answered, and has only the status (res_status), and the
+ * ProblemDetails of an error, when \p parse was not asked for. \p location is the URI that a 308 Permanent Redirect gave for the resource, NULL without one. */
 typedef void (*smf_mbs_sbi_answer_f)(uint32_t key, ogs_sbi_message_t *message, const char *location);
 
 /* Sends \p request, which is taken, to \p client and calls \p answered, if any, with \p key once it is answered. The
@@ -52,6 +52,13 @@ bool smf_mbs_sbi_discover(OpenAPI_nf_type_e nf_type, ogs_sbi_discovery_option_t 
  * TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected due to the receipt of an 5xx error from an inbound server” */
 bool smf_mbs_sbi_is_inbound_server_error(int status);
 #define SMF_MBS_INBOUND_SERVER_ERROR "INBOUND_SERVER_ERROR"
+
+/* Whether the subscription whose notification got the answer \p message is over, by TS 29.500 V19.7.1 clause 6.2.3:
+ * “An NF Service Producer that sends a notification request should consider that the subscription is no longer valid and terminate the subscription, if it receives any of the following response codes and application errors:”
+ * 400 RESOURCE_CONTEXT_NOT_FOUND and 404 SUBSCRIPTION_NOT_FOUND, and with any other 404, by
+ * TS 29.500 V19.7.1 clause 6.2.3: “may consider that the subscription is no longer valid and terminate the subscription”.
+ * [Implementation-defined] Jaime (UPV): the first of those other 404 ends it. */
+bool smf_mbs_sbi_subscription_is_unknown(const ogs_sbi_message_t *message);
 
 /* SMF_EVT_MBS_SBI_ANSWER */
 void smf_mbs_sbi_handle_answer(smf_event_t *e);

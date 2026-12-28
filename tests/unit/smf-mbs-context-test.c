@@ -651,6 +651,97 @@ static void test_the_last_smf_unsubscribes(void)
     }
 }
 
+/* The answers of a consumer to a notification, and whether TS 29.500 V19.7.1 clause 6.2.3 ends the subscription with them */
+static const struct {
+    int status;
+    const char *body;
+    bool ends;
+} notification_answers[] = {
+    { 503, "{\"status\":503,\"cause\":\"NF_CONGESTION\"}", false },
+    { 400, "{\"status\":400,\"cause\":\"MANDATORY_IE_INCORRECT\"}", false },
+    { 400, NULL, false },
+    { 400, "{\"status\":400,\"cause\":\"RESOURCE_CONTEXT_NOT_FOUND\"}", true },
+    { 404, "{\"status\":404,\"cause\":\"SUBSCRIPTION_NOT_FOUND\"}", true },
+    { 404, NULL, true },
+};
+
+static void test_the_consumer_forgot_the_subscription(void)
+{
+    test_session_t session = create_session("MULTICAST", "000001", NULL);
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(notification_answers); i++) {
+        char uri[128] = "";
+
+        CHECK(subscribe(session.service_id, "{\"eventType\":\"STATUS_INFO\"}", "", uri, sizeof(uri)) == 201);
+        patch(session.uri, "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"INACTIVE\"}]");
+        CHECK(num_of_notifications() == 1);
+        answer_sent(find_sent("POST", NOTIFY_PATH), notification_answers[i].status, NULL, notification_answers[i].body);
+        forget_sent();
+        patch(session.uri, "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"ACTIVE\"}]");
+        CHECK(num_of_notifications() == (notification_answers[i].ends ? 0 : 1));
+        forget_sent();
+        CHECK(receive_request("DELETE", uri, NULL, NULL) == (notification_answers[i].ends ? 404 : 204));
+    }
+    release_session(&session);
+    forget_sent();
+}
+
+/* The one that forgot was the last SMF of the MBS session: the MB-UPF stops forwarding, as when it unsubscribes */
+static void test_the_last_smf_forgot_the_subscription(void)
+{
+    char uri[128], subscription[128] = "", tmgi[8] = "";
+    cJSON *json = NULL;
+
+    receive_request("POST", MBS_SESSIONS, SSM_SESSION(""), NULL);
+    mb_upf_accept_all();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_CREATED && answer.location);
+    ogs_assert(answer.location);
+    ogs_cpystrn(uri, strstr(answer.location, MBS_SESSIONS), sizeof(uri));
+    json = answer_json();
+    ogs_assert(jpath(json, "mbsSession.tmgi.mbsServiceId"));
+    ogs_cpystrn(tmgi, jpath(json, "mbsSession.tmgi.mbsServiceId")->valuestring, sizeof(tmgi));
+    cJSON_Delete(json);
+    CHECK(subscribe(tmgi, "{\"eventType\":\"STATUS_INFO\"}", "", subscription, sizeof(subscription)) == 201);
+    receive_request("PATCH", uri, "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"INACTIVE\"}]",
+            OGS_SBI_CONTENT_PATCH_TYPE);
+    mb_upf_accept_all();
+    receive_request("PATCH", uri, "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"ACTIVE\"}]",
+            OGS_SBI_CONTENT_PATCH_TYPE);
+    CHECK(apply_action_asked() == OGS_PFCP_APPLY_ACTION_FSSM);
+    CHECK(num_of_notifications() > 0);
+    answer_sent(find_sent("POST", NOTIFY_PATH), 404, NULL, NULL);
+    CHECK(apply_action_asked() == OGS_PFCP_APPLY_ACTION_DROP);
+    receive_request("DELETE", uri, NULL, NULL);
+    mb_upf_accept_all();
+    forget_sent();
+}
+
+static void test_a_status_subscriber_forgot_the_subscription(void)
+{
+    test_session_t session = create_session("BROADCAST", "000001", NULL);
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(notification_answers); i++) {
+        char body[512], uri[128];
+
+        ogs_snprintf(body, sizeof(body), "{\"subscription\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{"
+                "\"mcc\":\"999\",\"mnc\":\"70\"}}},\"eventList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}],"
+                "\"notifyUri\":\"http://127.0.0.5:7777" NOTIFY_PATH "\"}}", session.service_id);
+        receive_request("POST", MBS_SESSIONS "/subscriptions", body, NULL);
+        CHECK(answer.status == OGS_SBI_HTTP_STATUS_CREATED && answer.location);
+        ogs_cpystrn(uri, strstr(answer.location, MBS_SESSIONS), sizeof(uri));
+        smf_mbs_sess_report_broadcast_delivery_status(ogs_list_last(&smf_self()->smf_mbs_sess_list),
+                OpenAPI_broadcast_delivery_status_STARTED);
+        CHECK(num_of_notifications() == 1);
+        answer_sent(find_sent("POST", NOTIFY_PATH), notification_answers[i].status, NULL, notification_answers[i].body);
+        forget_sent();
+        CHECK(receive_request("DELETE", uri, NULL, NULL) == (notification_answers[i].ends ? 404 : 204));
+    }
+    release_session(&session);
+    forget_sent();
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -671,6 +762,9 @@ int main(void)
     test_the_consumer_redirects();
     test_a_status_subscriber_redirects();
     test_the_last_smf_unsubscribes();
+    test_the_consumer_forgot_the_subscription();
+    test_the_last_smf_forgot_the_subscription();
+    test_a_status_subscriber_forgot_the_subscription();
 
     printf("smf-mbs-context: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

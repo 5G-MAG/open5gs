@@ -299,13 +299,18 @@ static void notified(uint32_t subsc_id, ogs_sbi_message_t *message, const char *
 
     if (message && message->res_status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
         ogs_error("ContextStatusNotify failed [%d]", message->res_status);
-    if (!location)
-        return;
-
-    /* moved permanently: the next ones go there */
     ogs_snprintf(id, sizeof(id), "%u", subsc_id);
     subsc = subsc_find(id);
-    if (subsc) {
+    if (!subsc)
+        return;
+    if (message && smf_mbs_sbi_subscription_is_unknown(message)) {
+        ogs_warn("The subscription [%s] is not known at [%s] any more: removed", id, subsc->data->notify_uri);
+        unsubscribe(subsc);
+        return;
+    }
+
+    /* moved permanently: the next ones go there */
+    if (location) {
         ogs_free(subsc->data->notify_uri);
         subsc->data->notify_uri = ogs_strdup(location);
         subsc->client = ogs_sbi_client_from_uri(location);

@@ -192,7 +192,13 @@ void smf_mbs_sbi_handle_answer(smf_event_t *e)
             else if (message.SearchResult)
                 ogs_nnrf_disc_handle_nf_discover_search_result(message.SearchResult);
         } else if (t->response) {
-            message.res_status = t->response->status;
+            /* the ProblemDetails, if any, of an error; the status is enough for the consumer */
+            parsed = t->response->status >= OGS_SBI_HTTP_STATUS_BAD_REQUEST &&
+                ogs_sbi_parse_response(&message, t->response) == OGS_OK;
+            if (!parsed) {
+                memset(&message, 0, sizeof(message));
+                message.res_status = t->response->status;
+            }
         }
         t->answered(t->key, t->response && (parsed || !t->parse) ? &message : NULL, t->location);
         if (parsed)
@@ -204,4 +210,14 @@ void smf_mbs_sbi_handle_answer(smf_event_t *e)
 bool smf_mbs_sbi_is_inbound_server_error(int status)
 {
     return status == OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS || status / 100 == 5;
+}
+
+bool smf_mbs_sbi_subscription_is_unknown(const ogs_sbi_message_t *message)
+{
+    ogs_assert(message);
+
+    if (message->res_status == OGS_SBI_HTTP_STATUS_NOT_FOUND)
+        return true;
+    return message->res_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST && message->ProblemDetails &&
+        message->ProblemDetails->cause && !strcmp(message->ProblemDetails->cause, "RESOURCE_CONTEXT_NOT_FOUND");
 }

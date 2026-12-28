@@ -1015,12 +1015,16 @@ static void status_notify_answered(uint32_t key, ogs_sbi_message_t *message, con
     /* TS 29.532 V19.3.0 clause 5.3.2.8.1: “On success, the MB-SMF shall return a "204 No Content" response.” */
     if (message && message->res_status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
         ogs_error("MBS Session StatusNotify failed [%d]", message->res_status);
-    if (!location)
-        return;
     ogs_snprintf(id, sizeof(id), "%u", key);
     subsc = smf_mbs_subsc_find_by_id(id);
-    if (subsc)
+    if (!subsc)
+        return;
+    if (message && smf_mbs_sbi_subscription_is_unknown(message)) {
+        ogs_warn("The subscription [%s] is not known at [%s] any more: removed", id, subsc->notify_uri);
+        smf_mbs_subsc_remove(subsc);
+    } else if (location) {
         smf_mbs_subsc_set_notify_uri(subsc, location);
+    }
 }
 
 bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request)
