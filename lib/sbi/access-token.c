@@ -89,7 +89,6 @@ void ogs_sbi_access_token_final(void)
 /* === Requests with an access token === */
 
 static access_t *access_find_or_add(ogs_sbi_nf_instance_t *consumer, OpenAPI_nf_type_e target_type, const char *target_id, const char *scope);
-static char *target_instance(const ogs_sbi_client_t *client, const ogs_sbi_request_t *request);
 static bool has_token(access_t *access);
 static bool send_pending(pending_t *pending);
 static bool ask_token(access_t *access);
@@ -120,7 +119,7 @@ bool ogs_sbi_access_token_send_request(
     OpenAPI_service_name_e service;
     ogs_sbi_nf_instance_t *consumer = NULL;
     pending_t *pending = NULL;
-    char *target_id = NULL;
+    const ogs_sbi_nf_instance_t *target = NULL;
 
     ogs_assert(client);
     ogs_assert(client_cb);
@@ -148,11 +147,10 @@ bool ogs_sbi_access_token_send_request(
         !ogs_sbi_header_find(request->http.headers, OGS_SBI_CUSTOM_TARGET_APIROOT);
 
     if (ogs_sbi_oauth2_config()->by_nf_instance && !pending->delegated)
-        target_id = target_instance(client, request);
+        target = ogs_sbi_target_nf_instance(client, request);
     pending->access = access_find_or_add(
-            consumer, ogs_sbi_service_name_to_nf_type(service), target_id, OpenAPI_service_name_ToString(service));
-    if (target_id)
-        ogs_free(target_id);
+            consumer, ogs_sbi_service_name_to_nf_type(service), target ? target->id : NULL,
+            OpenAPI_service_name_ToString(service));
 
     if (pending->delegated) {
         /*
@@ -187,37 +185,6 @@ ogs_sbi_nf_instance_t *ogs_sbi_access_token_consumer(OpenAPI_service_name_e serv
              service == OpenAPI_service_name_npcf_mbspolicycontrol))
         return collocated;
     return ogs_sbi_self()->nf_instance;
-}
-
-/* The NF Instance ID of the NF that has the apiRoot which the request is sent to, NULL if it is not known */
-static char *target_instance(const ogs_sbi_client_t *client, const ogs_sbi_request_t *request)
-{
-    const char *header = ogs_sbi_header_find(request->http.headers, OGS_SBI_CUSTOM_TARGET_APIROOT);
-    char *target = header ? ogs_strdup(header) : ogs_sbi_client_apiroot((ogs_sbi_client_t *)client), *id = NULL;
-    ogs_sbi_nf_instance_t *nf_instance = NULL;
-    ogs_sbi_nf_service_t *nf_service = NULL;
-
-    ogs_assert(target);
-    ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
-        bool found = false;
-
-        if (NF_INSTANCE_EXCLUDED_FROM_DISCOVERY(nf_instance))
-            continue;
-        ogs_list_for_each(&nf_instance->nf_service_list, nf_service) {
-            char *apiroot = nf_service->client ? ogs_sbi_client_apiroot(nf_service->client) : NULL;
-
-            if (apiroot) {
-                found = found || !strcmp(apiroot, target);
-                ogs_free(apiroot);
-            }
-        }
-        if (found) {
-            id = ogs_strdup(nf_instance->id);
-            break;
-        }
-    }
-    ogs_free(target);
-    return id;
 }
 
 static access_t *access_find_or_add(ogs_sbi_nf_instance_t *consumer, OpenAPI_nf_type_e target_type, const char *target_id, const char *scope)

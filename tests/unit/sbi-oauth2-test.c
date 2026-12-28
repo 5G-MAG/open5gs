@@ -474,8 +474,14 @@ static void test_consumer(void)
     ogs_sbi_oauth2_config()->by_nf_instance = true;
     {
         ogs_sbi_nf_instance_t *nf_instance = ogs_sbi_nf_instance_add();
+        ogs_sbi_nf_instance_t *mb_smf = ogs_sbi_nf_instance_add();
         ogs_sbi_nf_service_t *nf_service;
 
+        /* The MB-SMF has the address of the SMF, but not the service */
+        ogs_sbi_nf_instance_set_id(mb_smf, (char *)"6cb58eca-4e84-41ed-aa10-9f892634b770");
+        ogs_sbi_nf_instance_set_type(mb_smf, OpenAPI_nf_type_MB_SMF);
+        nf_service = ogs_sbi_nf_service_add(mb_smf, (char *)"1", OpenAPI_service_name_nmbsmf_mbssession, OpenAPI_uri_scheme_http);
+        OGS_SBI_SETUP_CLIENT(nf_service, producer_client);
         ogs_sbi_nf_instance_set_id(nf_instance, (char *)OTHER_ID);
         ogs_sbi_nf_instance_set_type(nf_instance, OpenAPI_nf_type_SMF);
         nf_service = ogs_sbi_nf_service_add(nf_instance, (char *)"1", OpenAPI_service_name_nsmf_pdusession, OpenAPI_uri_scheme_http);
@@ -484,6 +490,7 @@ static void test_consumer(void)
         run(1);
         CHECK(received.num == 1 && nrf.num_of_request == 1 && strstr(nrf.body, "&targetNfInstanceId=" OTHER_ID "&") && !strstr(nrf.body, "targetNfType"));
         ogs_sbi_nf_instance_remove(nf_instance);
+        ogs_sbi_nf_instance_remove(mb_smf);
     }
     ogs_sbi_oauth2_config()->by_nf_instance = false;
 
