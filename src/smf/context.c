@@ -5611,8 +5611,8 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
     if (smf_mbs_sess->mbs_service_area_json)
         ogs_free(smf_mbs_sess->mbs_service_area_json);
 
-    // If not allocated with MBS session, TMGI is allocated/freed separately, unless it has expired. Location
-    // dependent sessions of one TMGI share it: it goes with the last of them.
+    // The TMGI is deallocated separately (smf_mbs_sess_keep_tmgi()), unless it has expired, the session was not created
+    // or another MB-SMF allocated it. Location dependent sessions of one TMGI share it: it goes with the last of them.
     if (smf_mbs_sess->context_copy_id) {
         ogs_free(smf_mbs_sess->tmgi->mbs_service_id);
         ogs_free(smf_mbs_sess->tmgi);
@@ -5674,6 +5674,17 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
     }
 
     ogs_pool_id_free(&smf_mbs_sess_pool, smf_mbs_sess);
+}
+
+/* TS 23.247 V19.3.0 clause 7.3.2: “It is possible for AF to stop MBS Session but keep TMGI allocated.” The TMGI that
+ * another MB-SMF allocated, without an expiration time here, is not this one's to keep. */
+void smf_mbs_sess_keep_tmgi(smf_mbs_sess_t *smf_mbs_sess)
+{
+    ogs_assert(smf_mbs_sess);
+    ogs_assert(smf_mbs_sess->tmgi);
+
+    if (smf_mbs_sess->tmgi->expiration_time)
+        smf_mbs_sess->tmgi_allocated = false;
 }
 
 static void smf_mbs_sess_remove(smf_mbs_sess_t *smf_mbs_sess)

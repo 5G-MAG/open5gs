@@ -421,6 +421,7 @@ static void answer_create(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *sbi_stream
     ogs_assert(response);
 
     ogs_assert(true == ogs_sbi_server_send_response(sbi_stream, response));
+    smf_mbs_sess_keep_tmgi(mbs_sess);
 
     if (CreateRspData)
         OpenAPI_create_rsp_data_free(CreateRspData);

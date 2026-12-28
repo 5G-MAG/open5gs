@@ -98,6 +98,8 @@ static void test_default_s_nssai_of_mbs_info(void)
         receive_request("DELETE", strstr(answer.location, "/nmbsmf-mbssession"), NULL, NULL);
     mb_upf_accept_all();
     forget_sent();
+    CHECK(smf_tmgi_count() == 1);
+    smf_tmgi_deallocate(ogs_list_first(&smf_self()->tmgi_list));
     nf_info->smf.num_of_slice = num_of_slice;
 }
 

@@ -327,6 +327,14 @@ static inline int receive_content(
     ogs_assert(request);
     request->h.method = ogs_strdup(method);
     request->h.uri = ogs_strdup(uri);
+    /* the query parameter, as the server hands it: decoded */
+    if (strchr(request->h.uri, '?')) {
+        char *name = strchr(request->h.uri, '?'), *value = strchr(name, '=');
+
+        ogs_assert(value);
+        *name++ = *value++ = '\0';
+        ogs_sbi_header_set(request->http.params, name, value);
+    }
     if (body) {
         request->http.content = ogs_memdup(body, length + 1);
         request->http.content_length = length;

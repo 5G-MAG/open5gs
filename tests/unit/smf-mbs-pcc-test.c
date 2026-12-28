@@ -676,6 +676,7 @@ static void test_nothing_is_left_of_a_session(void)
         create_session(DECISION("\"authMbsSessAmbr\":\"5 Mbps\""));
         session_established();
         release_session();
+        smf_tmgi_deallocate(ogs_list_first(&smf_self()->tmgi_list));
         blocks[i] = talloc_total_blocks(__ogs_talloc_core);
     }
     CHECK(blocks[0] == blocks[1]);
