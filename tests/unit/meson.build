@@ -37,6 +37,8 @@ testunit_unit_sources = files('''
     ../../src/smf/mbs-join.c
     ../../src/smf/mbs-assoc.c
     ../../src/smf/ngap-build.c
+    ../../src/smf/mbs-config.c
+    ../../src/smf/mbs-qos.c
     ../../src/smf/test-only-mbs-join.c
 '''.split())
 

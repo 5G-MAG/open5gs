@@ -65,7 +65,9 @@ static bool same_qos(const smf_mbs_qos_flow_t *a, const smf_mbs_qos_flow_t *b)
 {
     return a->five_qi == b->five_qi && a->arp_present == b->arp_present &&
         a->arp_priority_level == b->arp_priority_level && a->arp_may_preempt == b->arp_may_preempt &&
-        a->arp_preemptable == b->arp_preemptable && a->gbr == b->gbr && a->mfbr == b->mfbr && a->gfbr == b->gfbr;
+        a->arp_preemptable == b->arp_preemptable && a->gbr == b->gbr && a->mfbr == b->mfbr && a->gfbr == b->gfbr &&
+        a->max_packet_loss_rate_present == b->max_packet_loss_rate_present &&
+        a->max_packet_loss_rate == b->max_packet_loss_rate;
 }
 
 /* The values of the MBS QoS flow, without what belongs to the MBS session */
@@ -81,6 +83,8 @@ static void copy_qos(smf_mbs_qos_flow_t *to, const smf_mbs_qos_flow_t *from)
     to->gbr = from->gbr;
     to->mfbr = from->mfbr;
     to->gfbr = from->gfbr;
+    to->max_packet_loss_rate_present = from->max_packet_loss_rate_present;
+    to->max_packet_loss_rate = from->max_packet_loss_rate;
 }
 
 static smf_mbs_assoc_flow_t *flow_find_by_mbs_qfi(smf_mbs_assoc_t *assoc, uint8_t mbs_qfi)

@@ -20,6 +20,8 @@
 #include "mbs-config.h"
 #include "mbs-qos.h"
 
+#define MAX_5QI 255
+#define MAX_PACKET_LOSS_RATE 1000       /* tenths of percent */
 #define MAX_ARP_PRIORITY_LEVEL 15
 
 typedef struct arp_s {
@@ -30,12 +32,17 @@ typedef struct arp_s {
 
 static struct {
     arp_t arp[OpenAPI_reserv_priority_PRIO_16 + 1];     /* by ReservPriority; that of its NULL is for the flows without one */
+    struct {
+        bool present;
+        int rate;
+    } max_packet_loss_rate[MAX_5QI + 1];                /* by 5QI */
 } config;
 
 /* === Configuration ================================================================================================ */
 
 static bool parse_list(ogs_yaml_iter_t *iter, const char *name, bool (*parse_item)(ogs_yaml_iter_t *iter));
 static bool parse_arp(ogs_yaml_iter_t *iter);
+static bool parse_max_packet_loss_rate(ogs_yaml_iter_t *iter);
 
 bool smf_mbs_qos_parse_config(ogs_yaml_iter_t *iter)
 {
@@ -49,6 +56,9 @@ bool smf_mbs_qos_parse_config(ogs_yaml_iter_t *iter)
         ogs_yaml_iter_recurse(iter, &value);
         if (!strcmp(key, "arp")) {
             if (!parse_list(&value, key, parse_arp))
+                return false;
+        } else if (!strcmp(key, "maxPacketLossRate")) {
+            if (!parse_list(&value, key, parse_max_packet_loss_rate))
                 return false;
         } else {
             ogs_error("unknown key `smf.mbsQos.%s`", key);
@@ -109,6 +119,31 @@ static bool parse_arp(ogs_yaml_iter_t *iter)
     return true;
 }
 
+static bool parse_max_packet_loss_rate(ogs_yaml_iter_t *iter)
+{
+    int five_qi = 0, rate = -1;
+
+    while (ogs_yaml_iter_next(iter)) {
+        const char *key = ogs_yaml_iter_key(iter), *value = ogs_yaml_iter_value(iter);
+        bool valid = false;
+
+        ogs_assert(key);
+        if (!strcmp(key, "5qi"))
+            valid = smf_mbs_config_number(value, 1, MAX_5QI, &five_qi);
+        else if (!strcmp(key, "downlink"))
+            valid = smf_mbs_config_number(value, 0, MAX_PACKET_LOSS_RATE, &rate);
+        if (!valid) {
+            ogs_error("`smf.mbsQos.maxPacketLossRate.%s` [%s] is not acceptable", key, value ? value : "");
+            return false;
+        }
+    }
+    if (!five_qi || rate < 0 || config.max_packet_loss_rate[five_qi].present)
+        return false;
+    config.max_packet_loss_rate[five_qi].present = true;
+    config.max_packet_loss_rate[five_qi].rate = rate;
+    return true;
+}
+
 void smf_mbs_qos_final(void)
 {
     memset(&config, 0, sizeof(config));
@@ -135,4 +170,25 @@ void smf_mbs_qos_flow_take_arp(smf_mbs_qos_flow_t *flow, OpenAPI_reserv_priority
     flow->arp_priority_level = arp->priority_level;
     flow->arp_may_preempt = arp->may_preempt;
     flow->arp_preemptable = arp->preemptable;
+}
+
+/*
+ * TS 23.501 V19.9.0 clause 5.7.2.8: “The Maximum Packet Loss Rate (UL, DL) indicates the maximum rate for lost packets of the QoS Flow that can be tolerated in the uplink and downlink direction.”
+ * It is optional, and no service information nor policy of an MBS session has it.
+ *
+ * [Implementation-defined] Jaime (UPV): it is the one that the operator sets for the 5QI, for a GBR QoS flow.
+ */
+bool smf_mbs_qos_flow_max_packet_loss_rate(const smf_mbs_qos_flow_t *flow, int *rate)
+{
+    ogs_assert(flow);
+    ogs_assert(rate);
+
+    if (flow->max_packet_loss_rate_present) {
+        *rate = flow->max_packet_loss_rate;
+        return true;
+    }
+    if (!config.max_packet_loss_rate[flow->five_qi].present)
+        return false;
+    *rate = config.max_packet_loss_rate[flow->five_qi].rate;
+    return true;
 }

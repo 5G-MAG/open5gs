@@ -35,6 +35,9 @@ void smf_mbs_qos_final(void);
 /* Gives \p flow the ARP of its reservation priority, or that of the flows without one; nothing when there is no such ARP */
 void smf_mbs_qos_flow_take_arp(smf_mbs_qos_flow_t *flow, OpenAPI_reserv_priority_e priority);
 
+/* The Maximum Packet Loss Rate of the GBR \p flow in the downlink, in tenths of percent. Returns false without it. */
+bool smf_mbs_qos_flow_max_packet_loss_rate(const smf_mbs_qos_flow_t *flow, int *rate);
+
 #ifdef __cplusplus
 }
 #endif

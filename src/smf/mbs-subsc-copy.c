@@ -161,6 +161,9 @@ static void take_flow(smf_mbs_sess_t *part, const OpenAPI_nmbsmf_qos_flow_add_mo
         ogs_sbi_bitrate_from_string(profile->gbr_qos_flow_info->max_fbr_dl) : 0;
     flow->gfbr = flow->gbr && profile->gbr_qos_flow_info->gua_fbr_dl ?
         ogs_sbi_bitrate_from_string(profile->gbr_qos_flow_info->gua_fbr_dl) : 0;
+    flow->max_packet_loss_rate_present = flow->gbr && profile->gbr_qos_flow_info->is_max_packet_loss_rate_dl;
+    flow->max_packet_loss_rate = flow->max_packet_loss_rate_present ?
+        profile->gbr_qos_flow_info->max_packet_loss_rate_dl : 0;
 
     flow->dynamic_5qi = profile->dynamic5_qi != NULL;
     flow->priority_level = 0;

@@ -19,6 +19,7 @@
 
 #include "mbs-subsc-context.h"
 #include "mbs-activity.h"
+#include "mbs-qos.h"
 #include "mbs-redirect.h"
 #include "mbs-sbi.h"
 #include "mbs-update.h"
@@ -164,10 +165,13 @@ static OpenAPI_nmbsmf_qos_flow_add_modify_request_item_t *build_flow(const smf_m
             flow->arp_present && flow->arp_preemptable ?
                 OpenAPI_preemption_vulnerability_PREEMPTABLE : OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE);
 
-    if (flow->gbr)
+    if (flow->gbr) {
+        int max_packet_loss_rate = 0;
+        bool has_max_packet_loss_rate = smf_mbs_qos_flow_max_packet_loss_rate(flow, &max_packet_loss_rate);
         gbr = OpenAPI_nmbsmf_gbr_qos_flow_information_create(
                 ogs_sbi_bitrate_to_string(flow->mfbr, OGS_SBI_BITRATE_BPS),
-                ogs_sbi_bitrate_to_string(flow->gfbr, OGS_SBI_BITRATE_BPS), false, 0);
+                ogs_sbi_bitrate_to_string(flow->gfbr, OGS_SBI_BITRATE_BPS), has_max_packet_loss_rate, max_packet_loss_rate);
+    }
 
     if (flow->dynamic_5qi)
         dynamic = OpenAPI_dynamic5_qi_create(!flow->gbr ? OpenAPI_qos_resource_type_NON_GBR :

@@ -82,6 +82,8 @@ smf:
 #  # reqMbsArp in its MBS service information, by its reservation priority (mbsSdfResPrio, PRIO_1 to PRIO_16); the entry
 #  # without mbsSdfResPrio is for the other flows. priorityLevel is 1 to 15, and mayPreempt and preemptable are false when
 #  # absent. Without an entry the priority level is 8, without pre-emption.
+#  # maxPacketLossRate: the Maximum Packet Loss Rate in the downlink, in tenths of percent (0 to 1000), of the GBR flows of a
+#  # 5QI, for the NG-RAN: that of voice media (TS 23.501 clause 5.7.2.8). There is none when absent.
 #  mbsQos:
 #    arp:
 #      - mbsSdfResPrio: PRIO_16
@@ -89,6 +91,9 @@ smf:
 #        mayPreempt: true
 #      - priorityLevel: 10
 #        preemptable: true
+#    maxPacketLossRate:
+#      - 5qi: 1
+#        downlink: 10
 #  # 5GC Individual MBS traffic delivery (TS 23.247 clause 7.2.1.3, an operator policy): with enabled, a UE that joins a
 #  # multicast MBS session gets QoS flows dedicated for it, and its UPF delivers the MBS session over the PDU session while the
 #  # NG-RAN node does not support MBS. Off when absent. n19mbTransport is how the UPF gets the data from the MB-UPF: unicast

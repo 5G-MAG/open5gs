@@ -22,6 +22,7 @@
 #include "mbs-join.h"
 #include "mbs-assoc.h"
 #include "mbs-upf-group.h"
+#include "mbs-qos.h"
 
 /**
  * Fill common QoS flow level parameters: 5QI, ARP, and optional GBR/MBR.
@@ -1543,6 +1544,7 @@ static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const
 {
     NGAP_QosFlowLevelQosParameters_t *params = NULL;
     NGAP_AllocationAndRetentionPriority_t *arp = NULL;
+    int max_packet_loss_rate = 0;
 
     params = CALLOC(1, sizeof(*params));
     ogs_assert(params);
@@ -1574,6 +1576,11 @@ static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const
         asn_uint642INTEGER(&gbr->maximumFlowBitRateUL, 0);
         asn_uint642INTEGER(&gbr->guaranteedFlowBitRateDL, qos_flow->gfbr);
         asn_uint642INTEGER(&gbr->guaranteedFlowBitRateUL, 0);
+        if (smf_mbs_qos_flow_max_packet_loss_rate(qos_flow, &max_packet_loss_rate)) {
+            gbr->maximumPacketLossRateDL = CALLOC(1, sizeof(*gbr->maximumPacketLossRateDL));
+            ogs_assert(gbr->maximumPacketLossRateDL);
+            *gbr->maximumPacketLossRateDL = max_packet_loss_rate;
+        }
     }
 
     return params;

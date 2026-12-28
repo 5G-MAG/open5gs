@@ -41,11 +41,16 @@ static const char *test_config =
     "      - mbsSdfResPrio: PRIO_5\n        priorityLevel: 3\n        mayPreempt: true\n"
     "      - mbsSdfResPrio: PRIO_16\n        priorityLevel: 1\n        mayPreempt: true\n        preemptable: false\n"
     "      - priorityLevel: 12\n        preemptable: true\n"
+    "    maxPacketLossRate:\n"
+    "      - 5qi: 1\n        downlink: 25\n"
+    "      - 5qi: 9\n        downlink: 30\n"
+    "      - 5qi: 65\n        downlink: 0\n"
     "  info:\n    - s_nssai:\n        - sst: 1\n          dnn:\n            - internet\n";
 
 #define MBS_SESSIONS "/nmbsmf-mbssession/v1/mbs-sessions"
 #define SUBSCRIPTIONS MBS_SESSIONS "/contexts/subscriptions"
 #define AF_ARP "\"reqMbsArp\":{\"priorityLevel\":7,\"preemptCap\":\"NOT_PREEMPT\",\"preemptVuln\":\"PREEMPTABLE\"}"
+#define RATES "\"guarBitRate\":\"1 Mbps\",\"maxBitRate\":\"2 Mbps\""
 
 static char session_uri[128];
 
@@ -72,7 +77,7 @@ static void release_session(void)
 }
 
 /* The QoS parameters of the only QoS flow in the N2 information */
-static bool n2_has(smf_mbs_sess_t *mbs_sess, int priority_level, bool may_preempt, bool preemptable)
+static bool n2_has(smf_mbs_sess_t *mbs_sess, int priority_level, bool may_preempt, bool preemptable, int max_packet_loss_rate)
 {
     ogs_pkbuf_t *pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess, NULL);
     NGAP_MBSSessionSetupOrModRequestTransfer_t transfer;
@@ -85,17 +90,21 @@ static bool n2_has(smf_mbs_sess_t *mbs_sess, int priority_level, bool may_preemp
     for (i = 0; i < OGS_ASN_LIST_COUNT(transfer.protocolIEs); i++) {
         NGAP_MBSSessionSetupOrModRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(transfer.protocolIEs, i);
         const NGAP_QosFlowLevelQosParameters_t *qos = NULL;
+        const NGAP_PacketLossRate_t *rate = NULL;
 
         if (ie->id != NGAP_ProtocolIE_ID_id_MBS_QoSFlowsToBeSetupModList &&
                 ie->id != NGAP_ProtocolIE_ID_id_MBS_QoSFlowsToBeSetupList)
             continue;
         qos = ((NGAP_MBS_QoSFlowsToBeSetupItem_t *)
                 OGS_ASN_LIST_GET(ie->value.choice.MBS_QoSFlowsToBeSetupList, 0))->mBSqosFlowLevelQosParameters;
+        rate = qos->gBR_QosInformation ? qos->gBR_QosInformation->maximumPacketLossRateDL : NULL;
         has = qos->allocationAndRetentionPriority->priorityLevelARP == priority_level &&
             (qos->allocationAndRetentionPriority->pre_emptionCapability ==
              NGAP_Pre_emptionCapability_may_trigger_pre_emption) == may_preempt &&
             (qos->allocationAndRetentionPriority->pre_emptionVulnerability ==
-             NGAP_Pre_emptionVulnerability_pre_emptable) == preemptable;
+             NGAP_Pre_emptionVulnerability_pre_emptable) == preemptable &&
+            (max_packet_loss_rate < 0 ? !rate : rate && *rate == max_packet_loss_rate) &&
+            (!qos->gBR_QosInformation || !qos->gBR_QosInformation->maximumPacketLossRateUL);
     }
     ogs_asn_free(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &transfer);
     return has;
@@ -122,7 +131,41 @@ static void test_arp(void)
     int i;
 
     for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
-        CHECK(n2_has(create_session(cases[i].info), cases[i].priority_level, cases[i].may_preempt, cases[i].preemptable));
+        CHECK(n2_has(create_session(cases[i].info), cases[i].priority_level, cases[i].may_preempt, cases[i].preemptable, -1));
+        release_session();
+    }
+}
+
+/* TS 23.501 V19.9.0 clause 5.7.1.2: the Maximum Packet Loss Rate is of a GBR QoS flow only */
+static void test_max_packet_loss_rate(void)
+{
+    static const struct {
+        const char *info;
+        int rate;       /* -1: none */
+    } cases[] = {
+        { INFO("", "\"mbsQoSReq\":{\"5qi\":1," RATES "}"), 25 },
+        { INFO("", "\"mbsQoSReq\":{\"5qi\":65," RATES "}"), 0 },
+        { INFO("", "\"mbsQoSReq\":{\"5qi\":2," RATES "}"), -1 },
+        { INFO("", "\"mbsQoSReq\":{\"5qi\":9}"), -1 },
+    };
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        smf_mbs_sess_t *mbs_sess = create_session(cases[i].info);
+        cJSON *json = NULL, *rate = NULL;
+        char body[512];
+
+        CHECK(n2_has(mbs_sess, 12, false, true, cases[i].rate));
+        ogs_snprintf(body, sizeof(body), "{\"subscription\":{\"nfcInstanceId\":\"12345678-1234-41ef-8000-000000000001\","
+                "\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},"
+                "\"eventList\":[{\"eventType\":\"QOS_INFO\",\"immediateReportInd\":true,\"reportingMode\":\"CONTINUOUS\"}],"
+                "\"notifyUri\":\"http://127.0.0.5:7777/n\"}}", mbs_sess->tmgi->mbs_service_id);
+        CHECK(receive_request("POST", SUBSCRIPTIONS, body, NULL) == OGS_SBI_HTTP_STATUS_CREATED);
+        json = answer_json();
+        CHECK(jpath(json, "reportList.0.qosInfo.qosFlowsAddModRequestList.0.qosFlowProfile") != NULL);
+        rate = jpath(json, "reportList.0.qosInfo.qosFlowsAddModRequestList.0.qosFlowProfile.gbrQosFlowInfo.maxPacketLossRateDl");
+        CHECK(cases[i].rate < 0 ? !rate : rate && rate->valueint == cases[i].rate);
+        cJSON_Delete(json);
         release_session();
     }
 }
@@ -132,7 +175,10 @@ static void test_configuration(void)
     static const char *const wrong[] = { "arp: 1\n", "arp:\n  - mbsSdfResPrio: PRIO_5\n", "arp:\n  - priorityLevel: 0\n",
         "arp:\n  - priorityLevel: 16\n", "arp:\n  - priorityLevel: 5\n    mbsSdfResPrio: PRIO_17\n",
         "arp:\n  - priorityLevel: 5\n    mayPreempt: 1\n", "arp:\n  - priorityLevel: 5\n  - priorityLevel: 6\n",
-        "other: 1\n" };
+        "maxPacketLossRate:\n  - 5qi: 1\n", "maxPacketLossRate:\n  - downlink: 1\n",
+        "maxPacketLossRate:\n  - 5qi: 0\n    downlink: 1\n", "maxPacketLossRate:\n  - 5qi: 256\n    downlink: 1\n",
+        "maxPacketLossRate:\n  - 5qi: 1\n    downlink: 1001\n",
+        "maxPacketLossRate:\n  - 5qi: 1\n    downlink: 1\n  - 5qi: 1\n    downlink: 2\n", "other: 1\n" };
     int i;
 
     for (i = 0; i < OGS_ARRAY_SIZE(wrong); i++) {
@@ -142,7 +188,7 @@ static void test_configuration(void)
 
     /* without it, as before */
     smf_mbs_qos_final();
-    CHECK(n2_has(create_session(INFO("", "\"mbsQoSReq\":{\"5qi\":7},\"mbsSdfResPrio\":\"PRIO_5\"")), 8, false, false));
+    CHECK(n2_has(create_session(INFO("", "\"mbsQoSReq\":{\"5qi\":1," RATES "},\"mbsSdfResPrio\":\"PRIO_5\"")), 8, false, false, -1));
     release_session();
 }
 
@@ -154,6 +200,7 @@ int main(void)
     }
 
     test_arp();
+    test_max_packet_loss_rate();
     test_configuration();
 
     printf("smf-mbs-qos: %d checks, %d failed\n", checks, failures);

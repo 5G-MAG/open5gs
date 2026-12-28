@@ -1013,6 +1013,9 @@ typedef struct smf_mbs_qos_flow_s {
     bool gbr;
     uint64_t mfbr;
     uint64_t gfbr;
+    /* The Maximum Packet Loss Rate in the downlink that the MB-SMF gave for a GBR flow, in tenths of percent */
+    bool max_packet_loss_rate_present;
+    uint16_t max_packet_loss_rate;
     /* The MBS Session-AMBR in bit/s, of a non-GBR flow; 0 for none */
     uint64_t session_ambr;
     /* The 5QI Priority Level (0 for none), the Averaging Window in ms and the Maximum Data Burst Volume in octets that

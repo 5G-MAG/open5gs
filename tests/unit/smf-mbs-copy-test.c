@@ -245,7 +245,8 @@ static void test_join_of_a_session_of_another_mb_smf(void)
             OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(!smf_mbs_sess_serves_location(copy, &sess->nr_tai, &sess->nr_cgi));
     CHECK(notify(path, "\"eventType\":\"QOS_INFO\",\"qosInfo\":{\"qosFlowsAddModRequestList\":[{\"qfi\":4,"
-                "\"qosFlowProfile\":{\"5qi\":2,\"gbrQosFlowInfo\":{\"maxFbrDl\":\"4 Mbps\",\"guaFbrDl\":\"3 Mbps\"}}}],"
+                "\"qosFlowProfile\":{\"5qi\":2,\"gbrQosFlowInfo\":{\"maxFbrDl\":\"4 Mbps\",\"guaFbrDl\":\"3 Mbps\","
+                "\"maxPacketLossRateDl\":15}}}],"
                 "\"qosFlowsRelRequestList\":[3]}") ==
             OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(copy->mbs_security_context == NULL);
@@ -255,6 +256,7 @@ static void test_join_of_a_session_of_another_mb_smf(void)
     flow = ogs_list_first(&copy->mbs_qos_flow_list);
     CHECK(flow && flow->qfi == 4 && flow->five_qi == 2 && !ogs_list_next(flow));
     CHECK(flow && flow->gbr && flow->mfbr == 4000000 && flow->gfbr == 3000000);
+    CHECK(flow && flow->max_packet_loss_rate_present && flow->max_packet_loss_rate == 15);
 
     /* it is no session of this MB-SMF for the others */
     CHECK(receive_request("GET", "/nmbsmf-mbssession/v1/mbs-sessions/1", NULL, NULL) != OGS_SBI_HTTP_STATUS_OK);
