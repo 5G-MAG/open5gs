@@ -66,6 +66,9 @@ typedef struct smf_mbs_assoc_flow_s {
     ogs_pfcp_qer_t *qer;
     ogs_pfcp_urr_t *urr;
     bool changed_in_upf;
+    bool dropped;               /* with the FAR that drops, not that of the PDU session */
+    bool far_refused;           /* the UPF did not take the change of the FAR: the rules are to go */
+    uint32_t far_xid;           /* the request with that change, while it is not answered */
     uint32_t n4_xid;            /* the request that made them, while it is not answered */
     bool refused_by_upf;
     bool with_known_tunnel;     /* the request named the N19mb DL tunnel that the SMF knew */

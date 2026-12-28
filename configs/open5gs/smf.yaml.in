@@ -58,10 +58,12 @@ smf:
 #  # 5GC Individual MBS traffic delivery (TS 23.247 clause 7.2.1.3, an operator policy): with enabled, a UE that joins a
 #  # multicast MBS session gets QoS flows dedicated for it, and its UPF delivers the MBS session over the PDU session while the
 #  # NG-RAN node does not support MBS. Off when absent. n19mbTransport is how the UPF gets the data from the MB-UPF: unicast
-#  # (when absent) or multicast.
+#  # (when absent) or multicast. keepN19mbWhenInactive: while an MBS session is inactive the UPF goes on receiving it over N19mb
+#  # and discards it, instead of ending the reception (TS 29.244 clause 5.34.3.2, optional); false when absent.
 #  mbsIndividualDelivery:
 #    enabled: true
 #    n19mbTransport: unicast
+#    keepN19mbWhenInactive: false
 #  # Seconds after which a UE that is out of the MBS service area of a multicast MBS session is removed from it (TS 23.247
 #  # clause 7.2.4.3.3, "Per operator's policy (e.g. when a local configured timer expires since the UE left the whole MBS
 #  # service area of the MBS session) the SMF may remove the UE from the MBS session"): 1 to 86400. It stays joined when absent.

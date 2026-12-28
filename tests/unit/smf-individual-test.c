@@ -1452,7 +1452,7 @@ static void test_multicast_transport_over_n19mb(void)
     uint8_t qfi[2];
     n4_content_t rules;
 
-    CHECK(smf_mbs_individual_delivery_configure("true", "multicast"));
+    CHECK(smf_mbs_individual_delivery_configure("true", "multicast", NULL));
     mbs_sess->upf->c_teid = 0x99;
     mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 = 1;
     mbs_sess->upf->ll_ssm.dest_ip_addr.addr = inet_addr("232.0.0.9");
@@ -1469,7 +1469,7 @@ static void test_multicast_transport_over_n19mb(void)
 
         CHECK(be32toh(multicast->c_teid) == 0x99);
     }
-    CHECK(smf_mbs_individual_delivery_configure("true", NULL));
+    CHECK(smf_mbs_individual_delivery_configure("true", NULL, NULL));
 
     remove_pdu_session(sess);
     end();
@@ -1501,7 +1501,7 @@ static void test_new_low_layer_ssm_after_a_relocation(void)
     n4_content_t rules;
     int i;
 
-    CHECK(smf_mbs_individual_delivery_configure("true", "multicast"));
+    CHECK(smf_mbs_individual_delivery_configure("true", "multicast", NULL));
     mbs_sess->upf->c_teid = 0x99;
     mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 = 1;
     mbs_sess->upf->ll_ssm.dest_ip_addr.addr = inet_addr("232.0.0.9");
@@ -1542,7 +1542,7 @@ static void test_new_low_layer_ssm_after_a_relocation(void)
     CHECK(num_of_n4 == 0);
 
     /* by unicast, it is of no interest to the UPF */
-    CHECK(smf_mbs_individual_delivery_configure("true", NULL));
+    CHECK(smf_mbs_individual_delivery_configure("true", NULL, NULL));
     smf_mbs_individual_multicast_changed(mbs_sess);
     CHECK(num_of_n4 == 0);
 
@@ -1761,6 +1761,92 @@ static void test_deactivation_and_activation(void)
     CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE);
     CHECK(read_n2_modify(n1n2.n2).released.num == 2 && !has_rules(sess));
 
+    remove_pdu_session(sess);
+    end();
+}
+
+/* The FAR of the PDRs that the only modification of the PDU session changes, 0 when it is not that of both PDRs */
+static uint32_t far_given(smf_sess_t *sess)
+{
+    n4_message_t *sent = last_n4(upf, sess->upf_n4_seid);
+    ogs_pfcp_session_modification_request_t *req = sent ? &sent->message->pfcp_session_modification_request : NULL;
+
+    if (!req || !req->update_pdr[0].presence || !req->update_pdr[1].presence || req->update_pdr[2].presence ||
+            req->update_pdr[0].pdr_id.u16 == req->update_pdr[1].pdr_id.u16 ||
+            req->update_pdr[0].far_id.u32 != req->update_pdr[1].far_id.u32 || req->create_pdr[0].presence ||
+            req->remove_pdr[0].presence)
+        return 0;
+    return req->update_pdr[0].far_id.u32;
+}
+
+/* The deactivation removes the PDRs, but TS 29.244 V19.6.0 clause 5.34.3.2: “unless the SMF decides to keep the UPF
+ * receiving MBS Session data from N19mb, in which case the PDR shall be associated with a FAR set to drop packets”.
+ * At the activation, TS 29.244 V19.6.0 clause 5.34.3.2: “associating the DL PDR(s) of the MBS QoS flows with the FAR provisioned with the N3 DL F-TEID to forward
+ * packets” */
+static void test_n19mb_kept_while_inactive(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    uint32_t dl_far = smf_default_bearer_in_sess(sess)->dl_far->id, drop_far = 0;
+    uint8_t qfi[2];
+    int i;
+
+    CHECK(smf_mbs_individual_delivery_configure("true", NULL, "true"));
+    joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+    for (i = 0; i < 2; i++) {       /* the second time the same */
+        forget_messages();
+        mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+        smf_mbs_individual_session_changed(mbs_sess);
+        CHECK(n1n2.count == 1 && read_n2_modify(n1n2.n2).released.num == 2);
+        drop_far = far_given(sess);
+        CHECK(drop_far && drop_far != dl_far && has_rules(sess));
+        req = &last_n4(upf, sess->upf_n4_seid)->message->pfcp_session_modification_request;
+        CHECK(req->create_far[0].presence && req->create_far[0].far_id.u32 == drop_far && !req->create_far[1].presence);
+        CHECK(req->create_far[0].apply_action.u16 == OGS_PFCP_APPLY_ACTION_DROP);
+        upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+        ran_modifies(sess, WITHOUT_MBS, NULL, 0, NULL, 0);
+
+        /* forwarded once the NG-RAN node has the QoS flows */
+        forget_messages();
+        mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+        smf_mbs_individual_session_changed(mbs_sess);
+        CHECK(n1n2.count == 1 && read_n2_modify(n1n2.n2).added.num == 2 && num_of_n4 == 0);
+        ran_modifies(sess, WITHOUT_MBS, qfi, 2, NULL, 0);
+        CHECK(far_given(sess) == dl_far);
+        req = &last_n4(upf, sess->upf_n4_seid)->message->pfcp_session_modification_request;
+        CHECK(req->remove_far[0].presence && req->remove_far[0].far_id.u32 == drop_far && !req->create_far[0].presence);
+        upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    }
+
+    /* the UPF refuses the change: the reception ends */
+    forget_messages();
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    smf_mbs_individual_session_changed(mbs_sess);
+    CHECK(far_given(sess));
+    upf_answers(sess, OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, SAME_TUNNEL, 0);
+    CHECK(rules_sent(sess).num_of_remove == 2 && !has_rules(sess));
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, NO_MORE_TUNNEL, 0);
+    ran_modifies(sess, WITHOUT_MBS, NULL, 0, NULL, 0);
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    smf_mbs_individual_session_changed(mbs_sess);
+    ran_modifies(sess, WITHOUT_MBS, qfi, 2, NULL, 0);
+    CHECK(rules_sent(sess).num_of_create == 2 && rules_sent(sess).same_far);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, NEW_TUNNEL, N19MB_TEID);
+
+    /* the UE leaves while the MBS session is inactive */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    smf_mbs_individual_session_changed(mbs_sess);
+    drop_far = far_given(sess);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    ran_modifies(sess, WITHOUT_MBS, NULL, 0, NULL, 0);
+    forget_messages();
+    requested(sess, LEAVE, SERVICE_ID);
+    CHECK(!has_rules(sess));
+    req = &last_n4(upf, sess->upf_n4_seid)->message->pfcp_session_modification_request;
+    CHECK(req->remove_pdr[1].presence && req->remove_far[0].presence && req->remove_far[0].far_id.u32 == drop_far);
+
+    CHECK(smf_mbs_individual_delivery_configure("true", NULL, NULL));
     remove_pdu_session(sess);
     end();
 }
@@ -3253,7 +3339,7 @@ static void test_without_the_policy_nothing_is_prepared(void)
     n2_content_t n2;
 
     mbs_session(SERVICE_ID);
-    CHECK(smf_mbs_individual_delivery_configure(NULL, NULL));
+    CHECK(smf_mbs_individual_delivery_configure(NULL, NULL, NULL));
     requested(sess, JOIN, SERVICE_ID);
     CHECK(read_n1(answer.n1).decoded && read_n1(answer.n1).num == 0);
     n2 = read_n2_modify(answer.n2);
@@ -3261,11 +3347,12 @@ static void test_without_the_policy_nothing_is_prepared(void)
     ran_modifies(sess, WITHOUT_MBS, NULL, 0, NULL, 0);
     CHECK(num_of_n4 == 0 && n1n2.count == 0);
 
-    CHECK(!smf_mbs_individual_delivery_configure("yes", NULL));
-    CHECK(!smf_mbs_individual_delivery_configure("true", "tcp"));
-    CHECK(!smf_mbs_individual_delivery_configure("false", "unicast"));
-    CHECK(!smf_mbs_individual_delivery_configure(NULL, "unicast"));
-    CHECK(smf_mbs_individual_delivery_configure("true", "unicast"));
+    CHECK(!smf_mbs_individual_delivery_configure("yes", NULL, NULL));
+    CHECK(!smf_mbs_individual_delivery_configure("true", NULL, "yes") && !smf_mbs_individual_delivery_configure(NULL, NULL, "true"));
+    CHECK(!smf_mbs_individual_delivery_configure("true", "tcp", NULL));
+    CHECK(!smf_mbs_individual_delivery_configure("false", "unicast", NULL));
+    CHECK(!smf_mbs_individual_delivery_configure(NULL, "unicast", NULL));
+    CHECK(smf_mbs_individual_delivery_configure("true", "unicast", NULL));
 
     remove_pdu_session(sess);
     end();
@@ -3880,6 +3967,7 @@ int main(void)
     test_another_n19mb_tunnel_of_the_same_upf();
     test_restoration_of_the_upf();
     test_deactivation_and_activation();
+    test_n19mb_kept_while_inactive();
     test_join_of_an_inactive_mbs_session();
     test_change_of_the_qos_of_the_mbs_session();
     test_change_of_the_qos_refused_by_the_ran();

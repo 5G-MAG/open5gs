@@ -539,21 +539,38 @@ static bool by_multicast(smf_mbs_sess_t *mbs_sess)
         (mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->upf->ll_ssm.dest_ip_addr.ipv6);
 }
 
-/* The UPF is to deliver the MBS QoS flow over the associated one */
-static bool rules_wanted(smf_sess_t *sess, smf_mbs_assoc_t *assoc, smf_mbs_assoc_flow_t *flow, smf_mbs_sess_t *mbs_sess)
+/* What the UPF is to do with the MBS QoS flow in the PDU session */
+typedef enum { RULES_NONE, RULES_FORWARD, RULES_DROP } rules_e;
+
+/* The deactivation removes the PDRs, but TS 29.244 V19.6.0 clause 5.34.3.2: “unless the SMF
+ * decides to keep the UPF receiving MBS Session data from N19mb, in which case the PDR shall be associated with a FAR set to
+ * drop packets”. Until the NG-RAN node has the associated QoS flows again after the activation, it goes on so. */
+static rules_e rules_wanted(smf_sess_t *sess, smf_mbs_assoc_t *assoc, smf_mbs_assoc_flow_t *flow, smf_mbs_sess_t *mbs_sess)
 {
-    if (!mbs_sess || mbs_sess->release_triggered || assoc->leaving || flow->removing || !assoc->active || assoc->outside ||
-            flow->refused_by_upf || !smf_self()->mbs_individual_delivery)
-        return false;
+    bool forwarded = flow->pdr && !flow->dropped, received = false;
+
+    if (!mbs_sess || mbs_sess->release_triggered || assoc->leaving || flow->removing || assoc->outside ||
+            flow->refused_by_upf || flow->far_refused || !smf_self()->mbs_individual_delivery)
+        return RULES_NONE;
     if (!sess->pfcp_node->up_function_features.mbsn4 ||
             (!by_multicast(mbs_sess) && !sess->pfcp_node->up_function_features.ftup))
-        return false;
+        return RULES_NONE;
+    received = flow->pdr && smf_self()->mbs_keep_n19mb;
+    if (!assoc->active)
+        return received && !ran_supports_mbs(sess->ran_mbs_support) ? RULES_DROP : RULES_NONE;
     /* without user plane, the data that comes makes the UPF ask for it */
     if (!user_plane_is_active(sess) || sess->ran_mbs_support == SMF_RAN_MBS_UNKNOWN)
-        return flow->pdr != NULL;
+        return forwarded ? RULES_FORWARD : received ? RULES_DROP : RULES_NONE;
     if (ran_supports_mbs(sess->ran_mbs_support))
-        return flow->pdr && sess->mbs_individual_until_ran_answers;
-    return flow->ran == SMF_MBS_FLOW_IN_RAN || (flow->pdr && flow->ran == SMF_MBS_FLOW_SENT_TO_RAN);
+        return forwarded && sess->mbs_individual_until_ran_answers ? RULES_FORWARD : RULES_NONE;
+    if (flow->ran == SMF_MBS_FLOW_IN_RAN || (forwarded && flow->ran == SMF_MBS_FLOW_SENT_TO_RAN))
+        return RULES_FORWARD;
+    return received && flow->ran != SMF_MBS_FLOW_REFUSED_BY_RAN ? RULES_DROP : RULES_NONE;
+}
+
+static bool far_is_wanted(smf_mbs_assoc_flow_t *flow, rules_e wanted)
+{
+    return flow->dropped == (wanted == RULES_DROP);
 }
 
 static bool rules_are_of(smf_mbs_assoc_flow_t *flow, smf_mbs_sess_t *mbs_sess)
@@ -607,10 +624,13 @@ static bool upf_lacks_something(smf_sess_t *sess)
     ogs_list_for_each(&sess->mbs_assoc_list, assoc) {
         smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_id(assoc->mbs_sess_id);
 
-        ogs_list_for_each(&assoc->flow_list, flow)
-            if (rules_wanted(sess, assoc, flow, mbs_sess) != (flow->pdr != NULL) || flow->changed_in_upf ||
-                    (flow->pdr && !rules_are_of(flow, mbs_sess)))
+        ogs_list_for_each(&assoc->flow_list, flow) {
+            rules_e wanted = rules_wanted(sess, assoc, flow, mbs_sess);
+
+            if ((wanted != RULES_NONE) != (flow->pdr != NULL) || flow->changed_in_upf ||
+                    (flow->pdr && (!rules_are_of(flow, mbs_sess) || !far_is_wanted(flow, wanted))))
                 return true;
+        }
     }
     return false;
 }
@@ -683,6 +703,85 @@ static bool add_rules(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, smf_mbs_assoc_
     return true;
 }
 
+/* The FAR of the PDU session that drops the data of its inactive MBS sessions, made if there is none; NULL when the PFCP session
+ * has no identifier left */
+static ogs_pfcp_far_t *far_that_drops(smf_sess_t *sess)
+{
+    ogs_pfcp_far_t *far = ogs_pfcp_far_find(&sess->pfcp, sess->mbs_drop_far_id);
+
+    if (far)
+        return far;
+    if (!ogs_pool_avail(&sess->pfcp.far_id_pool))
+        return NULL;
+    far = ogs_pfcp_far_add(&sess->pfcp);
+    ogs_assert(far);
+    far->apn = ogs_strdup(sess->session.name);
+    ogs_assert(far->apn);
+    far->dst_if = OGS_PFCP_INTERFACE_ACCESS;
+    far->apply_action = OGS_PFCP_APPLY_ACTION_DROP;
+    sess->mbs_drop_far_id = far->id;
+    return far;
+}
+
+/* The PDR goes to the FAR that drops or comes back to that of the PDU session. Returns false when it cannot. */
+static bool change_far(smf_sess_t *sess, smf_mbs_assoc_flow_t *flow, rules_e wanted, uint32_t xid,
+        ogs_pfcp_tlv_update_pdr_t *update, ogs_pfcp_tlv_create_far_t *create)
+{
+    smf_bearer_t *qos_flow = smf_default_bearer_in_sess(sess);
+    bool known = ogs_pfcp_far_find(&sess->pfcp, sess->mbs_drop_far_id) != NULL;
+    ogs_pfcp_far_t *far = wanted == RULES_DROP ? far_that_drops(sess) : qos_flow ? qos_flow->dl_far : NULL;
+
+    if (!far)
+        return false;
+    if (wanted == RULES_DROP && !known) {
+        ogs_pfcp_build_create_far(create, 0, far);
+        sess->mbs_drop_far_xid = xid;
+    }
+    flow->far_xid = xid;
+    ogs_pfcp_pdr_associate_far(flow->pdr, far);
+    flow->dropped = wanted == RULES_DROP;
+    update->presence = 1;
+    update->pdr_id.presence = 1;
+    update->pdr_id.u16 = flow->pdr->id;
+    update->far_id.presence = 1;
+    update->far_id.u32 = far->id;
+    return true;
+}
+
+/* No PDR has the FAR that drops: it goes too */
+static void remove_far_that_drops(smf_sess_t *sess, ogs_pfcp_tlv_remove_far_t *remove)
+{
+    ogs_pfcp_far_t *far = ogs_pfcp_far_find(&sess->pfcp, sess->mbs_drop_far_id);
+    ogs_pfcp_pdr_t *pdr = NULL;
+
+    if (!far)
+        return;
+    ogs_list_for_each(&sess->pfcp.pdr_list, pdr)
+        if (pdr->far == far)
+            return;
+    remove->presence = 1;
+    remove->far_id.presence = 1;
+    remove->far_id.u32 = far->id;
+    ogs_pfcp_far_remove(far);
+    sess->mbs_drop_far_id = 0;
+}
+
+/* The UPF did not take the request that created it */
+static void forget_far_that_drops(smf_sess_t *sess)
+{
+    smf_bearer_t *qos_flow = smf_default_bearer_in_sess(sess);
+    ogs_pfcp_far_t *far = ogs_pfcp_far_find(&sess->pfcp, sess->mbs_drop_far_id);
+    ogs_pfcp_pdr_t *pdr = NULL;
+
+    if (!far)
+        return;
+    ogs_list_for_each(&sess->pfcp.pdr_list, pdr)
+        if (pdr->far == far)
+            pdr->far = qos_flow ? qos_flow->dl_far : NULL;
+    ogs_pfcp_far_remove(far);
+    sess->mbs_drop_far_id = 0;
+}
+
 static void control_information_of(smf_mbs_sess_t *mbs_sess, ogs_pfcp_mbs_n4_control_information_t *control)
 {
     ogs_pfcp_multicast_transport_information_t *multicast = &control->multicast_transport;
@@ -717,7 +816,7 @@ ogs_pkbuf_t *smf_mbs_individual_build_n4_request(uint8_t type, smf_sess_t *sess,
     ogs_pkbuf_t *pkbuf = NULL;
     smf_mbs_assoc_t *assoc = NULL;
     smf_mbs_assoc_flow_t *flow = NULL;
-    int num_of_create = 0, num_of_remove = 0, num_of_update = 0, num_of_control = 0;
+    int num_of_create = 0, num_of_remove = 0, num_of_update = 0, num_of_control = 0, num_of_far_change = 0;
 
     ogs_assert(sess);
     ogs_assert(xact);
@@ -756,9 +855,18 @@ ogs_pkbuf_t *smf_mbs_individual_build_n4_request(uint8_t type, smf_sess_t *sess,
         bool created = false;
 
         ogs_list_for_each(&assoc->flow_list, flow) {
-            if (!rules_wanted(sess, assoc, flow, mbs_sess))
+            rules_e wanted = rules_wanted(sess, assoc, flow, mbs_sess);
+
+            if (wanted == RULES_NONE)
                 continue;
             if (flow->pdr) {
+                if (rules_are_of(flow, mbs_sess) && !far_is_wanted(flow, wanted) &&
+                        num_of_far_change < OGS_ARRAY_SIZE(req->update_pdr)) {
+                    if (change_far(sess, flow, wanted, xact->xid, &req->update_pdr[num_of_far_change], &req->create_far[0]))
+                        num_of_far_change++;
+                    else
+                        flow->far_refused = true;
+                }
                 if (rules_are_of(flow, mbs_sess) && flow->changed_in_upf && num_of_update < OGS_ARRAY_SIZE(req->update_qer)) {
                     flow->qer->mbr.downlink = flow->mbs.gbr ? flow->mbs.mfbr : 0;
                     flow->qer->gbr.downlink = flow->mbs.gbr ? flow->mbs.gfbr : 0;
@@ -803,8 +911,9 @@ ogs_pkbuf_t *smf_mbs_individual_build_n4_request(uint8_t type, smf_sess_t *sess,
                 }
         }
     }
+    remove_far_that_drops(sess, &req->remove_far[0]);
 
-    if (num_of_create || num_of_remove || num_of_update || num_of_control) {
+    if (num_of_create || num_of_remove || num_of_update || num_of_control || num_of_far_change) {
         pfcp_message->h.type = type;
         pkbuf = ogs_pfcp_build_msg(pfcp_message);
         ogs_expect(pkbuf);
@@ -887,11 +996,21 @@ void smf_mbs_individual_n4_answered(smf_sess_t *sess, uint32_t xid, bool accepte
 
     smf_pdu_charging_n4_answered(sess, xid);
 
+    if (sess->mbs_drop_far_xid == xid) {
+        sess->mbs_drop_far_xid = 0;
+        if (!accepted)
+            forget_far_that_drops(sess);
+    }
+
     ogs_list_for_each(&sess->mbs_assoc_list, assoc) {
         smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_id(assoc->mbs_sess_id);
         smf_mbs_assoc_flow_t *flow = NULL;
 
         ogs_list_for_each(&assoc->flow_list, flow) {
+            if (flow->pdr && flow->far_xid == xid) {
+                flow->far_xid = 0;
+                flow->far_refused = !accepted;
+            }
             if (!flow->pdr || flow->n4_xid != xid)
                 continue;
             flow->n4_xid = 0;

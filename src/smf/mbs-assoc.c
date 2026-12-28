@@ -143,6 +143,9 @@ void smf_mbs_assoc_flow_remove_rules(smf_mbs_assoc_flow_t *flow)
     flow->urr = NULL;
     flow->n4_xid = 0;
     flow->changed_in_upf = false;
+    flow->dropped = false;
+    flow->far_refused = false;
+    flow->far_xid = 0;
 }
 
 static void flow_free(smf_sess_t *sess, smf_mbs_assoc_t *assoc, smf_mbs_assoc_flow_t *flow)

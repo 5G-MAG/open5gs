@@ -1325,7 +1325,7 @@ int smf_context_parse_config(void)
                 } else if (!strcmp(smf_key, "mbsIndividualDelivery")) {
                     /* TS 23.247 V19.3.0 clause 7.2.1.3: “Based on operator policy, the SMF may prepare for 5GC Individual MBS traffic delivery fall-back.” */
                     ogs_yaml_iter_t individual_iter;
-                    const char *enabled = NULL, *transport = NULL;
+                    const char *enabled = NULL, *transport = NULL, *keep_n19mb = NULL;
 
                     ogs_yaml_iter_recurse(&smf_iter, &individual_iter);
                     while (ogs_yaml_iter_next(&individual_iter)) {
@@ -1335,15 +1335,18 @@ int smf_context_parse_config(void)
                             enabled = ogs_yaml_iter_value(&individual_iter);
                         } else if (!strcmp(individual_key, "n19mbTransport")) {
                             transport = ogs_yaml_iter_value(&individual_iter);
+                        } else if (!strcmp(individual_key, "keepN19mbWhenInactive")) {
+                            keep_n19mb = ogs_yaml_iter_value(&individual_iter);
                         } else {
                             ogs_error("unknown key `smf.mbsIndividualDelivery.%s`", individual_key);
                             return OGS_ERROR;
                         }
                     }
-                    if (!smf_mbs_individual_delivery_configure(enabled, transport)) {
-                        ogs_error("`smf.mbsIndividualDelivery` [enabled: %s, n19mbTransport: %s] is not acceptable: "
-                                "enabled is true or false; with true, n19mbTransport is unicast or multicast",
-                                enabled ? enabled : "", transport ? transport : "");
+                    if (!smf_mbs_individual_delivery_configure(enabled, transport, keep_n19mb)) {
+                        ogs_error("`smf.mbsIndividualDelivery` [enabled: %s, n19mbTransport: %s, keepN19mbWhenInactive: %s] is "
+                                "not acceptable: enabled is true or false; with true, n19mbTransport is unicast or multicast, and "
+                                "keepN19mbWhenInactive is true or false",
+                                enabled ? enabled : "", transport ? transport : "", keep_n19mb ? keep_n19mb : "");
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "iptv")) {
@@ -4756,7 +4759,7 @@ ogs_tmgi_t *smf_tmgi_add_foreign(const ogs_tmgi_t *received, bool *invalid)
     return tmgi;
 }
 
-bool smf_mbs_individual_delivery_configure(const char *enabled, const char *n19mb_transport)
+bool smf_mbs_individual_delivery_configure(const char *enabled, const char *n19mb_transport, const char *keep_n19mb)
 {
     bool on = enabled && !strcmp(enabled, "true");
 
@@ -4764,7 +4767,10 @@ bool smf_mbs_individual_delivery_configure(const char *enabled, const char *n19m
         return false;
     if (n19mb_transport && (!on || (strcmp(n19mb_transport, "unicast") && strcmp(n19mb_transport, "multicast"))))
         return false;
+    if (keep_n19mb && (!on || (strcmp(keep_n19mb, "true") && strcmp(keep_n19mb, "false"))))
+        return false;
     self.mbs_individual_delivery = on;
+    self.mbs_keep_n19mb = keep_n19mb && !strcmp(keep_n19mb, "true");
     self.mbs_n19mb_multicast = n19mb_transport && !strcmp(n19mb_transport, "multicast");
     return true;
 }

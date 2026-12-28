@@ -248,6 +248,8 @@ typedef struct smf_context_s {
      * transport the UPF gets the data over N19mb (smf.yaml `mbsIndividualDelivery`). Off unless configured. */
     bool mbs_individual_delivery;
     bool mbs_n19mb_multicast;
+    /* the UPF goes on receiving an MBS session over N19mb while it is inactive, and discards it (`keepN19mbWhenInactive`) */
+    bool mbs_keep_n19mb;
     /* How long a UE stays in a multicast MBS session whose MBS service area it is out of (smf.yaml `mbsOutOfAreaGracePeriod`);
      * 0, when it is not configured: without limit */
     ogs_time_t mbs_out_of_area_grace_period;
@@ -925,6 +927,10 @@ typedef struct smf_sess_s {
     /* The location of the UE for the MBS sessions with an MBS service area (mbs-location.h) */
     ogs_list_t      mbs_location_list;
     bool            mbs_individual_until_ran_answers;
+    /* the FAR that drops the data of the inactive MBS sessions that its UPF goes on receiving, 0 for none, and the request that
+     * created it, while it is not answered */
+    ogs_pfcp_far_id_t mbs_drop_far_id;
+    uint32_t        mbs_drop_far_xid;
     bool            binding_waits_for_upf;  /* the PCC rules in policy are bound after its answer (binding.h) */
 
     ogs_gtp_node_t  *gnode;
@@ -1563,7 +1569,7 @@ bool smf_mbs_policy_control_configure(const char *enabled, const char *failure_a
 bool smf_mbs_foreign_tmgi_configure(const char *value);
 /* The configuration smf.mbsIndividualDelivery: \p enabled "true" or "false", \p n19mb_transport "unicast" or "multicast",
  * either NULL when it is absent. Returns false, and the setting stays, for anything else or for a transport without enabled. */
-bool smf_mbs_individual_delivery_configure(const char *enabled, const char *n19mb_transport);
+bool smf_mbs_individual_delivery_configure(const char *enabled, const char *n19mb_transport, const char *keep_n19mb);
 /* The configuration smf.mbsOutOfAreaGracePeriod, in seconds: 1 to 86400. Returns false, and the setting stays, for anything
  * else. */
 bool smf_mbs_out_of_area_grace_period_configure(const char *value);

@@ -617,7 +617,7 @@ static void test_the_pdu_sessions_follow_the_mb_smf(void)
 
     sess->pfcp_node = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
     sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
-    CHECK(smf_mbs_individual_delivery_configure("true", NULL));
+    CHECK(smf_mbs_individual_delivery_configure("true", NULL, NULL));
     CHECK(receive_request("POST", "/nnrf-nfm/v1/nf-status-notify", "{\"event\":\"NF_REGISTERED\",\"nfInstanceUri\":"
                 "\"http://127.0.0.10:7777/nnrf-nfm/v1/nf-instances/" AMF_ID "\",\"nfProfile\":" AMF "}", NULL) ==
             OGS_SBI_HTTP_STATUS_NO_CONTENT);
@@ -656,7 +656,7 @@ static void test_the_pdu_sessions_follow_the_mb_smf(void)
     CHECK(with_another_ssm == copy && copy->upf->c_teid == 301);
 
     end(sess);
-    CHECK(smf_mbs_individual_delivery_configure(NULL, NULL));
+    CHECK(smf_mbs_individual_delivery_configure(NULL, NULL, NULL));
 }
 
 /* A PDU SESSION ESTABLISHMENT REQUEST that joins (TS 24.501 V19.8.0 clause 6.4.1.2) waits for the context as well */
