@@ -38,6 +38,7 @@
 #include "mbs-individual.h"
 #include "mbs-nrf.h"
 #include "mbs-config.h"
+#include "mbs-qos.h"
 #include "mbs-redirect.h"
 #include "mbs-upf.h"
 #include "mbs-upf-group.h"
@@ -219,6 +220,7 @@ void smf_context_final(void)
     smf_tmgi_expiry_final();
     smf_mbs_nrf_final();
     smf_mbs_redirect_final();
+    smf_mbs_qos_final();
     smf_mbs_upf_final();
     smf_mbs_upf_nrf_final();
     smf_pdu_charging_final();
@@ -1311,6 +1313,12 @@ int smf_context_parse_config(void)
 
                     ogs_yaml_iter_recurse(&smf_iter, &mbs_redirect_iter);
                     if (!smf_mbs_redirect_parse_config(&mbs_redirect_iter))
+                        return OGS_ERROR;
+                } else if (!strcmp(smf_key, "mbsQos")) {
+                    ogs_yaml_iter_t mbs_qos_iter;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &mbs_qos_iter);
+                    if (!smf_mbs_qos_parse_config(&mbs_qos_iter))
                         return OGS_ERROR;
                 } else if (!strcmp(smf_key, "mbsPolicyControl")) {
                     /* TS 23.247 V19.3.0 clause 7.1.1.3: “Deployment of dynamic PCC is optional.” Off unless enabled is

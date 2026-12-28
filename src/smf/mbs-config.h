@@ -29,6 +29,8 @@ extern "C" {
 /* The values of the keys of the MBS configuration. When \p value, that can be NULL, is not one, they return false and the
  * result stays as it was. */
 
+/* A decimal number of \p min to \p max, neither negative */
+bool smf_mbs_config_number(const char *value, int min, int max, int *number);
 /* true or false */
 bool smf_mbs_config_bool(const char *value, bool *on);
 

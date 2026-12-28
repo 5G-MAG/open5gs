@@ -78,6 +78,17 @@ smf:
 #  mbsPolicyControl:
 #    enabled: true
 #    failureAction: reject
+#  # QoS parameters of the MBS QoS flows that neither the AF nor the PCF give. arp: the ARP of a flow without PCF and without
+#  # reqMbsArp in its MBS service information, by its reservation priority (mbsSdfResPrio, PRIO_1 to PRIO_16); the entry
+#  # without mbsSdfResPrio is for the other flows. priorityLevel is 1 to 15, and mayPreempt and preemptable are false when
+#  # absent. Without an entry the priority level is 8, without pre-emption.
+#  mbsQos:
+#    arp:
+#      - mbsSdfResPrio: PRIO_16
+#        priorityLevel: 2
+#        mayPreempt: true
+#      - priorityLevel: 10
+#        preemptable: true
 #  # 5GC Individual MBS traffic delivery (TS 23.247 clause 7.2.1.3, an operator policy): with enabled, a UE that joins a
 #  # multicast MBS session gets QoS flows dedicated for it, and its UPF delivers the MBS session over the PDU session while the
 #  # NG-RAN node does not support MBS. Off when absent. n19mbTransport is how the UPF gets the data from the MB-UPF: unicast

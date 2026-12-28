@@ -19,6 +19,20 @@
 
 #include "mbs-config.h"
 
+bool smf_mbs_config_number(const char *value, int min, int max, int *number)
+{
+    char *end = NULL;
+    long parsed;
+
+    if (!value || *value < '0' || *value > '9')
+        return false;
+    parsed = strtol(value, &end, 10);
+    if (*end || parsed < min || parsed > max)
+        return false;
+    *number = parsed;
+    return true;
+}
+
 bool smf_mbs_config_bool(const char *value, bool *on)
 {
     if (!value || (strcmp(value, "true") && strcmp(value, "false")))

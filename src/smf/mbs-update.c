@@ -23,6 +23,7 @@
 #include "mbs-update.h"
 #include "mbs-pcc.h"
 #include "mbs-nrf.h"
+#include "mbs-qos.h"
 #include "nmbsmf-handler.h"
 #include "mbs-security.h"
 
@@ -210,6 +211,10 @@ void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_in
                 flow->arp_priority_level = (uint8_t)arp->priority_level;
                 flow->arp_may_preempt = arp->preempt_cap == OpenAPI_preemption_capability_MAY_PREEMPT;
                 flow->arp_preemptable = arp->preempt_vuln == OpenAPI_preemption_vulnerability_PREEMPTABLE;
+            } else {
+                /* TS 29.571 V19.8.0 table 5.9.4.17-1: “It shall take precedence over the value of the same attribute within the parent MbsServiceInfo data structure.” */
+                smf_mbs_qos_flow_take_arp(flow, media_comp->mbs_sdf_res_prio != OpenAPI_reserv_priority_NULL ?
+                        media_comp->mbs_sdf_res_prio : mbs_serv_info->mbs_sdf_res_prio);
             }
             /* TS 23.501 clause 5.7.2.5: GFBR and MFBR exist for GBR QoS flows only; the service information is
              * valid, and a GBR flow has both. */
@@ -238,6 +243,7 @@ void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_in
 
         ogs_assert(flow);
         flow->five_qi = 9;
+        smf_mbs_qos_flow_take_arp(flow, mbs_serv_info ? mbs_serv_info->mbs_sdf_res_prio : OpenAPI_reserv_priority_NULL);
         ogs_list_add(flows, flow);
     }
 
