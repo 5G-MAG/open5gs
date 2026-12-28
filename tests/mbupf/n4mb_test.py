@@ -2524,7 +2524,7 @@ def t_update_qer_that_is_not_valid_changes_nothing():
 def t_session_without_room_for_another_rule_answers_cause_75():
     """TS 29.244 cl. 8.2.1 (Cause), "No resources available": "This cause shall be returned to indicate a temporary
     unavailability of resources to process the received request." A session holds a fixed number of QERs (8) and PDRs
-    (16): one more is refused, the daemon does not stop."""
+    (32): one more is refused, the daemon does not stop."""
     # modification: flows 2 to 8 fit (QER 1 exists), the ninth QER does not
     r = U.establish(smf_session(0xf4a1))
     s = accepted(r, 'session of the MB-SMF')
@@ -2544,15 +2544,16 @@ def t_session_without_room_for_another_rule_answers_cause_75():
         assert m and cause(m) == CAUSE_ACCEPTED, '%s/%s' % (cause(m) if m else None, offending(m) if m else None)
         m = modify(s, *removal(9))
         assert m and cause(m) == CAUSE_ACCEPTED
-        # PDRs that share one FAR and QER: 16 fit, the 17th does not
-        for n in range(10, 25):
+        # PDRs that share one FAR and QER: 32 fit with the seven of the flows, the 33rd does not
+        for n in range(10, 41):
             m = modify(s, pdr(pdr_id=n, precedence=1000 + n, pdi_extra=(ie(T_TE_ID, b'\x01'),)))
             if cause(m) != CAUSE_ACCEPTED:
                 break
         else:
-            n = 25
-        assert U.alive(), 'the daemon stopped for the 17th PDR'
+            n = 41
+        assert U.alive(), 'the daemon stopped for the 33rd PDR'
         assert m is not None and cause(m) == CAUSE_NO_RESOURCES, 'PDR %d: cause %s' % (n, cause(m) if m else None)
+        assert n == 35, 'the first PDR refused is %d' % n
     finally:
         U.delete(s)
     # establishment: nine PDRs with nine QERs (the ninth Create QER does not fit in the message either)
