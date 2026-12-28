@@ -2124,18 +2124,29 @@ int ogs_sbi_parse_request(
                             cJSON_ArrayForEach(tmgi, item) {
                                 if (!cJSON_IsObject(tmgi)) {
                                     ogs_error("tmgi-list param: Cannot decode TMGI JSON object");
+                                    message->param.tmgi_list_incorrect = true;
                                 } else {
                                     OpenAPI_tmgi_t *tmgi_list_item = OpenAPI_tmgi_parseFromJSON(tmgi);
-                                    OpenAPI_list_add(message->param.tmgi_list, tmgi_list_item);
+                                    if (tmgi_list_item)
+                                        OpenAPI_list_add(message->param.tmgi_list, tmgi_list_item);
+                                    else
+                                        message->param.tmgi_list_incorrect = true;
                                 }
                             }
+                        } else {
+                            message->param.tmgi_list_incorrect = true;
                         }
                         cJSON_Delete(item);
                     } else {
                         ogs_error("tmgi-list param: Cannot decode TMGI JSON list");
+                        message->param.tmgi_list_incorrect = true;
                     }
                     ogs_free(value_decoded);
+                } else {
+                    message->param.tmgi_list_incorrect = true;
                 }
+            } else {
+                message->param.tmgi_list_incorrect = true;
             }
         }
     }

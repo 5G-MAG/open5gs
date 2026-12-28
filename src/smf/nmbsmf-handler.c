@@ -266,6 +266,39 @@ cleanup:
         return false;
 }
 
+static bool all_digits(const char *text, size_t min, size_t max)
+{
+    size_t len = text ? strlen(text) : 0, i;
+
+    if (len < min || len > max)
+        return false;
+    for (i = 0; i < len; i++)
+        if (!isdigit((unsigned char)text[i]))
+            return false;
+    return true;
+}
+
+/* A tmgi-list of one or more TMGIs: the MBS Service ID is six hexadecimal digits, the MCC three digits and the MNC two or three */
+static bool tmgi_list_is_valid(const OpenAPI_list_t *tmgi_list)
+{
+    OpenAPI_lnode_t *node = NULL;
+    size_t i;
+
+    if (!tmgi_list->count)
+        return false;
+    OpenAPI_list_for_each((OpenAPI_list_t *)tmgi_list, node) {
+        const OpenAPI_tmgi_t *tmgi = node->data;
+
+        if (!tmgi || !tmgi->mbs_service_id || strlen(tmgi->mbs_service_id) != 6 || !tmgi->plmn_id ||
+                !all_digits(tmgi->plmn_id->mcc, 3, 3) || !all_digits(tmgi->plmn_id->mnc, 2, 3))
+            return false;
+        for (i = 0; i < 6; i++)
+            if (!isxdigit((unsigned char)tmgi->mbs_service_id[i]))
+                return false;
+    }
+    return true;
+}
+
 /*
  * 3GPP TS 29.532 - Release 17.4.0
  * 5G System; 5G Multicast-Broadcast Session Management Services; Stage 3
@@ -294,6 +327,17 @@ bool smf_nmbsmf_handle_tmgi_deallocate(
     memset(&sendmsg, 0, sizeof(sendmsg));
 
     tmgi_list = message->param.tmgi_list;
+
+    /* Why: a tmgi-list that is there but is not an array of one or more TMGIs (a TMGI has its six hexadecimal digits of service id and
+     * its PLMN) has a semantically incorrect value, which is not the same as a TMGI that is unknown or a list that is missing.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2; 3GPP TS 29.571 V19.8.0, clause 5.9.4.4. */
+    if (message->param.tmgi_list_incorrect || (tmgi_list && !tmgi_list_is_valid(tmgi_list))) {
+        ogs_error("TMGI Deallocate: the tmgi-list query parameter is incorrect");
+        smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+            message, "Bad Request", "Requested TMGI Deallocate failed, the tmgi-list is not an array of TMGIs",
+            NMBSMF_TMGI_MANDATORY_QUERY_PARAM_INCORRECT, "query: tmgi-list");
+        return false;
+    }
 
     if (!tmgi_list) {
                 // A Deallocate with no tmgi-list is rejected rather than treated as "deallocate all".
@@ -2411,7 +2455,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         ogs_error("ContextUpdate: could not build MBS Distribution Setup Response Transfer");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
                 message, "Internal Server Error",
-                "Requested ContextUpdate failed, could not build the N2 SM information", NULL);
+                "Requested ContextUpdate failed, could not build the N2 SM information", NMBSMF_MBSSESSION_SYSTEM_FAILURE);
         return false;
     }
     sendmsg.part[sendmsg.num_of_part].content_id = (char *) OGS_SBI_CONTENT_NGAP_SM_ID;

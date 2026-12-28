@@ -30,7 +30,8 @@ extern "C" {
  * The protocol errors that the MB-SMF generates for a request of Nmbsmf_MBSSession or Nmbsmf_TMGI before the body is read:
  * INVALID_API (400), 429 when smf.mbsRateLimit is set, 406 for a GET that asks for a representation that is not JSON, 501 for a
  * method that no resource of the APIs has, INCORRECT_LENGTH (411), 413, 415 and INVALID_QUERY_PARAM (400), and 503 when
- * smf.mbsOverload is set, and 500 with NF_FAILOVER or NF_SERVICE_FAILOVER for what smf.mbsUnavailable puts out of service. The access token errors
+ * smf.mbsOverload is set, and 500 with NF_FAILOVER or NF_SERVICE_FAILOVER for what smf.mbsUnavailable puts out of service, and 504 with
+ * TIMED_OUT_REQUEST for a request whose 3gpp-Sbi-Sender-Timestamp and 3gpp-Sbi-Max-Rsp-Time say that its client no longer waits. The access token errors
  * (401 and 403) are answered by lib/sbi when the NF is configured with oauth2.require_token.
  * Basis: 3GPP TS 29.532 V19.3.0, clause 6.1.7.1; 3GPP TS 29.500 V19.7.1, clauses 5.2.7.2 and 5.2.9.
  */
@@ -50,6 +51,11 @@ bool smf_mbs_http_configure_overload(int requests, int seconds);
  * nothing out of service, which is the default. Returns false, and leaves what was set, for a name that is neither "nf" nor a service
  * of the MB-SMF. */
 bool smf_mbs_http_configure_unavailable(const char *value);
+
+/* smf.mbsCongestionScope: "nf" says that the congestion of smf.mbsRateLimit and smf.mbsOverload is that of the NF instance, so that
+ * the answers have the causes NF_CONGESTION_RISK (429) and NF_CONGESTION (503); "service", the default, that it is that of the
+ * service instance (NF_SERVICE_CONGESTION_RISK and NF_SERVICE_CONGESTION). Returns false for another value, changing nothing. */
+bool smf_mbs_http_configure_congestion_scope(const char *scope);
 
 /* The limits, the unavailable NF and services and the state of the windows are dropped (for the tests) */
 void smf_mbs_http_reset(void);

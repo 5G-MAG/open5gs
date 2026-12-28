@@ -1609,6 +1609,16 @@ int smf_context_parse_config(void)
                                 "and seconds, 1 if absent, is a positive number", requests ? requests : "", seconds ? seconds : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbsCongestionScope")) {
+                    /* The service instance unless given: whether the congestion that mbsRateLimit and mbsOverload stand for is that of the
+                     * NF instance or of its service instance. No clause says which it is for an MB-SMF, so it is the operator's call.
+                     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+                    const char *value = ogs_yaml_iter_value(&smf_iter);
+
+                    if (!smf_mbs_http_configure_congestion_scope(value)) {
+                        ogs_error("`smf.mbsCongestionScope` [%s] is not acceptable: it is nf or service", value ? value : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "mbsSdfResPrio")) {
                     /* None unless given: the ARP of each reservation priority (PRIO_1 to PRIO_16) that an MBS QoS flow without
                      * reqMbsArp gets from mbsSdfResPrio. No clause says which ARP a reservation priority gets: the ARP "as defined

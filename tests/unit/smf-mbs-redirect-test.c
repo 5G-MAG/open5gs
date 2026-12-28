@@ -721,6 +721,87 @@ static void test_e750e651a109_the_request_to_the_pcf_is_repeated_towards_the_oth
     CHECK(num_sent == 0 && smf_mbs_sess_find_by_id(id) == NULL);
 }
 
+/* Case c589b1b78d9e: a tmgi-list of the TMGI Deallocate that is there but is not an array of TMGIs is a 400 with the cause
+ * MANDATORY_QUERY_PARAM_INCORRECT naming the parameter, and not the 404 of an unknown TMGI or the cause of a list that is missing.
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “A mandatory query parameter, or a conditional query parameter but mandatory required, for an HTTP method was received in the URI with semantically incorrect value.”
+ * TS 29.532 V19.3.0 clause 6.1.7.1: “Protocol errors and application errors specified in table 5.2.7.2-1 of 3GPP TS 29.500 [4] shall be supported for an HTTP method if the corresponding HTTP status codes are specified as mandatory for that HTTP method in table 5.2.7.1-1 of 3GPP TS 29.500 [4].” */
+static void test_c589b1b78d9e_an_incorrect_tmgi_list_is_a_400_with_mandatory_query_param_incorrect(void)
+{
+    ogs_sbi_message_t message, parsed;
+    ogs_sbi_request_t *request;
+    OpenAPI_list_t *tmgi_list;
+    static const char *const incorrect[] = {
+        "{\"mbsServiceId\":\"0000fe\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}",    /* an object, not an array */
+        "not json",
+        "[1]",
+        "[{\"mbsServiceId\":\"0000fe\"}]",                                                    /* no PLMN */
+        NULL,
+    };
+    int i;
+
+    /* the parser says so for a value that is not an array of Tmgi objects, and not for a good one */
+    for (i = 0; incorrect[i]; i++) {
+        request = request_new("/nmbsmf-tmgi/v1/tmgi", "tmgi-list", incorrect[i]);
+        request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_DELETE);
+        CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+        CHECK(parsed.param.tmgi_list_incorrect);
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_request_free(request);
+    }
+    request = request_new("/nmbsmf-tmgi/v1/tmgi", "tmgi-list", "[{\"mbsServiceId\":\"0000fe\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}]");
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_DELETE);
+    CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+    CHECK(!parsed.param.tmgi_list_incorrect);
+    CHECK(parsed.param.tmgi_list && parsed.param.tmgi_list->count == 1);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+
+    /* the handler answers 400 for what the parser flagged, for an empty array and for a TMGI whose digits are not those of a TMGI */
+    memset(&message, 0, sizeof(message));
+    message.h.uri = (char *)"/nmbsmf-tmgi/v1/tmgi";
+    message.param.tmgi_list_incorrect = true;
+    smf_mbs_redirect_reset();
+    answer_clear();
+    smf_nmbsmf_handle_tmgi_deallocate((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 400);
+    CHECK_STR("MANDATORY_QUERY_PARAM_INCORRECT", answer.cause);
+    CHECK_STR("query: tmgi-list", answer.param);
+
+    message.param.tmgi_list_incorrect = false;
+    message.param.tmgi_list = tmgi_list = OpenAPI_list_create();
+    answer_clear();
+    smf_nmbsmf_handle_tmgi_deallocate((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 400);
+    CHECK_STR("MANDATORY_QUERY_PARAM_INCORRECT", answer.cause);
+
+    OpenAPI_list_add(tmgi_list, OpenAPI_tmgi_create(ogs_strdup("0000fg"), OpenAPI_plmn_id_create(ogs_strdup("001"), ogs_strdup("01"))));
+    answer_clear();
+    smf_nmbsmf_handle_tmgi_deallocate((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 400);
+    CHECK_STR("MANDATORY_QUERY_PARAM_INCORRECT", answer.cause);
+    OpenAPI_tmgi_free(tmgi_list->first->data);
+    tmgi_list->first->data = OpenAPI_tmgi_create(ogs_strdup("0000fe"), OpenAPI_plmn_id_create(ogs_strdup("00x"), ogs_strdup("01")));
+    answer_clear();
+    smf_nmbsmf_handle_tmgi_deallocate((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 400);
+    CHECK_STR("MANDATORY_QUERY_PARAM_INCORRECT", answer.cause);
+
+    /* a good list of a TMGI that is not held is the 404 as before, and no list at all is the missing parameter */
+    OpenAPI_tmgi_free(tmgi_list->first->data);
+    tmgi_list->first->data = OpenAPI_tmgi_create(ogs_strdup("0000fe"), OpenAPI_plmn_id_create(ogs_strdup("001"), ogs_strdup("01")));
+    answer_clear();
+    smf_nmbsmf_handle_tmgi_deallocate((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 404);
+    OpenAPI_tmgi_free(tmgi_list->first->data);
+    OpenAPI_list_free(tmgi_list);
+    message.param.tmgi_list = NULL;
+    answer_clear();
+    smf_nmbsmf_handle_tmgi_deallocate((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 400);
+    CHECK_STR("MANDATORY_QUERY_PARAM_MISSING", answer.cause);
+    answer_clear();
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -736,6 +817,7 @@ int main(void)
     test_31f79d72343c_the_target_nf_id_header_has_the_nfinst_parameter();
     test_c02fc6b74a1c_handlers_redirect_what_is_not_held();
     test_e750e651a109_the_request_to_the_pcf_is_repeated_towards_the_other_pcf();
+    test_c589b1b78d9e_an_incorrect_tmgi_list_is_a_400_with_mandatory_query_param_incorrect();
 
     sent_clear();
     answer_clear();

@@ -48,6 +48,11 @@ static struct {
     int count;
 } overload = { 0, 1, 0, 0 };
 
+/* smf.mbsCongestionScope: whether the congestion that smf.mbsRateLimit and smf.mbsOverload stand for is that of the NF instance (the
+ * causes NF_CONGESTION_RISK and NF_CONGESTION) or, the default, that of its service instance (NF_SERVICE_CONGESTION_RISK and
+ * NF_SERVICE_CONGESTION) */
+static bool congestion_of_nf;
+
 /* What smf.mbsUnavailable puts out of service: the whole NF, or the services of the two APIs */
 static struct {
     bool nf;
@@ -85,6 +90,19 @@ bool smf_mbs_http_configure_unavailable(const char *value)
     return true;
 }
 
+bool smf_mbs_http_configure_congestion_scope(const char *scope)
+{
+    if (!scope)
+        return false;
+    if (!strcmp(scope, "nf"))
+        congestion_of_nf = true;
+    else if (!strcmp(scope, "service"))
+        congestion_of_nf = false;
+    else
+        return false;
+    return true;
+}
+
 bool smf_mbs_http_configure_overload(int requests, int seconds)
 {
     if (requests < 1 || seconds < 1)
@@ -118,6 +136,7 @@ void smf_mbs_http_reset(void)
     overload.window_start = 0;
     overload.count = 0;
     memset(&unavailable, 0, sizeof(unavailable));
+    congestion_of_nf = false;
 }
 
 /* The API of a request URI "/{apiName}/{apiVersion}/..."; *version is the second segment (not terminated) of the length *version_len */
@@ -279,6 +298,62 @@ static void send_problem_with_header(ogs_sbi_stream_t *stream, int status, const
         ogs_error("The answer to a rejected request could not be sent");
 }
 
+/* The time in milliseconds of the 3gpp-Sbi-Sender-Timestamp ("Sun, 04 Aug 2019 08:49:37.845 GMT", the HTTP-date with milliseconds);
+ * false when it is not in that form */
+static bool sender_timestamp_msec(const char *text, int64_t *msec)
+{
+    struct tm tm;
+    char date[26];
+    const char *rest;
+    int ms = 0, digits = 0;
+    time_t seconds;
+
+    if (!text || strlen(text) < 25)
+        return false;
+    memcpy(date, text, 25);
+    date[25] = '\0';
+    memset(&tm, 0, sizeof(tm));
+    rest = strptime(date, "%a, %d %b %Y %H:%M:%S", &tm);
+    if (!rest || *rest)
+        return false;
+    rest = text + 25;
+    if (*rest == '.') {
+        for (rest++; isdigit((unsigned char)*rest) && digits < 3; rest++, digits++)
+            ms = ms * 10 + (*rest - '0');
+        for (; digits < 3; digits++)
+            ms *= 10;
+        while (isdigit((unsigned char)*rest))
+            rest++;
+    }
+    while (*rest == ' ')
+        rest++;
+    if (strcmp(rest, "GMT"))
+        return false;
+    seconds = timegm(&tm);
+    if (seconds == (time_t)-1)
+        return false;
+    *msec = (int64_t)seconds * 1000 + ms;
+    return true;
+}
+
+/* Whether the request, which has the 3gpp-Sbi-Sender-Timestamp and the 3gpp-Sbi-Max-Rsp-Time (milliseconds) of its client, is
+ * one that the client no longer waits for at \p now (seconds); a request that has neither header, or one that cannot be read, is not */
+static bool request_timed_out(const ogs_sbi_request_t *request, int64_t now)
+{
+    const char *sent = ogs_sbi_oauth2_header_get(request->http.headers, OGS_SBI_OPTIONAL_CUSTOM_SENDER_TIMESTAMP);
+    const char *max = ogs_sbi_oauth2_header_get(request->http.headers, OGS_SBI_OPTIONAL_CUSTOM_MAX_RSP_TIME);
+    int64_t sent_ms;
+    char *end = NULL;
+    long long max_ms;
+
+    if (!sent || !max || !sender_timestamp_msec(sent, &sent_ms))
+        return false;
+    max_ms = strtoll(max, &end, 10);
+    if (!*max || *end || max_ms < 0)
+        return false;
+    return now * 1000 > sent_ms + max_ms;
+}
+
 bool smf_mbs_http_reject_at(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *request, int64_t now)
 {
     const char *version = NULL;
@@ -322,7 +397,7 @@ bool smf_mbs_http_reject_at(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *r
                     (int)(overload.window_start + overload.seconds - now > 0 ? overload.window_start + overload.seconds - now : 1));
             ogs_warn("The Nmbsmf APIs are overloaded [more than %d requests in %d s]", overload.requests, overload.seconds);
             send_problem_with_header(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE, "Service Unavailable",
-                    "the Nmbsmf APIs are overloaded", "NF_SERVICE_CONGESTION", HTTP_RETRY_AFTER, retry);
+                    "the Nmbsmf APIs are overloaded", congestion_of_nf ? "NF_CONGESTION" : "NF_SERVICE_CONGESTION", HTTP_RETRY_AFTER, retry);
             return true;
         }
     }
@@ -333,6 +408,16 @@ bool smf_mbs_http_reject_at(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *r
         ogs_error("Not supported API version in [%s]", request->h.uri);
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL, "Not supported version",
                 request->h.uri, "INVALID_API");
+        return true;
+    }
+
+    /* Why: a request that has already timed out at its client (its Sender-Timestamp and Max-Rsp-Time say when) is not processed, as its
+     * client no longer waits for the answer; it is rejected with 504 and the cause TIMED_OUT_REQUEST, before it counts for the limits.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.11.2.2. */
+    if (request_timed_out(request, now)) {
+        ogs_warn("The request [%s] has timed out at its client", request->h.uri);
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL, "Gateway Timeout",
+                "the request has timed out at the HTTP client", "TIMED_OUT_REQUEST");
         return true;
     }
 
@@ -352,7 +437,8 @@ bool smf_mbs_http_reject_at(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *r
                         rate_limit.window_start + rate_limit.seconds - now : 1));
             ogs_warn("Too many requests of the Nmbsmf APIs [%d in %d s]", rate_limit.requests, rate_limit.seconds);
             send_problem_with_header(stream, OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS, "Too Many Requests",
-                    "excessive traffic of the Nmbsmf APIs", "NF_SERVICE_CONGESTION_RISK", HTTP_RETRY_AFTER, retry);
+                    "excessive traffic of the Nmbsmf APIs", congestion_of_nf ? "NF_CONGESTION_RISK" : "NF_SERVICE_CONGESTION_RISK",
+                    HTTP_RETRY_AFTER, retry);
             return true;
         }
         rate_limit.count++;

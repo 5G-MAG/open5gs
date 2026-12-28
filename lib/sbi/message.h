@@ -810,6 +810,7 @@ typedef struct ogs_sbi_message_s {
         ogs_5gs_tai_t tai;
 
         OpenAPI_list_t *tmgi_list;
+        bool tmgi_list_incorrect;   /* the tmgi-list query parameter is there, but is not an array of Tmgi objects */
     } param;
 
     int res_status;

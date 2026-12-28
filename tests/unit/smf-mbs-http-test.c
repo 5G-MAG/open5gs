@@ -805,6 +805,106 @@ static void test_c589b1b78d9e_a_body_that_cannot_be_parsed_has_an_invalid_format
     ogs_sbi_request_free(request);
 }
 
+/* A request of the client of the time \p sent_sec (seconds, as the clock of the test is) that waits \p max_ms milliseconds for the answer */
+static ogs_sbi_request_t *timed_request_to(const char *uri, int64_t sent_sec, int sent_ms, const char *max_ms)
+{
+    ogs_sbi_request_t *request = request_new("POST", uri, JSON, BODY, NULL);
+    char stamp[OGS_SBI_RFC7231_DATE_LEN + 1];
+
+    CHECK(ogs_sbi_rfc7231_string(stamp, ogs_time_from_sec(sent_sec) + ogs_time_from_msec(sent_ms)) == OGS_OK);
+    ogs_sbi_header_set(request->http.headers, "3gpp-Sbi-Sender-Timestamp", stamp);
+    if (max_ms)
+        ogs_sbi_header_set(request->http.headers, "3gpp-Sbi-Max-Rsp-Time", max_ms);
+    return request;
+}
+
+static ogs_sbi_request_t *timed_request(int64_t sent_sec, int sent_ms, const char *max_ms)
+{
+    return timed_request_to(TMGI, sent_sec, sent_ms, max_ms);
+}
+
+#define CAUSE_TIMED_OUT_REQUEST "TIMED_OUT_REQUEST"
+#define CAUSE_NF_CONGESTION "NF_CONGESTION"
+#define CAUSE_NF_CONGESTION_RISK "NF_CONGESTION_RISK"
+#define CAUSE_NF_SERVICE_CONGESTION_RISK "NF_SERVICE_CONGESTION_RISK"
+
+/* Case c589b1b78d9e: 504 TIMED_OUT_REQUEST, for a request whose client does not wait for the answer any more.
+ * TS 29.500 V19.7.1 clause 6.11.2.2: “Upon receipt of a request which contains the 3gpp-Sbi-Sender-Timestamp and the 3gpp-Sbi-Max-Rsp-Time headers, the HTTP server should check that the request has not already timed out at the originating HTTP client.”
+ * TS 29.500 V19.7.1 clause 6.11.2.2: “Based on local configuration, the HTTP server may reject a request that is known to have timed out with the HTTP status code "504 Gateway Timeout" and the protocol error "TIMED_OUT_REQUEST"; it may alternatively drop the request.”
+ * The test clock is 1000 s. */
+static void test_c589b1b78d9e_a_request_that_has_timed_out_at_its_client_is_a_504_timed_out_request(void)
+{
+    /* sent at 990 s, waited for 5000 ms: the client gave up at 995 s */
+    CHECK(rejected(timed_request(990, 0, "5000")));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT);
+    CHECK_STR(CAUSE_TIMED_OUT_REQUEST, answer.cause);
+
+    /* sent at 998 s, waited for 5000 ms: the client waits until 1003 s */
+    CHECK(!rejected(timed_request(998, 250, "5000")));
+    /* a request that has neither header, or only one, or unreadable ones, is served */
+    CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK(!rejected(timed_request(990, 0, NULL)));
+    CHECK(!rejected(timed_request(990, 0, "five")));
+    {
+        ogs_sbi_request_t *request = request_new("POST", TMGI, JSON, BODY, NULL);
+
+        ogs_sbi_header_set(request->http.headers, "3gpp-Sbi-Sender-Timestamp", "yesterday");
+        ogs_sbi_header_set(request->http.headers, "3gpp-Sbi-Max-Rsp-Time", "1");
+        CHECK(!rejected(request));
+    }
+
+    /* it is checked before the limits, which it does not count against */
+    CHECK(smf_mbs_http_configure_rate_limit(1, 10));
+    CHECK(rejected(timed_request(990, 0, "5000")));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT);
+    CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    smf_mbs_http_reset();
+
+    /* a request of no Nmbsmf API is not this MB-SMF's to reject */
+    CHECK(!rejected(timed_request_to("/nsmf-pdusession/v1/sm-contexts", 990, 0, "5000")));
+}
+
+/* Case c589b1b78d9e: the congestion that the 429 and the 503 stand for is that of the NF instance when the operator says so.
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected due to excessive traffic which, if continued over time, may lead to (or may increase) an overload situation of the NF instance.”
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “The NF instance experiences congestion and performs overload control, which does not allow the request to be processed.”
+ * No clause says which congestion an MB-SMF has: the operator says it, with smf.mbsCongestionScope (the service instance by default). */
+static void test_c589b1b78d9e_the_congestion_of_the_nf_instance_has_its_own_causes(void)
+{
+    CHECK(!smf_mbs_http_configure_congestion_scope("both"));
+    CHECK(!smf_mbs_http_configure_congestion_scope(NULL));
+
+    CHECK(smf_mbs_http_configure_rate_limit(1, 10));
+    CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK(rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS);
+    CHECK_STR(CAUSE_NF_SERVICE_CONGESTION_RISK, answer.cause);
+    smf_mbs_http_reset();
+
+    CHECK(smf_mbs_http_configure_congestion_scope("nf"));
+    CHECK(smf_mbs_http_configure_rate_limit(1, 10));
+    CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK(rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS);
+    CHECK_STR(CAUSE_NF_CONGESTION_RISK, answer.cause);
+    CHECK(answer.retry_after != NULL);
+    smf_mbs_http_reset();
+
+    CHECK(smf_mbs_http_configure_congestion_scope("nf"));
+    CHECK(smf_mbs_http_configure_overload(1, 10));
+    CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK(rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE);
+    CHECK_STR(CAUSE_NF_CONGESTION, answer.cause);
+    CHECK(answer.retry_after != NULL);
+    /* the reset takes the scope back to the service instance */
+    smf_mbs_http_reset();
+    CHECK(smf_mbs_http_configure_overload(1, 10));
+    CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK(rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK_STR(CAUSE_NF_SERVICE_CONGESTION, answer.cause);
+    smf_mbs_http_reset();
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -828,6 +928,8 @@ int main(void)
     test_c589b1b78d9e_a_name_that_occurs_twice_is_an_invalid_format();
     test_c589b1b78d9e_a_body_that_cannot_be_parsed_has_an_invalid_format();
     test_c589b1b78d9e_an_error_of_an_ie_names_it();
+    test_c589b1b78d9e_a_request_that_has_timed_out_at_its_client_is_a_504_timed_out_request();
+    test_c589b1b78d9e_the_congestion_of_the_nf_instance_has_its_own_causes();
 
     answer_clear();
     printf("smf-mbs-http: %d checks, %d failed\n", checks, failures);
