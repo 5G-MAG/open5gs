@@ -175,6 +175,7 @@ typedef struct smf_context_s {
     ogs_hash_t      *ipv4_hash;     /* hash table (IPv4 Address) */
     ogs_hash_t      *ipv6_hash;     /* hash table (IPv6 Address) */
     ogs_hash_t      *smf_n4_seid_hash; /* hash table (SMF-N4-SEID) */
+    ogs_hash_t      *smf_n4mb_seid_hash; /* hash table (SMF-N4mb-SEID): smf_mbs_upf_t */
     ogs_hash_t      *n1n2message_hash; /* hash table (N1N2Message Location) */
     ogs_hash_t	    *smf_mbs_sessions_by_ssm; /* hash table of SSM => ogs_list_t of smf_mbs_sess_lnode_t items */
     ogs_hash_t      *smf_mbs_sessions_by_tmgi; /* hash table of TMGI => ogs_list_t of smf_mbs_sess_lnode_t items */
@@ -1175,6 +1176,42 @@ typedef struct smf_mbs_tunnel_changes_s {
     uint64_t modify_flags;
 } smf_mbs_tunnel_changes_t;
 
+/* The MB-UPFs that an MBS session can have */
+#define SMF_MBS_MAX_NUM_OF_UPF 8
+
+/* An MB-UPF of an MBS session, with its N4mb session. The rules (PDR, FAR, QER, URR) are those of the MBS session, the same in
+ * each of its MB-UPFs, but for the Apply Action and the tunnels of the FARs. */
+typedef struct smf_mbs_upf_s {
+    ogs_lnode_t lnode;
+    smf_mbs_sess_t *mbs_sess;
+
+    ogs_pfcp_node_t *pfcp_node;     /* NULL until it is selected */
+
+    ogs_pool_id_t *smf_n4mb_seid_node; /* A node of SMF-N4mb-SEID */
+    uint64_t smf_n4mb_seid; /* SMF N4mb SEID is derived from NODE */
+    uint64_t upf_n4mb_seid; /* UPF N4mb SEID is received from Peer */
+
+    uint32_t c_teid; /* C-TEID */
+    ogs_ssm_t ll_ssm; /* lower layer SSM N3mb IPv4/IPv6 */
+
+    ogs_sockaddr_t *upf_n3mb_addr; /* UPF N3mb IPv4 */
+    ogs_sockaddr_t *upf_n3mb_addr6; /* UPF N3mb IPv6 */
+
+    ogs_sockaddr_t *ingress_tun_addr;   /* MBS UDP Tunnel */
+
+    ogs_pfcp_apply_action_t apply_action;   /* of every FAR while the session is active */
+
+    /* The PFCP session of the MBS session is being restored at the MB-UPF after an MB-UPF restart (TS 23.527 V19.5.0
+     * clause 8.2.2): the establishment request carries the MBS RESTI flag and what the session used before. */
+    bool restoring;
+    /* The PFCP session of the MBS session is being established at an alternative MB-UPF after the MB-UPF that served
+     * it failed (TS 23.527 V19.5.0 clause 8.2.3): new addresses are asked for, and the DL tunnels are given. */
+    bool relocating;
+    /* the N3mb DL tunnel changes that came while the restoration was pending, for the MB-UPF to be given once the
+     * PFCP session is restored (smf_mbs_sess_send_tunnel_changes()) */
+    smf_mbs_tunnel_changes_t deferred_tunnel_changes;
+} smf_mbs_upf_t;
+
 typedef struct smf_mbs_sess_s {
     ogs_lnode_t lnode;      /* A node of list_t */
 
@@ -1224,20 +1261,11 @@ typedef struct smf_mbs_sess_s {
     ogs_time_t inactivity_reported_at;      /* the last report of inactivity of the MB-UPF */
     const char *state;
 
-    ogs_pfcp_sess_t pfcp;   /* PFCP session context */
+    ogs_pfcp_sess_t pfcp;   /* the rules of the PFCP sessions at the MB-UPFs */
 
-    ogs_pool_id_t *smf_n4mb_seid_node; /* A node of SMF-N4mb-SEID */
-    uint64_t smf_n4mb_seid; /* SMF N4mb SEID is derived from NODE */
-    uint64_t upf_n4mb_seid; /* UPF N4mb SEID is received from Peer */
-
-    uint32_t c_teid; /* C-TEID */
-
-    ogs_sockaddr_t *upf_n3mb_addr; /* UPF N3mb IPv4 */
-    ogs_sockaddr_t *upf_n3mb_addr6; /* UPF N3mb IPv6 */
-
-    ogs_ssm_t ll_ssm; /* lower layer SSM N3mb IPv4/IPv6 */
-
-    ogs_pfcp_node_t *pfcp_node;
+    /* The MB-UPFs of the session (list of smf_mbs_upf_t), and the first of them, which is always there */
+    ogs_list_t upf_list;
+    smf_mbs_upf_t *upf;
 
     char *dnn;
 
@@ -1249,9 +1277,7 @@ typedef struct smf_mbs_sess_s {
     bool has_s_nssai;
     ogs_s_nssai_t s_nssai;
 
-    /* MBS UDP Tunnel */
-    bool ingress_tun_addr_req;
-    ogs_sockaddr_t *ingress_tun_addr;
+    bool ingress_tun_addr_req;  /* MBS UDP Tunnel */
 
     /* Service Areas. mbs_service_area is the area the session runs with: the requested one reduced to the
      * coverage of this MB-SMF when it was not entirely covered (service_area_reduced), see
@@ -1352,16 +1378,6 @@ typedef struct smf_mbs_sess_s {
     uint32_t usage_reports;
     uint64_t usage_total_volume;
     uint64_t usage_downlink_volume;
-
-    /* The PFCP session of the MBS session is being restored at the MB-UPF after an MB-UPF restart (TS 23.527 V18.6.0
-     * clause 8.2.2): the establishment request carries the MBS RESTI flag and what the session used before. */
-    bool restoring;
-    /* The PFCP session of the MBS session is being established at an alternative MB-UPF after the MB-UPF that served
-     * it failed (TS 23.527 V18.6.0 clause 8.2.3): new addresses are asked for, and the DL tunnels are given. */
-    bool relocating;
-    /* the N3mb DL tunnel changes that came while the restoration was pending, for the MB-UPF to be given once the
-     * PFCP session is restored (smf_mbs_sess_send_tunnel_changes()) */
-    smf_mbs_tunnel_changes_t deferred_tunnel_changes;
 } smf_mbs_sess_t;
 
 // NOTE (borieher): Not defined in the specs, default to 2 extra hours
@@ -1565,7 +1581,14 @@ void smf_mbs_sess_release(smf_mbs_sess_t *smf_mbs_sess);
 
 smf_mbs_sess_t *smf_mbs_sess_find_by_id(ogs_pool_id_t id);
 smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_ref(char *mbs_session_ref);
-smf_mbs_sess_t *smf_mbs_sess_find_by_seid(uint64_t seid);
+
+/* The MB-UPFs of an MBS session: \p mbs_sess->upf is the first of the list. The SEID is that of the MB-SMF. */
+smf_mbs_upf_t *smf_mbs_upf_add(smf_mbs_sess_t *mbs_sess);
+void smf_mbs_upf_remove(smf_mbs_upf_t *upf);
+smf_mbs_upf_t *smf_mbs_upf_find_by_seid(uint64_t seid);
+/* The PFCP node of the MB-UPF, whose address is also that of N3mb until the MB-UPF gives another one */
+void smf_mbs_upf_set_node(smf_mbs_upf_t *upf, ogs_pfcp_node_t *node);
+
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi(ogs_tmgi_t *tmgi_to_find);
 smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm);
 smf_mbs_amf_t *smf_mbs_sess_amf_add(smf_mbs_sess_t *mbs_sess);

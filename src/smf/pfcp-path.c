@@ -1254,6 +1254,7 @@ static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
 {
     ogs_pool_id_t mbs_sess_id = OGS_INVALID_POOL_ID;
     smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_upf_t *upf = NULL;
     ogs_sbi_stream_t *stream = NULL;
     uint8_t type;
     int trigger;
@@ -1274,7 +1275,8 @@ static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
     ogs_assert(mbs_sess_id >= OGS_MIN_POOL_ID && mbs_sess_id <= OGS_MAX_POOL_ID);
 
     mbs_sess = smf_mbs_sess_find_by_id(mbs_sess_id);
-    if (!mbs_sess) {
+    upf = smf_mbs_upf_find_by_seid(xact->local_seid);
+    if (!mbs_sess || !upf || upf->mbs_sess != mbs_sess) {
         ogs_error("MBS Session has already been removed [%d]", type);
         return;
     }
@@ -1284,14 +1286,15 @@ static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
         ogs_warn("No PFCP N4mb session establishment response");
 
         /* the consumer of a Create gets an answer; a restoration is handled by the PFCP state machine */
-        if (smf_n4mb_handle_session_establishment_failure(mbs_sess, stream))
+        if (smf_n4mb_handle_session_establishment_failure(upf, stream))
             break;
 
         e = smf_event_new(SMF_EVT_N4_TIMER);
         ogs_assert(e);
         e->mbs_sess_id = mbs_sess->id;
+        e->mbs_upf_seid = upf->smf_n4mb_seid;
         e->h.timer_id = SMF_TIMER_PFCP_NO_ESTABLISHMENT_RESPONSE;
-        e->pfcp_node = mbs_sess->pfcp_node;
+        e->pfcp_node = upf->pfcp_node;
 
         rv = ogs_queue_push(ogs_app()->queue, e);
         if (rv != OGS_OK) {
@@ -1355,30 +1358,32 @@ static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
     }
 }
 
-int smf_5gc_pfcp_n4mb_send_session_deletion_request(smf_mbs_sess_t *mbs_sess)
+int smf_5gc_pfcp_n4mb_send_session_deletion_request(smf_mbs_upf_t *upf)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
     int rv;
     ogs_pkbuf_t *n4mbbuf = NULL;
     ogs_pfcp_header_t h;
     ogs_pfcp_xact_t *xact = NULL;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
 
     xact = ogs_pfcp_xact_local_create(
-            mbs_sess->pfcp_node, mbs_sess_5gc_timeout, OGS_UINT_TO_POINTER(mbs_sess->id));
+            upf->pfcp_node, mbs_sess_5gc_timeout, OGS_UINT_TO_POINTER(mbs_sess->id));
     if (!xact) {
         ogs_error("ogs_pfcp_xact_local_create() failed");
         return OGS_ERROR;
     }
 
     xact->delete_trigger = OGS_PFCP_DELETE_TRIGGER_LOCAL_INITIATED;
-    xact->local_seid = mbs_sess->smf_n4mb_seid;
+    xact->local_seid = upf->smf_n4mb_seid;
 
     memset(&h, 0, sizeof(ogs_pfcp_header_t));
     h.type = OGS_PFCP_SESSION_DELETION_REQUEST_TYPE;
-    h.seid = mbs_sess->upf_n4mb_seid;
+    h.seid = upf->upf_n4mb_seid;
 
-    n4mbbuf = smf_n4mb_build_session_deletion_request(h.type, mbs_sess);
+    n4mbbuf = smf_n4mb_build_session_deletion_request(h.type, upf);
     if (!n4mbbuf) {
         ogs_error("smf_n4mb_build_session_deletion_request() failed");
         return OGS_ERROR;
@@ -1400,37 +1405,39 @@ int smf_5gc_pfcp_n4mb_send_session_deletion_request(smf_mbs_sess_t *mbs_sess)
  * smf_n4mb_build_session_modification_request()). The answer is handled by
  * smf_n4mb_handle_session_modification_response(). */
 int smf_5gc_pfcp_n4mb_send_session_modification_request(
-        smf_mbs_sess_t *mbs_sess, const smf_n4mb_modification_t *mod)
+        smf_mbs_upf_t *upf, const smf_n4mb_modification_t *mod)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
     int rv;
     ogs_pkbuf_t *n4mbbuf = NULL;
     ogs_pfcp_header_t h;
     ogs_pfcp_xact_t *xact = NULL;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
     ogs_assert(mod);
 
-    if (!mbs_sess->pfcp_node || !mbs_sess->upf_n4mb_seid) {
+    if (!upf->pfcp_node || !upf->upf_n4mb_seid) {
         ogs_error("The MBS session has no N4mb session at the MB-UPF to modify");
         return OGS_ERROR;
     }
 
     xact = ogs_pfcp_xact_local_create(
-            mbs_sess->pfcp_node, mbs_sess_5gc_timeout, OGS_UINT_TO_POINTER(mbs_sess->id));
+            upf->pfcp_node, mbs_sess_5gc_timeout, OGS_UINT_TO_POINTER(mbs_sess->id));
     if (!xact) {
         ogs_error("ogs_pfcp_xact_local_create() failed");
         return OGS_ERROR;
     }
 
-    xact->local_seid = mbs_sess->smf_n4mb_seid;
+    xact->local_seid = upf->smf_n4mb_seid;
     xact->modify_flags = mod->modify_flags;
     xact->assoc_stream_id = mod->stream_id;
 
     memset(&h, 0, sizeof(ogs_pfcp_header_t));
     h.type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;
-    h.seid = mbs_sess->upf_n4mb_seid;
+    h.seid = upf->upf_n4mb_seid;
 
-    n4mbbuf = smf_n4mb_build_session_modification_request(mbs_sess, mod);
+    n4mbbuf = smf_n4mb_build_session_modification_request(upf, mod);
     if (!n4mbbuf) {
         ogs_error("smf_n4mb_build_session_modification_request() failed");
         ogs_pfcp_xact_delete(xact);
@@ -1450,24 +1457,26 @@ int smf_5gc_pfcp_n4mb_send_session_modification_request(
 }
 
 int smf_5gc_pfcp_n4mb_send_session_establishment_request(
-        smf_mbs_sess_t *mbs_sess, uint64_t flags, ogs_sbi_stream_t *stream)
+        smf_mbs_upf_t *upf, uint64_t flags, ogs_sbi_stream_t *stream)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
     int rv;
     ogs_pkbuf_t *n4mbbuf = NULL;
     ogs_pfcp_header_t h;
     ogs_pfcp_xact_t *xact = NULL;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
 
     /* The timeout has the pool ID of the session, never a pointer: the session may be gone by then. */
     xact = ogs_pfcp_xact_local_create(
-            mbs_sess->pfcp_node, mbs_sess_5gc_timeout, OGS_UINT_TO_POINTER(mbs_sess->id));
+            upf->pfcp_node, mbs_sess_5gc_timeout, OGS_UINT_TO_POINTER(mbs_sess->id));
     if (!xact) {
         ogs_error("ogs_pfcp_xact_local_create() failed");
         return OGS_ERROR;
     }
 
-    xact->local_seid = mbs_sess->smf_n4mb_seid;
+    xact->local_seid = upf->smf_n4mb_seid;
     xact->create_flags = flags;
     /* the restoration of a session after an MB-UPF restart has no consumer waiting for the answer */
     xact->assoc_stream_id = stream ? ogs_sbi_id_from_stream(stream) : OGS_INVALID_POOL_ID;
@@ -1479,9 +1488,9 @@ int smf_5gc_pfcp_n4mb_send_session_establishment_request(
  * 7.2.2.4.2 Conditions for Sending SEID=0 in PFCP Header
  * Check smf_5gc_pfcp_send_session_establishment_request()
  */
-    h.seid = mbs_sess->upf_n4mb_seid;
+    h.seid = upf->upf_n4mb_seid;
 
-    n4mbbuf = smf_n4mb_build_session_establishment_request(mbs_sess, xact);
+    n4mbbuf = smf_n4mb_build_session_establishment_request(upf, xact);
     if (!n4mbbuf) {
         ogs_error("smf_n4mb_build_session_establishment_request() failed");
         return OGS_ERROR;

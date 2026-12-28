@@ -323,7 +323,7 @@ static ogs_pfcp_message_t *build_and_parse_establishment(smf_mbs_sess_t *mbs_ses
     if (message) { ogs_pfcp_message_free(message); message = NULL; }
     if (pkbuf) { ogs_pkbuf_free(pkbuf); pkbuf = NULL; }
 
-    pkbuf = smf_n4mb_build_session_establishment_request(mbs_sess, (ogs_pfcp_xact_t *)&message);
+    pkbuf = smf_n4mb_build_session_establishment_request(mbs_sess->upf, (ogs_pfcp_xact_t *)&message);
     if (!pkbuf) return NULL;
     {
         /* the builder returns the body; the transaction layer adds the header, so it is added here */
@@ -1696,7 +1696,7 @@ static ogs_pfcp_message_t *build_and_parse_modification_of(smf_mbs_sess_t *mbs_s
     if (message) { ogs_pfcp_message_free(message); message = NULL; }
     if (pkbuf) { ogs_pkbuf_free(pkbuf); pkbuf = NULL; }
 
-    pkbuf = smf_n4mb_build_session_modification_request(mbs_sess, mod);
+    pkbuf = smf_n4mb_build_session_modification_request(mbs_sess->upf, mod);
     if (!pkbuf) return NULL;
     memset(&h, 0, sizeof(h));
     h.version = 1;
@@ -1807,8 +1807,8 @@ static void test_requested_arp(void)
     CHECK(level == 8 && cap == NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption &&
             vuln == NGAP_Pre_emptionVulnerability_not_pre_emptable);
     /* the same in the MBS Distribution Setup Response Transfer of a multicast session */
-    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
-    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.src_ip_addr.ipv4 = 1;
     CHECK(arp_of_flow(mbs_sess, true, 1, &level, &cap, &vuln));
     CHECK(level == 3 && cap == NGAP_Pre_emptionCapability_may_trigger_pre_emption &&
             vuln == NGAP_Pre_emptionVulnerability_pre_emptable);
@@ -1930,8 +1930,8 @@ static void test_requested_flow_bit_rates(void)
     CHECK(mbs_sess != NULL);
     if (!mbs_sess)
         return;
-    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
-    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.src_ip_addr.ipv4 = 1;
     for (multicast = 0; multicast <= 1; multicast++) {
         CHECK(gbr_of_flow(mbs_sess, multicast, 1, &mfbr, &gfbr, &mfbr_ul, &gfbr_ul));
         CHECK(mfbr == 4500000 && gfbr == 2000000 && mfbr_ul == 0 && gfbr_ul == 0);
@@ -2895,13 +2895,13 @@ static void test_context_update_takes_the_part_of_its_area_session_id(void)
         smf_mbs_qos_flows_from_service_info(info, &part[i]->mbs_qos_flow_list);
         ogs_list_for_each(&part[i]->mbs_qos_flow_list, flow)
             flow->qfi = 1;
-        part[i]->ll_ssm.src_ip_addr.ipv4 = 1;
-        part[i]->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
-        part[i]->ll_ssm.src_ip_addr.addr = htobe32(0x0a000001);
-        part[i]->ll_ssm.dest_ip_addr.ipv4 = 1;
-        part[i]->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
-        part[i]->ll_ssm.dest_ip_addr.addr = htobe32(0xe8000001 + i);
-        part[i]->c_teid = i ? 0x9a3b0001 : 0x101;
+        part[i]->upf->ll_ssm.src_ip_addr.ipv4 = 1;
+        part[i]->upf->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+        part[i]->upf->ll_ssm.src_ip_addr.addr = htobe32(0x0a000001);
+        part[i]->upf->ll_ssm.dest_ip_addr.ipv4 = 1;
+        part[i]->upf->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+        part[i]->upf->ll_ssm.dest_ip_addr.addr = htobe32(0xe8000001 + i);
+        part[i]->upf->c_teid = i ? 0x9a3b0001 : 0x101;
     }
     OpenAPI_mbs_service_info_free(info);
 
@@ -3822,7 +3822,7 @@ static void test_status_subscription(void)
     /* the ingress tunnel event carries the address; with no address there is nothing to report */
     CHECK(smf_mbs_subsc_build_status_notify(gone, other,
             OpenAPI_mbs_session_event_type_INGRESS_TUNNEL_ADD_CHANGE, OpenAPI_broadcast_delivery_status_NULL) == NULL);
-    ogs_addaddrinfo(&other->ingress_tun_addr, AF_INET, "127.0.91.7", 50000, 0);
+    ogs_addaddrinfo(&other->upf->ingress_tun_addr, AF_INET, "127.0.91.7", 50000, 0);
     request = smf_mbs_subsc_build_status_notify(gone, other,
             OpenAPI_mbs_session_event_type_INGRESS_TUNNEL_ADD_CHANGE, OpenAPI_broadcast_delivery_status_NULL);
     CHECK(request != NULL);
@@ -4641,17 +4641,15 @@ static void test_drop_until_dl_tunnels(void)
     if (!mbs_sess) return;
 
     /* the MB-UPF gave a low layer SSM: the FARs keep FSSM */
-    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
-    CHECK(!smf_mbs_sess_drop_until_dl_tunnels(mbs_sess));
-    ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
-        CHECK(far->apply_action == OGS_PFCP_APPLY_ACTION_FSSM);
+    mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 = 1;
+    CHECK(!smf_mbs_sess_drop_until_dl_tunnels(mbs_sess->upf));
+    CHECK(mbs_sess->upf->apply_action == OGS_PFCP_APPLY_ACTION_FSSM);
 
     /* it gave none: every FAR drops, and the Update FARs say so without a tunnel */
-    memset(&mbs_sess->ll_ssm, 0, sizeof(mbs_sess->ll_ssm));
-    CHECK(smf_mbs_sess_drop_until_dl_tunnels(mbs_sess));
-    ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
-        CHECK(far->apply_action == OGS_PFCP_APPLY_ACTION_DROP);
-    CHECK(!smf_mbs_sess_drop_until_dl_tunnels(mbs_sess));
+    memset(&mbs_sess->upf->ll_ssm, 0, sizeof(mbs_sess->upf->ll_ssm));
+    CHECK(smf_mbs_sess_drop_until_dl_tunnels(mbs_sess->upf));
+    CHECK(mbs_sess->upf->apply_action == OGS_PFCP_APPLY_ACTION_DROP);
+    CHECK(!smf_mbs_sess_drop_until_dl_tunnels(mbs_sess->upf));
 
     memset(&mod, 0, sizeof(mod));
     mod.update_apply_action = true;
@@ -4736,8 +4734,7 @@ static void test_deactivation_stops_forwarding(void)
                     req->update_far[n].apply_action.u16 == OGS_PFCP_APPLY_ACTION_DROP);
         CHECK(!req->update_far[2].presence);
     }
-    ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
-        CHECK(far->apply_action == OGS_PFCP_APPLY_ACTION_FSSM);
+    CHECK(mbs_sess->upf->apply_action == OGS_PFCP_APPLY_ACTION_FSSM);
 
     /* a DL tunnel given while inactive: the MB-UPF keeps it, and the FARs still drop */
     memset(&change, 0, sizeof(change));
@@ -4748,8 +4745,7 @@ static void test_deactivation_stops_forwarding(void)
     change.add_teid = 0x11;
     change.add_id = 1;
     mod.tunnel = &change;
-    ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
-        far->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
+    mbs_sess->upf->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
     msg = build_and_parse_modification_of(mbs_sess, &mod);
     CHECK(msg != NULL);
     if (msg) {
@@ -4805,8 +4801,7 @@ static void test_unicast_tunnel_modification(void)
     change.add_id = 0x0102;
     mod.tunnel = &change;
     mod.update_apply_action = true;
-    ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
-        far->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
+    mbs_sess->upf->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
 
     msg = build_and_parse_modification_of(mbs_sess, &mod);
     CHECK(msg != NULL);
@@ -5281,7 +5276,7 @@ static void test_node_report(void)
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
     memset(&node_unused, 0, sizeof(node_unused));
-    mbs_sess->pfcp_node = &node;
+    mbs_sess->upf->pfcp_node = &node;
 
     CHECK(smf_mbs_decode_remote_gtp_u_peer(v4, sizeof(v4), &peer) && peer.ipv4 && !peer.ipv6 &&
             peer.addr == htonl(0x0a141e28));
@@ -5344,7 +5339,7 @@ static void test_node_report(void)
         ogs_pkbuf_free(pkbuf);
     }
 
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -5397,12 +5392,12 @@ static void test_establishment_without_answer(void)
     id = mbs_sess->id;
     CHECK(smf_tmgi_count() == tmgis_before + 1);
 
-    mbs_sess->restoring = true;
-    CHECK(!smf_n4mb_handle_session_establishment_failure(mbs_sess, NULL));
+    mbs_sess->upf->restoring = true;
+    CHECK(!smf_n4mb_handle_session_establishment_failure(mbs_sess->upf, NULL));
     CHECK(smf_mbs_sess_find_by_id(id) == mbs_sess);
-    mbs_sess->restoring = false;
+    mbs_sess->upf->restoring = false;
 
-    CHECK(smf_n4mb_handle_session_establishment_failure(mbs_sess, NULL));
+    CHECK(smf_n4mb_handle_session_establishment_failure(mbs_sess->upf, NULL));
     CHECK(smf_mbs_sess_find_by_id(id) == NULL);
     CHECK(smf_tmgi_count() == tmgis_before);
     CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == sessions_before);
@@ -5424,13 +5419,13 @@ static void test_restoration_request(void)
     if (!mbs_sess) return;
 
     /* a session as the MB-UPF made it: LL SSM 232.1.2.3 from 10.0.0.1 and C-TEID 0x01020304 */
-    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
-    mbs_sess->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
-    mbs_sess->ll_ssm.dest_ip_addr.addr = htonl(0xe8010203);
-    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
-    mbs_sess->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
-    mbs_sess->ll_ssm.src_ip_addr.addr = htonl(0x0a000001);
-    mbs_sess->c_teid = 0x01020304;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.addr = htonl(0xe8010203);
+    mbs_sess->upf->ll_ssm.src_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->upf->ll_ssm.src_ip_addr.addr = htonl(0x0a000001);
+    mbs_sess->upf->c_teid = 0x01020304;
 
     /* not a restoration: PLLSSM, no RESTI, no Multicast Transport Information */
     msg = build_and_parse_establishment(mbs_sess);
@@ -5443,7 +5438,7 @@ static void test_restoration_request(void)
                 .multicast_transport_information_for_n3mb_and_or_n19mb.presence);
     }
 
-    mbs_sess->restoring = true;
+    mbs_sess->upf->restoring = true;
     msg = build_and_parse_establishment(mbs_sess);
     CHECK(msg != NULL);
     if (msg) {
@@ -5473,8 +5468,7 @@ static void test_restoration_request(void)
     tunnel = smf_mbs_sess_dl_tunnel_set(mbs_sess, "ran-a", &addr, 0xabcd0001, &changed);
     CHECK(tunnel != NULL);
     if (tunnel) tunnel->unicast_params_id = 5;
-    ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
-        far->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
+    mbs_sess->upf->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
     msg = build_and_parse_establishment(mbs_sess);
     CHECK(msg != NULL);
     if (msg) {
@@ -5490,18 +5484,18 @@ static void test_restoration_request(void)
     }
 
     /* not a restoration: no Add MBS Unicast Parameters in the Create FAR */
-    mbs_sess->restoring = false;
+    mbs_sess->upf->restoring = false;
     msg = build_and_parse_establishment(mbs_sess);
     CHECK(msg != NULL);
     if (msg)
         CHECK(!msg->pfcp_session_establishment_request.create_far[0].add_mbs_unicast_parameters[0].presence);
 
     /* the answer: accepted keeps the session; refused releases it */
-    mbs_sess->restoring = true;
-    CHECK(smf_mbs_sess_restoration_response(mbs_sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED) && !mbs_sess->restoring);
+    mbs_sess->upf->restoring = true;
+    CHECK(smf_mbs_sess_restoration_response(mbs_sess->upf, OGS_PFCP_CAUSE_REQUEST_ACCEPTED) && !mbs_sess->upf->restoring);
     i = ogs_list_count(&smf_self()->smf_mbs_sess_list);
-    mbs_sess->restoring = true;
-    CHECK(!smf_mbs_sess_restoration_response(mbs_sess, OGS_PFCP_CAUSE_REQUEST_REJECTED));
+    mbs_sess->upf->restoring = true;
+    CHECK(!smf_mbs_sess_restoration_response(mbs_sess->upf, OGS_PFCP_CAUSE_REQUEST_REJECTED));
     CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == i - 1);
 }
 
@@ -5523,26 +5517,26 @@ static void test_changes_during_restoration(void)
     changes.change[0].add_teid = 0x77;
     changes.change[0].add_id = 3;
 
-    mbs_sess->restoring = true;
-    mbs_sess->upf_n4mb_seid = 0;
+    mbs_sess->upf->restoring = true;
+    mbs_sess->upf->upf_n4mb_seid = 0;
     CHECK(smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes) == 0);
-    CHECK(mbs_sess->deferred_tunnel_changes.count == 1 && mbs_sess->deferred_tunnel_changes.change[0].add_id == 3);
+    CHECK(mbs_sess->upf->deferred_tunnel_changes.count == 1 && mbs_sess->upf->deferred_tunnel_changes.change[0].add_id == 3);
     changes.change[0].add_id = 4;
     CHECK(smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes) == 0);
-    CHECK(mbs_sess->deferred_tunnel_changes.count == 2 && mbs_sess->deferred_tunnel_changes.change[1].add_id == 4);
+    CHECK(mbs_sess->upf->deferred_tunnel_changes.count == 2 && mbs_sess->upf->deferred_tunnel_changes.change[1].add_id == 4);
 
     /* the bound is the size of the list of a change set; what does not fit is reported as not sent */
     for (i = 0; i < SMF_MBS_MAX_TUNNEL_CHANGES; i++)
         smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes);
-    CHECK(mbs_sess->deferred_tunnel_changes.count == SMF_MBS_MAX_TUNNEL_CHANGES);
+    CHECK(mbs_sess->upf->deferred_tunnel_changes.count == SMF_MBS_MAX_TUNNEL_CHANGES);
     CHECK(smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes) == 1);
 
     /* a modification cannot be sent without the UP SEID */
     memset(&mod, 0, sizeof(mod));
     mod.tunnel = &changes.change[0];
-    CHECK(smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) == OGS_ERROR);
+    CHECK(smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess->upf, &mod) == OGS_ERROR);
 
-    mbs_sess->restoring = false;
+    mbs_sess->upf->restoring = false;
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -5564,20 +5558,19 @@ static void test_relocation(void)
 
     /* a session with an ingress tunnel of the failed MB-UPF, an LL SSM and a DL tunnel */
     mbs_sess->ingress_tun_addr_req = true;
-    ogs_addaddrinfo(&mbs_sess->ingress_tun_addr, AF_INET, "10.9.9.9", 4000, 0);
-    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
-    mbs_sess->ll_ssm.dest_ip_addr.addr = htonl(0xe8010203);
-    mbs_sess->c_teid = 0x01020304;
+    ogs_addaddrinfo(&mbs_sess->upf->ingress_tun_addr, AF_INET, "10.9.9.9", 4000, 0);
+    mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.addr = htonl(0xe8010203);
+    mbs_sess->upf->c_teid = 0x01020304;
     memset(&addr, 0, sizeof(addr));
     addr.ipv4 = 1;
     addr.len = OGS_IPV4_LEN;
     addr.addr = htonl(0x0a141e28);
     tunnel = smf_mbs_sess_dl_tunnel_set(mbs_sess, "ran-a", &addr, 0xabcd0001, &changed);
     if (tunnel) tunnel->unicast_params_id = 5;
-    ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
-        far->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
+    mbs_sess->upf->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
 
-    mbs_sess->relocating = true;
+    mbs_sess->upf->relocating = true;
     msg = build_and_parse_establishment(mbs_sess);
     CHECK(msg != NULL);
     if (msg) {
@@ -5596,16 +5589,16 @@ static void test_relocation(void)
     /* the failed MB-UPF has no alternative: the session stays */
     memset(&failed, 0, sizeof(failed));
     memset(&other, 0, sizeof(other));
-    mbs_sess->relocating = false;
-    mbs_sess->pfcp_node = &failed;
+    mbs_sess->upf->relocating = false;
+    mbs_sess->upf->pfcp_node = &failed;
     ((ogs_pfcp_node_t *)ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list))->sm.state = NULL;
     CHECK(smf_mbs_select_upf(mbs_sess, &failed) == NULL);
-    CHECK(smf_mbs_node_failed(&failed) == 0 && mbs_sess->pfcp_node == &failed && !mbs_sess->relocating);
+    CHECK(smf_mbs_node_failed(&failed) == 0 && mbs_sess->upf->pfcp_node == &failed && !mbs_sess->upf->relocating);
     ((ogs_pfcp_node_t *)ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list))->sm.state =
         (ogs_fsm_handler_t)smf_pfcp_state_associated;
 
     /* changes that come while the session is on its way to the alternative wait */
-    mbs_sess->relocating = true;
+    mbs_sess->upf->relocating = true;
     {
         smf_mbs_tunnel_changes_t changes;
 
@@ -5613,10 +5606,10 @@ static void test_relocation(void)
         changes.count = 1;
         changes.change[0].has_add = true;
         CHECK(smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes) == 0 &&
-                mbs_sess->deferred_tunnel_changes.count == 1);
+                mbs_sess->upf->deferred_tunnel_changes.count == 1);
     }
-    mbs_sess->relocating = false;
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->relocating = false;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -5642,9 +5635,9 @@ static void test_multicast_transport_information_answer(void)
     mti.ip_source_address.ipv4_addr = htonl(0x0a000001);
     memset(&octet, 0, sizeof(octet));
     ogs_pfcp_build_multicast_transport_information(&octet, &mti, buf, sizeof(buf));
-    CHECK(smf_n4mb_take_multicast_transport_information(mbs_sess, &octet));
-    CHECK(mbs_sess->ll_ssm.dest_ip_addr.ipv4 && mbs_sess->ll_ssm.dest_ip_addr.addr == htonl(0xe8010203) &&
-            mbs_sess->ll_ssm.src_ip_addr.addr == htonl(0x0a000001) && mbs_sess->c_teid == 0x0a0b0c0d);
+    CHECK(smf_n4mb_take_multicast_transport_information(mbs_sess->upf, &octet));
+    CHECK(mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 && mbs_sess->upf->ll_ssm.dest_ip_addr.addr == htonl(0xe8010203) &&
+            mbs_sess->upf->ll_ssm.src_ip_addr.addr == htonl(0x0a000001) && mbs_sess->upf->c_teid == 0x0a0b0c0d);
 
     /* an address of another type (clause 8.2.207: "Other combinations of values are not valid"): refused */
     {
@@ -5655,8 +5648,8 @@ static void test_multicast_transport_information_answer(void)
         octet.presence = 1;
         octet.data = (void *)bad_type;
         octet.len = sizeof(bad_type);
-        CHECK(!smf_n4mb_take_multicast_transport_information(mbs_sess, &octet));
-        CHECK(mbs_sess->c_teid == 0x0a0b0c0d);
+        CHECK(!smf_n4mb_take_multicast_transport_information(mbs_sess->upf, &octet));
+        CHECK(mbs_sess->upf->c_teid == 0x0a0b0c0d);
     }
 
     /* a truncated IE: refused, and the session keeps what it had */
@@ -5664,8 +5657,8 @@ static void test_multicast_transport_information_answer(void)
     octet.presence = 1;
     octet.data = (void *)truncated;
     octet.len = sizeof(truncated);
-    CHECK(!smf_n4mb_take_multicast_transport_information(mbs_sess, &octet));
-    CHECK(mbs_sess->c_teid == 0x0a0b0c0d && mbs_sess->ll_ssm.dest_ip_addr.addr == htonl(0xe8010203));
+    CHECK(!smf_n4mb_take_multicast_transport_information(mbs_sess->upf, &octet));
+    CHECK(mbs_sess->upf->c_teid == 0x0a0b0c0d && mbs_sess->upf->ll_ssm.dest_ip_addr.addr == htonl(0xe8010203));
 
     smf_mbs_sess_release(mbs_sess);
 }
@@ -5706,7 +5699,7 @@ static void test_node_report_several_peers(void)
     if (!mbs_sess) return;
 
     memset(&node, 0, sizeof(node));
-    mbs_sess->pfcp_node = &node;
+    mbs_sess->upf->pfcp_node = &node;
     amf = smf_mbs_sess_amf_add(mbs_sess);
     amf->mbs_context_ref = ogs_strdup("2");
     memset(&addr, 0, sizeof(addr));
@@ -5756,7 +5749,7 @@ static void test_node_report_several_peers(void)
     CHECK(path_failure_updates == 0);
 
     smf_mbs_set_context_update_sender(NULL);
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -6653,13 +6646,13 @@ static void test_session_tnl_info_arms(void)
 
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
-    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
-    mbs_sess->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
-    mbs_sess->ll_ssm.dest_ip_addr.addr = htonl(0xe8010203);
-    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
-    mbs_sess->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
-    mbs_sess->ll_ssm.src_ip_addr.addr = htonl(0x0a000001);
-    mbs_sess->c_teid = 0x01020304;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.addr = htonl(0xe8010203);
+    mbs_sess->upf->ll_ssm.src_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->upf->ll_ssm.src_ip_addr.addr = htonl(0x0a000001);
+    mbs_sess->upf->c_teid = 0x01020304;
 
     for (pass = 0; pass < 2; pass++) {
         ogs_pkbuf_t *pkbuf;
@@ -6737,7 +6730,7 @@ static void test_mb_upf_selection(void)
     /* no DNN: the peers in turn, round and round */
     for (round = 0; round < 6; round++) {
         smf_mbs_sess_select_upf(a);
-        picked[round] = a->pfcp_node;
+        picked[round] = a->upf->pfcp_node;
     }
     CHECK(picked[0] != picked[1] && picked[1] != picked[2] && picked[0] != picked[2]);
     CHECK(picked[0] == picked[3] && picked[1] == picked[4] && picked[2] == picked[5]);
@@ -6747,21 +6740,21 @@ static void test_mb_upf_selection(void)
     b->dnn = ogs_strdup("MBS-B");
     for (round = 0; round < 3; round++) {
         smf_mbs_sess_select_upf(b);
-        CHECK(b->pfcp_node == &n[1]);
+        CHECK(b->upf->pfcp_node == &n[1]);
     }
 
     /* a node that is not associated is passed over */
     n[1].sm.state = NULL;
     smf_mbs_sess_select_upf(b);
-    CHECK(b->pfcp_node != &n[1]);
+    CHECK(b->upf->pfcp_node != &n[1]);
 
     for (i = 0; i < 3; i++)
         ogs_list_remove(&ogs_pfcp_self()->pfcp_peer_list, &n[i]);
     ogs_pfcp_self()->pfcp_node = saved;
     ((ogs_pfcp_node_t *)ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list))->sm.state =
         (ogs_fsm_handler_t)smf_pfcp_state_associated;
-    a->pfcp_node = NULL;
-    b->pfcp_node = NULL;
+    a->upf->pfcp_node = NULL;
+    b->upf->pfcp_node = NULL;
     smf_mbs_sess_release(a);
     smf_mbs_sess_release(b);
 }
@@ -7427,7 +7420,7 @@ static void test_mbs_pcf_release_continue(void)
     if (!mbs_sess) return;
 
     id = mbs_sess->id;
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     mbs_sess->pcf_policy_id = ogs_strdup("42");
     mbs_sess->release_triggered = true;
     CHECK(smf_mbs_sess_find_by_id(id) == mbs_sess);
@@ -7544,22 +7537,22 @@ static void test_apply_action_drop(void)
     changes.count = 1;
     changes.change[0].has_add = true;
     changes.change[0].add_id = 1;
-    far->apply_action = OGS_PFCP_APPLY_ACTION_DROP;
+    mbs_sess->upf->apply_action = OGS_PFCP_APPLY_ACTION_DROP;
     smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes);
-    CHECK(far->apply_action == OGS_PFCP_APPLY_ACTION_MBSU);
+    CHECK(mbs_sess->upf->apply_action == OGS_PFCP_APPLY_ACTION_MBSU);
 
     memset(&changes, 0, sizeof(changes));
     changes.count = 1;
     changes.change[0].has_remove = true;
     changes.change[0].remove_id = 1;
     smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes);
-    CHECK(far->apply_action == OGS_PFCP_APPLY_ACTION_DROP);
+    CHECK(mbs_sess->upf->apply_action == OGS_PFCP_APPLY_ACTION_DROP);
 
     /* with an LL SSM the session still goes by multicast: FSSM stays, MBSU goes */
-    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
-    far->apply_action = OGS_PFCP_APPLY_ACTION_FSSM | OGS_PFCP_APPLY_ACTION_MBSU;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->upf->apply_action = OGS_PFCP_APPLY_ACTION_FSSM | OGS_PFCP_APPLY_ACTION_MBSU;
     smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes);
-    CHECK(far->apply_action == OGS_PFCP_APPLY_ACTION_FSSM);
+    CHECK(mbs_sess->upf->apply_action == OGS_PFCP_APPLY_ACTION_FSSM);
 
     smf_mbs_sess_release(mbs_sess);
 }
@@ -7602,7 +7595,7 @@ static void test_session_report_request(void)
     msg = pkbuf ? parse_session_report(pkbuf) : NULL;
     CHECK(msg && msg->pfcp_session_report_request.report_type.u8 == 0x01);
     if (msg) {
-        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &msg->pfcp_session_report_request, &offending) ==
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &msg->pfcp_session_report_request, &offending) ==
                 OGS_PFCP_CAUSE_REQUEST_ACCEPTED && offending == 0);
         ogs_pfcp_message_free(msg);
     }
@@ -7614,7 +7607,7 @@ static void test_session_report_request(void)
     msg = pkbuf ? parse_session_report(pkbuf) : NULL;
     CHECK(msg && msg->pfcp_session_report_request.report_type.u8 == 0x08);
     if (msg) {
-        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &msg->pfcp_session_report_request, &offending) ==
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &msg->pfcp_session_report_request, &offending) ==
                 OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
         ogs_pfcp_message_free(msg);
     }
@@ -7624,22 +7617,22 @@ static void test_session_report_request(void)
         ogs_pfcp_session_report_request_t req;
 
         memset(&req, 0, sizeof(req));
-        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) ==
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &req, &offending) ==
                 OGS_PFCP_CAUSE_MANDATORY_IE_MISSING && offending == OGS_PFCP_REPORT_TYPE_TYPE);
         req.report_type.presence = 1;
         req.report_type.u8 = 0x01;
-        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) ==
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &req, &offending) ==
                 OGS_PFCP_CAUSE_MANDATORY_IE_MISSING && offending == OGS_PFCP_DOWNLINK_DATA_REPORT_TYPE);
         req.downlink_data_report.presence = 1;
-        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) ==
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &req, &offending) ==
                 OGS_PFCP_CAUSE_MANDATORY_IE_MISSING && offending == OGS_PFCP_PDR_ID_TYPE);
         /* an error indication report without the tunnel it is about */
         req.report_type.u8 = 0x04;
-        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) ==
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &req, &offending) ==
                 OGS_PFCP_CAUSE_MANDATORY_IE_MISSING && offending == OGS_PFCP_ERROR_INDICATION_REPORT_TYPE);
         /* another type: accepted, nothing done */
         req.report_type.u8 = 0x10;
-        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &req, &offending) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
     }
 
     smf_mbs_sess_release(mbs_sess);
@@ -7660,7 +7653,7 @@ static void test_mbs_charging_urr(void)
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
     memset(&node, 0, sizeof(node));
-    mbs_sess->pfcp_node = &node;
+    mbs_sess->upf->pfcp_node = &node;
 
     /* the configuration: off by default; with enabled both values are required and positive */
     CHECK(!smf_mbs_charging_enabled(&volume, &period));
@@ -7717,7 +7710,7 @@ static void test_mbs_charging_urr(void)
     CHECK(ogs_list_count(&mbs_sess->pfcp.urr_list) == 1);
 
     CHECK(smf_mbs_charging_configure("false", NULL, NULL));
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -7738,7 +7731,7 @@ static void test_usage_reports(void)
     if (!mbs_sess) return;
     memset(&node, 0, sizeof(node));
     node.up_function_features.mbsch = 1;
-    mbs_sess->pfcp_node = &node;
+    mbs_sess->upf->pfcp_node = &node;
     CHECK(smf_mbs_charging_configure("true", "1000", "60"));
     urr = smf_mbs_sess_charging_urr(mbs_sess);
     CHECK(urr != NULL);
@@ -7766,7 +7759,7 @@ static void test_usage_reports(void)
     msg = pkbuf ? parse_session_report(pkbuf) : NULL;
     CHECK(msg && msg->pfcp_session_report_request.report_type.u8 == 0x02);
     if (msg) {
-        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &msg->pfcp_session_report_request, &offending) ==
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &msg->pfcp_session_report_request, &offending) ==
                 OGS_PFCP_CAUSE_REQUEST_ACCEPTED && offending == 0);
         CHECK(mbs_sess->usage_reports == 2 && mbs_sess->usage_total_volume == 1000 &&
                 mbs_sess->usage_downlink_volume == 1000);
@@ -7780,25 +7773,25 @@ static void test_usage_reports(void)
         memset(&req, 0, sizeof(req));
         req.report_type.presence = 1;
         req.report_type.u8 = 0x02;
-        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) ==
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &req, &offending) ==
                 OGS_PFCP_CAUSE_MANDATORY_IE_MISSING && offending == OGS_PFCP_USAGE_REPORT_SESSION_REPORT_REQUEST_TYPE);
         req.usage_report[0].presence = 1;
-        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) ==
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &req, &offending) ==
                 OGS_PFCP_CAUSE_MANDATORY_IE_MISSING && offending == OGS_PFCP_URR_ID_TYPE);
         req.usage_report[0].urr_id.presence = 1;
         req.usage_report[0].urr_id.u32 = urr->id;
-        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) ==
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &req, &offending) ==
                 OGS_PFCP_CAUSE_MANDATORY_IE_MISSING && offending == OGS_PFCP_UR_SEQN_TYPE);
         req.usage_report[0].ur_seqn.presence = 1;
-        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) ==
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &req, &offending) ==
                 OGS_PFCP_CAUSE_MANDATORY_IE_MISSING && offending == OGS_PFCP_USAGE_REPORT_TRIGGER_TYPE);
         req.usage_report[0].usage_report_trigger.presence = 1;
         req.usage_report[0].usage_report_trigger.u24 = 0x800000;
         /* no Volume Measurement: nothing to add, accepted */
-        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &req, &offending) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
         CHECK(mbs_sess->usage_reports == 3 && mbs_sess->usage_total_volume == 1000);
         req.usage_report[0].urr_id.u32 = urr->id + 5;
-        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &req, &offending) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
         CHECK(mbs_sess->usage_reports == 3);
     }
 
@@ -7846,7 +7839,7 @@ static void test_usage_reports(void)
     }
 
     CHECK(smf_mbs_charging_configure("false", NULL, NULL));
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -7864,7 +7857,7 @@ static void test_query_all_urrs(void)
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
     memset(&node, 0, sizeof(node));
-    mbs_sess->pfcp_node = &node;
+    mbs_sess->upf->pfcp_node = &node;
     node.up_function_features.mbsch = 1;
 
     memset(&change, 0, sizeof(change));
@@ -7897,7 +7890,7 @@ static void test_query_all_urrs(void)
     CHECK(smf_mbs_charging_configure("false", NULL, NULL));
     CHECK(!smf_mbs_sess_has_charging_urr(mbs_sess));       /* off again */
 
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -8958,7 +8951,7 @@ static void join_mbs_session_release(smf_mbs_sess_t *mbs_sess)
 {
     if (!mbs_sess)
         return;
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -10664,7 +10657,7 @@ static void test_mbs_chf_wiring(void)
      * end of the MBS session, the volume of downlink octets */
     memset(&pnode, 0, sizeof(pnode));
     pnode.up_function_features.mbsch = 1;
-    mbs_sess->pfcp_node = &pnode;
+    mbs_sess->upf->pfcp_node = &pnode;
     CHECK(smf_mbs_charging_configure("true", "1000", "60"));
     urr = smf_mbs_sess_charging_urr(mbs_sess);
     CHECK(urr != NULL);
@@ -10689,7 +10682,7 @@ static void test_mbs_chf_wiring(void)
         msg = pkbuf ? parse_session_report(pkbuf) : NULL;
         CHECK(msg != NULL);
         if (msg) {
-            CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &msg->pfcp_session_report_request, &offending) ==
+            CHECK(smf_n4mb_handle_session_report_request(mbs_sess->upf, &msg->pfcp_session_report_request, &offending) ==
                     OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
             ogs_pfcp_message_free(msg);
         }
@@ -10707,7 +10700,7 @@ static void test_mbs_chf_wiring(void)
         OpenAPI_list_free(list);
         chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_UPDATE, 200, NULL, NULL, NULL, NULL);
     }
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     CHECK(smf_mbs_charging_configure("false", NULL, NULL));
 
     CHECK(smf_mbs_chf_release_send(mbs_sess));
@@ -10842,7 +10835,7 @@ static void test_activity_status_is_taken_with_the_update(void)
     CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
     CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE && n2_transfer_sent.count == 0);
 
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -10898,13 +10891,13 @@ static void test_multicast_session_created_without_activity_status_is_active(voi
             OpenAPI_ext_mbs_session_free(representation);
 
         /* the LL SSM and the C-TEID that the MB-UPF gives */
-        mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
-        mbs_sess->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
-        mbs_sess->ll_ssm.dest_ip_addr.addr = htonl(0xe8010203);
-        mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
-        mbs_sess->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
-        mbs_sess->ll_ssm.src_ip_addr.addr = htonl(0x0a000001);
-        mbs_sess->c_teid = 0x01020304;
+        mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 = 1;
+        mbs_sess->upf->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+        mbs_sess->upf->ll_ssm.dest_ip_addr.addr = htonl(0xe8010203);
+        mbs_sess->upf->ll_ssm.src_ip_addr.ipv4 = 1;
+        mbs_sess->upf->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+        mbs_sess->upf->ll_ssm.src_ip_addr.addr = htonl(0x0a000001);
+        mbs_sess->upf->c_teid = 0x01020304;
         pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess, false);
         CHECK(pkbuf != NULL);
         if (pkbuf) {
@@ -10916,8 +10909,8 @@ static void test_multicast_session_created_without_activity_status_is_active(voi
             ogs_pkbuf_free(pkbuf);
         }
 
-        ogs_pfcp_xact_delete_all(mbs_sess->pfcp_node);
-        mbs_sess->pfcp_node = NULL;
+        ogs_pfcp_xact_delete_all(mbs_sess->upf->pfcp_node);
+        mbs_sess->upf->pfcp_node = NULL;
         smf_mbs_sess_release(mbs_sess);
     }
     ogs_pfcp_xact_final();
@@ -10951,14 +10944,14 @@ static void test_added_flow_goes_to_the_known_dl_tunnels(void)
         "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
         "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":5}}}}";
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
-    ogs_pfcp_node_t *node = mbs_sess ? mbs_sess->pfcp_node : NULL;
+    ogs_pfcp_node_t *node = mbs_sess ? mbs_sess->upf->pfcp_node : NULL;
     int tunnels[] = { 1, 9 };
     int k, i;
 
     CHECK(mbs_sess != NULL && node != NULL);
     if (!mbs_sess || !node)
         return;
-    mbs_sess->upf_n4mb_seid = 0x1234;
+    mbs_sess->upf->upf_n4mb_seid = 0x1234;
     ogs_pfcp_xact_init();
     for (k = 0; k < 2; k++) {
         ogs_pfcp_xact_t *xact;
@@ -10981,8 +10974,7 @@ static void test_added_flow_goes_to_the_known_dl_tunnels(void)
             smf_mbs_sess_dl_tunnel_set(mbs_sess, ran_id, &addr, 0x100 + i, &changed);
         }
         /* no low layer SSM: unicast transport alone */
-        ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
-            far->apply_action = OGS_PFCP_APPLY_ACTION_MBSU;
+        mbs_sess->upf->apply_action = OGS_PFCP_APPLY_ACTION_MBSU;
 
         items = OpenAPI_list_create();
         OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServInfo", NULL, three_flows));
@@ -11044,8 +11036,8 @@ static void test_added_flow_goes_to_the_known_dl_tunnels(void)
         ogs_pfcp_xact_delete_all(node);
     }
     ogs_pfcp_xact_final();
-    mbs_sess->upf_n4mb_seid = 0;
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->upf_n4mb_seid = 0;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -11059,13 +11051,13 @@ static void answer_modification(smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
     memset(&h, 0, sizeof(h));
     h.type = OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE;
     h.sqn = OGS_PFCP_XID_TO_SQN(xact->xid);
-    CHECK(ogs_pfcp_xact_receive(mbs_sess->pfcp_node, &h, &answered) == OGS_OK && answered == xact);
+    CHECK(ogs_pfcp_xact_receive(mbs_sess->upf->pfcp_node, &h, &answered) == OGS_OK && answered == xact);
     if (answered != xact)
         return;
     memset(&rsp, 0, sizeof(rsp));
     rsp.cause.presence = 1;
     rsp.cause.u8 = cause;
-    smf_n4mb_handle_session_modification_response(mbs_sess, answered, &rsp);
+    smf_n4mb_handle_session_modification_response(mbs_sess->upf, answered, &rsp);
 }
 
 /* The answers of the MB-SMF to the ContextUpdate below are waited for with this stream */
@@ -11211,30 +11203,30 @@ static smf_mbs_sess_t *make_multicast_session_at_mb_upf(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
 
-    if (!mbs_sess || !mbs_sess->pfcp_node)
+    if (!mbs_sess || !mbs_sess->upf->pfcp_node)
         return NULL;
     ogs_free(mbs_sess->service_type);
     mbs_sess->service_type = ogs_strdup("MULTICAST");
     mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
-    mbs_sess->upf_n4mb_seid = 0x1234;
-    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
-    mbs_sess->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
-    mbs_sess->ll_ssm.src_ip_addr.addr = htobe32(0x0a000001);
-    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
-    mbs_sess->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
-    mbs_sess->ll_ssm.dest_ip_addr.addr = htobe32(0xe8000001);
-    mbs_sess->c_teid = 0x101;
+    mbs_sess->upf->upf_n4mb_seid = 0x1234;
+    mbs_sess->upf->ll_ssm.src_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->upf->ll_ssm.src_ip_addr.addr = htobe32(0x0a000001);
+    mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.addr = htobe32(0xe8000001);
+    mbs_sess->upf->c_teid = 0x101;
     ogs_pfcp_xact_init();
     return mbs_sess;
 }
 
 static void remove_multicast_session_at_mb_upf(smf_mbs_sess_t *mbs_sess)
 {
-    ogs_pfcp_xact_delete_all(mbs_sess->pfcp_node);
+    ogs_pfcp_xact_delete_all(mbs_sess->upf->pfcp_node);
     ogs_pfcp_xact_final();
     tmgi_stream.common.id = OGS_INVALID_POOL_ID;
-    mbs_sess->upf_n4mb_seid = 0;
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->upf_n4mb_seid = 0;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -11253,7 +11245,7 @@ static void test_multicast_shared_delivery_by_unicast(void)
     CHECK(mbs_sess != NULL);
     if (!mbs_sess)
         return;
-    node = mbs_sess->pfcp_node;
+    node = mbs_sess->upf->pfcp_node;
 
     setup_with_tunnel(mbs_sess, "000001", 0x11223344);
     CHECK(tmgi_answer_status == 0);
@@ -11315,7 +11307,7 @@ static void test_refused_tunnel_of_a_multicast_session(void)
     CHECK(mbs_sess != NULL);
     if (!mbs_sess)
         return;
-    node = mbs_sess->pfcp_node;
+    node = mbs_sess->upf->pfcp_node;
 
     setup_with_tunnel(mbs_sess, "000001", 0x11);
     answer_modification(mbs_sess, ogs_list_last(&node->local_list), OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE);
@@ -11329,7 +11321,7 @@ static void test_refused_tunnel_of_a_multicast_session(void)
 
     /* no PFCP session to modify */
     ogs_pfcp_xact_delete_all(node);
-    mbs_sess->upf_n4mb_seid = 0;
+    mbs_sess->upf->upf_n4mb_seid = 0;
     setup_with_tunnel(mbs_sess, "000002", 0x22);
     CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE);
     CHECK(ogs_list_count(&mbs_sess->dl_tunnel_list) == 1 && ogs_list_count(&mbs_sess->shared_node_list) == 1);
@@ -11349,7 +11341,7 @@ static void test_path_failure_of_the_unicast_shared_delivery(void)
     CHECK(mbs_sess != NULL);
     if (!mbs_sess)
         return;
-    node = mbs_sess->pfcp_node;
+    node = mbs_sess->upf->pfcp_node;
     setup_with_tunnel(mbs_sess, "000001", 0x11);
     answer_modification(mbs_sess, ogs_list_last(&node->local_list), OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
 
@@ -11384,7 +11376,7 @@ static void test_release_of_the_unicast_shared_delivery(void)
     CHECK(mbs_sess != NULL);
     if (!mbs_sess)
         return;
-    node = mbs_sess->pfcp_node;
+    node = mbs_sess->upf->pfcp_node;
     for (i = 1; i <= 3; i++) {
         char gnb[8];
 
@@ -11438,7 +11430,7 @@ static void test_tunnel_shared_by_ng_ran_nodes(void)
     CHECK(mbs_sess != NULL);
     if (!mbs_sess)
         return;
-    node = mbs_sess->pfcp_node;
+    node = mbs_sess->upf->pfcp_node;
 
     /* the second node asks while the MB-UPF has not answered yet: it is answered with the first */
     setup_with_tunnel(mbs_sess, "000001", 0x11);
@@ -11489,7 +11481,7 @@ static void answer_restoration(smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact, 
     memset(&h, 0, sizeof(h));
     h.type = OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE;
     h.sqn = OGS_PFCP_XID_TO_SQN(xact->xid);
-    CHECK(ogs_pfcp_xact_receive(mbs_sess->pfcp_node, &h, &answered) == OGS_OK && answered == xact);
+    CHECK(ogs_pfcp_xact_receive(mbs_sess->upf->pfcp_node, &h, &answered) == OGS_OK && answered == xact);
     if (answered != xact)
         return;
     memset(&rsp, 0, sizeof(rsp));
@@ -11501,7 +11493,7 @@ static void answer_restoration(smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact, 
     rsp.up_f_seid.presence = cause == OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
     rsp.up_f_seid.data = &up_f_seid;
     rsp.up_f_seid.len = sizeof(up_f_seid);
-    smf_n4mb_handle_session_restoration_response(mbs_sess, answered, &rsp);
+    smf_n4mb_handle_session_restoration_response(mbs_sess->upf, answered, &rsp);
 }
 
 /* The last request of \p type that is waiting for the answer of the MB-UPF, and how many there are */
@@ -11534,12 +11526,12 @@ static void test_release_during_a_restoration_deletes_the_restored_session(void)
         CHECK(mbs_sess != NULL);
         if (!mbs_sess) return;
         id = mbs_sess->id;
-        pnode = *mbs_sess->pfcp_node;
+        pnode = *mbs_sess->upf->pfcp_node;
         ogs_list_init(&pnode.local_list);
         ogs_list_init(&pnode.remote_list);
-        mbs_sess->pfcp_node = &pnode;
-        mbs_sess->upf_n4mb_seid = 0x1111;
-        CHECK(smf_mbs_sess_restore_n4mb(mbs_sess) == OGS_OK);
+        mbs_sess->upf->pfcp_node = &pnode;
+        mbs_sess->upf->upf_n4mb_seid = 0x1111;
+        CHECK(smf_mbs_sess_restore_n4mb(mbs_sess->upf) == OGS_OK);
         xact = n4mb_request(&pnode, OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE, &n);
         CHECK(xact != NULL && n == 1);
         if (!xact) return;
@@ -11568,12 +11560,12 @@ static void test_release_during_a_restoration_deletes_the_restored_session(void)
                 h.type = OGS_PFCP_SESSION_DELETION_RESPONSE_TYPE;
                 h.sqn = OGS_PFCP_XID_TO_SQN(deletion->xid);
                 CHECK(ogs_pfcp_xact_receive(&pnode, &h, &answered) == OGS_OK && answered == deletion);
-                smf_n4mb_handle_session_deletion_response(mbs_sess, answered, &deleted);
+                smf_n4mb_handle_session_deletion_response(mbs_sess->upf, answered, &deleted);
             }
         } else if (i == 1) {
             answer_restoration(mbs_sess, xact, OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE, 0);
         } else {
-            CHECK(smf_n4mb_handle_session_establishment_failure(mbs_sess, NULL));
+            CHECK(smf_n4mb_handle_session_establishment_failure(mbs_sess->upf, NULL));
         }
         CHECK(smf_mbs_sess_find_by_id(id) == NULL);
         ogs_pfcp_xact_delete_all(&pnode);
@@ -11594,12 +11586,12 @@ static void test_create_goes_on_through_a_restart_of_the_mbupf(void)
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
     ogs_pfcp_xact_init();
-    pnode = *mbs_sess->pfcp_node;
+    pnode = *mbs_sess->upf->pfcp_node;
     ogs_list_init(&pnode.local_list);
     ogs_list_init(&pnode.remote_list);
     pnode.t_no_heartbeat = ogs_timer_add(ogs_app()->timer_mgr, NULL, NULL);
-    mbs_sess->pfcp_node = &pnode;
-    CHECK(smf_5gc_pfcp_n4mb_send_session_establishment_request(mbs_sess, 0, NULL) == OGS_OK);
+    mbs_sess->upf->pfcp_node = &pnode;
+    CHECK(smf_5gc_pfcp_n4mb_send_session_establishment_request(mbs_sess->upf, 0, NULL) == OGS_OK);
 
     memset(&sm, 0, sizeof(sm));
     memset(&e, 0, sizeof(e));
@@ -11608,18 +11600,18 @@ static void test_create_goes_on_through_a_restart_of_the_mbupf(void)
     pnode.restoration_required = true;
     smf_pfcp_state_associated(&sm, &e);
     n4mb_request(&pnode, OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE, &n);
-    CHECK(n == 1 && !mbs_sess->restoring);
+    CHECK(n == 1 && !mbs_sess->upf->restoring);
 
     memset(&other, 0, sizeof(other));
     other.sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
     ogs_list_add(&ogs_pfcp_self()->pfcp_peer_list, &other);
-    CHECK(smf_mbs_node_failed(&pnode) == 0 && mbs_sess->pfcp_node == &pnode && !mbs_sess->relocating);
+    CHECK(smf_mbs_node_failed(&pnode) == 0 && mbs_sess->upf->pfcp_node == &pnode && !mbs_sess->upf->relocating);
     ogs_list_remove(&ogs_pfcp_self()->pfcp_peer_list, &other);
 
     ogs_timer_delete(pnode.t_no_heartbeat);
     ogs_pfcp_xact_delete_all(&pnode);
     ogs_pfcp_xact_final();
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -11645,8 +11637,8 @@ static void test_mbs_chf_session_events(void)
     ogs_free(mbs_sess->service_type);
     mbs_sess->service_type = ogs_strdup("MULTICAST");
     mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
-    node = mbs_sess->pfcp_node;
-    mbs_sess->pfcp_node = NULL;
+    node = mbs_sess->upf->pfcp_node;
+    mbs_sess->upf->pfcp_node = NULL;
 
     /* the activity status: one Charging Data Request [Update] for each change, none for the value it has */
     items = OpenAPI_list_create();
@@ -11673,8 +11665,8 @@ static void test_mbs_chf_session_events(void)
     OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServiceArea/taiList", NULL, context_update));
     CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(smf_mbs_chf_containers_waiting(mbs_sess) == 2);
-    mbs_sess->restoring = true;
-    CHECK(smf_mbs_sess_restoration_response(mbs_sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED));
+    mbs_sess->upf->restoring = true;
+    CHECK(smf_mbs_sess_restoration_response(mbs_sess->upf, OGS_PFCP_CAUSE_REQUEST_ACCEPTED));
     CHECK(chf_test.sends == 2 && smf_mbs_chf_containers_waiting(mbs_sess) == 3);
 
     /* with a URR at the MB-UPF: the query goes first, the change after it, and the Update with the answer to the query */
@@ -11682,8 +11674,8 @@ static void test_mbs_chf_session_events(void)
     ogs_list_init(&pnode.local_list);
     ogs_list_init(&pnode.remote_list);
     pnode.up_function_features.mbsch = 1;
-    mbs_sess->pfcp_node = &pnode;
-    mbs_sess->upf_n4mb_seid = 0x1234;
+    mbs_sess->upf->pfcp_node = &pnode;
+    mbs_sess->upf->upf_n4mb_seid = 0x1234;
     CHECK(smf_mbs_charging_configure("true", "1000", "60"));
     CHECK(smf_mbs_sess_charging_urr(mbs_sess) != NULL);
     ogs_pfcp_xact_init();
@@ -11725,8 +11717,8 @@ static void test_mbs_chf_session_events(void)
 
     ogs_pfcp_xact_delete_all(&pnode);
     ogs_pfcp_xact_final();
-    mbs_sess->upf_n4mb_seid = 0;
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->upf_n4mb_seid = 0;
+    mbs_sess->upf->pfcp_node = NULL;
     CHECK(smf_mbs_charging_configure("false", NULL, NULL));
     smf_mbs_chf_set_sender(NULL);
     smf_mbs_chf_set_continue(NULL);
@@ -11798,7 +11790,7 @@ static void test_policy_association_ends_with_the_session(void)
     if (!mbs_sess) return;
     id = mbs_sess->id;
     mbs_sess->pcf_policy_id = ogs_strdup("42");
-    CHECK(smf_n4mb_handle_session_establishment_failure(mbs_sess, NULL));
+    CHECK(smf_n4mb_handle_session_establishment_failure(mbs_sess->upf, NULL));
     CHECK(smf_mbs_sess_find_by_id(id) == mbs_sess);
     pcf_test_deleted(mbs_sess);
     CHECK(smf_mbs_sess_find_by_id(id) == NULL);
@@ -11840,7 +11832,7 @@ static void test_policy_association_ends_with_the_session(void)
     if (!mbs_sess) return;
     id = mbs_sess->id;
     mbs_sess->pcf_policy_id = ogs_strdup("42");
-    CHECK(smf_n4mb_handle_session_establishment_failure(mbs_sess, NULL));
+    CHECK(smf_n4mb_handle_session_establishment_failure(mbs_sess->upf, NULL));
     CHECK(pcf_sent.count == 1 && smf_mbs_sess_find_by_id(id) == NULL);
 
     memset(&pcf_sent, 0, sizeof(pcf_sent));
@@ -11854,7 +11846,7 @@ static void test_refused_apply_action_is_sent_once_more(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     const char *new_info = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}";
-    ogs_pfcp_node_t *node = mbs_sess ? mbs_sess->pfcp_node : NULL;
+    ogs_pfcp_node_t *node = mbs_sess ? mbs_sess->upf->pfcp_node : NULL;
     ogs_pfcp_xact_t *xact;
     OpenAPI_list_t *items;
     uint32_t xid;
@@ -11865,7 +11857,7 @@ static void test_refused_apply_action_is_sent_once_more(void)
     ogs_free(mbs_sess->service_type);
     mbs_sess->service_type = ogs_strdup("MULTICAST");
     mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
-    mbs_sess->upf_n4mb_seid = 0x1234;
+    mbs_sess->upf->upf_n4mb_seid = 0x1234;
     /* the requests are made; without a PFCP socket they go nowhere */
     ogs_pfcp_xact_init();
     memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
@@ -11926,8 +11918,8 @@ static void test_refused_apply_action_is_sent_once_more(void)
 out:
     ogs_pfcp_xact_delete_all(node);
     ogs_pfcp_xact_final();
-    mbs_sess->upf_n4mb_seid = 0;
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->upf_n4mb_seid = 0;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -12080,7 +12072,7 @@ static void test_multicast_area_update_goes_to_the_joined_ues(void)
 
     n1n2_sent_reset();
     join_answer_reset();
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
     smf_ue_remove(ue1);
     smf_ue_remove(ue2);
@@ -12142,7 +12134,7 @@ static smf_mbs_sess_t *joined_session(smf_sess_t **sess, int n)
     ogs_assert(mbs_sess);
     ogs_free(mbs_sess->service_type);
     mbs_sess->service_type = ogs_strdup("MULTICAST");
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     for (i = 0; i < n; i++)
         smf_mbs_sess_add_joined_ue(mbs_sess, sess[i]->id);
     return mbs_sess;
@@ -12469,7 +12461,7 @@ static void test_activation_goes_once_to_each_joined_pdu_session(void)
 
     n1n2_sent_reset();
     OpenAPI_list_free(supi_list);
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
     smf_ue_remove(ue);
 }
@@ -12508,7 +12500,7 @@ static void test_activation_sets_up_a_deactivated_user_plane(void)
 
     n1n2_sent_reset();
     OpenAPI_list_free(supi_list);
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
     smf_ue_remove(ue);
 }
@@ -12756,7 +12748,7 @@ static void test_activation_reaches_only_the_deactivated_user_planes(void)
 
     n1n2_sent_reset();
     ogs_sbi_xact_remove_all(&mbs_sess->sbi);
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
     smf_ue_remove(ue1);
     smf_ue_remove(ue2);
@@ -12820,7 +12812,7 @@ static void test_reachability_goes_to_the_amf_of_each_ue(void)
     CHECK(n1n2_sent.count == 0);
 
     ogs_sbi_xact_remove_all(&mbs_sess->sbi);
-    mbs_sess->pfcp_node = NULL;
+    mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
     smf_ue_remove(ue1);
     smf_ue_remove(ue2);
@@ -13825,8 +13817,8 @@ static void test_tmgi_expiry_releases_its_sessions(void)
     own_sess_id = own->id;
     shared_sess_id = shared->id;
     live_sess_id = live->id;
-    own->pfcp_node = shared->pfcp_node = live->pfcp_node = NULL;
-    own->upf_n4mb_seid = shared->upf_n4mb_seid = live->upf_n4mb_seid = 1;
+    own->upf->pfcp_node = shared->upf->pfcp_node = live->upf->pfcp_node = NULL;
+    own->upf->upf_n4mb_seid = shared->upf->upf_n4mb_seid = live->upf->upf_n4mb_seid = 1;
 
     CHECK(smf_mbs_subsc_add(own, SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY) |
                 SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS),
@@ -13860,7 +13852,7 @@ static void test_tmgi_expiry_releases_its_sessions(void)
     if (waiting) {
         ogs_pool_id_t waiting_id = waiting->id;
 
-        waiting->pfcp_node = NULL;
+        waiting->upf->pfcp_node = NULL;
         ogs_free(waiting->tmgi->expiration_time);
         waiting->tmgi->expiration_time = ogs_strdup("2020-01-01T00:00:00Z");
         waiting->pcf_pending = 1;
@@ -13871,7 +13863,7 @@ static void test_tmgi_expiry_releases_its_sessions(void)
         smf_tmgi_expiry_expired();
         CHECK(smf_mbs_sess_find_by_id(waiting_id) == waiting && !waiting->release_triggered);
         CHECK(smf_tmgi_expiry_scheduled());
-        waiting->upf_n4mb_seid = 1;
+        waiting->upf->upf_n4mb_seid = 1;
         smf_tmgi_expiry_expired();
         CHECK(smf_mbs_sess_find_by_id(waiting_id) == NULL);
     }

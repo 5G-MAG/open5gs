@@ -208,7 +208,7 @@ static OpenAPI_qos_info_t *build_qos_info(smf_mbs_sess_t *mbs_sess, const smf_mb
 
 static bool has_multicast_transport(const smf_mbs_sess_t *mbs_sess)
 {
-    return mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6;
+    return mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->upf->ll_ssm.dest_ip_addr.ipv6;
 }
 
 /* === Reports === */
@@ -246,8 +246,8 @@ static OpenAPI_context_status_event_report_t *build_report(smf_mbs_sess_t *mbs_s
     case OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE:
         if (!has_multicast_transport(mbs_sess))
             return NULL;
-        transport = OpenAPI_multicast_transport_address_change_info_create(ogs_sbi_build_ssm(&mbs_sess->ll_ssm),
-                mbs_sess->c_teid, mbs_sess->location_dependent, mbs_sess->area_session_id);
+        transport = OpenAPI_multicast_transport_address_change_info_create(ogs_sbi_build_ssm(&mbs_sess->upf->ll_ssm),
+                mbs_sess->upf->c_teid, mbs_sess->location_dependent, mbs_sess->area_session_id);
         break;
     case OpenAPI_context_status_event_type_SECURITY_INFO:
         if (!mbs_sess->mbs_security_context)
@@ -484,7 +484,7 @@ static OpenAPI_mbs_context_info_t *build_context_info(smf_mbs_sess_t *mbs_sess)
     return OpenAPI_mbs_context_info_create(
             mbs_sess->start_time ? ogs_strdup(mbs_sess->start_time) : NULL,
             mbs_sess->any_ue_ind, mbs_sess->any_ue_ind,
-            transport ? ogs_sbi_build_ssm(&mbs_sess->ll_ssm) : NULL, transport, mbs_sess->c_teid,
+            transport ? ogs_sbi_build_ssm(&mbs_sess->upf->ll_ssm) : NULL, transport, mbs_sess->upf->c_teid,
             false, area, area_info_list);
 }
 

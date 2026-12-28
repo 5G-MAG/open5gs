@@ -232,10 +232,10 @@ static void charge_tunnel(smf_mbs_sess_t *mbs_sess, const smf_mbs_dl_tunnel_t *t
     bool query = smf_mbs_sess_has_charging_urr(mbs_sess);
     smf_n4mb_modification_t mod;
 
-    if (query && !told && mbs_sess->upf_n4mb_seid) {
+    if (query && !told && mbs_sess->upf->upf_n4mb_seid) {
         memset(&mod, 0, sizeof(mod));
         mod.query_all_urrs = true;
-        query = smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) == OGS_OK;
+        query = smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess->upf, &mod) == OGS_OK;
     }
     if (tunnel->n19mb)
         /* "Connection established with UPF" and "Connection released with UPF" */
@@ -444,24 +444,18 @@ int smf_mbs_sess_remove_tunnels_without_shared_delivery(
     return removed;
 }
 
-/* No DL tunnel is left: the FARs send by unicast no more. Returns true when a FAR changed. */
-static bool clear_unicast_flag(smf_mbs_sess_t *mbs_sess)
+/* No DL tunnel is left: the FARs send by unicast no more. Returns true when their Apply Action changed. */
+static bool clear_unicast_flag(smf_mbs_upf_t *upf)
 {
-    ogs_pfcp_far_t *far = NULL;
-    bool changed = false;
-
-    ogs_list_for_each(&mbs_sess->pfcp.far_list, far) {
-        if (!(far->apply_action & OGS_PFCP_APPLY_ACTION_MBSU))
-            continue;
-        far->apply_action &= ~OGS_PFCP_APPLY_ACTION_MBSU;
-        /* The Apply Action is DROP, TS 29.244 V19.6.0 clause 5.34.2.2: “if only unicast transport is used over N3mb
-         * or N19mb and N3mb/N19mb DL F-TEIDs are not known yet”: no LL SSM was assigned to the session (the MB-UPF gave
-         * none) and the last DL tunnel is gone */
-        if (!mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6)
-            far->apply_action = OGS_PFCP_APPLY_ACTION_DROP;
-        changed = true;
-    }
-    return changed;
+    if (!(upf->apply_action & OGS_PFCP_APPLY_ACTION_MBSU))
+        return false;
+    upf->apply_action &= ~OGS_PFCP_APPLY_ACTION_MBSU;
+    /* The Apply Action is DROP, TS 29.244 V19.6.0 clause 5.34.2.2: “if only unicast transport is used over N3mb
+     * or N19mb and N3mb/N19mb DL F-TEIDs are not known yet”: no LL SSM was assigned to the session (the MB-UPF gave
+     * none) and the last DL tunnel is gone */
+    if (!upf->ll_ssm.dest_ip_addr.ipv4 && !upf->ll_ssm.dest_ip_addr.ipv6)
+        upf->apply_action = OGS_PFCP_APPLY_ACTION_DROP;
+    return true;
 }
 
 bool smf_mbs_sess_forget_refused_tunnel(smf_mbs_sess_t *mbs_sess, uint16_t unicast_params_id)
@@ -481,7 +475,7 @@ bool smf_mbs_sess_forget_refused_tunnel(smf_mbs_sess_t *mbs_sess, uint16_t unica
         found = true;
     }
     if (found && ogs_list_empty(&mbs_sess->dl_tunnel_list))
-        clear_unicast_flag(mbs_sess);
+        clear_unicast_flag(mbs_sess->upf);
     return found;
 }
 
@@ -800,8 +794,8 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
     /* The PFCP session of an MBS session whose restoration after an MB-UPF restart is pending is not at the MB-UPF
      * yet (TS 23.527 V18.6.0 clause 8.2.2: the MB-SMF "may start restoring the PFCP sessions ... by following PFCP
      * requirements for establishing a PFCP session"), so the changes wait for it. */
-    if (mbs_sess->restoring || mbs_sess->relocating) {
-        smf_mbs_tunnel_changes_t *deferred = &mbs_sess->deferred_tunnel_changes;
+    if (mbs_sess->upf->restoring || mbs_sess->upf->relocating) {
+        smf_mbs_tunnel_changes_t *deferred = &mbs_sess->upf->deferred_tunnel_changes;
 
         for (i = 0; i < changes->count; i++) {
             if (deferred->count >= SMF_MBS_MAX_TUNNEL_CHANGES) {
@@ -818,7 +812,6 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
     for (i = 0; i < changes->count; i++) {
         const smf_mbs_tunnel_change_t *change = &changes->change[i];
         smf_n4mb_modification_t mod;
-        ogs_pfcp_far_t *far = NULL;
         bool unicast = !ogs_list_empty(&mbs_sess->dl_tunnel_list);
 
         memset(&mod, 0, sizeof(mod));
@@ -837,19 +830,17 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
         /* TS 29.244 V18.10.0 cl. 5.34.2.2: "the MB-SMF shall send a PFCP Session Modification Request to change the
          * FAR by setting the Apply Action to "MBSU", together with one or more Add MBS Unicast Parameters". The flag
          * is set with the first tunnel given and cleared with the last one taken away. */
-        ogs_list_for_each(&mbs_sess->pfcp.far_list, far) {
-            if (change->has_add && !(far->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)) {
-                /* "One and only one of the DROP, FORW, BUFF, IPMA, IPMD and (FFSM and/or MBSU) flags shall be set to
-                 * "1"" (TS 29.244 V18.10.0 clause 8.2.26): the DROP of a session whose DL tunnels were not known
-                 * gives way to MBSU */
-                if (far->apply_action & OGS_PFCP_APPLY_ACTION_DROP)
-                    far->apply_action = OGS_PFCP_APPLY_ACTION_MBSU;
-                else
-                    far->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
-                mod.update_apply_action = true;
-            }
+        if (change->has_add && !(mbs_sess->upf->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)) {
+            /* "One and only one of the DROP, FORW, BUFF, IPMA, IPMD and (FFSM and/or MBSU) flags shall be set to
+             * "1"" (TS 29.244 V18.10.0 clause 8.2.26): the DROP of a session whose DL tunnels were not known
+             * gives way to MBSU */
+            if (mbs_sess->upf->apply_action & OGS_PFCP_APPLY_ACTION_DROP)
+                mbs_sess->upf->apply_action = OGS_PFCP_APPLY_ACTION_MBSU;
+            else
+                mbs_sess->upf->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
+            mod.update_apply_action = true;
         }
-        if (!change->has_add && !unicast && i == changes->count - 1 && clear_unicast_flag(mbs_sess))
+        if (!change->has_add && !unicast && i == changes->count - 1 && clear_unicast_flag(mbs_sess->upf))
             mod.update_apply_action = true;
 
         if (i == changes->count - 1) {
@@ -857,7 +848,7 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
             mod.modify_flags = changes->modify_flags;
         }
 
-        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK) {
+        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess->upf, &mod) != OGS_OK) {
             ogs_error("The MB-UPF could not be told of the N3mb DL tunnel change [%d] of mbsSessionRef[%s]", i,
                     mbs_sess->mbs_session_ref);
             failures++;
@@ -891,29 +882,21 @@ void smf_mbs_sess_send_tunnels_to_added_flows(smf_mbs_sess_t *mbs_sess, const sm
         memset(&mod, 0, sizeof(mod));
         mod.tunnel = &change;
         mod.tunnel_flows = flows;
-        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
+        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess->upf, &mod) != OGS_OK)
             ogs_error("The MB-UPF could not be told of the N3mb DL tunnel of NG-RAN [%s] for the new flows of "
                     "mbsSessionRef[%s]", tunnel->ran_id, mbs_sess->mbs_session_ref);
     }
 }
 
-bool smf_mbs_sess_drop_until_dl_tunnels(smf_mbs_sess_t *mbs_sess)
+bool smf_mbs_sess_drop_until_dl_tunnels(smf_mbs_upf_t *upf)
 {
-    ogs_pfcp_far_t *far = NULL;
-    bool changed = false;
+    ogs_assert(upf);
 
-    ogs_assert(mbs_sess);
-
-    if (mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6)
+    if (upf->ll_ssm.dest_ip_addr.ipv4 || upf->ll_ssm.dest_ip_addr.ipv6 ||
+            !(upf->apply_action & OGS_PFCP_APPLY_ACTION_FSSM))
         return false;
-
-    ogs_list_for_each(&mbs_sess->pfcp.far_list, far) {
-        if (far->apply_action & OGS_PFCP_APPLY_ACTION_FSSM) {
-            far->apply_action = OGS_PFCP_APPLY_ACTION_DROP;
-            changed = true;
-        }
-    }
-    return changed;
+    upf->apply_action = OGS_PFCP_APPLY_ACTION_DROP;
+    return true;
 }
 
 /* TS 23.247 V19.3.0 clause 4.3: "Inactive state: Multicast MBS session is established but no MBS data is transmitted
@@ -926,19 +909,21 @@ bool smf_mbs_sess_forwarding_stopped(const smf_mbs_sess_t *mbs_sess)
             mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE;
 }
 
-int smf_mbs_sess_send_apply_action(smf_mbs_sess_t *mbs_sess)
+int smf_mbs_sess_send_apply_action(smf_mbs_upf_t *upf)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
     smf_n4mb_modification_t mod;
     int rv;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
 
     memset(&mod, 0, sizeof(mod));
     mod.update_apply_action = true;
     mod.modify_flags = OGS_PFCP_MODIFY_MBS_APPLY_ACTION;
     /* TS 29.244 V19.6.0 clause 5.34.2.4: at the activation, "optionally including a User Plane Inactivity Timer IE" */
     mod.inactivity_timer = smf_mbs_sess_inactivity_timer(mbs_sess);
-    rv = smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod);
+    rv = smf_5gc_pfcp_n4mb_send_session_modification_request(upf, &mod);
     if (rv != OGS_OK)
         ogs_error("The MB-UPF could not be told of the Apply Action of the FARs of mbsSessionRef[%s]",
                 mbs_sess->mbs_session_ref);

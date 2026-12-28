@@ -231,7 +231,7 @@ static void test_join_of_a_session_of_another_mb_smf(void)
     if (!copy)
         return;
     CHECK(copy->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE);
-    CHECK(copy->c_teid == 257 && copy->mbs_service_area && copy->any_ue_ind);
+    CHECK(copy->upf->c_teid == 257 && copy->mbs_service_area && copy->any_ue_ind);
     flow = ogs_list_first(&copy->mbs_qos_flow_list);
     CHECK(flow && flow->qfi == 3 && flow->five_qi == 9 && flow->arp_priority_level == 4);
 
@@ -240,7 +240,7 @@ static void test_join_of_a_session_of_another_mb_smf(void)
     CHECK(copy->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE);
     CHECK(notify(path, "\"eventType\":\"MULT_TRANS_ADD_CHANGE\",\"multicastTransAddInfo\":{\"llSsm\":"
                 LL_SSM("232.0.0.2") ",\"cTeid\":300}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
-    CHECK(copy->c_teid == 300);
+    CHECK(copy->upf->c_teid == 300);
     CHECK(notify(path, "\"eventType\":\"SERVICE_AREA_INFO\",\"mbsServiceArea\":" AREA("000009")) ==
             OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(!smf_mbs_sess_serves_location(copy, &sess->nr_tai, &sess->nr_cgi));
@@ -436,7 +436,7 @@ static void test_the_subscription_is_renewed(void)
     CHECK(request != NULL);
     if (request)
         answer_sent(request, OGS_SBI_HTTP_STATUS_CREATED, MB_SMF_A SUBSCRIPTIONS "/79", CONTEXT("ABCD06"));
-    CHECK(copy_of("ABCD06") && smf_mbs_sess_num_joined_ues(copy_of("ABCD06")) == 1 && copy_of("ABCD06")->c_teid == 257);
+    CHECK(copy_of("ABCD06") && smf_mbs_sess_num_joined_ues(copy_of("ABCD06")) == 1 && copy_of("ABCD06")->upf->c_teid == 257);
     CHECK(copy_of("ABCD06") && ogs_list_count(&copy_of("ABCD06")->mbs_qos_flow_list) == 1);
     end(sess);
     idle_time_passes();
@@ -501,7 +501,7 @@ static void test_the_smf_asks_for_the_delivery_to_a_upf(void)
     CHECK(request && !strstr(request->body, "dlTunnelInfo"));
     if (request)
         answer_sent(request, OGS_SBI_HTTP_STATUS_OK, NULL, "{\"llSsm\":" LL_SSM("232.0.0.7") ",\"cTeid\":777}");
-    CHECK(copy->c_teid == 777 && copy->ll_ssm.dest_ip_addr.addr == inet_addr("232.0.0.7"));
+    CHECK(copy->upf->c_teid == 777 && copy->upf->ll_ssm.dest_ip_addr.addr == inet_addr("232.0.0.7"));
     end(sess);
     idle_time_passes();
 }
@@ -653,7 +653,7 @@ static void test_the_pdu_sessions_follow_the_mb_smf(void)
 
     CHECK(notify(path, "\"eventType\":\"MULT_TRANS_ADD_CHANGE\",\"multicastTransAddInfo\":{\"llSsm\":"
                 LL_SSM("232.0.0.8") ",\"cTeid\":301}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
-    CHECK(with_another_ssm == copy && copy->c_teid == 301);
+    CHECK(with_another_ssm == copy && copy->upf->c_teid == 301);
 
     end(sess);
     CHECK(smf_mbs_individual_delivery_configure(NULL, NULL));

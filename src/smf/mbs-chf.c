@@ -1218,11 +1218,11 @@ void smf_mbs_chf_session_event(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_trigger_e t
         return;
 
     /* a PFCP session just established has no usage yet */
-    if (trigger != SMF_MBS_CHF_TRIGGER_UPF_ESTABLISHED && mbs_sess->upf_n4mb_seid &&
+    if (trigger != SMF_MBS_CHF_TRIGGER_UPF_ESTABLISHED && mbs_sess->upf->upf_n4mb_seid &&
             smf_mbs_sess_has_charging_urr(mbs_sess)) {
         memset(&mod, 0, sizeof(mod));
         mod.query_all_urrs = true;
-        query_follows = smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) == OGS_OK;
+        query_follows = smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess->upf, &mod) == OGS_OK;
     }
     chargeable_event(mbs_sess, trigger, NULL, query_follows);
 }

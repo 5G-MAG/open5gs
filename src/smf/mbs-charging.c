@@ -82,7 +82,7 @@ ogs_pfcp_urr_t *smf_mbs_sess_charging_urr(smf_mbs_sess_t *mbs_sess)
 
     if (!charging_on)
         return NULL;
-    if (!mbs_sess->pfcp_node || !mbs_sess->pfcp_node->up_function_features.mbsch) {
+    if (!mbs_sess->upf->pfcp_node || !mbs_sess->upf->pfcp_node->up_function_features.mbsch) {
         ogs_warn("MBS Session mbsSessionRef[%s]: MBS charging is requested, but the MB-UPF does not set MBSCH; "
                 "no URR is provisioned", mbs_sess->mbs_session_ref);
         return NULL;
@@ -226,6 +226,6 @@ bool smf_mbs_sess_has_charging_urr(smf_mbs_sess_t *mbs_sess)
 {
     ogs_assert(mbs_sess);
 
-    return charging_on && !ogs_list_empty(&mbs_sess->pfcp.urr_list) && mbs_sess->pfcp_node &&
-        mbs_sess->pfcp_node->up_function_features.mbsch;
+    return charging_on && !ogs_list_empty(&mbs_sess->pfcp.urr_list) && mbs_sess->upf->pfcp_node &&
+        mbs_sess->upf->pfcp_node->up_function_features.mbsch;
 }

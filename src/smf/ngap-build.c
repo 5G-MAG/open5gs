@@ -1588,7 +1588,7 @@ ogs_pkbuf_t *ngap_build_mbs_session_setup_or_modification_request_transfer(smf_m
 
 static bool has_ll_ssm(const smf_mbs_sess_t *mbs_sess)
 {
-    return mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6;
+    return mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->upf->ll_ssm.dest_ip_addr.ipv6;
 }
 
 /* MBS Session TNL Information 5GC, TS 38.413 V19.4.0 clause 9.3.2.15: location independent, the Shared NG-U Multicast TNL
@@ -1606,9 +1606,9 @@ static NGAP_MBS_SessionTNLInfo5GC_t *mbs_session_tnl_info_5gc(smf_mbs_sess_t *mb
         if (has_ll_ssm(part)) {
             shared = CALLOC(1, sizeof(*shared));
             ogs_assert(shared);
-            ogs_asn_ip_to_BIT_STRING(&part->ll_ssm.dest_ip_addr, &shared->iP_MulticastAddress);
-            ogs_asn_ip_to_BIT_STRING(&part->ll_ssm.src_ip_addr, &shared->iP_SourceAddress);
-            ogs_asn_uint32_to_OCTET_STRING(part->c_teid, &shared->gTP_TEID);
+            ogs_asn_ip_to_BIT_STRING(&part->upf->ll_ssm.dest_ip_addr, &shared->iP_MulticastAddress);
+            ogs_asn_ip_to_BIT_STRING(&part->upf->ll_ssm.src_ip_addr, &shared->iP_SourceAddress);
+            ogs_asn_uint32_to_OCTET_STRING(part->upf->c_teid, &shared->gTP_TEID);
             if (!info) {
                 info = CALLOC(1, sizeof(*info));
                 ogs_assert(info);
@@ -2164,13 +2164,13 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
         message.sharedNGU_MulticastTNLInformation = sharedNGU_MulticastTNLInformation;
 
         iP_MulticastAddress = &sharedNGU_MulticastTNLInformation->iP_MulticastAddress;
-        ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.dest_ip_addr, iP_MulticastAddress);
+        ogs_asn_ip_to_BIT_STRING(&mbs_sess->upf->ll_ssm.dest_ip_addr, iP_MulticastAddress);
 
         iP_SourceAddress = &sharedNGU_MulticastTNLInformation->iP_SourceAddress;
-        ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.src_ip_addr, iP_SourceAddress);
+        ogs_asn_ip_to_BIT_STRING(&mbs_sess->upf->ll_ssm.src_ip_addr, iP_SourceAddress);
 
         gTP_TEID = &sharedNGU_MulticastTNLInformation->gTP_TEID;
-        ogs_asn_uint32_to_OCTET_STRING(mbs_sess->c_teid, gTP_TEID);
+        ogs_asn_uint32_to_OCTET_STRING(mbs_sess->upf->c_teid, gTP_TEID);
     }
 
     // MBS QoS Flows To Be Setup List (M) -- 9.3.1.236, as in the broadcast transfer above

@@ -1462,10 +1462,10 @@ bool smf_nmbsmf_handle_mbs_session_create(
          * per MBS session over N4mb (one QER each, in a PFCP message that holds that many). TS 29.500 V19.7.1 table
          * 5.2.7.2-1, row INSUFFICIENT_RESOURCES, "500 Internal Server Error": "The request is rejected due to
          * insufficient resources." */
-        ogs_error("MBS Session Create: %s", mbs_sess->pfcp_node ?
+        ogs_error("MBS Session Create: %s", mbs_sess->upf->pfcp_node ?
                 "more MBS QoS flows than can be provisioned over N4mb" : "no MB-UPF to serve the MBS session");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
-            message, "Insufficient resources", mbs_sess->pfcp_node ?
+            message, "Insufficient resources", mbs_sess->upf->pfcp_node ?
             "MBS Session Create failed, too many MBS QoS flows for this MB-SMF" :
             "MBS Session Create failed, no MB-UPF to serve the MBS session",
             NMBSMF_MBSSESSION_INSUFFICIENT_RESOURCES);
@@ -1581,16 +1581,16 @@ void smf_nmbsmf_mbs_session_charged_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
     ogs_assert(mbs_sess);
     ogs_assert(stream);
 
-    if (smf_5gc_pfcp_n4mb_send_session_establishment_request(mbs_sess, 0, stream) != OGS_OK)
-        smf_n4mb_handle_session_establishment_failure(mbs_sess, stream);
+    if (smf_5gc_pfcp_n4mb_send_session_establishment_request(mbs_sess->upf, 0, stream) != OGS_OK)
+        smf_n4mb_handle_session_establishment_failure(mbs_sess->upf, stream);
 }
 
 void smf_nmbsmf_mbs_session_release_n4mb(smf_mbs_sess_t *mbs_sess)
 {
     ogs_assert(mbs_sess);
 
-    if (mbs_sess->pfcp_node && mbs_sess->upf_n4mb_seid &&
-            smf_5gc_pfcp_n4mb_send_session_deletion_request(mbs_sess) == OGS_OK)
+    if (mbs_sess->upf->pfcp_node && mbs_sess->upf->upf_n4mb_seid &&
+            smf_5gc_pfcp_n4mb_send_session_deletion_request(mbs_sess->upf) == OGS_OK)
         return;
     smf_nmbsmf_mbs_session_close(mbs_sess);
 }
@@ -1619,7 +1619,7 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
 
     /* while the session is being restored the MB-UPF has not given the UP F-SEID to delete it with: the answer to the
      * restoration goes on with the release */
-    if (!mbs_sess->restoring && !mbs_sess->relocating)
+    if (!mbs_sess->upf->restoring && !mbs_sess->upf->relocating)
         smf_nmbsmf_mbs_session_release_n4mb(mbs_sess);
 
     /*********************************************************************
@@ -1798,13 +1798,13 @@ static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
         memset(&mod, 0, sizeof(mod));
         mod.flows = &update->flow_change;
         mod.modify_flags = OGS_PFCP_MODIFY_MBS_FLOWS;
-        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
+        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess->upf, &mod) != OGS_OK)
             ogs_error("MBS Session Update: the MB-UPF could not be told of the change of the QoS flows "
                     "(mbsSessionRef[%s])", mbs_sess->mbs_session_ref);
         smf_mbs_sess_send_tunnels_to_added_flows(mbs_sess, &update->flow_change);
         /* the Create FAR of a new flow forwards: in an inactive session it drops */
         if (update->flow_change.num_added && smf_mbs_sess_forwarding_stopped(mbs_sess))
-            smf_mbs_sess_send_apply_action(mbs_sess);
+            smf_mbs_sess_send_apply_action(mbs_sess->upf);
     }
 
     /* TS 23.247 V19.3.0 cl. 7.3.3 step 2: for a broadcast MBS session "The MB-SMF sends Namf_MBSBroadcast_
@@ -1975,7 +1975,7 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
      * 8.2.2) and is not there to be told of a change of the QoS flows: the update is refused instead of being applied
      * to the MB-SMF alone. TS 29.500 V19.7.1 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error": "The
      * request is rejected due to generic error condition in the NF." (no clause names a cause for this case) */
-    if (mbs_sess->restoring || mbs_sess->relocating) {
+    if (mbs_sess->upf->restoring || mbs_sess->upf->relocating) {
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, message,
                 "Internal Server Error", "Requested MBS Session Update failed, the MBS session is being restored at "
                 "the MB-UPF", NMBSMF_MBSSESSION_SYSTEM_FAILURE);
@@ -2293,11 +2293,11 @@ static bool send_shared_delivery_answer(
     ogs_assert(n2_mbs_sm_info);
 
     if (!unicast) {
-        LlSsm = ogs_sbi_build_ssm(&mbs_sess->ll_ssm);
+        LlSsm = ogs_sbi_build_ssm(&mbs_sess->upf->ll_ssm);
         ogs_assert(LlSsm);
     }
     ContextUpdateRspData = OpenAPI_nmbsmf_context_update_rsp_data_create(
-            LlSsm, !unicast /* is_c_teid */, unicast ? 0 : mbs_sess->c_teid, n2_mbs_sm_info);
+            LlSsm, !unicast /* is_c_teid */, unicast ? 0 : mbs_sess->upf->c_teid, n2_mbs_sm_info);
     ogs_assert(ContextUpdateRspData);
 
     sendmsg.NmbsmfContextUpdateRspData = ContextUpdateRspData;
@@ -2388,7 +2388,7 @@ void smf_nmbsmf_shared_tunnel_answered(
 static bool wait_for_tunnel_changes(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, uint64_t modify_flags,
         smf_mbs_tunnel_changes_t *changes, bool *failed)
 {
-    bool waits = changes->count > 0 && !mbs_sess->restoring && !mbs_sess->relocating;
+    bool waits = changes->count > 0 && !mbs_sess->upf->restoring && !mbs_sess->upf->relocating;
 
     *failed = false;
     if (!changes->count)
@@ -2563,7 +2563,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         return ok;
     }
 
-    if (!mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
+    if (!mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->upf->ll_ssm.dest_ip_addr.ipv6) {
         /* the MB-UPF has not answered the establishment of the session, or gave no LL SSM */
         ogs_warn("ContextUpdate: session found, but no multicast transport address established yet");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE,

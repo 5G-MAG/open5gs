@@ -155,7 +155,8 @@ void smf_context_init(void)
 
     ogs_pool_init(&smf_sess_pool, ogs_app()->pool.sess);
     /* the MBS sessions take their CP F-SEID from the same pool */
-    ogs_pool_init(&smf_n4_seid_pool, (ogs_app()->pool.sess + ogs_global_conf()->max.mbs.mbs_sessions));
+    ogs_pool_init(&smf_n4_seid_pool,
+            ogs_app()->pool.sess + ogs_global_conf()->max.mbs.mbs_sessions * SMF_MBS_MAX_NUM_OF_UPF);
     ogs_pool_random_id_generate(&smf_n4_seid_pool);
 
     /* TS 23.003 V18.8.0 clause 30.2: "MBS Service ID consists of a 6-digit fixed-length hexadecimal number
@@ -178,6 +179,8 @@ void smf_context_init(void)
     ogs_assert(self.imsi_hash);
     self.smf_n4_seid_hash = ogs_hash_make();
     ogs_assert(self.smf_n4_seid_hash);
+    self.smf_n4mb_seid_hash = ogs_hash_make();
+    ogs_assert(self.smf_n4mb_seid_hash);
     self.ipv4_hash = ogs_hash_make();
     ogs_assert(self.ipv4_hash);
     self.ipv6_hash = ogs_hash_make();
@@ -232,6 +235,8 @@ void smf_context_final(void)
     ogs_hash_destroy(self.imsi_hash);
     ogs_assert(self.smf_n4_seid_hash);
     ogs_hash_destroy(self.smf_n4_seid_hash);
+    ogs_assert(self.smf_n4mb_seid_hash);
+    ogs_hash_destroy(self.smf_n4mb_seid_hash);
     ogs_assert(self.ipv4_hash);
     ogs_hash_destroy(self.ipv4_hash);
     ogs_assert(self.ipv6_hash);
@@ -5512,14 +5517,8 @@ static smf_mbs_sess_t *smf_mbs_sess_add(void)
     // PFCP initialization
     ogs_pfcp_pool_init(&smf_mbs_sess->pfcp);
 
-    // Set SEID
-    ogs_pool_alloc(&smf_n4_seid_pool, &smf_mbs_sess->smf_n4mb_seid_node);
-    ogs_assert(smf_mbs_sess->smf_n4mb_seid_node);
-
-    smf_mbs_sess->smf_n4mb_seid = *(smf_mbs_sess->smf_n4mb_seid_node);
-
-    ogs_hash_set(self.smf_n4_seid_hash, &smf_mbs_sess->smf_n4mb_seid,
-        sizeof(smf_mbs_sess->smf_n4mb_seid), smf_mbs_sess);
+    ogs_list_init(&smf_mbs_sess->upf_list);
+    smf_mbs_upf_add(smf_mbs_sess);
 
     ogs_list_add(&self.smf_mbs_sess_list, smf_mbs_sess);
 
@@ -5613,19 +5612,11 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
     if (smf_mbs_sess->mbs_security_context)
         OpenAPI_mbs_security_context_free(smf_mbs_sess->mbs_security_context);
 
-    if (smf_mbs_sess->upf_n3mb_addr)
-        ogs_freeaddrinfo(smf_mbs_sess->upf_n3mb_addr);
-
-    if (smf_mbs_sess->upf_n3mb_addr6)
-        ogs_freeaddrinfo(smf_mbs_sess->upf_n3mb_addr6);
-
-    ogs_hash_set(self.smf_n4_seid_hash, &smf_mbs_sess->smf_n4mb_seid,
-            sizeof(smf_mbs_sess->smf_n4mb_seid), NULL);
+    while (smf_mbs_sess->upf)
+        smf_mbs_upf_remove(smf_mbs_sess->upf);
 
     // PFCP finalization
     ogs_pfcp_pool_final(&smf_mbs_sess->pfcp);
-
-    ogs_pool_free(&smf_n4_seid_pool, smf_mbs_sess->smf_n4mb_seid_node);
 
     ogs_mbs_service_area_free(smf_mbs_sess->mbs_service_area);
     ogs_ext_mbs_service_area_free(smf_mbs_sess->ext_mbs_service_area);
@@ -6040,18 +6031,18 @@ OpenAPI_ext_mbs_session_t *smf_mbs_sess_build_representation(const smf_mbs_sess_
                 NULL, ogs_sbi_build_ssm(mbs_sess->mbs_session_id.ssm), NULL /* nid */);
     }
 
-    if (mbs_sess->ingress_tun_addr) {
+    if (mbs_sess->upf->ingress_tun_addr) {
         char buf[OGS_ADDRSTRLEN];
         char *ipv4_str = NULL;
         char *ipv6_str = NULL;
 
-        if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET)
-            ipv4_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-        else if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET6)
-            ipv6_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
+        if (mbs_sess->upf->ingress_tun_addr->ogs_sa_family == AF_INET)
+            ipv4_str = ogs_strdup(OGS_ADDR(mbs_sess->upf->ingress_tun_addr, buf));
+        else if (mbs_sess->upf->ingress_tun_addr->ogs_sa_family == AF_INET6)
+            ipv6_str = ogs_strdup(OGS_ADDR(mbs_sess->upf->ingress_tun_addr, buf));
         ingress_tun_addr = OpenAPI_list_create();
         OpenAPI_list_add(ingress_tun_addr,
-                OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, OGS_PORT(mbs_sess->ingress_tun_addr)));
+                OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, OGS_PORT(mbs_sess->upf->ingress_tun_addr)));
     }
 
     if (mbs_sess->tmgi)
@@ -6106,11 +6097,77 @@ smf_mbs_nr_red_cap_e smf_mbs_nr_red_cap_from_string(const char *value)
     return SMF_MBS_NR_RED_CAP_NONE;
 }
 
-smf_mbs_sess_t *smf_mbs_sess_find_by_seid(uint64_t seid)
+smf_mbs_upf_t *smf_mbs_upf_add(smf_mbs_sess_t *mbs_sess)
 {
-    smf_mbs_sess_t *mbs_sess = ogs_hash_get(self.smf_n4_seid_hash, &seid, sizeof(seid));
-    if (mbs_sess && mbs_sess != smf_mbs_sess_find_by_id(mbs_sess->id)) mbs_sess = NULL;
-    return mbs_sess;
+    smf_mbs_upf_t *upf = NULL;
+
+    ogs_assert(mbs_sess);
+
+    upf = ogs_calloc(1, sizeof(*upf));
+    ogs_assert(upf);
+    upf->mbs_sess = mbs_sess;
+
+    ogs_pool_alloc(&smf_n4_seid_pool, &upf->smf_n4mb_seid_node);
+    ogs_assert(upf->smf_n4mb_seid_node);
+    upf->smf_n4mb_seid = *(upf->smf_n4mb_seid_node);
+    ogs_hash_set(self.smf_n4mb_seid_hash, &upf->smf_n4mb_seid, sizeof(upf->smf_n4mb_seid), upf);
+
+    // NOTE (borieher): When using PLLSSM the MB-UPF selects the lower layer SSM and the C-TEID
+    upf->apply_action = OGS_PFCP_APPLY_ACTION_FSSM;
+
+    ogs_list_add(&mbs_sess->upf_list, upf);
+    mbs_sess->upf = ogs_list_first(&mbs_sess->upf_list);
+    return upf;
+}
+
+void smf_mbs_upf_remove(smf_mbs_upf_t *upf)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
+    ogs_assert(mbs_sess);
+
+    ogs_list_remove(&mbs_sess->upf_list, upf);
+    mbs_sess->upf = ogs_list_first(&mbs_sess->upf_list);
+
+    ogs_hash_set(self.smf_n4mb_seid_hash, &upf->smf_n4mb_seid, sizeof(upf->smf_n4mb_seid), NULL);
+    ogs_pool_free(&smf_n4_seid_pool, upf->smf_n4mb_seid_node);
+
+    if (upf->upf_n3mb_addr)
+        ogs_freeaddrinfo(upf->upf_n3mb_addr);
+    if (upf->upf_n3mb_addr6)
+        ogs_freeaddrinfo(upf->upf_n3mb_addr6);
+    if (upf->ingress_tun_addr)
+        ogs_freeaddrinfo(upf->ingress_tun_addr);
+    ogs_free(upf);
+}
+
+smf_mbs_upf_t *smf_mbs_upf_find_by_seid(uint64_t seid)
+{
+    return ogs_hash_get(self.smf_n4mb_seid_hash, &seid, sizeof(seid));
+}
+
+void smf_mbs_upf_set_node(smf_mbs_upf_t *upf, ogs_pfcp_node_t *node)
+{
+    ogs_sockaddr_t node_addr;
+
+    ogs_assert(upf);
+    ogs_assert(node);
+
+    if (upf->upf_n3mb_addr)
+        ogs_freeaddrinfo(upf->upf_n3mb_addr);
+    upf->upf_n3mb_addr = NULL;
+    if (upf->upf_n3mb_addr6)
+        ogs_freeaddrinfo(upf->upf_n3mb_addr6);
+    upf->upf_n3mb_addr6 = NULL;
+
+    OGS_SETUP_PFCP_NODE(upf, node);
+    node_addr = smf_pfcp_node_addr(node);
+    if (node_addr.ogs_sa_family == AF_INET)
+        ogs_assert(OGS_OK == ogs_copyaddrinfo(&upf->upf_n3mb_addr, &node_addr));
+    else if (node_addr.ogs_sa_family == AF_INET6)
+        ogs_assert(OGS_OK == ogs_copyaddrinfo(&upf->upf_n3mb_addr6, &node_addr));
 }
 
 bool smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
@@ -6122,7 +6179,7 @@ bool smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
     node = smf_mbs_select_upf(mbs_sess, NULL);
     if (!node)
         return false;
-    OGS_SETUP_PFCP_NODE(mbs_sess, node);
+    smf_mbs_upf_set_node(mbs_sess->upf, node);
     return true;
 }
 
@@ -6152,7 +6209,7 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
         smf_mbs_sess_t *mbs_sess, const smf_mbs_qos_flow_t *flow, uint32_t ordinal)
 {
     ogs_pfcp_pdr_t *dl_pdr = NULL;
-    ogs_pfcp_far_t *dl_far = NULL, *other_far = NULL;
+    ogs_pfcp_far_t *dl_far = NULL;
     ogs_pfcp_qer_t *dl_qer = NULL;
     int i;
 
@@ -6217,16 +6274,12 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
     }
 
     /* FAR */
-    other_far = ogs_list_first(&mbs_sess->pfcp.far_list);
     dl_far = ogs_pfcp_far_add(&mbs_sess->pfcp);
     ogs_assert(dl_far);
     dl_far->dst_if = OGS_PFCP_INTERFACE_ACCESS;
     ogs_pfcp_pdr_associate_far(dl_pdr, dl_far);
 
-    /* every flow of a session is forwarded in the same way: a flow that comes later, as the ones there are */
-    dl_far->apply_action = other_far ? other_far->apply_action : OGS_PFCP_APPLY_ACTION_FSSM;
-
-    // NOTE (borieher): When using PLLSSM the MB-UPF selects the lower layer SSM and the C-TEID
+    /* every flow of a session is forwarded in the same way: the Apply Action is that of the MB-UPF (smf_mbs_upf_t) */
     memset(&dl_far->outer_header_creation, 0, sizeof(ogs_pfcp_outer_header_creation_t));
     //dl_far->outer_header_creation.gtpu4 = 1;
     dl_far->outer_header_creation.ssm_c_teid = 1;
@@ -6272,23 +6325,9 @@ bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess)
     }
 
     // Check the selected UPF is associated with SMF
-    ogs_assert(mbs_sess->pfcp_node);
-    if (!OGS_FSM_CHECK(&mbs_sess->pfcp_node->sm, smf_pfcp_state_associated)) {
+    ogs_assert(mbs_sess->upf->pfcp_node);
+    if (!OGS_FSM_CHECK(&mbs_sess->upf->pfcp_node->sm, smf_pfcp_state_associated)) {
         ogs_error("No existing PFCP association");
-    }
-
-    // Add the UPF N3mb address to the MBS Session
-    {
-        ogs_sockaddr_t node_addr = smf_pfcp_node_addr(mbs_sess->pfcp_node);
-
-        if (node_addr.ogs_sa_family == AF_INET)
-            ogs_assert(OGS_OK ==
-                ogs_copyaddrinfo(&mbs_sess->upf_n3mb_addr, &node_addr));
-        else if (node_addr.ogs_sa_family == AF_INET6)
-            ogs_assert(OGS_OK ==
-                ogs_copyaddrinfo(&mbs_sess->upf_n3mb_addr6, &node_addr));
-        else
-            ogs_assert_if_reached();
     }
 
     // TS 29.244 V18.10.0 cl. 5.34.2.2: "for each MBS QoS flow: a Create PDR ... a Create QER ... a Create FAR".

@@ -121,15 +121,15 @@ void smf_mbs_sess_send_tunnels_to_added_flows(smf_mbs_sess_t *mbs_sess, const sm
 
 /* TS 29.244 V18.10.0 clause 5.34.2.2: the Apply Action of the FARs is "DROP" "if only unicast transport is used over
  * N3mb or N19mb and N3mb/N19mb DL F-TEIDs are not known yet". When the MB-UPF gave the session no low layer SSM, the
- * FARs that asked for it (FSSM) become DROP. Returns true when a FAR changed, and the MB-UPF is then to be told. */
-bool smf_mbs_sess_drop_until_dl_tunnels(smf_mbs_sess_t *mbs_sess);
+ * FARs that asked for it (FSSM) become DROP. Returns true when they changed, and the MB-UPF is then to be told. */
+bool smf_mbs_sess_drop_until_dl_tunnels(smf_mbs_upf_t *upf);
 
 /* A multicast MBS session that is inactive: its FARs drop at the MB-UPF, whatever their Apply Action at the MB-SMF */
 bool smf_mbs_sess_forwarding_stopped(const smf_mbs_sess_t *mbs_sess);
 
 /* Tells the MB-UPF of the Apply Action of every FAR of the session, once more if the MB-UPF refuses it. Returns what the
  * sending returns. */
-int smf_mbs_sess_send_apply_action(smf_mbs_sess_t *mbs_sess);
+int smf_mbs_sess_send_apply_action(smf_mbs_upf_t *upf);
 
 #ifdef __cplusplus
 }

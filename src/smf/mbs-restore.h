@@ -204,12 +204,12 @@ int smf_mbs_sess_take_error_indication(smf_mbs_sess_t *mbs_sess, const ogs_ip_t 
  * the following modifications” (the MBS RESTI flag, the LL SSM and C-TEID, the ingress tunnel of the session, see
  * smf_n4mb_build_session_establishment_request()). Sends the N4mb Session Establishment Request of \p mbs_sess.
  * Returns OGS_OK when it was sent. */
-int smf_mbs_sess_restore_n4mb(smf_mbs_sess_t *mbs_sess);
+int smf_mbs_sess_restore_n4mb(smf_mbs_upf_t *upf);
 
 /* The MB-UPF answered the restoration request, or the establishment at an alternative MB-UPF. A refusal for "PFCP session
  * restoration failure due to requested resource not available" makes it a session of an alternative MB-UPF, or of the same one
  * with new addresses (clause 8.2.2), and any other one releases it. Returns true when the session was restored. */
-bool smf_mbs_sess_restoration_response(smf_mbs_sess_t *mbs_sess, uint8_t cause);
+bool smf_mbs_sess_restoration_response(smf_mbs_upf_t *upf, uint8_t cause);
 
 /* The MB-UPF \p failed without restart (no PFCP heartbeat answer, TS 23.527 V18.6.0 clause 8.1A: "an MB-SMF and
  * MB-UPF shall utilize the PFCP Heartbeat Request and Heartbeat Response messages to detect a peer PFCP entity
@@ -222,7 +222,7 @@ int smf_mbs_node_failed(ogs_pfcp_node_t *failed);
 
 /* Sends the establishment of \p mbs_sess to \p alternative. The LL SSM, the C-TEID and the N3mb address of the failed
  * MB-UPF are forgotten: the alternative assigns new ones. */
-int smf_mbs_sess_relocate_n4mb(smf_mbs_sess_t *mbs_sess, ogs_pfcp_node_t *alternative);
+int smf_mbs_sess_relocate_n4mb(smf_mbs_upf_t *upf, ogs_pfcp_node_t *alternative);
 
 /* The MBS session is lost with the MB-UPF (no restoration, or it failed): the subscribers are told the broadcast has
  * ended, every AMF is told to release its context, and the session is released. */

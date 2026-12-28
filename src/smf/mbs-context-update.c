@@ -83,15 +83,15 @@ static bool answer_with_multicast_transport(ogs_sbi_stream_t *stream, ogs_sbi_me
     ogs_sbi_message_t sendmsg;
     ogs_sbi_response_t *response = NULL;
 
-    if (!mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6)
+    if (!mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->upf->ll_ssm.dest_ip_addr.ipv6)
         return send_error(stream, message, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE,
                 "the MB-UPF has given no multicast transport address for the MBS session", NULL);
 
     memset(&data, 0, sizeof(data));
-    data.ll_ssm = ogs_sbi_build_ssm(&mbs_sess->ll_ssm);
+    data.ll_ssm = ogs_sbi_build_ssm(&mbs_sess->upf->ll_ssm);
     ogs_assert(data.ll_ssm);
     data.is_c_teid = true;
-    data.c_teid = mbs_sess->c_teid;
+    data.c_teid = mbs_sess->upf->c_teid;
     memset(&sendmsg, 0, sizeof(sendmsg));
     sendmsg.NmbsmfContextUpdateRspData = &data;
     response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
@@ -182,8 +182,8 @@ static void started(uint32_t mbs_sess_index, ogs_sbi_message_t *message, const c
         return;
     }
     if (mbs_sess && rsp && rsp->ll_ssm && rsp->is_c_teid && ogs_sbi_parse_ssm(&ll_ssm, rsp->ll_ssm)) {
-        mbs_sess->ll_ssm = ll_ssm;
-        mbs_sess->c_teid = rsp->c_teid;
+        mbs_sess->upf->ll_ssm = ll_ssm;
+        mbs_sess->upf->c_teid = rsp->c_teid;
     }
 }
 

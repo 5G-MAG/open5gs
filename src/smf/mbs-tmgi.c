@@ -122,7 +122,7 @@ void smf_tmgi_expiry_expired(void)
 static bool release_for_expiry(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_pcf_report_abandon(mbs_sess);
-    if (mbs_sess->pcf_pending || !mbs_sess->upf_n4mb_seid)
+    if (mbs_sess->pcf_pending || !mbs_sess->upf->upf_n4mb_seid)
         return false;
 
     ogs_info("MBS session mbsSessionRef[%s]: its TMGI [%s] expired, the session is released",

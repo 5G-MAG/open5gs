@@ -536,7 +536,7 @@ static bool ref_of(smf_mbs_sess_t *mbs_sess, ogs_pfcp_mbs_ref_t *ref)
 static bool by_multicast(smf_mbs_sess_t *mbs_sess)
 {
     return smf_self()->mbs_n19mb_multicast &&
-        (mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6);
+        (mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->upf->ll_ssm.dest_ip_addr.ipv6);
 }
 
 /* The UPF is to deliver the MBS QoS flow over the associated one */
@@ -686,14 +686,14 @@ static bool add_rules(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, smf_mbs_assoc_
 static void control_information_of(smf_mbs_sess_t *mbs_sess, ogs_pfcp_mbs_n4_control_information_t *control)
 {
     ogs_pfcp_multicast_transport_information_t *multicast = &control->multicast_transport;
-    const ogs_ip_t *dest = &mbs_sess->ll_ssm.dest_ip_addr, *src = &mbs_sess->ll_ssm.src_ip_addr;
+    const ogs_ip_t *dest = &mbs_sess->upf->ll_ssm.dest_ip_addr, *src = &mbs_sess->upf->ll_ssm.src_ip_addr;
 
     memset(control, 0, sizeof(*control));
     ogs_assert(ref_of(mbs_sess, &control->ref));
     if (!by_multicast(mbs_sess))
         return;
     control->has_multicast_transport = true;
-    multicast->c_teid = htobe32(mbs_sess->c_teid);
+    multicast->c_teid = htobe32(mbs_sess->upf->c_teid);
     if (dest->ipv4) {
         multicast->ip_multicast_distribution_address.address_length = OGS_IPV4_LEN;
         multicast->ip_multicast_distribution_address.ipv4_addr = dest->addr;

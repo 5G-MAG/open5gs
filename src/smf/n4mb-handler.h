@@ -29,29 +29,29 @@ extern "C" {
 #define N4MB_CAUSE_CONTEXT_NOT_FOUND   "CONTEXT_NOT_FOUND"
 
 uint8_t smf_n4mb_handle_session_establishment_response(
-        smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
+        smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_establishment_response_t *rsp);
 
 /* An N4mb Session Establishment Request of a Create that gets no answer, or cannot be sent: the consumer on \p stream
  * (if any) is answered with an error and the session is released, as on a rejection. Returns false, doing nothing,
  * for the establishment of a restoration or relocation, which the restoration handles. */
-bool smf_n4mb_handle_session_establishment_failure(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
+bool smf_n4mb_handle_session_establishment_failure(smf_mbs_upf_t *upf, ogs_sbi_stream_t *stream);
 
 /* The answer to an N4mb Session Modification Request: the Cause decides (TS 29.244 V18.10.0 table 7.5.5.1-1, Cause
  * "M"); a rejection is reported, the MBS session keeps what the MB-SMF decided. */
 uint8_t smf_n4mb_handle_session_modification_response(
-        smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
+        smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_modification_response_t *rsp);
 
 uint8_t smf_n4mb_handle_session_deletion_response(
-        smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
+        smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_deletion_response_t *rsp);
 
 /* The answer of the MB-UPF to the N4mb Session Establishment Request of a restoration after an MB-UPF restart (see
  * smf_mbs_sess_restore_n4mb()): takes in the UP F-SEID, the ingress tunnel and the PDRs, and gives the MB-UPF the N3mb
  * DL tunnels that the Create FAR could not hold. Returns the cause of the answer. */
 uint8_t smf_n4mb_handle_session_restoration_response(
-        smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
+        smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_establishment_response_t *rsp);
 
 /* Whether a Local Ingress Tunnel IE of an answer is as long as its flags say and names an address (TS 29.244 V18.10.0
@@ -60,7 +60,7 @@ bool smf_n4mb_local_ingress_tunnel_is_valid(const ogs_tlv_octet_t *ie);
 
 /* The LL SSM and C-TEID of a Multicast Transport Information IE of an answer, taken in. Returns false, taking nothing,
  * when the IE is malformed. */
-bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs_tlv_octet_t *octet);
+bool smf_n4mb_take_multicast_transport_information(smf_mbs_upf_t *upf, ogs_tlv_octet_t *octet);
 
 /* A PFCP Session Report Request of the MB-UPF for the MBS session \p mbs_sess: a Downlink Data Report,
  * report type DLDR, TS 29.244 V19.6.0 clause 5.34.2.3: “identifying the PDR(s) for which downlink packets have been received”; or a
@@ -68,7 +68,7 @@ bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs
  * supported as specified in clause 5.11”. It may activate and deactivate a multicast MBS session (mbs-activity.h). Returns the
  * cause of the Session Report Response; *offending_ie is set with a refusal. */
 uint8_t smf_n4mb_handle_session_report_request(
-        smf_mbs_sess_t *mbs_sess, ogs_pfcp_session_report_request_t *req, uint16_t *offending_ie);
+        smf_mbs_upf_t *upf, ogs_pfcp_session_report_request_t *req, uint16_t *offending_ie);
 
 /* A PFCP Node Report Request of the MB-UPF (TS 29.244 V18.10.0 clause 6.2.9.3: "process the information being
  * reported as appropriate and send a PFCP Node Report Response with the cause "success"; otherwise return an

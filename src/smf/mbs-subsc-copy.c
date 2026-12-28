@@ -129,8 +129,8 @@ static void take_ll_ssm(smf_mbs_sess_t *part, OpenAPI_ssm_t *ll_ssm, uint32_t c_
 
     if (!ll_ssm || !ogs_sbi_parse_ssm(&ssm, ll_ssm))
         return;
-    part->ll_ssm = ssm;
-    part->c_teid = c_teid;
+    part->upf->ll_ssm = ssm;
+    part->upf->c_teid = c_teid;
 }
 
 static void take_flow(smf_mbs_sess_t *part, const OpenAPI_nmbsmf_qos_flow_add_modify_request_item_t *item)

@@ -345,7 +345,7 @@ static void test_mb_upf_restart_multicast(void)
             .mbsn4mbreq_flags.data)[0];
     CHECK(!flags.provide_lower_layer_ssm && flags.restoration_indication);
     mb_upf_accept_all();
-    CHECK(smf_mbs_sess_find_by_seid(session.seid) != NULL);
+    CHECK(smf_mbs_upf_find_by_seid(session.seid) != NULL);
 
     /* "possibly using the same or a different MB-UPF": here another one, that takes the session */
     forget_sent();
@@ -362,7 +362,7 @@ static void test_mb_upf_restart_multicast(void)
     }
     mb_upf_accept_all();
     CHECK(update_transfer(find_sent("POST", TRANSFER)).c_teid == mb_upf_c_teid);
-    CHECK(smf_mbs_sess_find_by_seid(session.seid) != NULL);
+    CHECK(smf_mbs_upf_find_by_seid(session.seid) != NULL);
 
     /* refused by the alternative as well: the session is lost */
     mb_upf_restarts(other_mb_upf(session.mb_upf));

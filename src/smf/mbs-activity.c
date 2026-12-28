@@ -35,8 +35,8 @@ static void watch_traffic(smf_mbs_sess_t *mbs_sess)
 
     memset(&mod, 0, sizeof(mod));
     mod.inactivity_timer = smf_mbs_sess_inactivity_timer(mbs_sess);
-    if (mod.inactivity_timer && mbs_sess->upf_n4mb_seid &&
-            smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
+    if (mod.inactivity_timer && mbs_sess->upf->upf_n4mb_seid &&
+            smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess->upf, &mod) != OGS_OK)
         ogs_error("The MB-UPF could not be asked for the inactivity of mbsSessionRef[%s]", mbs_sess->mbs_session_ref);
 }
 
@@ -82,7 +82,7 @@ void smf_mbs_sess_set_activity_status(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_sess
      * buffer MBS data.” (step 2) The AF that deactivates a session which has no traffic ends its activation by traffic.
      * */
     if (stop_forwarding || (detected && !by_traffic && smf_mbs_sess_forwarding_stopped(mbs_sess)))
-        smf_mbs_sess_send_apply_action(mbs_sess);
+        smf_mbs_sess_send_apply_action(mbs_sess->upf);
 
     /* TS 23.247 V19.3.0 clause 7.2.5.2: “If the MB-SMF finds out there are shared tunnel established, step11-15 are
      * performed. The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM Information
@@ -99,7 +99,7 @@ void smf_mbs_sess_set_activity_status(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_sess
      * received MBS packets." Sent without waiting for the AMFs (NOTE 6 leaves it to the implementation): at the
      * deactivation the NG-RAN node keeps the context and the N3mb shared tunnel (clause 7.2.5.3 step 7). */
     if (resume_forwarding)
-        smf_mbs_sess_send_apply_action(mbs_sess);
+        smf_mbs_sess_send_apply_action(mbs_sess->upf);
     else if (activation_started)
         watch_traffic(mbs_sess);
 

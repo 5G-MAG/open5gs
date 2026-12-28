@@ -161,9 +161,9 @@ static bool smf_was_told(const char *status)
 
 static bool status_is(const test_session_t *session, const char *status)
 {
-    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_seid(session->seid);
+    smf_mbs_upf_t *upf = smf_mbs_upf_find_by_seid(session->seid);
 
-    return mbs_sess && strcmp(OpenAPI_mbs_session_activity_status_ToString(mbs_sess->activity_status), status) == 0;
+    return upf && strcmp(OpenAPI_mbs_session_activity_status_ToString(upf->mbs_sess->activity_status), status) == 0;
 }
 
 /* TS 23.247 V19.3.0 clause 7.2.5.1: “when it receives the notification from MB-UPF in the case that there is no

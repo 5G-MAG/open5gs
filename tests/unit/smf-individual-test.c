@@ -476,8 +476,8 @@ static smf_mbs_sess_t *mbs_session_in(const char *service_id, ogs_mbs_service_ar
     mbs_sess->mbs_serv_info_json = ogs_strdup("{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":2,"
             "\"guarBitRate\":\"3 Mbps\",\"maxBitRate\":\"6 Mbps\"}},\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":9}}}}");
     ogs_assert(smf_mbs_sess_create_mbs_data_forwarding(mbs_sess));
-    mbs_sess->pfcp_node = mb_upf;
-    mbs_sess->upf_n4mb_seid = MB_UPF_SEID;
+    mbs_sess->upf->pfcp_node = mb_upf;
+    mbs_sess->upf->upf_n4mb_seid = MB_UPF_SEID;
     return mbs_sess;
 }
 
@@ -491,7 +491,7 @@ static void end(void)
     smf_mbs_sess_t *mbs_sess = NULL, *next = NULL;
 
     ogs_list_for_each_safe(&smf_self()->smf_mbs_sess_list, next, mbs_sess) {
-        mbs_sess->pfcp_node = NULL;
+        mbs_sess->upf->pfcp_node = NULL;
         smf_mbs_sess_release(mbs_sess);
     }
     forget_messages();
@@ -1453,11 +1453,11 @@ static void test_multicast_transport_over_n19mb(void)
     n4_content_t rules;
 
     CHECK(smf_mbs_individual_delivery_configure("true", "multicast"));
-    mbs_sess->c_teid = 0x99;
-    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
-    mbs_sess->ll_ssm.dest_ip_addr.addr = inet_addr("232.0.0.9");
-    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
-    mbs_sess->ll_ssm.src_ip_addr.addr = inet_addr("127.0.0.8");
+    mbs_sess->upf->c_teid = 0x99;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.addr = inet_addr("232.0.0.9");
+    mbs_sess->upf->ll_ssm.src_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.src_ip_addr.addr = inet_addr("127.0.0.8");
     requested(sess, JOIN, SERVICE_ID);
     qfi[0] = associated_qfi(sess, mbs_sess, 1);
     ran_modifies(sess, WITHOUT_MBS, qfi, 1, NULL, 0);
@@ -1502,11 +1502,11 @@ static void test_new_low_layer_ssm_after_a_relocation(void)
     int i;
 
     CHECK(smf_mbs_individual_delivery_configure("true", "multicast"));
-    mbs_sess->c_teid = 0x99;
-    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
-    mbs_sess->ll_ssm.dest_ip_addr.addr = inet_addr("232.0.0.9");
-    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
-    mbs_sess->ll_ssm.src_ip_addr.addr = inet_addr("127.0.0.8");
+    mbs_sess->upf->c_teid = 0x99;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.addr = inet_addr("232.0.0.9");
+    mbs_sess->upf->ll_ssm.src_ip_addr.ipv4 = 1;
+    mbs_sess->upf->ll_ssm.src_ip_addr.addr = inet_addr("127.0.0.8");
     for (i = 0; i < 2; i++) {
         requested(sess[i], JOIN, SERVICE_ID);
         qfi = associated_qfi(sess[i], mbs_sess, 1);
@@ -1523,12 +1523,12 @@ static void test_new_low_layer_ssm_after_a_relocation(void)
     rsp.up_f_seid.presence = 1;
     rsp.up_f_seid.data = &f_seid;
     rsp.up_f_seid.len = sizeof(f_seid);
-    mbs_sess->relocating = true;
-    mbs_sess->c_teid = 0x9a;
-    mbs_sess->ll_ssm.dest_ip_addr.addr = inet_addr("232.0.0.10");
+    mbs_sess->upf->relocating = true;
+    mbs_sess->upf->c_teid = 0x9a;
+    mbs_sess->upf->ll_ssm.dest_ip_addr.addr = inet_addr("232.0.0.10");
     forget_messages();
     smf_n4mb_handle_session_restoration_response(
-            mbs_sess, ogs_pfcp_xact_local_create(mb_upf, NULL, NULL), &rsp);
+            mbs_sess->upf, ogs_pfcp_xact_local_create(mb_upf, NULL, NULL), &rsp);
 
     /* the two PDU sessions are in the same UPF: one request, without other rules */
     CHECK((last_n4(upf, sess[0]->upf_n4_seid) != NULL) + (last_n4(upf, sess[1]->upf_n4_seid) != NULL) == 1);

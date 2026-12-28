@@ -157,8 +157,9 @@ bool smf_n4mb_mbs_session_identifier(smf_mbs_sess_t *mbs_sess, ogs_pfcp_mbs_sess
 }
 
 ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
-        smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact)
+        smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
     ogs_pfcp_message_t *pfcp_message = NULL;
     ogs_pfcp_session_establishment_request_t *req = NULL;
     ogs_pkbuf_t *pkbuf = NULL;
@@ -187,7 +188,8 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
 
     ogs_debug("N4mb Session Establishment Request");
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
     ogs_assert(xact);
 
     pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
@@ -216,7 +218,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
         ogs_free(pfcp_message);
         return NULL;
     }
-    f_seid.seid = htobe64(mbs_sess->smf_n4mb_seid);
+    f_seid.seid = htobe64(upf->smf_n4mb_seid);
     req->cp_f_seid.presence = 1;
     req->cp_f_seid.data = &f_seid;
     req->cp_f_seid.len = len;
@@ -234,11 +236,12 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     i = 0;
     ogs_list_for_each(&mbs_sess->pfcp.far_list, far) {
         // TODO (borieher): Avoid setting the TEID in the create_far
+        far->apply_action = upf->apply_action;
         ogs_pfcp_build_create_far(&req->create_far[i], i, far);
         /* TS 29.244 V18.10.0 cl. 5.34.2.2: the Create FAR has the Apply Action "MBSU" "together with one or more
          * Add MBS Unicast Parameters ... if unicast transport is used over N3mb or N19mb and N3mb/N19mb DL F-TEIDs
          * are already known, e.g. during an MBS restoration for MB-UPF failure with or without restart procedure" */
-        if ((mbs_sess->restoring || mbs_sess->relocating) && (far->apply_action & OGS_PFCP_APPLY_ACTION_MBSU))
+        if ((upf->restoring || upf->relocating) && (upf->apply_action & OGS_PFCP_APPLY_ACTION_MBSU))
             build_add_mbs_unicast_parameters(&req->create_far[i], mbs_sess, &unicast_params);
         i++;
     }
@@ -289,8 +292,8 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
      * CHOOSE bit to "1"" (TS 23.527 V18.6.0 clause 8.2.2); at an alternative MB-UPF (clause 8.2.3) "the MB-SMF shall
      * request the alternative MB-UPF to allocate a new N6mb and/or Nmb9 ingress tunnel address, if unicast transport
      * is used over N6mb and/or Nmb9". */
-    if ((mbs_sess->ingress_tun_addr_req || (mbs_sess->relocating && mbs_sess->ingress_tun_addr)) &&
-            !(mbs_sess->restoring && mbs_sess->ingress_tun_addr)) {
+    if ((mbs_sess->ingress_tun_addr_req || (upf->relocating && upf->ingress_tun_addr)) &&
+            !(upf->restoring && upf->ingress_tun_addr)) {
         /* TODO: (davidjw) allow choice of IPv4 and/or IPv6 */
 	if (ogs_pfcp_proto_choice_to_local_ingress_tunnel(true, false, &local_ingress_tunnel, &len) == OGS_OK) {
             req->create_traffic_endpoint.presence = 1;
@@ -301,8 +304,8 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
         } else {
 	    ogs_warn("Couldn't add Local Ingress Tunnel choice to PFCP request");
         }
-    } else if (mbs_sess->ingress_tun_addr) {
-	if (ogs_pfcp_sockaddr_to_local_ingress_tunnel(mbs_sess->ingress_tun_addr, &local_ingress_tunnel, &len) == OGS_OK) {
+    } else if (upf->ingress_tun_addr) {
+	if (ogs_pfcp_sockaddr_to_local_ingress_tunnel(upf->ingress_tun_addr, &local_ingress_tunnel, &len) == OGS_OK) {
             req->create_traffic_endpoint.presence = 1;
 	    req->create_traffic_endpoint.local_ingress_tunnel.presence = 1;
             req->create_traffic_endpoint.local_ingress_tunnel.data = &local_ingress_tunnel;
@@ -350,7 +353,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     memset(&mbsn4mbreq_flags, 0, sizeof(ogs_pfcp_mbsn4mbreq_flags_t));
 
     // If we are not using a UDP tunnel and SSM is present, add JMBSSM flag
-    if (!mbs_sess->ingress_tun_addr_req && !mbs_sess->ingress_tun_addr &&
+    if (!mbs_sess->ingress_tun_addr_req && !upf->ingress_tun_addr &&
         (mbs_sess->mbs_session_id.is_ssm || mbs_sess->ssm)) {
         mbsn4mbreq_flags.join_mbs_session_ssm = 1;
     }
@@ -364,31 +367,31 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
      * provide, in the Multicast Transport Information for N3mb and/or N19mb IE in the PFCP Session Establishment
      * Request, the N3mb and/or N19mb LL SSM address and GTP-U Common TEID (C-TEID) that was previously used for the
      * MBS session ... The MB-SMF shall not set the PLLSSM flag in the MBSN4mbReq-Flags IE". */
-    if (mbs_sess->restoring) {
+    if (upf->restoring) {
         mbsn4mbreq_flags.restoration_indication = 1;
-        if (mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
+        if (upf->ll_ssm.dest_ip_addr.ipv4 || upf->ll_ssm.dest_ip_addr.ipv6) {
             memset(&multicast_transport_information, 0, sizeof(multicast_transport_information));
-            multicast_transport_information.c_teid = htobe32(mbs_sess->c_teid);
-            if (mbs_sess->ll_ssm.dest_ip_addr.ipv4) {
+            multicast_transport_information.c_teid = htobe32(upf->c_teid);
+            if (upf->ll_ssm.dest_ip_addr.ipv4) {
                 multicast_transport_information.ip_multicast_distribution_address.address_type = 0;
                 multicast_transport_information.ip_multicast_distribution_address.address_length = OGS_IPV4_LEN;
                 multicast_transport_information.ip_multicast_distribution_address.ipv4_addr =
-                        mbs_sess->ll_ssm.dest_ip_addr.addr;
+                        upf->ll_ssm.dest_ip_addr.addr;
             } else {
                 multicast_transport_information.ip_multicast_distribution_address.address_type = 1;
                 multicast_transport_information.ip_multicast_distribution_address.address_length = OGS_IPV6_LEN;
                 memcpy(multicast_transport_information.ip_multicast_distribution_address.ipv6_addr,
-                        mbs_sess->ll_ssm.dest_ip_addr.addr6, OGS_IPV6_LEN);
+                        upf->ll_ssm.dest_ip_addr.addr6, OGS_IPV6_LEN);
             }
-            if (mbs_sess->ll_ssm.src_ip_addr.ipv6) {
+            if (upf->ll_ssm.src_ip_addr.ipv6) {
                 multicast_transport_information.ip_source_address.address_type = 1;
                 multicast_transport_information.ip_source_address.address_length = OGS_IPV6_LEN;
                 memcpy(multicast_transport_information.ip_source_address.ipv6_addr,
-                        mbs_sess->ll_ssm.src_ip_addr.addr6, OGS_IPV6_LEN);
+                        upf->ll_ssm.src_ip_addr.addr6, OGS_IPV6_LEN);
             } else {
                 multicast_transport_information.ip_source_address.address_type = 0;
                 multicast_transport_information.ip_source_address.address_length = OGS_IPV4_LEN;
-                multicast_transport_information.ip_source_address.ipv4_addr = mbs_sess->ll_ssm.src_ip_addr.addr;
+                multicast_transport_information.ip_source_address.ipv4_addr = upf->ll_ssm.src_ip_addr.addr;
             }
             req->mbs_session_n4mb_control_information.multicast_transport_information_for_n3mb_and_or_n19mb.presence = 1;
             ogs_pfcp_build_multicast_transport_information(
@@ -435,13 +438,13 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
 
 /* The PFCP Session Deletion Request has no IEs of its own: the SEID of its header names the session. */
 ogs_pkbuf_t *smf_n4mb_build_session_deletion_request(
-        uint8_t type, smf_mbs_sess_t *mbs_sess)
+        uint8_t type, smf_mbs_upf_t *upf)
 {
     ogs_pfcp_message_t *pfcp_message = NULL;
     ogs_pkbuf_t *pkbuf = NULL;
 
     ogs_debug("N4mb Session Deletion Request");
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
 
     pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
     if (!pfcp_message) {
@@ -477,8 +480,9 @@ static bool far_is_of_added_flow(const ogs_pfcp_far_t *far, const smf_mbs_flow_c
  * are built by the same functions); a flow that went is identified by the identifiers of its three rules.
  */
 ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
-        smf_mbs_sess_t *mbs_sess, const smf_n4mb_modification_t *mod)
+        smf_mbs_upf_t *upf, const smf_n4mb_modification_t *mod)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
     const smf_mbs_flow_change_t *flows = mod->flows;
     unicast_params_t unicast_params;
     ogs_pfcp_far_t *far = NULL;
@@ -497,7 +501,8 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
 
     ogs_debug("N4mb Session Modification Request");
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
     ogs_assert(mod);
 
     pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
@@ -532,7 +537,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
                  * receipt of subsequent DL MBS session data, by setting the Apply Action IE from "FSSM and/or MBSU" to
                  * "BUFF and NOCP"", "if the activation of the MBS session is to be triggered upon receiving DL data
                  * report from the MB-UPF" */
-                req->update_far[i].apply_action.u16 = !smf_mbs_sess_forwarding_stopped(mbs_sess) ? far->apply_action :
+                req->update_far[i].apply_action.u16 = !smf_mbs_sess_forwarding_stopped(mbs_sess) ? upf->apply_action :
                     mbs_sess->inactive_by_traffic ? OGS_PFCP_APPLY_ACTION_BUFF | OGS_PFCP_APPLY_ACTION_NOCP :
                     OGS_PFCP_APPLY_ACTION_DROP;
             }
@@ -599,14 +604,15 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         ogs_pfcp_build_create_pdr(&req->create_pdr[i], i, pdr);
         /* the downlink PDR refers to the Traffic Endpoint that carries the ingress tunnel of the session (table
          * 7.5.2.7-1) */
-        if (mbs_sess->ingress_tun_addr_req || mbs_sess->ingress_tun_addr) {
+        if (mbs_sess->ingress_tun_addr_req || upf->ingress_tun_addr) {
             req->create_pdr[i].pdi.traffic_endpoint_id.presence = 1;
             req->create_pdr[i].pdi.traffic_endpoint_id.data = &traffic_endpoint_id;
             req->create_pdr[i].pdi.traffic_endpoint_id.len = sizeof(traffic_endpoint_id);
         }
+        pdr->far->apply_action = upf->apply_action;
         ogs_pfcp_build_create_far(&req->create_far[i], i, pdr->far);
         /* the flow goes to the DL tunnels the session already has */
-        if (pdr->far->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)
+        if (upf->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)
             build_add_mbs_unicast_parameters(&req->create_far[i], mbs_sess, &unicast_params);
         ogs_pfcp_build_create_qer(&req->create_qer[i], i, pdr->qer);
         /* cl. 5.34.2.2: the IQFISN flag in the Create QER IE "shall be set to "1"" */
@@ -628,7 +634,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         req->update_pdr[i].pdr_id = whole.pdr_id;
         req->update_pdr[i].precedence = whole.precedence;
         req->update_pdr[i].pdi = whole.pdi;
-        if (mbs_sess->ingress_tun_addr_req || mbs_sess->ingress_tun_addr) {
+        if (mbs_sess->ingress_tun_addr_req || upf->ingress_tun_addr) {
             req->update_pdr[i].pdi.traffic_endpoint_id.presence = 1;
             req->update_pdr[i].pdi.traffic_endpoint_id.data = &traffic_endpoint_id;
             req->update_pdr[i].pdi.traffic_endpoint_id.len = sizeof(traffic_endpoint_id);

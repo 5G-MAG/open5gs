@@ -441,15 +441,15 @@ static OpenAPI_list_t *build_ingress_tun_addr_list(smf_mbs_sess_t *mbs_sess)
     char buf[OGS_ADDRSTRLEN];
     char *ipv4_str = NULL, *ipv6_str = NULL;
 
-    if (!mbs_sess->ingress_tun_addr)
+    if (!mbs_sess->upf->ingress_tun_addr)
         return NULL;
 
     list = OpenAPI_list_create();
-    if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET)
-        ipv4_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-    else if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET6)
-        ipv6_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-    OpenAPI_list_add(list, OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, OGS_PORT(mbs_sess->ingress_tun_addr)));
+    if (mbs_sess->upf->ingress_tun_addr->ogs_sa_family == AF_INET)
+        ipv4_str = ogs_strdup(OGS_ADDR(mbs_sess->upf->ingress_tun_addr, buf));
+    else if (mbs_sess->upf->ingress_tun_addr->ogs_sa_family == AF_INET6)
+        ipv6_str = ogs_strdup(OGS_ADDR(mbs_sess->upf->ingress_tun_addr, buf));
+    OpenAPI_list_add(list, OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, OGS_PORT(mbs_sess->upf->ingress_tun_addr)));
 
     return list;
 }

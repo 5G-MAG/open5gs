@@ -41,31 +41,31 @@ static const char *_pfcp_cause_to_problem_cause(uint8_t pfcp_cause);
 
 /* Sets the ingress tunnel of the session from a Local Ingress Tunnel IE. Returns whether it is another one than the
  * session had (false for the first one: nothing changed from a tunnel that was not there). */
-static bool _set_ingress_tunnel(smf_mbs_sess_t *mbs_sess, ogs_pfcp_local_ingress_tunnel_t *lit)
+static bool _set_ingress_tunnel(smf_mbs_upf_t *upf, ogs_pfcp_local_ingress_tunnel_t *lit)
 {
     ogs_sockaddr_t *old = NULL;
     bool changed = false;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
     ogs_assert(lit);
 
-    old = mbs_sess->ingress_tun_addr;
-    mbs_sess->ingress_tun_addr = NULL;
+    old = upf->ingress_tun_addr;
+    upf->ingress_tun_addr = NULL;
 
     if (lit->ipv4) {
         char address[INET_ADDRSTRLEN];
         inet_ntop(AF_INET, &lit->addr, address, sizeof(address));
-        ogs_addaddrinfo(&mbs_sess->ingress_tun_addr, AF_INET, address, htons(lit->port), 0);
+        ogs_addaddrinfo(&upf->ingress_tun_addr, AF_INET, address, htons(lit->port), 0);
     } else if (lit->ipv6) {
         char address[INET6_ADDRSTRLEN];
         inet_ntop(AF_INET6, &lit->addr6, address, sizeof(address));
-        ogs_addaddrinfo(&mbs_sess->ingress_tun_addr, AF_INET6, address, htons(lit->port), 0);
+        ogs_addaddrinfo(&upf->ingress_tun_addr, AF_INET6, address, htons(lit->port), 0);
     }
 
     if (old) {
-        changed = !mbs_sess->ingress_tun_addr ||
-            !ogs_sockaddr_is_equal(old, mbs_sess->ingress_tun_addr) ||
-            OGS_PORT(old) != OGS_PORT(mbs_sess->ingress_tun_addr);
+        changed = !upf->ingress_tun_addr ||
+            !ogs_sockaddr_is_equal(old, upf->ingress_tun_addr) ||
+            OGS_PORT(old) != OGS_PORT(upf->ingress_tun_addr);
         ogs_freeaddrinfo(old);
     }
 
@@ -90,8 +90,9 @@ bool smf_n4mb_local_ingress_tunnel_is_valid(const ogs_tlv_octet_t *ie)
 }
 
 /* Takes the ingress tunnel of an answer in, if the IE is valid; *changed (if given) tells whether it is another one */
-static bool _take_ingress_tunnel(smf_mbs_sess_t *mbs_sess, const ogs_tlv_octet_t *ie, bool *changed)
+static bool _take_ingress_tunnel(smf_mbs_upf_t *upf, const ogs_tlv_octet_t *ie, bool *changed)
 {
+    smf_mbs_sess_t *mbs_sess = upf->mbs_sess;
     bool c;
 
     if (!smf_n4mb_local_ingress_tunnel_is_valid(ie)) {
@@ -99,7 +100,7 @@ static bool _take_ingress_tunnel(smf_mbs_sess_t *mbs_sess, const ogs_tlv_octet_t
                 mbs_sess->mbs_session_ref, ie ? ie->len : -1);
         return false;
     }
-    c = _set_ingress_tunnel(mbs_sess, ie->data);
+    c = _set_ingress_tunnel(upf, ie->data);
     if (changed)
         *changed = c;
     return true;
@@ -108,17 +109,20 @@ static bool _take_ingress_tunnel(smf_mbs_sess_t *mbs_sess, const ogs_tlv_octet_t
 // The northbound request of a session that cannot be established has been answered with an error: the session must
 // not stay in the tables. A MB-UPF that accepted the request holds a session the MB-SMF will not use, so it is deleted
 // (the deletion response releases the local session); otherwise the session is released now.
-static void _abandon_failed_establishment(smf_mbs_sess_t *mbs_sess,
+static void _abandon_failed_establishment(smf_mbs_upf_t *upf,
         ogs_pfcp_session_establishment_response_t *rsp)
 {
-    ogs_assert(mbs_sess);
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
     ogs_assert(rsp);
 
     if (rsp->cause.presence && rsp->cause.u8 == OGS_PFCP_CAUSE_REQUEST_ACCEPTED &&
             rsp->up_f_seid.presence) {
         ogs_pfcp_f_seid_t *up_f_seid = rsp->up_f_seid.data;
         ogs_assert(up_f_seid);
-        mbs_sess->upf_n4mb_seid = be64toh(up_f_seid->seid);
+        upf->upf_n4mb_seid = be64toh(up_f_seid->seid);
     }
 
     mbs_sess->release_triggered = true;
@@ -127,22 +131,27 @@ static void _abandon_failed_establishment(smf_mbs_sess_t *mbs_sess,
 
 /* The MBS session was released while it was being restored: the release goes on with what the MB-UPF answered, unless
  * it is still at the PCF, whose answer goes on with it */
-static void restoration_of_released(smf_mbs_sess_t *mbs_sess)
+static void restoration_of_released(smf_mbs_upf_t *upf)
 {
-    mbs_sess->restoring = false;
-    mbs_sess->relocating = false;
+    smf_mbs_sess_t *mbs_sess = upf->mbs_sess;
+
+    upf->restoring = false;
+    upf->relocating = false;
     if (!mbs_sess->pcf_pending)
         smf_nmbsmf_mbs_session_release_n4mb(mbs_sess);
 }
 
-bool smf_n4mb_handle_session_establishment_failure(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
+bool smf_n4mb_handle_session_establishment_failure(smf_mbs_upf_t *upf, ogs_sbi_stream_t *stream)
 {
-    ogs_assert(mbs_sess);
+    smf_mbs_sess_t *mbs_sess = NULL;
 
-    if (mbs_sess->restoring || mbs_sess->relocating) {
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
+
+    if (upf->restoring || upf->relocating) {
         if (!mbs_sess->release_triggered)
             return false;
-        restoration_of_released(mbs_sess);
+        restoration_of_released(upf);
         return true;
     }
 
@@ -157,9 +166,10 @@ bool smf_n4mb_handle_session_establishment_failure(smf_mbs_sess_t *mbs_sess, ogs
 }
 
 uint8_t smf_n4mb_handle_session_establishment_response(
-        smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
+        smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_establishment_response_t *rsp)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
     int i;
     // TODO (borieher): Just a place to test the request
     int r;
@@ -181,7 +191,8 @@ uint8_t smf_n4mb_handle_session_establishment_response(
     ogs_pfcp_pdr_t *pdr = NULL;
     ogs_pfcp_far_t *far = NULL;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
     ogs_assert(xact);
     ogs_assert(rsp);
 
@@ -195,7 +206,7 @@ uint8_t smf_n4mb_handle_session_establishment_response(
         // The consumer closed its connection while the MB-UPF was answering: nobody can be told the
         // outcome and nobody holds the session reference, so the session is not kept.
         ogs_warn("The consumer of the MBS Session Create is gone, abandoning the session");
-        _abandon_failed_establishment(mbs_sess, rsp);
+        _abandon_failed_establishment(upf, rsp);
         return OGS_PFCP_CAUSE_REQUEST_REJECTED;
     }
 
@@ -220,7 +231,7 @@ uint8_t smf_n4mb_handle_session_establishment_response(
         // INSUFFICIENT_RESOURCES/SYSTEM_FAILURE) -- more precise than a blanket SYSTEM_FAILURE for
         // every rejection, so kept in preference to that when the two approaches collided here.
         ogs_assert(true == ogs_sbi_server_send_error(sbi_stream, 500, NULL, "Unable to establish MBS session", "MBS Session establishment with UPF rejected", _pfcp_cause_to_problem_cause(cause_value)));
-        _abandon_failed_establishment(mbs_sess, rsp);
+        _abandon_failed_establishment(upf, rsp);
         return cause_value;
     }
 
@@ -240,13 +251,13 @@ uint8_t smf_n4mb_handle_session_establishment_response(
     if (rsp->created_traffic_endpoint.presence &&
             rsp->created_traffic_endpoint.local_ingress_tunnel.presence) {
         ogs_debug("Got Local Ingress Tunnel in the Created Traffic Endpoint");
-        if (!_take_ingress_tunnel(mbs_sess, &rsp->created_traffic_endpoint.local_ingress_tunnel, NULL))
+        if (!_take_ingress_tunnel(upf, &rsp->created_traffic_endpoint.local_ingress_tunnel, NULL))
             cause_value = OGS_PFCP_CAUSE_INVALID_LENGTH;
     } else {
         for (i = 0; i < OGS_MAX_NUM_OF_PDR && rsp->created_pdr[i].presence; i++) {
             if (rsp->created_pdr[i].local_ingress_tunnel.presence) {
                 ogs_debug("Got Local Ingress Tunnel in a Created PDR");
-                if (!_take_ingress_tunnel(mbs_sess, &rsp->created_pdr[i].local_ingress_tunnel, NULL))
+                if (!_take_ingress_tunnel(upf, &rsp->created_pdr[i].local_ingress_tunnel, NULL))
                     cause_value = OGS_PFCP_CAUSE_INVALID_LENGTH;
                 break;
             }
@@ -261,18 +272,18 @@ uint8_t smf_n4mb_handle_session_establishment_response(
             if (far->dst_if == OGS_PFCP_INTERFACE_CP_FUNCTION)
                 ogs_pfcp_far_teid_hash_set(far);
 
-            ogs_assert(mbs_sess->pfcp_node);
-            if (mbs_sess->pfcp_node->up_function_features.ftup &&
+            ogs_assert(upf->pfcp_node);
+            if (upf->pfcp_node->up_function_features.ftup &&
                 pdr->f_teid_len) {
-                if (mbs_sess->upf_n3mb_addr)
-                    ogs_freeaddrinfo(mbs_sess->upf_n3mb_addr);
-                if (mbs_sess->upf_n3mb_addr6)
-                    ogs_freeaddrinfo(mbs_sess->upf_n3mb_addr6);
+                if (upf->upf_n3mb_addr)
+                    ogs_freeaddrinfo(upf->upf_n3mb_addr);
+                if (upf->upf_n3mb_addr6)
+                    ogs_freeaddrinfo(upf->upf_n3mb_addr6);
 
                 ogs_assert(OGS_OK ==
                     ogs_pfcp_f_teid_to_sockaddr(
                         &pdr->f_teid, pdr->f_teid_len,
-                        &mbs_sess->upf_n3mb_addr, &mbs_sess->upf_n3mb_addr6));
+                        &upf->upf_n3mb_addr, &upf->upf_n3mb_addr6));
             }
         } else if (pdr->src_if == OGS_PFCP_INTERFACE_CP_FUNCTION) {
             ogs_assert(OGS_ERROR != ogs_pfcp_setup_pdr_gtpu_node(pdr));
@@ -282,32 +293,32 @@ uint8_t smf_n4mb_handle_session_establishment_response(
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
         ogs_error("PFCP Cause [%d] : Not Accepted", cause_value);
         ogs_assert(true == ogs_sbi_server_send_error(sbi_stream, 500, NULL, "Unable to establish MBS session", "MBS Session establishment with UPF failed", _pfcp_cause_to_problem_cause(cause_value)));
-        _abandon_failed_establishment(mbs_sess, rsp);
+        _abandon_failed_establishment(upf, rsp);
         return cause_value;
     }
 
-    if (mbs_sess->upf_n3mb_addr == NULL && mbs_sess->upf_n3mb_addr6 == NULL) {
+    if (upf->upf_n3mb_addr == NULL && upf->upf_n3mb_addr6 == NULL) {
         ogs_error("No UP F-TEID");
         ogs_assert(true == ogs_sbi_server_send_error(sbi_stream, 500, NULL, "No UP F-TEID", "Session Context not found", N4MB_CAUSE_CONTEXT_NOT_FOUND));
-        _abandon_failed_establishment(mbs_sess, rsp);
+        _abandon_failed_establishment(upf, rsp);
         return OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND;
     }
 
     /* UP F-SEID */
     up_f_seid = rsp->up_f_seid.data;
     ogs_assert(up_f_seid);
-    mbs_sess->upf_n4mb_seid = be64toh(up_f_seid->seid);
+    upf->upf_n4mb_seid = be64toh(up_f_seid->seid);
 
     /* MBS Session N4mb Information IE */
     if (rsp->mbs_session_n4mb_information.presence) {
         // Multicast Transport Information for MBS Session N4mb Information
         if (rsp->mbs_session_n4mb_information.multicast_transport_information.presence) {
-            if (!smf_n4mb_take_multicast_transport_information(mbs_sess,
+            if (!smf_n4mb_take_multicast_transport_information(upf,
                     &rsp->mbs_session_n4mb_information.multicast_transport_information)) {
                 ogs_assert(true == ogs_sbi_server_send_error(sbi_stream, 500, NULL, "Unable to establish MBS session",
                         "MBS Session establishment with UPF failed, the Multicast Transport Information is malformed",
                         _pfcp_cause_to_problem_cause(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT)));
-                _abandon_failed_establishment(mbs_sess, rsp);
+                _abandon_failed_establishment(upf, rsp);
                 return OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
             }
         }
@@ -318,8 +329,8 @@ uint8_t smf_n4mb_handle_session_establishment_response(
 
     /* TS 29.244 V18.10.0 clause 5.34.2.2: the MB-UPF gave no low layer SSM, so only unicast transport can be used and
      * its DL F-TEIDs are not known yet: the FARs drop until a tunnel is given. A session created inactive drops too. */
-    if (smf_mbs_sess_drop_until_dl_tunnels(mbs_sess) || smf_mbs_sess_forwarding_stopped(mbs_sess))
-        smf_mbs_sess_send_apply_action(mbs_sess);
+    if (smf_mbs_sess_drop_until_dl_tunnels(upf) || smf_mbs_sess_forwarding_stopped(mbs_sess))
+        smf_mbs_sess_send_apply_action(upf);
 
     // Send response to SBI session
     memset(&sendmsg, 0, sizeof(sendmsg));
@@ -421,14 +432,16 @@ static const char *_pfcp_cause_to_problem_cause(uint8_t pfcp_cause)
 }
 
 uint8_t smf_n4mb_handle_session_modification_response(
-        smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
+        smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_modification_response_t *rsp)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
     uint8_t cause_value = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
     uint64_t modify_flags;
     ogs_pool_id_t stream_id;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
     ogs_assert(xact);
     ogs_assert(rsp);
 
@@ -473,7 +486,7 @@ uint8_t smf_n4mb_handle_session_modification_response(
         /* not marked: a second refusal is only logged */
         memset(&mod, 0, sizeof(mod));
         mod.update_apply_action = true;
-        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
+        if (smf_5gc_pfcp_n4mb_send_session_modification_request(upf, &mod) != OGS_OK)
             ogs_error("The refused Apply Action of mbsSessionRef[%s] could not be sent again",
                     mbs_sess->mbs_session_ref);
     }
@@ -502,12 +515,12 @@ uint8_t smf_n4mb_handle_session_modification_response(
 
         if (rsp->created_updated_traffic_endpoint.presence &&
                 rsp->created_updated_traffic_endpoint.local_ingress_tunnel.presence) {
-            if (!_take_ingress_tunnel(mbs_sess, &rsp->created_updated_traffic_endpoint.local_ingress_tunnel, &changed))
+            if (!_take_ingress_tunnel(upf, &rsp->created_updated_traffic_endpoint.local_ingress_tunnel, &changed))
                 cause_value = OGS_PFCP_CAUSE_INVALID_LENGTH;
         } else {
             for (i = 0; i < OGS_MAX_NUM_OF_PDR && rsp->created_pdr[i].presence; i++) {
                 if (rsp->created_pdr[i].local_ingress_tunnel.presence) {
-                    if (!_take_ingress_tunnel(mbs_sess, &rsp->created_pdr[i].local_ingress_tunnel, &changed))
+                    if (!_take_ingress_tunnel(upf, &rsp->created_pdr[i].local_ingress_tunnel, &changed))
                         cause_value = OGS_PFCP_CAUSE_INVALID_LENGTH;
                     break;
                 }
@@ -522,12 +535,14 @@ uint8_t smf_n4mb_handle_session_modification_response(
 
 /* The end of the release of an MBS session: it is freed when the MB-UPF has answered, whatever the answer is. */
 uint8_t smf_n4mb_handle_session_deletion_response(
-        smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
+        smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_deletion_response_t *rsp)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
     uint8_t cause_value = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
     ogs_assert(xact);
     ogs_assert(rsp);
 
@@ -628,11 +643,11 @@ uint8_t smf_n4mb_handle_node_report_request(
     return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 }
 
-bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs_tlv_octet_t *octet)
+bool smf_n4mb_take_multicast_transport_information(smf_mbs_upf_t *upf, ogs_tlv_octet_t *octet)
 {
     ogs_pfcp_multicast_transport_information_t mti;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
     ogs_assert(octet);
 
     /* TS 29.244 V18.10.0 clause 8.2.207: an IE whose octets are not laid out as the clause says is malformed (the
@@ -652,39 +667,41 @@ bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs
     }
 
     if (mti.ip_multicast_distribution_address.address_type == 0) {
-        mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
-        mbs_sess->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
-        mbs_sess->ll_ssm.dest_ip_addr.addr = mti.ip_multicast_distribution_address.ipv4_addr;
+        upf->ll_ssm.dest_ip_addr.ipv4 = 1;
+        upf->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+        upf->ll_ssm.dest_ip_addr.addr = mti.ip_multicast_distribution_address.ipv4_addr;
     } else if (mti.ip_multicast_distribution_address.address_type == 1) {
-        mbs_sess->ll_ssm.dest_ip_addr.ipv6 = 1;
-        mbs_sess->ll_ssm.dest_ip_addr.len = OGS_IPV6_LEN;
-        memcpy(mbs_sess->ll_ssm.dest_ip_addr.addr6, mti.ip_multicast_distribution_address.ipv6_addr, OGS_IPV6_LEN);
+        upf->ll_ssm.dest_ip_addr.ipv6 = 1;
+        upf->ll_ssm.dest_ip_addr.len = OGS_IPV6_LEN;
+        memcpy(upf->ll_ssm.dest_ip_addr.addr6, mti.ip_multicast_distribution_address.ipv6_addr, OGS_IPV6_LEN);
     }
     if (mti.ip_source_address.address_type == 0) {
-        mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
-        mbs_sess->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
-        mbs_sess->ll_ssm.src_ip_addr.addr = mti.ip_source_address.ipv4_addr;
+        upf->ll_ssm.src_ip_addr.ipv4 = 1;
+        upf->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+        upf->ll_ssm.src_ip_addr.addr = mti.ip_source_address.ipv4_addr;
     } else if (mti.ip_source_address.address_type == 1) {
-        mbs_sess->ll_ssm.src_ip_addr.ipv6 = 1;
-        mbs_sess->ll_ssm.src_ip_addr.len = OGS_IPV6_LEN;
-        memcpy(mbs_sess->ll_ssm.src_ip_addr.addr6, mti.ip_source_address.ipv6_addr, OGS_IPV6_LEN);
+        upf->ll_ssm.src_ip_addr.ipv6 = 1;
+        upf->ll_ssm.src_ip_addr.len = OGS_IPV6_LEN;
+        memcpy(upf->ll_ssm.src_ip_addr.addr6, mti.ip_source_address.ipv6_addr, OGS_IPV6_LEN);
     }
     if (mti.c_teid)
-        mbs_sess->c_teid = be32toh(mti.c_teid);
+        upf->c_teid = be32toh(mti.c_teid);
     return true;
 }
 
 uint8_t smf_n4mb_handle_session_restoration_response(
-        smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
+        smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_establishment_response_t *rsp)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
     uint8_t cause_value = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
     uint16_t offending_ie_value = 0;
-    bool relocating = mbs_sess->relocating;
+    bool relocating = upf->relocating;
     bool ingress_changed = false;
     int i;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
     ogs_assert(xact);
     ogs_assert(rsp);
 
@@ -700,11 +717,11 @@ uint8_t smf_n4mb_handle_session_restoration_response(
     if (cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
         ogs_pfcp_f_seid_t *up_f_seid = rsp->up_f_seid.data;
 
-        mbs_sess->upf_n4mb_seid = be64toh(up_f_seid->seid);
+        upf->upf_n4mb_seid = be64toh(up_f_seid->seid);
     }
 
     if (mbs_sess->release_triggered) {
-        restoration_of_released(mbs_sess);
+        restoration_of_released(upf);
         return cause_value;
     }
 
@@ -721,12 +738,12 @@ uint8_t smf_n4mb_handle_session_restoration_response(
         /* the ingress tunnel is the address the request gave (the MB-UPF "shall allocate the same ... ingress tunnel
          * address if possible"); what it returns is taken in as at the establishment */
         if (rsp->created_traffic_endpoint.presence && rsp->created_traffic_endpoint.local_ingress_tunnel.presence) {
-            if (!_take_ingress_tunnel(mbs_sess, &rsp->created_traffic_endpoint.local_ingress_tunnel, &ingress_changed))
+            if (!_take_ingress_tunnel(upf, &rsp->created_traffic_endpoint.local_ingress_tunnel, &ingress_changed))
                 cause_value = OGS_PFCP_CAUSE_INVALID_LENGTH;
         } else {
             for (i = 0; i < OGS_MAX_NUM_OF_PDR && rsp->created_pdr[i].presence; i++) {
                 if (rsp->created_pdr[i].local_ingress_tunnel.presence) {
-                    if (!_take_ingress_tunnel(mbs_sess, &rsp->created_pdr[i].local_ingress_tunnel, &ingress_changed))
+                    if (!_take_ingress_tunnel(upf, &rsp->created_pdr[i].local_ingress_tunnel, &ingress_changed))
                         cause_value = OGS_PFCP_CAUSE_INVALID_LENGTH;
                     break;
                 }
@@ -738,12 +755,12 @@ uint8_t smf_n4mb_handle_session_restoration_response(
          * address, if unicast transport is used on N6mb and/or Nmb9." (TS 23.527 V18.6.0 clause 8.2.3) */
         if (relocating && rsp->mbs_session_n4mb_information.presence &&
                 rsp->mbs_session_n4mb_information.multicast_transport_information.presence &&
-                !smf_n4mb_take_multicast_transport_information(mbs_sess,
+                !smf_n4mb_take_multicast_transport_information(upf,
                     &rsp->mbs_session_n4mb_information.multicast_transport_information))
             cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
     }
 
-    if (smf_mbs_sess_restoration_response(mbs_sess, cause_value) && cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+    if (smf_mbs_sess_restoration_response(upf, cause_value) && cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
         /* the Create FAR holds SMF_N4MB_MAX_UNICAST_PARAMS tunnels: the others are given now, with the changes that
          * came while the restoration was pending */
         smf_mbs_tunnel_changes_t changes;
@@ -751,8 +768,8 @@ uint8_t smf_n4mb_handle_session_restoration_response(
         int n = 0;
 
         memset(&changes, 0, sizeof(changes));
-        changes = mbs_sess->deferred_tunnel_changes;
-        memset(&mbs_sess->deferred_tunnel_changes, 0, sizeof(mbs_sess->deferred_tunnel_changes));
+        changes = upf->deferred_tunnel_changes;
+        memset(&upf->deferred_tunnel_changes, 0, sizeof(upf->deferred_tunnel_changes));
         ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
             if (smf_mbs_dl_tunnel_is_repeated(mbs_sess, tunnel) || n++ < SMF_N4MB_MAX_UNICAST_PARAMS)
                 continue;
@@ -777,12 +794,12 @@ uint8_t smf_n4mb_handle_session_restoration_response(
             smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes);
         /* the Create FAR gives the Apply Action of an active session: an inactive one is told to drop again */
         if (smf_mbs_sess_forwarding_stopped(mbs_sess))
-            smf_mbs_sess_send_apply_action(mbs_sess);
+            smf_mbs_sess_send_apply_action(upf);
 
         if (relocating) {
             /* TS 23.527 V19.5.0 clause 8.2.3: "the MB-SMF shall update the AMFs handling the multicast or broadcast MBS
              * session, or location dependent component of the MBS session, about the new N3mb LL SSM address and C-TEID" */
-            if (mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
+            if (upf->ll_ssm.dest_ip_addr.ipv4 || upf->ll_ssm.dest_ip_addr.ipv6) {
                 if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0)
                     smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, false, true);
                 else
@@ -808,11 +825,13 @@ static uint8_t take_error_indication_report(
         smf_mbs_sess_t *mbs_sess, ogs_pfcp_tlv_error_indication_report_t *report, uint16_t *offending_ie);
 
 uint8_t smf_n4mb_handle_session_report_request(
-        smf_mbs_sess_t *mbs_sess, ogs_pfcp_session_report_request_t *req, uint16_t *offending_ie)
+        smf_mbs_upf_t *upf, ogs_pfcp_session_report_request_t *req, uint16_t *offending_ie)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
     ogs_pfcp_report_type_t type;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
     ogs_assert(req);
     ogs_assert(offending_ie);
 

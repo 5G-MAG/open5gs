@@ -38,7 +38,7 @@ bool smf_n4mb_mbs_session_identifier(smf_mbs_sess_t *mbs_sess, ogs_pfcp_mbs_sess
 #define SMF_N4MB_MAX_UNICAST_PARAMS 8
 
 ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
-        smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact);
+        smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact);
 
 /* The N4mb Session Modification Request that tells the MB-UPF about the change of the QoS flows of an MBS session
  * (TS 29.244 V18.10.0 table 7.5.4.1-1: Create PDR, Create FAR, Create QER for a flow that came; Remove PDR, Remove
@@ -56,13 +56,13 @@ typedef struct smf_n4mb_modification_s {
 } smf_n4mb_modification_t;
 
 ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
-        smf_mbs_sess_t *mbs_sess, const smf_n4mb_modification_t *mod);
+        smf_mbs_upf_t *upf, const smf_n4mb_modification_t *mod);
 
 /* The PFCP Node Report Response (TS 29.244 V18.10.0 table 7.4.5.2.1-1: Node ID, Cause, Offending IE) */
 ogs_pkbuf_t *smf_n4mb_build_node_report_response(uint8_t cause, uint16_t offending_ie);
 
 ogs_pkbuf_t *smf_n4mb_build_session_deletion_request(
-        uint8_t type, smf_mbs_sess_t *mbs_sess);
+        uint8_t type, smf_mbs_upf_t *upf);
 
 #ifdef __cplusplus
 }
