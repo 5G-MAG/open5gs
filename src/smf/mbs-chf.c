@@ -71,6 +71,7 @@ static struct {
     smf_mbs_chf_failure_handling_e failure_handling;
     ogs_sbi_client_t *local_client;
 } conf;
+static OpenAPI_metering_method_e default_metering_method = OpenAPI_metering_method_DURATION_VOLUME;
 
 static smf_mbs_chf_sender_f sender;
 
@@ -165,7 +166,28 @@ bool smf_mbs_chf_enabled(uint32_t *rating_group)
     return true;
 }
 
+bool smf_mbs_chf_configure_metering_method(const char *metering_method)
+{
+    OpenAPI_metering_method_e method = metering_method ?
+        OpenAPI_metering_method_FromString((char *)metering_method) : OpenAPI_metering_method_NULL;
+
+    if (method == OpenAPI_metering_method_NULL || method == OpenAPI_metering_method_EVENT)
+        return false;
+    default_metering_method = method;
+    return true;
+}
+
+OpenAPI_metering_method_e smf_mbs_chf_metering_method(void)
+{
+    return default_metering_method;
+}
+
 /* The state of the charging of a session */
+
+typedef struct rating_groups_s {
+    int num;
+    smf_mbs_rating_group_t group[SMF_MBS_MAX_RATING_GROUPS];
+} rating_groups_t;
 
 typedef struct container_s {
     ogs_lnode_t lnode;
@@ -175,7 +197,8 @@ typedef struct container_s {
     uint32_t seconds;
     bool has_volume;
     uint64_t downlink_volume;
-    uint32_t seq;
+    uint32_t seq;                   /* that of the first rating group; the others follow */
+    rating_groups_t groups;         /* those the usage is of */
     ogs_time_t first_usage, last_usage; /* 0: nothing was sent */
     OpenAPI_qos_data_t *qos;        /* applied while the usage was counted, NULL when it has no one */
     OpenAPI_list_t *ran_ids;        /* char * of the NG-RAN nodes that established a connection */
@@ -208,6 +231,7 @@ struct smf_mbs_chf_s {
     bool count_has_volume;
     ogs_time_t count_first, count_last; /* the first and the last packet of the current counts */
     OpenAPI_qos_data_t *count_qos;  /* at the start of the current counts */
+    rating_groups_t count_groups;   /* the same */
     bool retransmission;            /* the request goes again, to another CHF */
     uint32_t next_local_seq;
     ogs_list_t containers;          /* closed, to be sent with the next request */
@@ -391,8 +415,10 @@ static OpenAPI_mbs_session_charging_information_t *build_mbs_info(smf_mbs_sess_t
             smf_mbs_chf_service_area(mbs_sess), start, stop, status, smf_mbs_chf_serving_amf(mbs_sess));
 }
 
-static OpenAPI_used_unit_container_t *build_container(const container_t *c, bool with_mbs)
+/* The usage of the rating group \p index of the container */
+static OpenAPI_used_unit_container_t *build_container(const container_t *c, int index, bool with_mbs)
 {
+    const smf_mbs_rating_group_t *group = &c->groups.group[index];
     OpenAPI_list_t *triggers = OpenAPI_list_create();
     OpenAPI_mbs_container_information_t *info = NULL;
     OpenAPI_established_connection_info_t *est = NULL;
@@ -429,28 +455,40 @@ static OpenAPI_used_unit_container_t *build_container(const container_t *c, bool
     }
 
     return OpenAPI_used_unit_container_create(OpenAPI_quota_management_indicator_NULL, triggers,
-            ogs_sbi_gmtime_string(c->timestamp), true, (int)c->seconds, c->has_volume, (long)c->downlink_volume,
-            (int)c->seq, NULL, info);
+            ogs_sbi_gmtime_string(c->timestamp), group->duration, (int)c->seconds, group->volume && c->has_volume,
+            (long)c->downlink_volume, (int)c->seq + index, NULL, info);
 }
 
-/* The Used Unit Containers go into the Multiple Unit Usage of the rating group (TS 32.279 table 6.1.1.2-1: "Multiple Unit
+static OpenAPI_multiple_unit_usage_t *usage_of(OpenAPI_list_t *usage, uint32_t rating_group)
+{
+    OpenAPI_multiple_unit_usage_t *unit_usage = NULL;
+    OpenAPI_lnode_t *node = NULL;
+
+    OpenAPI_list_for_each(usage, node) {
+        unit_usage = node->data;
+        if (unit_usage->rating_group == rating_group)
+            return unit_usage;
+    }
+    unit_usage = OpenAPI_multiple_unit_usage_create(rating_group, NULL, OpenAPI_list_create(), NULL);
+    OpenAPI_list_add(usage, unit_usage);
+    return unit_usage;
+}
+
+/* The Used Unit Containers go into the Multiple Unit Usage of their rating group (TS 32.279 table 6.1.1.2-1: "Multiple Unit
  * Usage | OC", "Rating Group | M", "Used Unit Container | OC") */
 static OpenAPI_list_t *build_usage(const smf_mbs_sess_t *mbs_sess, bool with_mbs)
 {
     struct smf_mbs_chf_s *chf = mbs_sess->chf;
-    uint32_t rating_group = conf.rating_group;
-    OpenAPI_list_t *usage, *list;
-    container_t *c;
+    OpenAPI_list_t *usage = NULL;
+    container_t *c = NULL;
+    int i;
 
     if (ogs_list_empty(&chf->inflight))
         return NULL;
-    list = OpenAPI_list_create();
-    ogs_list_for_each(&chf->inflight, c)
-        OpenAPI_list_add(list, build_container(c, with_mbs));
-    /* the one of the PCC rules, when the PCF gave them MBS charging data */
-    smf_mbs_pcc_rating_group(mbs_sess, &rating_group);
     usage = OpenAPI_list_create();
-    OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create(rating_group, NULL, list, NULL));
+    ogs_list_for_each(&chf->inflight, c)
+        for (i = 0; i < c->groups.num; i++)
+            OpenAPI_list_add(usage_of(usage, c->groups.group[i].id)->used_unit_container, build_container(c, i, with_mbs));
     return usage;
 }
 
@@ -1033,11 +1071,25 @@ void smf_mbs_chf_timeout(ogs_pool_id_t mbs_sess_id, int serial)
     release_done(mbs_sess);
 }
 
-/* The QoS and the packet times of new counts */
+/* The rating groups of the PCC rules, or the one of the configuration when the PCF gave none */
+static void take_groups(const smf_mbs_sess_t *mbs_sess, rating_groups_t *groups)
+{
+    memset(groups, 0, sizeof(*groups));
+    groups->num = smf_mbs_pcc_rating_groups(mbs_sess, groups->group);
+    if (groups->num)
+        return;
+    groups->num = 1;
+    groups->group[0].id = conf.rating_group;
+    groups->group[0].duration = default_metering_method != OpenAPI_metering_method_VOLUME;
+    groups->group[0].volume = default_metering_method != OpenAPI_metering_method_DURATION;
+}
+
+/* The rating groups, the QoS and the packet times of new counts */
 static void counts_start(smf_mbs_sess_t *mbs_sess)
 {
     struct smf_mbs_chf_s *chf = mbs_sess->chf;
 
+    take_groups(mbs_sess, &chf->count_groups);
     chf->count_first = chf->count_last = 0;
     if (chf->count_qos)
         OpenAPI_qos_data_free(chf->count_qos);
@@ -1051,6 +1103,9 @@ static void take_usage_info(struct smf_mbs_chf_s *chf, container_t *c)
     c->last_usage = chf->count_last;
     c->qos = chf->count_qos;
     chf->count_qos = NULL;
+    c->groups = chf->count_groups;
+    c->seq = chf->next_local_seq;
+    chf->next_local_seq += c->groups.num;
 }
 
 /* The start of the charging */
@@ -1120,7 +1175,6 @@ static void close_counts(smf_mbs_sess_t *mbs_sess, OpenAPI_trigger_type_e trigge
     c->seconds = timestamp > chf->count_start ? (uint32_t)ogs_time_sec(timestamp - chf->count_start) : 0;
     c->has_volume = chf->count_has_volume;
     c->downlink_volume = chf->count_volume;
-    c->seq = chf->next_local_seq++;
     if (ran_id) {
         c->ran_ids = OpenAPI_list_create();
         OpenAPI_list_add(c->ran_ids, ogs_strdup(ran_id));
@@ -1174,6 +1228,10 @@ static void close_event(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_trigger_e trigger,
 {
     struct smf_mbs_chf_s *chf = mbs_sess->chf;
 
+    if (!chf->trig[trigger].enabled) {
+        close_counts(mbs_sess, trigger_type[trigger], OpenAPI_trigger_category_DEFERRED_REPORT, timestamp, ran_id);
+        return;
+    }
     close_counts(mbs_sess, trigger_type[trigger], chf->trig[trigger].category, timestamp, ran_id);
     if (chf->trig[trigger].category == OpenAPI_trigger_category_IMMEDIATE_REPORT)
         want_update(chf, trigger_type[trigger], chf->trig[trigger].category);
@@ -1202,24 +1260,52 @@ static void send_next(smf_mbs_sess_t *mbs_sess)
 
 void smf_mbs_chf_connection_event(smf_mbs_sess_t *mbs_sess, bool established, const char *ran_id, bool query_follows)
 {
+    if (!mbs_sess->chf || !mbs_sess->chf->trig[established ? SMF_MBS_CHF_TRIGGER_NGRAN_ESTABLISHED :
+            SMF_MBS_CHF_TRIGGER_NGRAN_RELEASED].enabled)
+        return;
     chargeable_event(mbs_sess, established ? SMF_MBS_CHF_TRIGGER_NGRAN_ESTABLISHED : SMF_MBS_CHF_TRIGGER_NGRAN_RELEASED,
             established ? ran_id : NULL, query_follows);
 }
 
 void smf_mbs_chf_upf_connection_event(smf_mbs_sess_t *mbs_sess, bool established, bool query_follows)
 {
+    if (!mbs_sess->chf || !mbs_sess->chf->trig[established ? SMF_MBS_CHF_TRIGGER_UPF_ESTABLISHED :
+            SMF_MBS_CHF_TRIGGER_UPF_RELEASED].enabled)
+        return;
     chargeable_event(mbs_sess, established ? SMF_MBS_CHF_TRIGGER_UPF_ESTABLISHED : SMF_MBS_CHF_TRIGGER_UPF_RELEASED,
             NULL, query_follows);
 }
 
+static void session_event(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_trigger_e trigger);
+
 void smf_mbs_chf_session_event(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_trigger_e trigger)
+{
+    if (!mbs_sess->chf || !mbs_sess->chf->active || !mbs_sess->chf->trig[trigger].enabled)
+        return;
+    session_event(mbs_sess, trigger);
+}
+
+void smf_mbs_chf_rating_groups_changed(smf_mbs_sess_t *mbs_sess)
+{
+    struct smf_mbs_chf_s *chf = mbs_sess->chf;
+    rating_groups_t groups;
+
+    /* an event that waits for its usage report closes the counts */
+    if (!chf || !chf->active || !ogs_list_empty(&chf->events))
+        return;
+    take_groups(mbs_sess, &groups);
+    /* [Implementation-defined] Jaime (UPV): the counts close also when the CHF disabled the trigger, as a deferred report: a
+     * container is of one set of rating groups */
+    if (memcmp(&groups, &chf->count_groups, sizeof(groups)))
+        session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_CONTEXT_UPDATE);
+}
+
+/* The chargeable event \p trigger, with the usage that the MB-UPF has not reported yet */
+static void session_event(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_trigger_e trigger)
 {
     smf_mbs_upf_t *upf = smf_mbs_sess_charging_upf(mbs_sess);
     smf_n4mb_modification_t mod;
     bool query_follows = false;
-
-    if (!mbs_sess->chf || !mbs_sess->chf->active || !mbs_sess->chf->trig[trigger].enabled)
-        return;
 
     /* a PFCP session just established has no usage yet */
     if (trigger != SMF_MBS_CHF_TRIGGER_UPF_ESTABLISHED && upf && upf->upf_n4mb_seid) {
@@ -1235,7 +1321,7 @@ static void chargeable_event(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_trigger_e tri
 {
     struct smf_mbs_chf_s *chf = mbs_sess->chf;
 
-    if (!chf || !chf->active || !chf->trig[trigger].enabled)
+    if (!chf || !chf->active)
         return;
 
     if (query_follows) {
@@ -1317,7 +1403,6 @@ static bool termination_send(smf_mbs_sess_t *mbs_sess)
         c->seconds = now > chf->count_start ? (uint32_t)ogs_time_sec(now - chf->count_start) : 0;
         c->has_volume = chf->count_has_volume;
         c->downlink_volume = chf->count_volume;
-        c->seq = chf->next_local_seq++;
         take_usage_info(chf, c);
         ogs_list_add(&chf->containers, c);
         chf->count_start = now;

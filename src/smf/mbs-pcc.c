@@ -18,6 +18,7 @@
  */
 
 #include "mbs-pcc.h"
+#include "mbs-chf.h"
 #include "mbs-update.h"
 #include "nmbsmf-handler.h"
 
@@ -30,6 +31,7 @@ typedef struct rule_s {
     smf_mbs_qos_flow_t qos;         /* only its QoS parameters are used */
     bool charged;
     uint32_t rating_group;
+    OpenAPI_metering_method_e metering_method;  /* NULL: that of the configuration */
 } rule_t;
 
 typedef struct failure_s {
@@ -271,12 +273,15 @@ static rule_t *rule_from_openapi(const OpenAPI_mbs_pcc_rule_t *api_rule, const O
         const OpenAPI_mbs_charging_data_t *charging =
             map_find(decision->mbs_charging_data, api_rule->ref_mbs_chg_data->first->data);
 
-        if (!charging || !charging->is_mbs_rating_grp || charging->mbs_rating_grp < 0) {
+        /* TS 32.279 V19.0.0 clause 5.2.1.3 has the duration and the volume of an MBS session, no events */
+        if (!charging || !charging->is_mbs_rating_grp || charging->mbs_rating_grp < 0 ||
+                charging->metering_method == OpenAPI_metering_method_EVENT) {
             *code = OpenAPI_mbs_failure_code_MBS_POLICY_PARAM_ERROR;
             goto fail;
         }
         rule->charged = true;
         rule->rating_group = charging->mbs_rating_grp;
+        rule->metering_method = charging->metering_method;
     }
     return rule;
 
@@ -558,25 +563,60 @@ static void take_rules(smf_mbs_pcc_t *pcc, smf_mbs_pcc_t *old, const OpenAPI_mbs
     }
 }
 
-/* [Not implemented] Jaime (UPV): the usage of a session is counted by one URR, for one rating group. When the rules refer to
- * MBS charging data of several rating groups, the first one is used and the failure is reported; a rule without charging
- * data in a session that has it is counted with the others; and the "meteringMethod" is not used, the volume is what is
- * measured. */
-static void check_rating_groups(smf_mbs_pcc_t *pcc)
+/* Returns how many rating groups the rules have; \p missed when one is not counted as the PCF wants.
+ *
+ * [Not implemented] Jaime (UPV): the volume of each one of several rating groups. A Create PDR has no URR ID over N4mb (TS
+ * 29.244 V19.6.0 table 7.5.2.2-1), and the MB-UPF measures the volume of the whole MBS session: that of a rating group is
+ * known only when it is the only one. With several, the duration is counted instead, and the PCF is told. */
+static int rating_groups(const smf_mbs_pcc_t *pcc, smf_mbs_rating_group_t *groups, bool *missed)
 {
-    rule_t *rule = NULL, *first = NULL;
+    rule_t *rule = NULL;
+    int i, n = 0;
 
+    *missed = false;
+    memset(groups, 0, SMF_MBS_MAX_RATING_GROUPS * sizeof(*groups));
     ogs_list_for_each(&pcc->rules, rule) {
+        OpenAPI_metering_method_e method = rule->metering_method;
+
         if (!rule->charged)
             continue;
-        if (first && first->rating_group != rule->rating_group) {
-            failure_add(pcc, NULL, OpenAPI_mbs_pcc_rule_status_NULL,
-                    OpenAPI_mbs_failure_code_NF_RESOURCES_UNAVAILABLE);
-            return;
+        for (i = 0; i < n && groups[i].id != rule->rating_group; i++);
+        if (i == SMF_MBS_MAX_RATING_GROUPS) {
+            *missed = true;
+            break;
         }
-        if (!first)
-            first = rule;
+        if (i == n)
+            groups[n++].id = rule->rating_group;
+        /* TS 29.537 V19.4.0 table 6.1.6.2.13-1: “If the attribute is not present, then the metering method pre-configured at
+         * the MB-SMF shall be applicable as a default metering method.” */
+        if (method == OpenAPI_metering_method_NULL)
+            method = smf_mbs_chf_metering_method();
+        groups[i].duration |= method != OpenAPI_metering_method_VOLUME;
+        groups[i].volume |= method != OpenAPI_metering_method_DURATION;
     }
+    for (i = 0; n > 1 && i < n; i++) {
+        *missed |= groups[i].volume;
+        groups[i].volume = false;
+        groups[i].duration = true;
+    }
+    return n;
+}
+
+int smf_mbs_pcc_rating_groups(const smf_mbs_sess_t *mbs_sess, smf_mbs_rating_group_t groups[SMF_MBS_MAX_RATING_GROUPS])
+{
+    bool missed;
+
+    return mbs_sess->pcc ? rating_groups(mbs_sess->pcc, groups, &missed) : 0;
+}
+
+static void check_rating_groups(smf_mbs_pcc_t *pcc)
+{
+    smf_mbs_rating_group_t groups[SMF_MBS_MAX_RATING_GROUPS];
+    bool missed;
+
+    rating_groups(pcc, groups, &missed);
+    if (missed)
+        failure_add(pcc, NULL, OpenAPI_mbs_pcc_rule_status_NULL, OpenAPI_mbs_failure_code_NF_RESOURCES_UNAVAILABLE);
 }
 
 static cJSON *decision_to_json(smf_mbs_sess_t *mbs_sess, const OpenAPI_mbs_policy_decision_t *decision);
@@ -735,6 +775,7 @@ void smf_mbs_pcc_confirm(smf_mbs_sess_t *mbs_sess, bool applied)
     pcc->previous = NULL;
     if (applied) {
         pcc_free(previous);
+        smf_mbs_chf_rating_groups_changed(mbs_sess);
         return;
     }
 
@@ -815,19 +856,4 @@ bool smf_mbs_pcc_set_first_flows(smf_mbs_sess_t *mbs_sess)
     if (mbs_serv_info)
         OpenAPI_mbs_service_info_free(mbs_serv_info);
     return true;
-}
-
-bool smf_mbs_pcc_rating_group(const smf_mbs_sess_t *mbs_sess, uint32_t *rating_group)
-{
-    rule_t *rule = NULL;
-
-    if (!mbs_sess->pcc)
-        return false;
-    ogs_list_for_each(&mbs_sess->pcc->rules, rule) {
-        if (!rule->charged)
-            continue;
-        *rating_group = rule->rating_group;
-        return true;
-    }
-    return false;
 }

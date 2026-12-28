@@ -30,8 +30,9 @@ extern "C" {
  * and 6.2.1.3-1). Each one is NULL when the MB-SMF does not have it.
  *
  * [Not implemented] Jaime (UPV): the MB-UPF ID and the UPF IDs of the Established Connection Information and of the service
- * area, which TS 32.291 V19.7.0 makes NF instance IDs: the MB-SMF knows its MB-UPFs by their N4mb address, and the UPFs of
- * the individual delivery by their N19mb tunnel, that the SMF gives without the UPF. */
+ * area, which TS 32.291 V19.7.0 makes NF instance IDs. The MB-SMF knows its MB-UPFs by their N4mb address, without an NF
+ * instance ID; and an SMF gives the N19mb tunnel of its UPF without the UPF: the ContextUpdateReqData of TS 29.532
+ * has no attribute for it. */
 
 /* The MB-SMF, or the SMF when it is not an NF of its own */
 OpenAPI_nf_identification_t *smf_mbs_chf_nf_consumer(void);

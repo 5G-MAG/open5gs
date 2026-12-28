@@ -19,6 +19,8 @@
 
 #include "smf-mbs-harness.h"
 #include "mbs-pcf.h"
+#include "mbs-charging.h"
+#include "mbs-chf.h"
 #include "ngap-build.h"
 #include "mbs-pcc.h"
 #include "mbs-restore.h"
@@ -629,16 +631,127 @@ static void test_a_session_ambr_of_several_flows(void)
 /* TS 29.537 V19.4.0 table 6.1.6.2.13-1, mbsRatingGrp */
 static void test_charging_data(void)
 {
-    uint32_t rating_group = 0;
+    smf_mbs_rating_group_t groups[SMF_MBS_MAX_RATING_GROUPS];
 
     create_session(DECISION("\"mbsPccRules\":{\"a\":{\"mbsPccRuleId\":\"a\",\"refMbsQosDec\":[\"data\"],"
                 "\"refMbsChgData\":[\"c\"]}},\"mbsQosDecs\":{" DATA "},"
                 "\"mbsChargingData\":{\"c\":{\"mbsChgId\":\"c\",\"mbsRatingGrp\":4294967295}}"));
     session_established();
-    CHECK(smf_mbs_pcc_rating_group(the_session(), &rating_group) && rating_group == 4294967295);
+    CHECK(smf_mbs_pcc_rating_groups(the_session(), groups) == 1 && groups[0].id == 4294967295);
+    CHECK(groups[0].duration && groups[0].volume);
     update_session(DECISION("\"mbsPccRules\":{\"a\":{\"mbsPccRuleId\":\"a\",\"refMbsChgData\":null}}"));
-    CHECK(!smf_mbs_pcc_rating_group(the_session(), &rating_group));
+    CHECK(smf_mbs_pcc_rating_groups(the_session(), groups) == 0);
     release_session();
+}
+
+#define CHARGED(id, port, data) "\"" id "\":{\"mbsPccRuleId\":\"" id "\",\"mbsDlIpFlowInfo\":[\"permit out 17 from any to " \
+    "239.0.0.1 " port "\"],\"refMbsQosDec\":[\"data\"],\"refMbsChgData\":[\"" data "\"]}"
+#define CHARGING(id, group, more) "\"" id "\":{\"mbsChgId\":\"" id "\",\"mbsRatingGrp\":" group more "}"
+#define TWO_GROUPS(more) DECISION("\"mbsPccRules\":{" CHARGED("a", "5001", "c") "," CHARGED("b", "5002", "d") "}," \
+    "\"mbsQosDecs\":{" DATA "},\"mbsChargingData\":{" CHARGING("c", "10", more) "," \
+    CHARGING("d", "20", ",\"meteringMethod\":\"DURATION\"") "}")
+#define DURATION ",\"meteringMethod\":\"DURATION\""
+
+/* The metering method: what the PCF asks for that cannot be counted is told to it */
+static void test_metering_method(void)
+{
+    smf_mbs_rating_group_t groups[SMF_MBS_MAX_RATING_GROUPS];
+
+    CHECK(!smf_mbs_chf_configure_metering_method(NULL) && !smf_mbs_chf_configure_metering_method("EVENT"));
+    CHECK(!smf_mbs_chf_configure_metering_method("TIME"));
+
+    /* the volume of one of two rating groups */
+    create_session(TWO_GROUPS(",\"meteringMethod\":\"VOLUME\""));
+    session_established();
+    check_report(NULL, NULL, "NF_RESOURCES_UNAVAILABLE");
+    CHECK(smf_mbs_pcc_rating_groups(the_session(), groups) == 2 && groups[0].id == 10 && groups[1].id == 20);
+    CHECK(groups[0].duration && !groups[0].volume && groups[1].duration && !groups[1].volume);
+    release_session();
+
+    /* the default one has the volume, unless it is configured without it */
+    create_session(TWO_GROUPS(""));
+    session_established();
+    check_report(NULL, NULL, "NF_RESOURCES_UNAVAILABLE");
+    release_session();
+    CHECK(smf_mbs_chf_configure_metering_method("DURATION"));
+    create_session(TWO_GROUPS(""));
+    session_established();
+    CHECK(!find_sent("POST", POLICIES));
+    release_session();
+    CHECK(smf_mbs_chf_configure_metering_method("DURATION_VOLUME"));
+
+    /* the same rating group twice is one, with what both count */
+    create_session(DECISION("\"mbsPccRules\":{" CHARGED("a", "5001", "c") "," CHARGED("b", "5002", "d") "},"
+                "\"mbsQosDecs\":{" DATA "},\"mbsChargingData\":{" CHARGING("c", "10", DURATION) ","
+                CHARGING("d", "10", ",\"meteringMethod\":\"VOLUME\"") "}"));
+    session_established();
+    CHECK(!find_sent("POST", POLICIES));
+    CHECK(smf_mbs_pcc_rating_groups(the_session(), groups) == 1 && groups[0].duration && groups[0].volume);
+    release_session();
+
+    /* events are not counted */
+    create_session(DECISION("\"mbsPccRules\":{" CHARGED("a", "5001", "c") "," RULE("r2", "20", "5002", "data") "},"
+                "\"mbsQosDecs\":{" DATA "},\"mbsChargingData\":{" CHARGING("c", "10", ",\"meteringMethod\":\"EVENT\"") "}"));
+    session_established();
+    check_report("a", "INACTIVE", "MBS_POLICY_PARAM_ERROR");
+    release_session();
+}
+
+#define CHARGING_DATA "/nchf-convergedcharging/v3/chargingdata"
+#define UNITS(group, container, rest) "multipleUnitUsage." group ".usedUnitContainer." container "." rest
+
+/* TS 32.279 V19.0.0 table 6.1.1.2-1: the used units are those of a rating group */
+static void test_usage_of_the_rating_groups(void)
+{
+    sent_request_t *request = NULL;
+    cJSON *json = NULL;
+
+    CHECK(smf_mbs_charging_configure("true", "1000000", "3600"));
+    CHECK(smf_mbs_chf_configure("local", "http://127.0.0.20:7790", "7", "TERMINATE"));
+
+    CHECK(create_session(TWO_GROUPS(DURATION)) == NULL);
+    request = find_sent("POST", CHARGING_DATA);
+    CHECK(request != NULL);
+    ogs_assert(request);
+    answer_sent(request, OGS_SBI_HTTP_STATUS_CREATED, "http://127.0.0.20:7790" CHARGING_DATA "/9",
+            "{\"invocationTimeStamp\":\"2026-01-01T10:00:00Z\",\"invocationSequenceNumber\":1,"
+            "\"supportedFeatures\":\"400000\"}");
+    session_established();
+    CHECK(!find_sent("POST", POLICIES));
+    smf_mbs_chf_take_volume(the_session(), 1000);
+
+    /* the PCF changes the charging data only: one rating group, with its volume from now on */
+    answer_sent(update_without_answer(), OGS_SBI_HTTP_STATUS_OK, NULL,
+            DECISION("\"mbsPccRules\":{" CHARGED("a", "5001", "c") "," CHARGED("b", "5002", "d") "},"
+                "\"mbsQosDecs\":{" DATA "},\"mbsChargingData\":{" CHARGING("c", "10", ",\"meteringMethod\":\"VOLUME\"") ","
+                CHARGING("d", "10", ",\"meteringMethod\":\"VOLUME\"") "}"));
+    mb_upf_accept_all();
+    CHECK(!find_sent("POST", POLICIES "/42/update"));
+    smf_mbs_chf_take_volume(the_session(), 500);
+
+    CHECK(receive_request("DELETE", session_uri(), NULL, NULL) == 0);
+    answer_sent(find_sent("DELETE", POLICIES "/42"), OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+    mb_upf_accept_all();
+    request = find_sent("POST", CHARGING_DATA "/9/release");
+    CHECK(request != NULL);
+    json = sent_json(request);
+    CHECK(cJSON_GetArraySize(jpath(json, "multipleUnitUsage")) == 2);
+    CHECK(jnum_is(json, "multipleUnitUsage.0.ratingGroup", 10) && jnum_is(json, "multipleUnitUsage.1.ratingGroup", 20));
+    /* the establishment in the MB-UPF, the change and the end */
+    CHECK(cJSON_GetArraySize(jpath(json, "multipleUnitUsage.0.usedUnitContainer")) == 3);
+    CHECK(cJSON_GetArraySize(jpath(json, "multipleUnitUsage.1.usedUnitContainer")) == 2);
+    CHECK(jnum_is(json, UNITS("0", "0", "localSequenceNumber"), 1) && jnum_is(json, UNITS("1", "0", "localSequenceNumber"), 2));
+    CHECK(jnum_is(json, UNITS("0", "1", "localSequenceNumber"), 3) && jnum_is(json, UNITS("1", "1", "localSequenceNumber"), 4));
+    CHECK(jstr_is(json, UNITS("0", "1", "triggers.0.triggerType"), "MBS_SESSION_CONTEXT_UPDATE"));
+    CHECK(jpath(json, UNITS("0", "1", "time")) && !jpath(json, UNITS("0", "1", "downlinkVolume")));
+    CHECK(jpath(json, UNITS("1", "1", "time")) && !jpath(json, UNITS("1", "1", "downlinkVolume")));
+    CHECK(!jpath(json, UNITS("0", "2", "time")) && jnum_is(json, UNITS("0", "2", "downlinkVolume"), 500));
+    cJSON_Delete(json);
+    if (request)
+        answer_sent(request, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+    mb_upf_accept_all();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT && !the_session());
+    forget_sent();
 }
 
 /* TS 29.537 V19.4.0 clause 6.1.3.2.3.1: “Another PCF already serves the MBS Session.”, with the apiRoot of that PCF. It
@@ -848,11 +961,13 @@ int main(void)
     test_the_reports_in_a_row();
     test_a_session_ambr_of_several_flows();
     test_charging_data();
+    test_metering_method();
     test_another_pcf_serves_the_session();
     test_the_policy_is_read_after_an_update_without_answer();
     test_the_policy_is_applied_when_the_mb_upf_is_back();
     test_the_pcf_of_the_configuration();
     test_nothing_is_left_of_a_session();
+    test_usage_of_the_rating_groups();
 
     printf("smf-mbs-pcc: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

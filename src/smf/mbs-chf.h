@@ -78,6 +78,14 @@ typedef enum smf_mbs_chf_trigger_e {
 bool smf_mbs_chf_configure(const char *selection, const char *uri, const char *rating_group,
         const char *failure_handling);
 
+/* What is counted of the usage when the PCF does not say it: DURATION, VOLUME or DURATION_VOLUME, which is the one without a
+ * configuration. Returns false, changing nothing, for another text. */
+bool smf_mbs_chf_configure_metering_method(const char *metering_method);
+OpenAPI_metering_method_e smf_mbs_chf_metering_method(void);
+
+/* The PCC rules of the session changed: the usage until now is of the rating groups before */
+void smf_mbs_chf_rating_groups_changed(smf_mbs_sess_t *mbs_sess);
+
 /* Whether the MB-SMF is to do converged charging; the rating group of the used units */
 bool smf_mbs_chf_enabled(uint32_t *rating_group);
 

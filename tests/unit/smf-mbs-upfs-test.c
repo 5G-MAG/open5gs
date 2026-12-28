@@ -20,6 +20,8 @@
 
 #include "smf-mbs-harness.h"
 #include "ogs-ngap.h"
+#include "mbs-chf.h"
+#include "mbs-pcf.h"
 #include "mbs-restore.h"
 #include "mbs-upf-group.h"
 
@@ -85,6 +87,16 @@ static uint64_t seid[11];       /* that the MB-SMF gave */
 static int upf_of(const pfcp_request_t *r)
 {
     return be32toh(r->node->config_addr->sin.sin_addr.s_addr) & 0xff;
+}
+
+static ogs_pfcp_node_t *node_of(int upf)
+{
+    ogs_pfcp_node_t *node = NULL;
+
+    ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node)
+        if ((int)(be32toh(node->config_addr->sin.sin_addr.s_addr) & 0xff) == upf)
+            return node;
+    return NULL;
 }
 
 /* The request to the MB-UPF \p upf that is not answered yet, NULL for none */
@@ -789,6 +801,137 @@ static void test_reports(void)
         node->up_function_features.mbsch = 0;
 }
 
+#define POLICIES "/npcf-mbspolicycontrol/v1/mbs-policies"
+#define CHARGING_DATA "/nchf-convergedcharging/v3/chargingdata"
+/* The MBS policy, with a rule of the rating group \p group */
+#define POLICY_OF(group, port) "{\"mbsPolicyCtxtData\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\"," PLMN "}}}," \
+    "\"mbsPolicies\":{\"mbsPccRules\":{\"a\":{\"mbsPccRuleId\":\"a\",\"mbsDlIpFlowInfo\":[\"permit out 17 from any to " \
+    "239.0.0.1 " port "\"],\"refMbsQosDec\":[\"q\"],\"refMbsChgData\":[\"c\"]}},\"mbsQosDecs\":{\"q\":{\"mbsQosId\":\"q\"," \
+    "\"5qi\":9,\"arp\":{\"priorityLevel\":3,\"preemptCap\":\"MAY_PREEMPT\",\"preemptVuln\":\"NOT_PREEMPTABLE\"}}}," \
+    "\"mbsChargingData\":{\"c\":{\"mbsChgId\":\"c\",\"mbsRatingGrp\":" group "}}}}"
+#define POLICY(group) POLICY_OF(group, "5001")
+
+/* A policy that is read while other MB-UPFs take the MBS session is applied when all of them have it */
+static void test_policy_while_mb_upfs_are_pending(void)
+{
+    pfcp_request_t *relocation = NULL, *addition = NULL;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    sent_request_t *request = NULL;
+
+    CHECK(smf_mbs_policy_control_configure("true", "reject") && smf_mbs_pcf_configure("http://127.0.0.13:7777"));
+    request_session("MULTICAST", AREA(TAI("2") "," TAI("3")));
+    answer_sent(find_sent("POST", POLICIES), OGS_SBI_HTTP_STATUS_CREATED, "http://127.0.0.13:7777" POLICIES "/42", POLICY("10"));
+    mb_upf_accepts_all();
+    take_created();
+    mbs_sess = smf_mbs_upf_find_by_seid(seid[8])->mbs_sess;
+    PATCH("/mbsServInfo/mbsMediaComps/1/mbsQoSReq/5qi", "8");
+    request = find_sent("POST", POLICIES "/42/update");
+    smf_mbs_pcf_timeout(mbs_sess->id, mbs_sess->pcf_serial);
+    ogs_assert(request);
+    request->answered = true;
+    request->cb(OGS_TIMEUP, NULL, request->data);
+    handle_events();
+    request = find_sent("GET", POLICIES "/42");
+    CHECK(request != NULL);
+    ogs_assert(request);
+
+    CHECK(smf_mbs_node_failed(node_of(8)) == 1 && num_of_pfcp_sent == 2);
+    relocation = &pfcp_sent[0];
+    addition = &pfcp_sent[1];
+    answer_sent(request, OGS_SBI_HTTP_STATUS_OK, NULL, POLICY("20"));
+    ACCEPTS(relocation);
+    CHECK(num_of_pfcp_sent == 2 && !mbs_sess->pcf_pending && !find_sent("GET", POLICIES "/42"));
+    ACCEPTS(addition);
+    CHECK(mbs_sess->pcf_pending == SMF_MBS_PCF_OP_READ && find_sent("GET", POLICIES "/42"));
+    forget_pfcp_sent();
+
+    /* it goes to both */
+    answer_sent(find_sent("GET", POLICIES "/42"), OGS_SBI_HTTP_STATUS_OK, NULL, POLICY_OF("20", "5002"));
+    CHECK(num_of_pfcp_sent == 2 && MODIFICATION(9) && MODIFICATION(10));
+    mb_upf_accepts_all();
+    receive_request("DELETE", session_uri, NULL, NULL);
+    answer_sent(find_sent("DELETE", POLICIES "/42"), OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+    mb_upf_accepts_all();
+    CHECK(num_of_sessions() == 0);
+    forget_sent();
+}
+
+/* The downlink volume of the usage of the rating group \p group in the request to the CHF */
+static int volume_of(const cJSON *json, int group)
+{
+    const cJSON *usage = NULL, *container = NULL;
+    int volume = 0;
+
+    cJSON_ArrayForEach(usage, jpath((cJSON *)json, "multipleUnitUsage")) {
+        if (cJSON_GetObjectItem(usage, "ratingGroup")->valueint != group)
+            continue;
+        cJSON_ArrayForEach(container, cJSON_GetObjectItem(usage, "usedUnitContainer"))
+            if (cJSON_GetObjectItem(container, "downlinkVolume"))
+                volume += cJSON_GetObjectItem(container, "downlinkVolume")->valueint;
+    }
+    return volume;
+}
+
+/* How many times the MB-UPF \p upf is asked for the usage of all its URRs */
+static int queries_to(int upf)
+{
+    int i, num = 0;
+
+    for (i = 0; i < num_of_pfcp_sent; i++) {
+        const ogs_pfcp_message_t *message = pfcp_sent[i].message;
+
+        if (upf_of(&pfcp_sent[i]) == upf && message->h.type == OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE &&
+                message->pfcp_session_modification_request.pfcpsmreq_flags.presence &&
+                message->pfcp_session_modification_request.pfcpsmreq_flags.u8 == 0x04)   /* QAURR */
+            num++;
+    }
+    return num;
+}
+
+/* The usage of each rating group is counted once too: that of the MB-UPF that reports the most */
+static void test_usage_of_the_rating_groups(void)
+{
+    ogs_pfcp_node_t *node = NULL;
+    cJSON *json = NULL;
+
+    ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node)
+        node->up_function_features.mbsch = 1;
+    CHECK(smf_mbs_chf_configure("local", "http://127.0.0.20:7790", "7", "TERMINATE"));
+
+    request_session("MULTICAST", AREA(TAI("1") "," TAI("2") "," TAI("3")));
+    answer_sent(find_sent("POST", POLICIES), OGS_SBI_HTTP_STATUS_CREATED, "http://127.0.0.13:7777" POLICIES "/42", POLICY("10"));
+    answer_sent(find_sent("POST", CHARGING_DATA), OGS_SBI_HTTP_STATUS_CREATED, "http://127.0.0.20:7790" CHARGING_DATA "/9",
+            "{\"invocationTimeStamp\":\"2026-01-01T10:00:00Z\",\"invocationSequenceNumber\":1,"
+            "\"supportedFeatures\":\"400000\"}");
+    CHECK(num_of_pfcp_sent == 2);
+    mb_upf_accepts_all();
+    take_created();
+    usage_report(7, 100);
+    usage_report(8, 120);
+
+    /* the first MB-UPF of the session does not measure now: the other one is asked */
+    node_of(8)->up_function_features.mbsch = 0;
+    PATCH("/mbsServInfo/mbsMediaComps/1/mbsQoSReq/5qi", "8");
+    answer_sent(find_sent("POST", POLICIES "/42/update"), OGS_SBI_HTTP_STATUS_OK, NULL, POLICY("20"));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(queries_to(7) == 1 && queries_to(8) == 0);
+    mb_upf_accepts_all();
+    node_of(8)->up_function_features.mbsch = 1;
+    usage_report(7, 25);
+    usage_report(8, 10);
+
+    receive_request("DELETE", session_uri, NULL, NULL);
+    answer_sent(find_sent("DELETE", POLICIES "/42"), OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+    mb_upf_accepts_all();
+    json = sent_json(find_sent("POST", CHARGING_DATA "/9/release"));
+    CHECK(volume_of(json, 10) == 120 && volume_of(json, 20) == 10);
+    cJSON_Delete(json);
+    answer_sent(find_sent("POST", CHARGING_DATA "/9/release"), OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+    mb_upf_accepts_all();
+    CHECK(num_of_sessions() == 0);
+    forget_sent();
+}
+
 /* === Another MBS service area === */
 
 #define AF_NOTIFY "http://127.0.0.66:7777/af/events"
@@ -924,16 +1067,6 @@ static void test_n19mb_of_another_first_mb_upf(void)
 }
 
 /* === Restoration === */
-
-static ogs_pfcp_node_t *node_of(int upf)
-{
-    ogs_pfcp_node_t *node = NULL;
-
-    ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node)
-        if ((int)(be32toh(node->config_addr->sin.sin_addr.s_addr) & 0xff) == upf)
-            return node;
-    return NULL;
-}
 
 /* The MB-UPF is asked to give again the multicast transport that it gave, and does not choose another one */
 static bool asks_for_what_it_had(const pfcp_request_t *r)
@@ -1108,6 +1241,8 @@ int main(void)
     test_failure_that_needs_two();
     test_failure_that_is_not_restored();
     test_no_mb_upf_in_service();
+    test_policy_while_mb_upfs_are_pending();
+    test_usage_of_the_rating_groups();
 
     printf("smf-mbs-upfs: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

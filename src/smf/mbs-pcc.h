@@ -56,8 +56,14 @@ bool smf_mbs_pcc_has_rules(const smf_mbs_sess_t *mbs_sess);
  * PCF gave rules and none could be installed. */
 bool smf_mbs_pcc_set_first_flows(smf_mbs_sess_t *mbs_sess);
 
-/* The rating group of the MBS charging data the PCC rules refer to. Returns false when the PCF gave none. */
-bool smf_mbs_pcc_rating_group(const smf_mbs_sess_t *mbs_sess, uint32_t *rating_group);
+/* The rating groups of the MBS charging data the PCC rules refer to, each one once, and what is counted for them. Returns
+ * how many, 0 when the PCF gave none. */
+#define SMF_MBS_MAX_RATING_GROUPS 16
+typedef struct smf_mbs_rating_group_s {
+    uint32_t id;
+    bool duration, volume;
+} smf_mbs_rating_group_t;
+int smf_mbs_pcc_rating_groups(const smf_mbs_sess_t *mbs_sess, smf_mbs_rating_group_t groups[SMF_MBS_MAX_RATING_GROUPS]);
 
 /* The failures to report to the PCF, or NULL when there is none. The caller owns it, and it is not given again. */
 OpenAPI_mbs_error_report_t *smf_mbs_pcc_take_error_report(smf_mbs_sess_t *mbs_sess);

@@ -1429,7 +1429,8 @@ int smf_context_parse_config(void)
                      * CHF using Nchf": smf.mbsCharging.chf holds what the text leaves to the operator (clause 5.1.5, the CHF
                      * selection; TS 32.290 V19.5.0 clause 5.5.1.1, the failure handling "may be locally configured"; the
                      * rating group) */
-                    const char *chf_selection = NULL, *chf_uri = NULL, *chf_rating_group = NULL, *chf_failure = NULL;
+                    const char *chf_selection = NULL, *chf_uri = NULL, *chf_rating_group = NULL, *chf_failure = NULL,
+                          *chf_metering_method = NULL;
                     bool has_chf = false;
 
                     ogs_yaml_iter_recurse(&smf_iter, &charging_iter);
@@ -1458,6 +1459,8 @@ int smf_context_parse_config(void)
                                     chf_rating_group = ogs_yaml_iter_value(&chf_iter);
                                 } else if (!strcmp(chf_key, "failureHandling")) {
                                     chf_failure = ogs_yaml_iter_value(&chf_iter);
+                                } else if (!strcmp(chf_key, "meteringMethod")) {
+                                    chf_metering_method = ogs_yaml_iter_value(&chf_iter);
                                 } else {
                                     ogs_error("unknown key `smf.mbsCharging.chf.%s`", chf_key);
                                     return OGS_ERROR;
@@ -1484,6 +1487,11 @@ int smf_context_parse_config(void)
                                 "TERMINATE, CONTINUE or RETRY_AND_TERMINATE", chf_selection ? chf_selection : "",
                                 chf_uri ? chf_uri : "", chf_rating_group ? chf_rating_group : "",
                                 chf_failure ? chf_failure : "", enabled ? enabled : "");
+                        return OGS_ERROR;
+                    }
+                    if (chf_metering_method && !smf_mbs_chf_configure_metering_method(chf_metering_method)) {
+                        ogs_error("`smf.mbsCharging.chf.meteringMethod` [%s] is not DURATION, VOLUME or DURATION_VOLUME",
+                                chf_metering_method);
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "ngranRestoreDelay")) {
