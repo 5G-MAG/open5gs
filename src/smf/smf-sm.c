@@ -2182,6 +2182,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
         if (ogs_nas_5gsm_decode(&nas_message, pkbuf) != OGS_OK) {
             ogs_error("ogs_nas_5gsm_decode() failed");
+            smf_sbi_refuse_sm_information(e, OGS_SBI_HTTP_STATUS_FORBIDDEN, OGS_SBI_APP_ERRNO_N1_SM_ERRNO);
             ogs_pkbuf_free(pkbuf);
             return;
         }
@@ -2189,6 +2190,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         sess = smf_sess_find_by_id(e->sess_id);
         if (!sess) {
             ogs_error("Session has already been removed");
+            smf_sbi_refuse_sm_information(e, OGS_SBI_HTTP_STATUS_NOT_FOUND, OGS_SBI_APP_ERRNO_CONTEXT_NOT_FOUND);
             ogs_pkbuf_free(pkbuf);
             break;
         }
@@ -2216,6 +2218,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         sess = smf_sess_find_by_id(e->sess_id);
         if (!sess) {
             ogs_error("Session has already been removed");
+            smf_sbi_refuse_sm_information(e, OGS_SBI_HTTP_STATUS_NOT_FOUND, OGS_SBI_APP_ERRNO_CONTEXT_NOT_FOUND);
             ogs_pkbuf_free(pkbuf);
             break;
         }

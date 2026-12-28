@@ -177,6 +177,36 @@ static bool hsmf_update_has_qos_modification(smf_sess_t *sess)
         sess->nsmf_param.pfcp_flags != 0;
 }
 
+/*
+ * The N1 or N2 SM information of an update of the SM context that the SMF has no use for, or any other request that the state of the
+ * PDU session does not take: the consumer waits for the answer. TS 29.502 V19.8.0 clause 5.2.2.3.1: “On failure or redirection, one of the
+ * HTTP status codes listed in Table 6.1.3.3.4.2.2-2 shall be returned.”
+ *
+ * [Implementation-defined] Jaime (UPV): 403 with N1_SM_ERROR or N2_SM_ERROR for the SM information, and 500 with UNSPECIFIED_NF_FAILURE for
+ * a request that comes while the PDU session is being established or released.
+ */
+static void refuse_unexpected_request(smf_event_t *e)
+{
+    ogs_sbi_stream_t *stream = NULL;
+
+    switch (e->h.id) {
+    case SMF_EVT_5GSM_MESSAGE:
+        smf_sbi_refuse_sm_information(e, OGS_SBI_HTTP_STATUS_FORBIDDEN, OGS_SBI_APP_ERRNO_N1_SM_ERRNO);
+        break;
+    case SMF_EVT_NGAP_MESSAGE:
+        smf_sbi_refuse_sm_information(e, OGS_SBI_HTTP_STATUS_FORBIDDEN, OGS_SBI_APP_ERRNO_N2_SM_ERRNO);
+        break;
+    case OGS_EVENT_SBI_SERVER:
+        stream = ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(e->h.sbi.data));
+        if (stream)
+            ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, e->h.sbi.message,
+                        "The PDU session is being established or released", NULL, "UNSPECIFIED_NF_FAILURE"));
+        break;
+    default:
+        break;
+    }
+}
+
 static void hsmf_update_send_bad_request(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *sbi_message,
         smf_sess_t *sess, const char *reason)
@@ -762,6 +792,7 @@ void smf_gsm_state_wait_5gc_sm_policy_association(ogs_fsm_t *s, smf_event_t *e)
 
     default:
         ogs_error("No handler for event %s", smf_event_get_name(e));
+        refuse_unexpected_request(e);
         break;
     }
 }
@@ -961,6 +992,7 @@ void smf_gsm_state_wait_pfcp_establishment(ogs_fsm_t *s, smf_event_t *e)
 
     default:
         ogs_error("Unknown event [%s]", smf_event_get_name(e));
+        refuse_unexpected_request(e);
     }
 }
 
@@ -1469,8 +1501,9 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                             OGS_FSM_TRAN(s, smf_gsm_state_wait_pfcp_deletion);
                             break;
                         default:
-                            ogs_error("Unknown request_indication:%d",
-                                    sess->nsmf_param.request_indication);
+                            hsmf_update_send_bad_request(
+                                    stream, sbi_message, sess,
+                                    "unsupported requestIndication");
                         }
                     } else {
                         ogs_error("smf_nsmf_handle_update_data_in_hsmf() "
@@ -2231,6 +2264,7 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
         default:
             ogs_error("Unknown message[%d]", e->ngap.type);
+            refuse_unexpected_request(e);
         }
         break;
 
@@ -3038,6 +3072,12 @@ void smf_gsm_state_wait_pfcp_deletion(ogs_fsm_t *s, smf_event_t *e)
             ogs_assert_if_reached();
         }
         break;
+
+    case OGS_EVENT_SBI_SERVER:
+    case SMF_EVT_5GSM_MESSAGE:
+    case SMF_EVT_NGAP_MESSAGE:
+        refuse_unexpected_request(e);
+        break;
     }
 }
 
@@ -3678,6 +3718,7 @@ void smf_gsm_state_wait_5gc_n1_n2_release(ogs_fsm_t *s, smf_event_t *e)
             break;
         default:
             ogs_error("Unknown message[%d]", e->ngap.type);
+            refuse_unexpected_request(e);
         }
         break;
 
@@ -3906,6 +3947,7 @@ void smf_gsm_state_5gc_n1_n2_reject(ogs_fsm_t *s, smf_event_t *e)
 
     default:
         ogs_error("Unknown event [%s]", smf_event_get_name(e));
+        refuse_unexpected_request(e);
         OGS_FSM_TRAN(s, smf_gsm_state_exception);
     }
 }
@@ -4131,6 +4173,7 @@ void smf_gsm_state_5gc_session_will_deregister(ogs_fsm_t *s, smf_event_t *e)
 
     default:
         ogs_error("Unknown event %s", smf_event_get_name(e));
+        refuse_unexpected_request(e);
         break;
     }
 }

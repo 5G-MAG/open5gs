@@ -25780,6 +25780,43 @@ static void test_401ccc48f6c7_the_create_has_the_area_session_policy_id_of_a_loc
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* TS 29.502 V19.8.0 clause 5.2.2.3.1: “On failure or redirection, one of the HTTP status codes listed in Table 6.1.3.3.4.2.2-2 shall be
+ * returned.” A request that the state of the PDU session does not take is answered, and not left for the consumer to give up: the N2
+ * SM information with 403 and N2_SM_ERROR ("N2 SM protocol error", table 6.1.7.3-1), a request of the SBI while the PDU session is being
+ * established with 500. */
+static void test_requests_that_the_state_of_the_pdu_session_does_not_take_are_answered(void)
+{
+    smf_sess_t *sess = new_unicast_session((ogs_fsm_handler_t)smf_gsm_state_wait_5gc_sm_policy_association);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_event_t e;
+
+    join_stream_init();
+    mixed_stream_found = true;
+
+    /* N2 SM information while the PDU session waits for the PCF */
+    memset(&e, 0, sizeof(e));
+    e.h.id = SMF_EVT_NGAP_MESSAGE;
+    e.sess_id = sess->id;
+    e.h.sbi.data = OGS_UINT_TO_POINTER(MIXED_STREAM_ID);
+    e.ngap.type = OpenAPI_n2_sm_info_type_PDU_RES_SETUP_RSP;
+    ogs_fsm_dispatch(&sess->sm, &e);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+
+    /* N1 SM information while the PDU session waits for the UPF */
+    sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_wait_pfcp_establishment;
+    join_answer_reset();
+    memset(&e, 0, sizeof(e));
+    e.h.id = SMF_EVT_5GSM_MESSAGE;
+    e.sess_id = sess->id;
+    e.h.sbi.data = OGS_UINT_TO_POINTER(MIXED_STREAM_ID);
+    ogs_fsm_dispatch(&sess->sm, &e);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+
+    mixed_stream_found = false;
+    join_answer_reset();
+    smf_ue_remove(smf_ue);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -25867,6 +25904,7 @@ int main(void)
     test_8632d3b0fc34_drop_until_dl_tunnels();
     test_nid_in_the_n2_information();
     test_nid_in_the_mbs_session_id_of_the_join_and_leave_of_a_pdu_session();
+    test_requests_that_the_state_of_the_pdu_session_does_not_take_are_answered();
     test_4fc67beaf008_5c79932cf5a6_56bb631d557b_e0c55ae6718d_13df8cc1b82d_c0567f25b731_54c8f40b3bea_7fa58eb3d015_deactivation_stops_forwarding();
     test_98d31e9d77ec_64d18c7eeda2_context_update_request();
     test_f41844233143_shared_delivery_of_a_multicast_session();
