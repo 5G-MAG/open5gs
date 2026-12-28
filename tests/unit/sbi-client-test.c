@@ -340,6 +340,30 @@ static void test_method(void)
     content_type = NULL;
 }
 
+/* The method that the server gets is the one of the request, and one that the client does not know is not sent as another one */
+static void test_method_of_the_request(void)
+{
+    static const char *const known[] = { "DELETE", "GET", "PATCH", "POST", "PUT", "OPTIONS" };
+    static const char *const unknown[] = { "TRACE", "get", "" };
+    ogs_sbi_request_t *request = NULL;
+    int i;
+
+    client->overloaded_until = 0;
+    answers(0, 200, NULL, NULL);
+    for (i = 0; i < OGS_ARRAY_SIZE(known); i++) {
+        method = known[i];
+        CHECK(ask(false) == 200 && server[0].num_of_request == 1 && !strcmp(server[0].method, known[i]));
+    }
+    for (i = 0; i < OGS_ARRAY_SIZE(unknown); i++) {
+        method = unknown[i];
+        request = build(NULL, NULL);
+        CHECK(!ogs_sbi_client_send_request(client, ogs_sbi_client_handler, request, NULL));
+        ogs_sbi_request_free(request);
+        CHECK(ogs_list_count(&client->connection_list) == 0);
+    }
+    method = OGS_SBI_HTTP_METHOD_PATCH;
+}
+
 static void test_accept(void)
 {
     static const struct {
@@ -478,6 +502,7 @@ int main(void)
     test_diversion();
     test_content_type();
     test_method();
+    test_method_of_the_request();
     test_accept();
     test_silent_server();
     test_header_set();

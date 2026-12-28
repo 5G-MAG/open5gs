@@ -400,6 +400,20 @@ static CURLcode sslctx_callback(CURL *curl, void *sslctx, void *userdata)
     return CURLE_OK;
 }
 
+static bool is_known_method(const char *method)
+{
+    static const char *const known[] = {
+        OGS_SBI_HTTP_METHOD_DELETE, OGS_SBI_HTTP_METHOD_GET, OGS_SBI_HTTP_METHOD_PATCH, OGS_SBI_HTTP_METHOD_POST,
+        OGS_SBI_HTTP_METHOD_PUT, OGS_SBI_HTTP_METHOD_OPTIONS,
+    };
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(known); i++)
+        if (!strcmp(method, known[i]))
+            return true;
+    return false;
+}
+
 static connection_t *connection_add(
         ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
         ogs_sbi_request_t *request, void *data)
@@ -413,6 +427,12 @@ static connection_t *connection_add(
     ogs_assert(client_cb);
     ogs_assert(request);
     ogs_assert(request->h.method);
+
+    /* libcurl sends a GET unless it is told otherwise */
+    if (!is_known_method(request->h.method)) {
+        ogs_error("Unknown HTTP method [%s] %s", request->h.method, request->h.uri);
+        return NULL;
+    }
 
     ogs_pool_id_calloc(&connection_pool, &conn);
     if (!conn) {
@@ -517,10 +537,7 @@ static connection_t *connection_add(
     }
 
     /* Configure HTTP Method */
-    if (strcmp(request->h.method, OGS_SBI_HTTP_METHOD_PUT) == 0 ||
-        strcmp(request->h.method, OGS_SBI_HTTP_METHOD_PATCH) == 0 ||
-        strcmp(request->h.method, OGS_SBI_HTTP_METHOD_DELETE) == 0 ||
-        strcmp(request->h.method, OGS_SBI_HTTP_METHOD_POST) == 0) {
+    if (strcmp(request->h.method, OGS_SBI_HTTP_METHOD_GET) != 0) {
 
         curl_easy_setopt(conn->easy,
                 CURLOPT_CUSTOMREQUEST, request->h.method);
