@@ -44,6 +44,7 @@
 #include "mbs-subsc-context.h"
 #include "mbs-subsc-copy.h"
 #include "mbs-tmgi.h"
+#include "nmbsmf-handler.h"
 #include "iptv.h"
 
 static smf_context_t self;
@@ -5200,6 +5201,7 @@ void smf_mbs_sess_dl_tunnel_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t
     ogs_assert(mbs_sess);
     ogs_assert(tunnel);
 
+    smf_nmbsmf_dl_tunnel_removed(mbs_sess, tunnel);
     ogs_list_remove(&mbs_sess->dl_tunnel_list, tunnel);
     ogs_free(tunnel->ran_id);
     ogs_free(tunnel);
@@ -5552,6 +5554,8 @@ static smf_mbs_sess_t *smf_mbs_sess_add(void)
 static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
 {
     if (!smf_mbs_sess) return;
+
+    smf_nmbsmf_mbs_session_removed(smf_mbs_sess);
 
     /* the subscriptions of the session end with it */
     smf_mbs_subsc_remove_all(smf_mbs_sess);
@@ -6180,6 +6184,7 @@ void smf_mbs_upf_remove(smf_mbs_upf_t *upf)
     mbs_sess = upf->mbs_sess;
     ogs_assert(mbs_sess);
 
+    smf_nmbsmf_mbs_upf_removed(upf);
     ogs_list_remove(&mbs_sess->upf_list, upf);
     smf_mbs_sess_set_first_upf(mbs_sess);
     ogs_list_for_each(&mbs_sess->amf_list, amf)

@@ -1321,7 +1321,7 @@ static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
 
         ogs_error("%s", strerror);
         if (xact->modify_flags & OGS_PFCP_MODIFY_MBS_SHARED_SETUP) {
-            smf_nmbsmf_shared_tunnel_answered(mbs_sess, xact->modify_flags, xact->assoc_stream_id,
+            smf_nmbsmf_shared_tunnel_answered(upf, xact->modify_flags, xact->assoc_stream_id,
                     OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT);
         } else if (stream) {
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT,

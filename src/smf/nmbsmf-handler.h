@@ -188,10 +188,16 @@ typedef enum {
 smf_nmbsmf_shared_delivery_e smf_nmbsmf_take_shared_delivery(
         smf_mbs_sess_t *mbs_sess, const OpenAPI_nmbsmf_context_update_req_data_t *request);
 
-/* The MB-UPF has taken (\p error 0) or not (the HTTP status for the consumer) the change of the N3mb DL tunnel of an NG-RAN node:
- * the ContextUpdate that waits for it in \p stream_id is answered. Does nothing without a OGS_PFCP_MODIFY_MBS_SHARED_ flag. */
+/* The MB-UPF \p upf has taken (\p error 0) or not (the HTTP status for the consumer) the change of the N3mb DL tunnel of an NG-RAN
+ * node: the ContextUpdate that waits for it in \p stream_id is answered. Does nothing without a OGS_PFCP_MODIFY_MBS_SHARED_ flag. */
 void smf_nmbsmf_shared_tunnel_answered(
-        smf_mbs_sess_t *mbs_sess, uint64_t modify_flags, ogs_pool_id_t stream_id, int error);
+        smf_mbs_upf_t *upf, uint64_t modify_flags, ogs_pool_id_t stream_id, int error);
+
+/* The ContextUpdates that wait for the MB-UPF get their answer when it will not come any more: the DL tunnel is taken away, the
+ * MB-UPF leaves the MBS session, or the MBS session is released. To be called before the removal. */
+void smf_nmbsmf_dl_tunnel_removed(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunnel);
+void smf_nmbsmf_mbs_upf_removed(smf_mbs_upf_t *upf);
+void smf_nmbsmf_mbs_session_removed(smf_mbs_sess_t *mbs_sess);
 
 /* The N19mb DL tunnel of a UPF starts (\p start) or ends to receive the MBS session, and the ContextUpdate of \p stream is
  * answered once the MB-UPF has taken it */

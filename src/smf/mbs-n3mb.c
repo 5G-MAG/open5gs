@@ -340,14 +340,17 @@ static int set_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, const cha
         uint32_t teid, smf_mbs_tunnel_changes_t *tunnel_changes)
 {
     smf_mbs_dl_tunnel_t *old = smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id);
-    smf_mbs_dl_tunnel_t *tunnel = NULL, *same = NULL;
+    smf_mbs_dl_tunnel_t *tunnel = NULL, *same = NULL, was;
     smf_mbs_upf_t *upf = upf_of_tunnel(mbs_sess, amf, ran_id, n19mb, old);
     smf_mbs_tunnel_change_t tc;
     uint16_t old_id = 0;
     bool changed = false;
 
-    /* another MB-UPF is to send to the node: the one that did stops */
+    /* another MB-UPF is to send to the node: the one that did stops. The ContextUpdates that set it up are still to be answered. */
+    memset(&was, 0, sizeof(was));
     if (old && old->upf != upf) {
+        was = *old;
+        old->num_of_waiting = 0;
         remove_dl_tunnel(mbs_sess, old, tunnel_changes);
         old = NULL;
     }
@@ -356,6 +359,11 @@ static int set_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, const cha
     tunnel = smf_mbs_sess_dl_tunnel_set(mbs_sess, ran_id, addr, teid, &changed);
     tunnel->upf = upf;
     tunnel->n19mb = n19mb;
+    if (was.num_of_waiting) {
+        tunnel->setup_id = was.setup_id;
+        memcpy(tunnel->waiting, was.waiting, sizeof(tunnel->waiting));
+        tunnel->num_of_waiting = was.num_of_waiting;
+    }
     /* the AMF through which the NG-RAN node serves the session is the one a later ContextUpdate for it goes to */
     tunnel->amf_id = amf ? amf->id : 0;
     ogs_info("%s [%s] %s DL tunnel TEID[0x%x]%s", n19mb ? "UPF" : "NG-RAN", ran_id, n19mb ? "N19mb" : "N3mb", teid,
@@ -400,12 +408,6 @@ void smf_mbs_sess_move_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tun
     ogs_assert(was.ran_id);
     set_dl_tunnel(mbs_sess, was.amf_id ? smf_mbs_sess_amf_find(mbs_sess, was.amf_id) : NULL, was.ran_id, was.n19mb, &was.addr,
             was.teid, tunnel_changes);
-    /* the ContextUpdates that set it up are still to be answered */
-    tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, was.ran_id);
-    ogs_assert(tunnel);
-    tunnel->setup_id = was.setup_id;
-    memcpy(tunnel->waiting, was.waiting, sizeof(tunnel->waiting));
-    tunnel->num_of_waiting = was.num_of_waiting;
     ogs_free(was.ran_id);
 }
 

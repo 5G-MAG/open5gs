@@ -176,6 +176,63 @@ static void test_setup_asked_for_twice(void)
     release_session();
 }
 
+static bool cause_is(const char *cause)
+{
+    cJSON *json = answer_json();
+    bool is = json && jstr_is(json, "cause", cause);
+
+    cJSON_Delete(json);
+    return is;
+}
+
+/* The tunnel ends, or the MBS session is released, before the MB-UPF answers: the SMFs get an answer all the same */
+static void test_setup_that_is_overtaken(void)
+{
+    static const char start[] = ",\"requestedAction\":\"START\",\"dlTunnelInfo\":\"" F_TEID_V4 "\"";
+    static const char terminate[] = ",\"requestedAction\":\"TERMINATE\",\"dlTunnelInfo\":\"" F_TEID_V4 "\"";
+    int count;
+
+    create_session("MULTICAST");
+    count = answer.count;
+    CHECK(context_update(service_id, start) == 0 && context_update(service_id, start) == 0);
+    context_update(service_id, terminate);
+    CHECK(answer.count == count + 2 && answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR &&
+            cause_is("UNSPECIFIED_NF_FAILURE"));
+    CHECK(context_update(service_id, start) == 0 && num_of_pfcp_sent == 3);
+    ogs_assert(num_of_pfcp_sent == 3);
+    mb_upf_answer(&pfcp_sent[0], OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(answer.count == count + 2);
+    mb_upf_answer(&pfcp_sent[1], OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(answer.count == count + 3 && answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    answer.status = 0;
+    mb_upf_answer(&pfcp_sent[2], OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(answer.count == count + 4 && answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    forget_pfcp_sent();
+
+    /* the MB-UPF answers the deletion of the PFCP session alone: the end of the tunnel is done then */
+    CHECK(context_update(service_id, terminate) == 0);
+    receive_request("DELETE", session_uri, NULL, NULL);
+    CHECK(answer.count == count + 5 && num_of_pfcp_sent == 2);
+    answer.status = 0;
+    ogs_assert(num_of_pfcp_sent == 2);
+    mb_upf_answer(&pfcp_sent[1], OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(answer.count == count + 6 && answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    forget_pfcp_sent();
+
+    create_session("MULTICAST");
+    count = answer.count;
+    CHECK(context_update(service_id, start) == 0);
+    receive_request("DELETE", session_uri, NULL, NULL);
+    CHECK(answer.count == count + 1 && num_of_pfcp_sent == 2);
+    ogs_assert(num_of_pfcp_sent == 2);
+    mb_upf_answer(&pfcp_sent[1], OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(answer.count == count + 2 && answer.status == OGS_SBI_HTTP_STATUS_NOT_FOUND && cause_is("UNKNOWN_MBS_SESSION"));
+    /* too late */
+    mb_upf_answer(&pfcp_sent[0], OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(answer.count == count + 2);
+    forget_pfcp_sent();
+}
+
 /* The MB-UPF does not take the tunnel: the SMF is told, and may ask again */
 static void test_the_mb_upf_refuses(void)
 {
@@ -333,6 +390,7 @@ int main(void)
 
     test_unicast_transport();
     test_setup_asked_for_twice();
+    test_setup_that_is_overtaken();
     test_the_mb_upf_refuses();
     test_multicast_transport();
     test_requests_that_are_refused();

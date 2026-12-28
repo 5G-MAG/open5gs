@@ -179,6 +179,9 @@ static void create_session(const char *service_type, const char *rest)
     take_created();
 }
 
+#define PATCH(path, value) receive_request("PATCH", session_uri, "[{\"op\":\"replace\",\"path\":\"" path "\",\"value\":" value \
+        "}]", OGS_SBI_CONTENT_PATCH_TYPE)
+
 static void release_session(void)
 {
     receive_request("DELETE", session_uri, NULL, NULL);
@@ -534,10 +537,73 @@ static void test_mb_upf_that_does_not_answer(void)
     release_session();
 }
 
-/* === What goes to all the MB-UPFs === */
+/* Two NG-RAN nodes wait for the same tunnel, and the one that asked for it first has another one before the MB-UPF answers */
+static void test_same_tunnel_that_one_leaves(void)
+{
+    pfcp_request_t *first = NULL;
+    int count;
 
-#define PATCH(path, value) receive_request("PATCH", session_uri, "[{\"op\":\"replace\",\"path\":\"" path "\",\"value\":" value \
-        "}]", OGS_SBI_CONTENT_PATCH_TYPE)
+    create_session("MULTICAST", AREA(TAI("1")));
+    CHECK(distribution_setup(AMF_ID("1"), RAN("000001"), 0x11) == 0 && distribution_setup(AMF_ID("1"), RAN("000002"), 0x11) == 0);
+    first = MODIFICATION(7);
+    CHECK(distribution_setup(AMF_ID("1"), RAN("000001"), 0x21) == 0 && num_of_pfcp_sent == 2);
+    count = answer.count;
+    ACCEPTS(first);
+    CHECK(answer.count == count + 1 && answer.status == OGS_SBI_HTTP_STATUS_OK);
+    ACCEPTS(MODIFICATION(7));
+    CHECK(answer.count == count + 3 && answer.status == OGS_SBI_HTTP_STATUS_OK);
+    forget_pfcp_sent();
+
+    /* multicast transport */
+    CHECK(distribution_setup(AMF_ID("1"), RAN("000003"), 0x31) == 0 && distribution_setup(AMF_ID("1"), RAN("000004"), 0x31) == 0);
+    count = answer.count;
+    CHECK(distribution_setup(AMF_ID("1"), RAN("000003"), 0) == OGS_SBI_HTTP_STATUS_OK && c_teid_of_answer() == c_teid[7]);
+    CHECK(answer.count == count + 2 && num_of_pfcp_sent == 1);
+    mb_upf_accepts_all();
+    CHECK(answer.count == count + 3 && answer.status == OGS_SBI_HTTP_STATUS_OK && !c_teid_of_answer());
+    release_session();
+}
+
+/* The ContextUpdates wait for an MB-UPF, and the NG-RAN node gets another one */
+static void test_mb_upf_that_changes_meanwhile(void)
+{
+    ogs_sbi_nf_instance_t *nf_instance = ogs_sbi_nf_instance_find((char *)AMF_ID("1"));
+    pfcp_request_t *first = NULL;
+    int count;
+
+    if (nf_instance)
+        ogs_sbi_nf_instance_remove(nf_instance);
+    create_session("MULTICAST", AREA(TAI("1") "," TAI("2") "," TAI("3")));
+    CHECK(distribution_setup(AMF_ID("1"), RAN("000003"), 0x12) == 0 && distribution_setup(AMF_ID("2"), RAN("000005"), 0x12) == 0);
+    first = MODIFICATION(8);
+    CHECK(num_of_pfcp_sent == 1 && first);
+    count = answer.count;
+    amfs_found("namf-mbs-comm", SEARCH_RESULT(AMF_1 "," AMF_2));
+    CHECK(added_teid(MODIFICATION(7)) == 0x12);
+    /* only the node that it still serves is without the tunnel */
+    upf_answers(first, OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE);
+    CHECK(answer.count == count + 2);
+    mb_upf_accepts_all();
+    CHECK(distribution_setup(AMF_ID("1"), RAN("000003"), 0x12) == OGS_SBI_HTTP_STATUS_OK && num_of_pfcp_sent == 0);
+    CHECK(distribution_setup(AMF_ID("2"), RAN("000005"), 0x12) == 0 && added_teid(MODIFICATION(8)) == 0x12);
+    mb_upf_accepts_all();
+    release_session();
+
+    /* the former one leaves the MBS session, and answers only that */
+    create_session("MULTICAST", AREA(TAI("1")));
+    CHECK(distribution_setup(AMF_ID("1"), RAN("000001"), 0x13) == 0 && MODIFICATION(7));
+    PATCH("/mbsServiceArea", "{\"taiList\":[" TAI("2") "," TAI("3") "]}");
+    ACCEPTS(ESTABLISHMENT(8));
+    count = answer.count;
+    CHECK(added_teid(MODIFICATION(8)) == 0x13);
+    ACCEPTS(DELETION(7));
+    CHECK(answer.count == count + 1 && answer.status == OGS_SBI_HTTP_STATUS_OK);
+    ACCEPTS(MODIFICATION(8));
+    forget_pfcp_sent();
+    release_session();
+}
+
+/* === What goes to all the MB-UPFs === */
 
 static void test_updates_of_all(void)
 {
@@ -920,6 +986,8 @@ int main(void)
     test_broadcast_transport_of_each_amf();
     test_multicast_transport_of_each_amf();
     test_mb_upf_that_does_not_answer();
+    test_same_tunnel_that_one_leaves();
+    test_mb_upf_that_changes_meanwhile();
     test_updates_of_all();
     test_reports();
     test_area_that_needs_another_mb_upf();
