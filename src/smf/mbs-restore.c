@@ -30,6 +30,7 @@
 #include "pfcp-path.h"
 #include "smf-sm.h"
 #include "mbs-upf.h"
+#include "mbs-upf-group.h"
 #include "mbs-amf.h"
 #include "mbs-shared-amf.h"
 
@@ -640,13 +641,15 @@ bool smf_mbs_decode_remote_gtp_u_peer(const uint8_t *data, int len, ogs_ip_t *pe
 
 bool smf_mbs_node_has_sessions(ogs_pfcp_node_t *node)
 {
+    smf_mbs_upf_t *upf = NULL;
     smf_mbs_sess_t *mbs_sess = NULL;
 
     ogs_assert(node);
 
     ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess)
-        if (mbs_sess->upf->pfcp_node == node)
-            return true;
+        ogs_list_for_each(&mbs_sess->upf_list, upf)
+            if (upf->pfcp_node == node)
+                return true;
     return false;
 }
 
@@ -657,11 +660,11 @@ typedef struct hit_node_s {
     bool n19mb;
 } hit_node_t;
 
-static int hit_nodes(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *peer, const uint32_t *teid, hit_node_t *nodes);
+static int hit_nodes(const smf_mbs_upf_t *upf, const ogs_ip_t *peer, const uint32_t *teid, hit_node_t *nodes);
 static void hit_nodes_free(hit_node_t *nodes, int count);
 static int remove_tunnels(smf_mbs_sess_t *mbs_sess, const hit_node_t *nodes, int count);
 static int update_broadcast_nodes(smf_mbs_sess_t *mbs_sess, const hit_node_t *nodes, int count, bool n3mb_path_failure);
-static int report_multicast_path_failure(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *peer);
+static int report_multicast_path_failure(const smf_mbs_upf_t *upf, const ogs_ip_t *peer);
 static bool same_address(const ogs_ip_t *a, const ogs_ip_t *b);
 
 int smf_mbs_node_report_path_failure(ogs_pfcp_node_t *node, const ogs_ip_t *peer)
@@ -673,16 +676,17 @@ int smf_mbs_node_report_path_failure(ogs_pfcp_node_t *node, const ogs_ip_t *peer
     ogs_assert(peer);
 
     ogs_list_for_each_safe(&smf_self()->smf_mbs_sess_list, next, mbs_sess) {
+        smf_mbs_upf_t *upf = smf_mbs_sess_upf_of_node(mbs_sess, node);
         hit_node_t nodes[SMF_MBS_MAX_TUNNEL_CHANGES];
         int count;
 
-        if (mbs_sess->upf->pfcp_node != node || mbs_sess->release_triggered)
+        if (!upf || mbs_sess->release_triggered)
             continue;
         if (mbs_sess->service_type && strcmp(mbs_sess->service_type, "MULTICAST") == 0) {
-            sent += report_multicast_path_failure(mbs_sess, peer);
+            sent += report_multicast_path_failure(upf, peer);
             continue;
         }
-        count = hit_nodes(mbs_sess, peer, NULL, nodes);
+        count = hit_nodes(upf, peer, NULL, nodes);
         sent += update_broadcast_nodes(mbs_sess, nodes, count, true);
         hit_nodes_free(nodes, count);
     }
@@ -690,15 +694,17 @@ int smf_mbs_node_report_path_failure(ogs_pfcp_node_t *node, const ogs_ip_t *peer
     return sent;
 }
 
-int smf_mbs_sess_take_error_indication(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *addr, uint32_t teid)
+int smf_mbs_upf_take_error_indication(smf_mbs_upf_t *upf, const ogs_ip_t *addr, uint32_t teid)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
     hit_node_t nodes[SMF_MBS_MAX_TUNNEL_CHANGES];
     int count, i, num_of_ran = 0;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
     ogs_assert(addr);
 
-    count = hit_nodes(mbs_sess, addr, &teid, nodes);
+    count = hit_nodes(upf, addr, &teid, nodes);
     if (!count)
         return 0;
 
@@ -736,10 +742,11 @@ int smf_mbs_sess_take_error_indication(smf_mbs_sess_t *mbs_sess, const ogs_ip_t 
  * multicast MBS session), the NG-RAN ID of the NG-RAN affected by the N3mb path failure and a Multicast Session Update Request
  * Transfer including an N3mb path failure indication." The node gives another tunnel with a Distribution Setup.
  * Returns 1 if the MB-UPF is told, 0 if not. */
-static int report_multicast_path_failure(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *peer)
+static int report_multicast_path_failure(const smf_mbs_upf_t *upf, const ogs_ip_t *peer)
 {
+    smf_mbs_sess_t *mbs_sess = upf->mbs_sess;
     hit_node_t nodes[SMF_MBS_MAX_TUNNEL_CHANGES], n3mb[SMF_MBS_MAX_TUNNEL_CHANGES];
-    int count = hit_nodes(mbs_sess, peer, NULL, nodes), num_of_n3mb = 0, i, sent;
+    int count = hit_nodes(upf, peer, NULL, nodes), num_of_n3mb = 0, i, sent;
 
     for (i = 0; i < count; i++) {
         /* [Implementation-defined] Jaime (UPV): No clause is about a failure of an N19mb path: its tunnel stays, and carries
@@ -767,14 +774,15 @@ static int report_multicast_path_failure(smf_mbs_sess_t *mbs_sess, const ogs_ip_
     return sent;
 }
 
-/* The nodes with a DL tunnel at \p peer, with the TEID \p teid if it is given. Returns how many. */
-static int hit_nodes(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *peer, const uint32_t *teid, hit_node_t *nodes)
+/* The nodes with a DL tunnel of the MB-UPF at \p peer, with the TEID \p teid if it is given. Returns how many. */
+static int hit_nodes(const smf_mbs_upf_t *upf, const ogs_ip_t *peer, const uint32_t *teid, hit_node_t *nodes)
 {
+    smf_mbs_sess_t *mbs_sess = upf->mbs_sess;
     smf_mbs_dl_tunnel_t *tunnel = NULL;
     int count = 0;
 
     ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
-        if (!same_address(peer, &tunnel->addr) || (teid && tunnel->teid != *teid))
+        if (tunnel->upf != upf || !same_address(peer, &tunnel->addr) || (teid && tunnel->teid != *teid))
             continue;
         if (count == SMF_MBS_MAX_TUNNEL_CHANGES) {
             ogs_error("MBS session mbsSessionRef[%s]: more than %d nodes have a DL tunnel at the same user plane entity",
@@ -863,7 +871,6 @@ void smf_mbs_sess_release_lost(smf_mbs_sess_t *mbs_sess)
     if (mbs_sess->release_triggered)
         return;     /* an explicit release is already in flight */
     mbs_sess->release_triggered = true;
-    mbs_sess->upf->restoring = false;
 
     ogs_error("MBS Session mbsSessionRef[%s] lost at the MB-UPF -- releasing the SMF-side state so its TMGI/SSM can "
             "be reused", mbs_sess->mbs_session_ref);
@@ -875,7 +882,7 @@ void smf_mbs_sess_release_lost(smf_mbs_sess_t *mbs_sess)
 
     smf_mbs_remove_joined_ues(mbs_sess);
     smf_sbi_send_mbs_broadcast_context_delete_all(mbs_sess);
-    smf_nmbsmf_mbs_session_close(mbs_sess);
+    smf_nmbsmf_mbs_session_release_n4mb(mbs_sess);
 }
 
 int smf_mbs_sess_restore_n4mb(smf_mbs_upf_t *upf)
@@ -899,6 +906,20 @@ int smf_mbs_sess_restore_n4mb(smf_mbs_upf_t *upf)
     return OGS_OK;
 }
 
+/* Another MB-UPF that serves what this one serves of the area and the others of the MBS session do not */
+static ogs_pfcp_node_t *alternative_upf(const smf_mbs_upf_t *upf)
+{
+    ogs_pfcp_node_t *kept[SMF_MBS_MAX_NUM_OF_UPF], *added[SMF_MBS_MAX_NUM_OF_UPF];
+    smf_mbs_upf_t *other = NULL;
+    int num = 0;
+
+    ogs_list_for_each(&upf->mbs_sess->upf_list, other)
+        if (other != upf && !other->deleting)
+            kept[num++] = other->pfcp_node;
+    return smf_mbs_select_upfs(upf->mbs_sess, upf->mbs_sess->mbs_service_area, kept, num, upf->pfcp_node, added) == 1 ?
+        added[0] : NULL;
+}
+
 bool smf_mbs_sess_restoration_response(smf_mbs_upf_t *upf, uint8_t cause)
 {
     smf_mbs_sess_t *mbs_sess = NULL;
@@ -920,7 +941,7 @@ bool smf_mbs_sess_restoration_response(smf_mbs_upf_t *upf, uint8_t cause)
     /* TS 23.527 V19.5.0 clause 8.2.2: with this cause "The MB-SMF may then proceed as specified for the restoration procedure
      * for MB-UPF failure without restart, but possibly using the same or a different MB-UPF." */
     if (cause == OGS_PFCP_CAUSE_RESTORATION_FAILURE_RESOURCE_NOT_AVAILABLE && !relocating) {
-        ogs_pfcp_node_t *alternative = smf_mbs_select_upf(mbs_sess, upf->pfcp_node);
+        ogs_pfcp_node_t *alternative = alternative_upf(upf);
 
         ogs_warn("MBS Session mbsSessionRef[%s]: the MB-UPF cannot restore it, the requested resource is not available",
                 mbs_sess->mbs_session_ref);
@@ -969,18 +990,20 @@ int smf_mbs_node_failed(ogs_pfcp_node_t *failed)
     ogs_assert(failed);
 
     ogs_list_for_each_safe(&smf_self()->smf_mbs_sess_list, next, mbs_sess) {
+        smf_mbs_upf_t *upf = smf_mbs_sess_upf_of_node(mbs_sess, failed);
+
         /* without a UP F-SEID the Create or the restoration of the session is under way: it ends with the answer to its
          * N4mb Session Establishment Request, or for want of one */
-        if (mbs_sess->upf->pfcp_node != failed || mbs_sess->release_triggered || !mbs_sess->upf->upf_n4mb_seid)
+        if (!upf || mbs_sess->release_triggered || !upf->upf_n4mb_seid)
             continue;
 
-        alternative = smf_mbs_select_upf(mbs_sess, failed);
+        alternative = alternative_upf(upf);
         if (!alternative) {
             ogs_warn("MBS Session mbsSessionRef[%s]: its MB-UPF failed and there is no alternative MB-UPF",
                     mbs_sess->mbs_session_ref);
             continue;
         }
-        if (smf_mbs_sess_relocate_n4mb(mbs_sess->upf, alternative) == OGS_OK)
+        if (smf_mbs_sess_relocate_n4mb(upf, alternative) == OGS_OK)
             sent++;
         else
             smf_mbs_sess_release_lost(mbs_sess);

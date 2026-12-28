@@ -38,9 +38,14 @@ void smf_mbs_upf_final(void);
 /* A list of TAIs with plmn_id and tac, added to *\p area. \p name is that of the key, for the log. */
 bool smf_mbs_parse_tai_list(ogs_yaml_iter_t *iter, const char *name, ogs_mbs_service_area_t **area);
 
-/* The associated MB-UPF that suits the MBS session best, the next one in turn when several do; NULL when there is none.
- * \p failed is left out, NULL for none. */
-ogs_pfcp_node_t *smf_mbs_select_upf(const smf_mbs_sess_t *mbs_sess, const ogs_pfcp_node_t *failed);
+/* The associated MB-UPFs that serve together the MBS service area \p area (NULL for none) with the \p num_of_kept that the MBS
+ * session keeps in \p kept: they are put in \p added, which has room for SMF_MBS_MAX_NUM_OF_UPF. Returns how many, 0 when those
+ * kept are enough, -1 when it cannot be served. \p failed is left out, NULL for none. */
+int smf_mbs_select_upfs(const smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area,
+        ogs_pfcp_node_t *const *kept, int num_of_kept, const ogs_pfcp_node_t *failed, ogs_pfcp_node_t **added);
+
+/* How many TAIs of the area of the MBS session the AMF serves, and with \p node those that this MB-UPF serves too */
+int smf_mbs_upf_num_of_tais(const smf_mbs_sess_t *mbs_sess, const ogs_pfcp_node_t *node, ogs_sbi_nf_instance_t *amf);
 
 #ifdef __cplusplus
 }

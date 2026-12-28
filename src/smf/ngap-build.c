@@ -21,6 +21,7 @@
 #include "mbs-nas.h"
 #include "mbs-join.h"
 #include "mbs-assoc.h"
+#include "mbs-upf-group.h"
 
 /**
  * Fill common QoS flow level parameters: 5QI, ARP, and optional GBR/MBR.
@@ -1578,24 +1579,26 @@ static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const
     return params;
 }
 
-ogs_pkbuf_t *ngap_build_mbs_session_setup_or_modification_request_transfer(smf_mbs_sess_t *mbs_sess)
+ogs_pkbuf_t *ngap_build_mbs_session_setup_or_modification_request_transfer(
+        smf_mbs_sess_t *mbs_sess, const char *amf_instance_id)
 {
-    return ngap_build_mbs_session_modification_request_transfer(mbs_sess, false);
+    return ngap_build_mbs_session_modification_request_transfer(mbs_sess, amf_instance_id, false);
 }
 
 /* maxnoofMBSServiceAreaInformation of TS 38.413 V19.4.0 clause 9.3.2.15 and clause 9.3.1.208 */
 #define MAX_NUM_OF_NGAP_MBS_AREAS 256
 
-static bool has_ll_ssm(const smf_mbs_sess_t *mbs_sess)
+static bool has_ll_ssm(const smf_mbs_upf_t *upf)
 {
-    return mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->upf->ll_ssm.dest_ip_addr.ipv6;
+    return upf->ll_ssm.dest_ip_addr.ipv4 || upf->ll_ssm.dest_ip_addr.ipv6;
 }
 
 /* MBS Session TNL Information 5GC, TS 38.413 V19.4.0 clause 9.3.2.15: location independent, the Shared NG-U Multicast TNL
  * Information; location dependent, a list of them by MBS Area Session ID. An MBS session of this MB-SMF is one area session of
  * a location dependent MBS service (it has its own Area Session ID and LL SSM): \p all_parts adds the items of the others.
- * NULL when no address is known. */
-static NGAP_MBS_SessionTNLInfo5GC_t *mbs_session_tnl_info_5gc(smf_mbs_sess_t *mbs_sess, bool all_parts)
+ * The addresses are those of the MB-UPF that serves the NG-RAN nodes of the AMF. NULL when no address is known. */
+static NGAP_MBS_SessionTNLInfo5GC_t *mbs_session_tnl_info_5gc(
+        smf_mbs_sess_t *mbs_sess, const char *amf_instance_id, bool all_parts)
 {
     NGAP_MBS_SessionTNLInfo5GC_t *info = NULL;
     NGAP_SharedNGU_MulticastTNLInformation_t *shared = NULL;
@@ -1603,12 +1606,14 @@ static NGAP_MBS_SessionTNLInfo5GC_t *mbs_session_tnl_info_5gc(smf_mbs_sess_t *mb
     smf_mbs_sess_t *part = mbs_sess;
 
     while (part) {
-        if (has_ll_ssm(part)) {
+        smf_mbs_upf_t *upf = smf_mbs_sess_upf_of_amf(part, amf_instance_id);
+
+        if (has_ll_ssm(upf)) {
             shared = CALLOC(1, sizeof(*shared));
             ogs_assert(shared);
-            ogs_asn_ip_to_BIT_STRING(&part->upf->ll_ssm.dest_ip_addr, &shared->iP_MulticastAddress);
-            ogs_asn_ip_to_BIT_STRING(&part->upf->ll_ssm.src_ip_addr, &shared->iP_SourceAddress);
-            ogs_asn_uint32_to_OCTET_STRING(part->upf->c_teid, &shared->gTP_TEID);
+            ogs_asn_ip_to_BIT_STRING(&upf->ll_ssm.dest_ip_addr, &shared->iP_MulticastAddress);
+            ogs_asn_ip_to_BIT_STRING(&upf->ll_ssm.src_ip_addr, &shared->iP_SourceAddress);
+            ogs_asn_uint32_to_OCTET_STRING(upf->c_teid, &shared->gTP_TEID);
             if (!info) {
                 info = CALLOC(1, sizeof(*info));
                 ogs_assert(info);
@@ -1638,7 +1643,8 @@ static NGAP_MBS_SessionTNLInfo5GC_t *mbs_session_tnl_info_5gc(smf_mbs_sess_t *mb
     return info;
 }
 
-ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(smf_mbs_sess_t *mbs_sess, bool n3mb_path_failure)
+ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(
+        smf_mbs_sess_t *mbs_sess, const char *amf_instance_id, bool n3mb_path_failure)
 {
     /*
     maxnoofMBSQoSFlows - Maximum no. of QoS Flows allowed within one MBS session. Value is 64.
@@ -1667,7 +1673,7 @@ ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(smf_mbs_sess_t
     // the MB-UPF returned no low-layer SSM, so there is no multicast address to carry.
     /* TS 38.413 V19.4.0 clause 8.17.2.2: “the NG-RAN node shall replace the previously provided information by the newly received
      * one”: a node that broadcasts other parts of the session goes on with those that are listed */
-    tnl_info = mbs_session_tnl_info_5gc(mbs_sess, true);
+    tnl_info = mbs_session_tnl_info_5gc(mbs_sess, amf_instance_id, true);
     if (tnl_info) {
         // MBS Session TNL Information 5GC - 9.3.2.15 (O)
         ie = CALLOC(1, sizeof(NGAP_MBSSessionSetupOrModRequestTransferIEs_t));
@@ -2043,8 +2049,8 @@ static NGAP_MBS_ServiceArea_t *mbs_service_area_to_ASN(smf_mbs_sess_t *mbs_sess,
     return area;
 }
 
-ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
-        smf_mbs_sess_t *mbs_sess, bool area, const smf_mbs_flow_change_t *flows, bool tunnel, bool n3mb_path_failure)
+ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id,
+        bool area, const smf_mbs_flow_change_t *flows, bool tunnel, bool n3mb_path_failure)
 {
     NGAP_MulticastSessionUpdateRequestTransfer_t message;
     NGAP_MulticastSessionUpdateRequestTransferIEs_t *ie = NULL;
@@ -2069,7 +2075,7 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
     if (flows)
         update_request_transfer_add_flows(&message, mbs_sess, flows);
 
-    if (tunnel && (tnl_info = mbs_session_tnl_info_5gc(mbs_sess, false))) {
+    if (tunnel && (tnl_info = mbs_session_tnl_info_5gc(mbs_sess, amf_instance_id, false))) {
         ie = CALLOC(1, sizeof(*ie));
         ogs_assert(ie);
         ASN_SEQUENCE_ADD(message.protocolIEs, ie);
@@ -2103,7 +2109,7 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
     return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer, &message);
 }
 
-ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs_sess, bool unicast)
+ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_upf_t *upf, bool unicast)
 {
     /*
     maxnoofMBSQoSFlows - Maximum no. of QoS Flows allowed within one MBS session. Value is 64.
@@ -2119,9 +2125,11 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
     NGAP_MBS_QoSFlowsToBeSetupList_t *mBS_QoSFlowsToBeSetupList = NULL;
     NGAP_MBS_QoSFlowsToBeSetupItem_t *mBS_QoSFlowsToBeSetupItem = NULL;
 
+    smf_mbs_sess_t *mbs_sess = NULL;
     smf_mbs_qos_flow_t *qos_flow = NULL;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
     ogs_assert(mbs_sess->tmgi);
 
     /* TS 38.413: MBS-QoSFlowsToBeSetupList has at least one item, so a session without QoS flows cannot be encoded. */
@@ -2164,13 +2172,13 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
         message.sharedNGU_MulticastTNLInformation = sharedNGU_MulticastTNLInformation;
 
         iP_MulticastAddress = &sharedNGU_MulticastTNLInformation->iP_MulticastAddress;
-        ogs_asn_ip_to_BIT_STRING(&mbs_sess->upf->ll_ssm.dest_ip_addr, iP_MulticastAddress);
+        ogs_asn_ip_to_BIT_STRING(&upf->ll_ssm.dest_ip_addr, iP_MulticastAddress);
 
         iP_SourceAddress = &sharedNGU_MulticastTNLInformation->iP_SourceAddress;
-        ogs_asn_ip_to_BIT_STRING(&mbs_sess->upf->ll_ssm.src_ip_addr, iP_SourceAddress);
+        ogs_asn_ip_to_BIT_STRING(&upf->ll_ssm.src_ip_addr, iP_SourceAddress);
 
         gTP_TEID = &sharedNGU_MulticastTNLInformation->gTP_TEID;
-        ogs_asn_uint32_to_OCTET_STRING(mbs_sess->upf->c_teid, gTP_TEID);
+        ogs_asn_uint32_to_OCTET_STRING(upf->c_teid, gTP_TEID);
     }
 
     // MBS QoS Flows To Be Setup List (M) -- 9.3.1.236, as in the broadcast transfer above

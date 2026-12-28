@@ -29,6 +29,7 @@
 #include "namf-build.h"
 #include "mbs-subsc.h"
 #include "mbs-n19mb.h"
+#include "mbs-upf-group.h"
 #include "iptv.h"
 
 static void pfcp_restoration(ogs_pfcp_node_t *node);
@@ -627,7 +628,9 @@ static void pfcp_mbs_restoration(ogs_pfcp_node_t *node)
     ogs_assert(node);
 
     ogs_list_for_each_safe(&smf_self()->smf_mbs_sess_list, next_mbs_sess, mbs_sess) {
-        if (node != mbs_sess->upf->pfcp_node)
+        smf_mbs_upf_t *upf = smf_mbs_sess_upf_of_node(mbs_sess, node);
+
+        if (!upf)
             continue;
 
         if (mbs_sess->release_triggered) {
@@ -637,12 +640,12 @@ static void pfcp_mbs_restoration(ogs_pfcp_node_t *node)
 
         /* an N4mb Session Establishment Request in flight is sent again until this MB-UPF answers it, and a Create that
          * waits for the PCF or the CHF has not sent it yet: there is nothing to restore */
-        if (!mbs_sess->upf->upf_n4mb_seid)
+        if (!upf->upf_n4mb_seid)
             continue;
 
         /* a restoration that cannot be started: nothing is left to tell the UPF (no valid N4mb session exists there), and
          * the TMGI/SSM become free again */
-        if (smf_mbs_sess_restore_n4mb(mbs_sess->upf) == OGS_OK)
+        if (smf_mbs_sess_restore_n4mb(upf) == OGS_OK)
             continue;
 
         smf_mbs_sess_release_lost(mbs_sess);

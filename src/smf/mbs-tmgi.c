@@ -21,6 +21,7 @@
 #include "mbs-tmgi.h"
 #include "mbs-subsc.h"
 #include "mbs-pcf.h"
+#include "mbs-upf-group.h"
 #include "nmbsmf-handler.h"
 
 /* A release that waits for the answer of the PCF is tried again after this */
@@ -122,7 +123,7 @@ void smf_tmgi_expiry_expired(void)
 static bool release_for_expiry(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_pcf_report_abandon(mbs_sess);
-    if (mbs_sess->pcf_pending || !mbs_sess->upf->upf_n4mb_seid)
+    if (mbs_sess->pcf_pending || !smf_mbs_sess_upfs_are_ready(mbs_sess))
         return false;
 
     ogs_info("MBS session mbsSessionRef[%s]: its TMGI [%s] expired, the session is released",

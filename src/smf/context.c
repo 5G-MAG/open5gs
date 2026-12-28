@@ -38,6 +38,7 @@
 #include "mbs-individual.h"
 #include "mbs-nrf.h"
 #include "mbs-upf.h"
+#include "mbs-upf-group.h"
 #include "mbs-activity.h"
 #include "mbs-subsc-context.h"
 #include "mbs-subsc-copy.h"
@@ -5101,6 +5102,7 @@ smf_mbs_amf_t *smf_mbs_sess_amf_add(smf_mbs_sess_t *mbs_sess)
     amf = ogs_calloc(1, sizeof(*amf));
     ogs_assert(amf);
     amf->id = ++mbs_sess->next_amf_id;
+    amf->upf = mbs_sess->upf;
     ogs_list_add(&mbs_sess->amf_list, amf);
 
     return amf;
@@ -5165,6 +5167,7 @@ smf_mbs_dl_tunnel_t *smf_mbs_sess_dl_tunnel_set(smf_mbs_sess_t *mbs_sess, const 
         ogs_assert(tunnel);
         tunnel->ran_id = ogs_strdup(ran_id);
         tunnel->unicast_params_id = ++mbs_sess->next_dl_tunnel_id;
+        tunnel->upf = mbs_sess->upf;
         ogs_list_add(&mbs_sess->dl_tunnel_list, tunnel);
         if (changed)
             *changed = true;
@@ -5218,6 +5221,7 @@ bool smf_mbs_sess_shared_node_set(smf_mbs_sess_t *mbs_sess, const char *amf_inst
     node->ran_id = ogs_strdup(ran_id);
     ogs_assert(node->amf_instance_id && node->ran_id);
     smf_mbs_amf_set_of(amf_instance_id, &node->amf_set);
+    node->upf = smf_mbs_sess_upf_of_amf(mbs_sess, amf_instance_id);
     ogs_list_add(&mbs_sess->shared_node_list, node);
     return true;
 }
@@ -6031,19 +6035,7 @@ OpenAPI_ext_mbs_session_t *smf_mbs_sess_build_representation(const smf_mbs_sess_
                 NULL, ogs_sbi_build_ssm(mbs_sess->mbs_session_id.ssm), NULL /* nid */);
     }
 
-    if (mbs_sess->upf->ingress_tun_addr) {
-        char buf[OGS_ADDRSTRLEN];
-        char *ipv4_str = NULL;
-        char *ipv6_str = NULL;
-
-        if (mbs_sess->upf->ingress_tun_addr->ogs_sa_family == AF_INET)
-            ipv4_str = ogs_strdup(OGS_ADDR(mbs_sess->upf->ingress_tun_addr, buf));
-        else if (mbs_sess->upf->ingress_tun_addr->ogs_sa_family == AF_INET6)
-            ipv6_str = ogs_strdup(OGS_ADDR(mbs_sess->upf->ingress_tun_addr, buf));
-        ingress_tun_addr = OpenAPI_list_create();
-        OpenAPI_list_add(ingress_tun_addr,
-                OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, OGS_PORT(mbs_sess->upf->ingress_tun_addr)));
-    }
+    ingress_tun_addr = smf_mbs_sess_build_ingress_tun_addr_list(mbs_sess);
 
     if (mbs_sess->tmgi)
         expiration_time = ogs_strdup(mbs_sess->tmgi->expiration_time);
@@ -6082,6 +6074,28 @@ OpenAPI_ext_mbs_session_t *smf_mbs_sess_build_representation(const smf_mbs_sess_
             NULL             /* mbs_security_context */,
             false            /* is_contact_pcf_ind */, 0 /* contact_pcf_ind */,
             false            /* is_area_session_policy_id */, 0 /* area_session_policy_id */);
+}
+
+OpenAPI_list_t *smf_mbs_sess_build_ingress_tun_addr_list(const smf_mbs_sess_t *mbs_sess)
+{
+    OpenAPI_list_t *list = NULL;
+    smf_mbs_upf_t *upf = NULL;
+
+    ogs_assert(mbs_sess);
+
+    ogs_list_for_each(&mbs_sess->upf_list, upf) {
+        ogs_sockaddr_t *addr = upf->ingress_tun_addr;
+        char buf[OGS_ADDRSTRLEN];
+
+        if (!addr || upf->deleting)
+            continue;
+        if (!list)
+            list = OpenAPI_list_create();
+        OpenAPI_list_add(list, OpenAPI_tunnel_address_create(
+                addr->ogs_sa_family == AF_INET ? ogs_strdup(OGS_ADDR(addr, buf)) : NULL,
+                addr->ogs_sa_family == AF_INET6 ? ogs_strdup(OGS_ADDR(addr, buf)) : NULL, OGS_PORT(addr)));
+    }
+    return list;
 }
 
 smf_mbs_nr_red_cap_e smf_mbs_nr_red_cap_from_string(const char *value)
@@ -6123,6 +6137,9 @@ smf_mbs_upf_t *smf_mbs_upf_add(smf_mbs_sess_t *mbs_sess)
 void smf_mbs_upf_remove(smf_mbs_upf_t *upf)
 {
     smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_amf_t *amf = NULL;
+    smf_mbs_shared_node_t *node = NULL;
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
 
     ogs_assert(upf);
     mbs_sess = upf->mbs_sess;
@@ -6130,6 +6147,15 @@ void smf_mbs_upf_remove(smf_mbs_upf_t *upf)
 
     ogs_list_remove(&mbs_sess->upf_list, upf);
     mbs_sess->upf = ogs_list_first(&mbs_sess->upf_list);
+    ogs_list_for_each(&mbs_sess->amf_list, amf)
+        if (amf->upf == upf)
+            amf->upf = mbs_sess->upf;
+    ogs_list_for_each(&mbs_sess->shared_node_list, node)
+        if (node->upf == upf)
+            node->upf = mbs_sess->upf;
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel)
+        if (tunnel->upf == upf)
+            tunnel->upf = mbs_sess->upf;
 
     ogs_hash_set(self.smf_n4mb_seid_hash, &upf->smf_n4mb_seid, sizeof(upf->smf_n4mb_seid), NULL);
     ogs_pool_free(&smf_n4_seid_pool, upf->smf_n4mb_seid_node);
@@ -6172,14 +6198,16 @@ void smf_mbs_upf_set_node(smf_mbs_upf_t *upf, ogs_pfcp_node_t *node)
 
 bool smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
 {
-    ogs_pfcp_node_t *node = NULL;
+    ogs_pfcp_node_t *nodes[SMF_MBS_MAX_NUM_OF_UPF];
+    int i, num;
 
     ogs_assert(mbs_sess);
 
-    node = smf_mbs_select_upf(mbs_sess, NULL);
-    if (!node)
+    num = smf_mbs_select_upfs(mbs_sess, mbs_sess->mbs_service_area, NULL, 0, NULL, nodes);
+    if (num <= 0)
         return false;
-    smf_mbs_upf_set_node(mbs_sess->upf, node);
+    for (i = 0; i < num; i++)
+        smf_mbs_upf_set_node(i ? smf_mbs_upf_add(mbs_sess) : mbs_sess->upf, nodes[i]);
     return true;
 }
 
@@ -6322,12 +6350,6 @@ bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess)
         ogs_error("%d MBS QoS flows exceed the %d QERs of a PFCP session", ogs_list_count(&mbs_sess->mbs_qos_flow_list),
                 OGS_MAX_NUM_OF_QER);
         return false;
-    }
-
-    // Check the selected UPF is associated with SMF
-    ogs_assert(mbs_sess->upf->pfcp_node);
-    if (!OGS_FSM_CHECK(&mbs_sess->upf->pfcp_node->sm, smf_pfcp_state_associated)) {
-        ogs_error("No existing PFCP association");
     }
 
     // TS 29.244 V18.10.0 cl. 5.34.2.2: "for each MBS QoS flow: a Create PDR ... a Create QER ... a Create FAR".

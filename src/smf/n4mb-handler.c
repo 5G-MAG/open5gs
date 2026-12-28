@@ -36,6 +36,7 @@
 #include "mbs-individual.h"
 #include "mbs-pcc.h"
 #include "mbs-pcf.h"
+#include "mbs-upf-group.h"
 
 static const char *_pfcp_cause_to_problem_cause(uint8_t pfcp_cause);
 
@@ -125,8 +126,10 @@ static void _abandon_failed_establishment(smf_mbs_upf_t *upf,
         upf->upf_n4mb_seid = be64toh(up_f_seid->seid);
     }
 
+    /* with several MB-UPFs the others are deleted too: those that have not answered yet, when they do */
     mbs_sess->release_triggered = true;
-    smf_nmbsmf_mbs_session_release_n4mb(mbs_sess);
+    if (!mbs_sess->pcf_pending)
+        smf_nmbsmf_mbs_session_release_n4mb(mbs_sess);
 }
 
 /* The MBS session was released while it was being restored: the release goes on with what the MB-UPF answered, unless
@@ -157,34 +160,29 @@ bool smf_n4mb_handle_session_establishment_failure(smf_mbs_upf_t *upf, ogs_sbi_s
 
     ogs_error("MBS session mbsSessionRef[%s]: no answer to the N4mb Session Establishment Request",
             mbs_sess->mbs_session_ref ? mbs_sess->mbs_session_ref : "");
-    if (stream)
+    upf->establishing = false;
+    if (stream && !mbs_sess->release_triggered)
         ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL,
                     "Unable to establish MBS session", "No answer from the MB-UPF to the N4mb Session Establishment",
                     "SYSTEM_FAILURE"));
-    smf_nmbsmf_mbs_session_close(mbs_sess);
+    mbs_sess->release_triggered = true;
+    if (!mbs_sess->pcf_pending)
+        smf_nmbsmf_mbs_session_release_n4mb(mbs_sess);
     return true;
 }
+
+static void answer_create(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *sbi_stream);
 
 uint8_t smf_n4mb_handle_session_establishment_response(
         smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_establishment_response_t *rsp)
 {
     smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_upf_t *other = NULL;
     int i;
-    // TODO (borieher): Just a place to test the request
-    int r;
 
     uint8_t cause_value = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
     uint16_t offending_ie_value = 0;
-
-    /* SBI response structures */
-    OpenAPI_create_rsp_data_t *CreateRspData = NULL;
-    OpenAPI_ext_mbs_session_t *Ext_mbs_session = NULL;
-    ogs_sbi_server_t *server = NULL;
-    ogs_sbi_response_t *response = NULL;
-    ogs_sbi_message_t sendmsg;
-    ogs_sbi_header_t header;
-    /* */
 
     ogs_pfcp_f_seid_t *up_f_seid = NULL;
 
@@ -201,6 +199,13 @@ uint8_t smf_n4mb_handle_session_establishment_response(
     ogs_sbi_stream_t *sbi_stream = ogs_sbi_stream_find_by_id(xact->assoc_stream_id);
 
     ogs_pfcp_xact_commit(xact);
+    upf->establishing = false;
+
+    if (mbs_sess->release_triggered) {
+        /* another MB-UPF of the session has refused it, and the consumer has the answer */
+        _abandon_failed_establishment(upf, rsp);
+        return OGS_PFCP_CAUSE_REQUEST_REJECTED;
+    }
 
     if (!sbi_stream) {
         // The consumer closed its connection while the MB-UPF was answering: nobody can be told the
@@ -332,7 +337,26 @@ uint8_t smf_n4mb_handle_session_establishment_response(
     if (smf_mbs_sess_drop_until_dl_tunnels(upf) || smf_mbs_sess_forwarding_stopped(mbs_sess))
         smf_mbs_sess_send_apply_action(upf);
 
-    // Send response to SBI session
+    /* TS 29.571 V19.8.0 clause 5.9.4.6: “multiple ingress addresses of all MB-UPFs need to be allocated for an MBS
+     * session”: the consumer is answered when the last MB-UPF has given its own */
+    ogs_list_for_each(&mbs_sess->upf_list, other)
+        if (other->establishing)
+            return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    answer_create(mbs_sess, sbi_stream);
+    return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+}
+
+/* The 201 Created to the MBS Session Create, and the start of the session at the AMFs */
+static void answer_create(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *sbi_stream)
+{
+    OpenAPI_create_rsp_data_t *CreateRspData = NULL;
+    OpenAPI_ext_mbs_session_t *Ext_mbs_session = NULL;
+    ogs_sbi_server_t *server = NULL;
+    ogs_sbi_response_t *response = NULL;
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_header_t header;
+    int r;
+
     memset(&sendmsg, 0, sizeof(sendmsg));
     memset(&header, 0, sizeof(header));
 
@@ -409,10 +433,9 @@ uint8_t smf_n4mb_handle_session_establishment_response(
         r = smf_mbs_create_first_context(mbs_sess);
         ogs_expect(r == OGS_OK);
     }
+    smf_mbs_sess_discover_amfs(mbs_sess);
 
     smf_mbs_pcf_report_failures(mbs_sess);
-
-    return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 }
 
 static const char *_pfcp_cause_to_problem_cause(uint8_t pfcp_cause)
@@ -439,6 +462,7 @@ uint8_t smf_n4mb_handle_session_modification_response(
     uint8_t cause_value = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
     uint64_t modify_flags;
     ogs_pool_id_t stream_id;
+    smf_mbs_upf_t *charging_upf = NULL;
 
     ogs_assert(upf);
     mbs_sess = upf->mbs_sess;
@@ -496,7 +520,7 @@ uint8_t smf_n4mb_handle_session_modification_response(
     if (cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
         uint16_t offending_ie = 0;
 
-        if (smf_mbs_sess_take_usage_reports_of_modification_response(mbs_sess, rsp, &offending_ie) !=
+        if (smf_mbs_sess_take_usage_reports_of_modification_response(upf, rsp, &offending_ie) !=
                 OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
             ogs_error("MBS Session mbsSessionRef[%s]: a usage report of the modification response is malformed "
                     "(IE [%u])", mbs_sess->mbs_session_ref, offending_ie);
@@ -504,7 +528,9 @@ uint8_t smf_n4mb_handle_session_modification_response(
 
     /* the chargeable events that waited for the usage of the Query URR close their counts (TS 32.279 V19.0.0 table
      * 5.2.1.2-2: "Close the counts and start new counts with time stamps"), whatever the answer was */
-    smf_mbs_chf_reports_taken(mbs_sess);
+    charging_upf = smf_mbs_sess_charging_upf(mbs_sess);
+    if (!charging_upf || charging_upf == upf)
+        smf_mbs_chf_reports_taken(mbs_sess);
 
     /* A Local Ingress Tunnel the MB-UPF allocated for the modification (TS 29.244 V18.10.0 tables 7.5.3.2 and 7.5.3.5)
      * that is not the session's is a new ingress tunnel address: TS 29.532 V18.6.0 cl. 5.3.2.8.1 reports
@@ -564,7 +590,7 @@ uint8_t smf_n4mb_handle_session_deletion_response(
     if (cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
         uint16_t offending_ie = 0;
 
-        if (smf_mbs_sess_take_usage_reports_of_deletion_response(mbs_sess, rsp, &offending_ie) !=
+        if (smf_mbs_sess_take_usage_reports_of_deletion_response(upf, rsp, &offending_ie) !=
                 OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
             ogs_error("MBS Session mbsSessionRef[%s]: a usage report of the deletion response is malformed "
                     "(IE [%u])", mbs_sess->mbs_session_ref, offending_ie);
@@ -577,7 +603,7 @@ uint8_t smf_n4mb_handle_session_deletion_response(
 
     /* TS 32.279 V19.0.0 clause 5.2.2.2.3: step "7ch-a" follows the steps "1 to 7" of TS 23.247 (the release of the MB-UPF,
      * whose answer holds the final usage): the session is kept until the CHF has answered the Termination */
-    smf_nmbsmf_mbs_session_close(mbs_sess);
+    smf_mbs_upf_deleted(upf);
 
     return cause_value;
 }
@@ -771,7 +797,7 @@ uint8_t smf_n4mb_handle_session_restoration_response(
         changes = upf->deferred_tunnel_changes;
         memset(&upf->deferred_tunnel_changes, 0, sizeof(upf->deferred_tunnel_changes));
         ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
-            if (smf_mbs_dl_tunnel_is_repeated(mbs_sess, tunnel) || n++ < SMF_N4MB_MAX_UNICAST_PARAMS)
+            if (tunnel->upf != upf || smf_mbs_dl_tunnel_is_repeated(mbs_sess, tunnel) || n++ < SMF_N4MB_MAX_UNICAST_PARAMS)
                 continue;
             int k;
             bool listed = false;
@@ -784,6 +810,7 @@ uint8_t smf_n4mb_handle_session_restoration_response(
             if (changes.count >= SMF_MBS_MAX_TUNNEL_CHANGES)
                 break;
             memset(&changes.change[changes.count], 0, sizeof(changes.change[changes.count]));
+            changes.change[changes.count].upf = upf;
             changes.change[changes.count].has_add = true;
             changes.change[changes.count].add_addr = tunnel->addr;
             changes.change[changes.count].add_teid = tunnel->teid;
@@ -799,19 +826,17 @@ uint8_t smf_n4mb_handle_session_restoration_response(
         if (relocating) {
             /* TS 23.527 V19.5.0 clause 8.2.3: "the MB-SMF shall update the AMFs handling the multicast or broadcast MBS
              * session, or location dependent component of the MBS session, about the new N3mb LL SSM address and C-TEID" */
-            if (upf->ll_ssm.dest_ip_addr.ipv4 || upf->ll_ssm.dest_ip_addr.ipv6) {
-                if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0)
-                    smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, false, true);
-                else
-                    smf_sbi_send_mbs_multicast_tunnel_update(mbs_sess);
-            }
+            if (upf->ll_ssm.dest_ip_addr.ipv4 || upf->ll_ssm.dest_ip_addr.ipv6)
+                smf_mbs_upf_tell_amfs(upf);
             /* TS 23.527 V19.5.0 clause 8.2.3: "the MB-SMF shall update the SMF handling the multicast MBS session, or
              * location dependent component of the MBS session, about the new N19mb LL SSM address and C-TEID by sending an
              * Nmbsmf_MBSSession_ContextStatusNotify request" */
-            smf_mbs_context_report(mbs_sess, SMF_MBS_CONTEXT_EVENT(MULT_TRANS_ADD_CHANGE), NULL);
-            /* those of the PDU sessions of this SMF: "the SMF shall update the UPF terminating the N19mb tunnel about the
-             * new LL SSM address and C-TEID" (the same clause) */
-            smf_mbs_individual_multicast_changed(mbs_sess);
+            if (upf == mbs_sess->upf) {
+                smf_mbs_context_report(mbs_sess, SMF_MBS_CONTEXT_EVENT(MULT_TRANS_ADD_CHANGE), NULL);
+                /* those of the PDU sessions of this SMF: "the SMF shall update the UPF terminating the N19mb tunnel about the
+                 * new LL SSM address and C-TEID" (the same clause) */
+                smf_mbs_individual_multicast_changed(mbs_sess);
+            }
             /* the same clause: "the MB-SMF shall update the AF/NEF/MBSF about the new N6mb/Nmb9 ingress tunnel address" */
             if (ingress_changed)
                 smf_mbs_sess_report_ingress_tunnel_change(mbs_sess);
@@ -822,7 +847,7 @@ uint8_t smf_n4mb_handle_session_restoration_response(
 }
 
 static uint8_t take_error_indication_report(
-        smf_mbs_sess_t *mbs_sess, ogs_pfcp_tlv_error_indication_report_t *report, uint16_t *offending_ie);
+        smf_mbs_upf_t *upf, ogs_pfcp_tlv_error_indication_report_t *report, uint16_t *offending_ie);
 
 uint8_t smf_n4mb_handle_session_report_request(
         smf_mbs_upf_t *upf, ogs_pfcp_session_report_request_t *req, uint16_t *offending_ie)
@@ -875,16 +900,16 @@ uint8_t smf_n4mb_handle_session_report_request(
             *offending_ie = OGS_PFCP_USAGE_REPORT_SESSION_REPORT_REQUEST_TYPE;
             return OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
         }
-        cause = smf_mbs_sess_take_usage_reports_of_report_request(mbs_sess, req, offending_ie);
+        cause = smf_mbs_sess_take_usage_reports_of_report_request(upf, req, offending_ie);
         if (cause != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
             return cause;
     }
 
     if (type.user_plane_inactivity_report)
-        smf_mbs_sess_inactivity_reported(mbs_sess);
+        smf_mbs_upf_inactivity_reported(upf);
 
     if (type.error_indication_report) {
-        uint8_t cause = take_error_indication_report(mbs_sess, &req->error_indication_report, offending_ie);
+        uint8_t cause = take_error_indication_report(upf, &req->error_indication_report, offending_ie);
 
         if (cause != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
             return cause;
@@ -901,8 +926,9 @@ uint8_t smf_n4mb_handle_session_report_request(
 /* TS 29.244 V19.6.0 table 7.5.8.1-1: "This IE shall be present if the Report Type indicates an Error Indication Report."; its
  * Remote F-TEID is mandatory */
 static uint8_t take_error_indication_report(
-        smf_mbs_sess_t *mbs_sess, ogs_pfcp_tlv_error_indication_report_t *report, uint16_t *offending_ie)
+        smf_mbs_upf_t *upf, ogs_pfcp_tlv_error_indication_report_t *report, uint16_t *offending_ie)
 {
+    smf_mbs_sess_t *mbs_sess = upf->mbs_sess;
     ogs_pfcp_f_teid_t f_teid;
     ogs_ip_t addr;
     int needed = 1 + sizeof(f_teid.teid);
@@ -925,7 +951,7 @@ static uint8_t take_error_indication_report(
         *offending_ie = OGS_PFCP_F_TEID_TYPE;
         return OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
     }
-    if (!smf_mbs_sess_take_error_indication(mbs_sess, &addr, be32toh(f_teid.teid)))
+    if (!smf_mbs_upf_take_error_indication(upf, &addr, be32toh(f_teid.teid)))
         ogs_warn("MBS session mbsSessionRef[%s]: GTP-U Error Indication for a DL tunnel that it does not have",
                 mbs_sess->mbs_session_ref);
     return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;

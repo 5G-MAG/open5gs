@@ -40,8 +40,8 @@ bool smf_mbs_inactivity_time_configure(const char *value);
 /* The User Plane Inactivity Timer for the MB-UPF in seconds, 0 when it is not to report the inactivity of the session */
 uint32_t smf_mbs_sess_inactivity_timer(const smf_mbs_sess_t *mbs_sess);
 
-/* The MB-UPF reports that no MBS data came during that time, or that MBS data came which it buffers */
-void smf_mbs_sess_inactivity_reported(smf_mbs_sess_t *mbs_sess);
+/* An MB-UPF reports that no MBS data came during that time, or that MBS data came which it buffers */
+void smf_mbs_upf_inactivity_reported(smf_mbs_upf_t *upf);
 void smf_mbs_sess_data_reported(smf_mbs_sess_t *mbs_sess);
 
 #ifdef __cplusplus

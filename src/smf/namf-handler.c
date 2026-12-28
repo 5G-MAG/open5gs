@@ -22,6 +22,7 @@
 #include "binding.h"
 #include "namf-handler.h"
 #include "mbs-n3mb.h"
+#include "mbs-upf-group.h"
 #include "mbs-restore.h"
 #include "mbs-join.h"
 #include "mbs-nas.h"
@@ -438,6 +439,7 @@ bool smf_namf_handle_mbs_broadcast_context_create_response(
     }
     /* the AMF set of the instance, while its profile is known: when the instance fails, an AMF of the set takes over */
     smf_mbs_amf_note_set(amf);
+    smf_mbs_sess_amf_known(mbs_sess, amf);
     mbs_sess->broadcast_context_pending = false;
     /* the next session that waits for its context asks now (one Create at a time) */
     smf_mbs_create_pending_contexts();
@@ -754,6 +756,8 @@ bool smf_namf_handle_mbs_broadcast_context_status_notify(
             if (event->op_event_type == OpenAPI_op_event_type_AMF_CHANGE) {
                 if (!smf_mbs_sess_take_amf_change_event(amf, event))
                     ogs_error("MBS Broadcast ContextStatusNotify: an AMF_CHANGE without the amfId, or from no known AMF");
+                else
+                    smf_mbs_sess_amf_known(mbs_sess, amf);
                 continue;
             }
             if (event->op_event_type != OpenAPI_op_event_type_NG_RAN_EVENT) {

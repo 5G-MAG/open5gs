@@ -80,6 +80,12 @@ smf_mbs_sess_t *smf_mbs_sess_next_part(const smf_mbs_sess_t *mbs_sess, smf_mbs_s
     return NULL;
 }
 
+/* Used by the transfers of an MBS session, which no test here builds */
+smf_mbs_upf_t *smf_mbs_sess_upf_of_amf(const smf_mbs_sess_t *mbs_sess, const char *amf_instance_id)
+{
+    return NULL;
+}
+
 /* Decode `pkbuf` and hand back the one IE matching `id`, or NULL if absent.
  * Asserts at most one IE of a given id is present, since the ASN.1 module
  * models each IE id as appearing at most once per transfer. */

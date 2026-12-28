@@ -983,7 +983,7 @@ static void test_nr_red_cap_ue_info_model(void)
  * RedCap UE Information" parameter in N2 SM information." */
 static int supported_ue_types_of(smf_mbs_sess_t *mbs_sess, long *types, int max)
 {
-    ogs_pkbuf_t *pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess);
+    ogs_pkbuf_t *pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess, NULL);
     NGAP_MBSSessionSetupOrModRequestTransfer_t message;
     int i, count = -1;
 
@@ -1743,14 +1743,14 @@ static NGAP_QosFlowLevelQosParameters_t *qos_parameters_of_flow(smf_mbs_sess_t *
     memset(&distribution, 0, sizeof(distribution));
 
     if (multicast) {
-        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess, false);
+        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess->upf, false);
         if (!pkbuf)
             return NULL;
         CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &distribution,
                     sizeof(distribution), pkbuf) == OGS_OK);
         list = distribution.mBS_QoSFlowsToBeSetupList;
     } else {
-        pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess);
+        pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess, NULL);
         if (!pkbuf)
             return NULL;
         CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &broadcast, sizeof(broadcast), pkbuf) ==
@@ -5004,7 +5004,7 @@ static void test_ngu_failure_indication(void)
             mbs_sess->area_session_id = 7;
         }
         /* pass 0: no failure; pass 1: failure, location independent; pass 2: failure, location dependent */
-        pkbuf = ngap_build_mbs_session_modification_request_transfer(mbs_sess, pass != 0);
+        pkbuf = ngap_build_mbs_session_modification_request_transfer(mbs_sess, NULL, pass != 0);
         CHECK(pkbuf != NULL);
         if (!pkbuf) continue;
         memset(&message, 0, sizeof(message));
@@ -5513,6 +5513,7 @@ static void test_changes_during_restoration(void)
 
     memset(&changes, 0, sizeof(changes));
     changes.count = 1;
+    changes.change[0].upf = mbs_sess->upf;
     changes.change[0].has_add = true;
     changes.change[0].add_teid = 0x77;
     changes.change[0].add_id = 3;
@@ -5548,7 +5549,7 @@ static void test_relocation(void)
     ogs_pfcp_message_t *msg;
     ogs_pfcp_far_t *far;
     ogs_pfcp_mbsn4mbreq_flags_t flags;
-    ogs_pfcp_node_t failed, other;
+    ogs_pfcp_node_t failed, other, *nodes[SMF_MBS_MAX_NUM_OF_UPF];
     smf_mbs_dl_tunnel_t *tunnel;
     ogs_ip_t addr;
     bool changed;
@@ -5592,7 +5593,7 @@ static void test_relocation(void)
     mbs_sess->upf->relocating = false;
     mbs_sess->upf->pfcp_node = &failed;
     ((ogs_pfcp_node_t *)ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list))->sm.state = NULL;
-    CHECK(smf_mbs_select_upf(mbs_sess, &failed) == NULL);
+    CHECK(smf_mbs_select_upfs(mbs_sess, NULL, NULL, 0, &failed, nodes) == -1);
     CHECK(smf_mbs_node_failed(&failed) == 0 && mbs_sess->upf->pfcp_node == &failed && !mbs_sess->upf->relocating);
     ((ogs_pfcp_node_t *)ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list))->sm.state =
         (ogs_fsm_handler_t)smf_pfcp_state_associated;
@@ -5604,6 +5605,7 @@ static void test_relocation(void)
 
         memset(&changes, 0, sizeof(changes));
         changes.count = 1;
+        changes.change[0].upf = mbs_sess->upf;
         changes.change[0].has_add = true;
         CHECK(smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes) == 0 &&
                 mbs_sess->upf->deferred_tunnel_changes.count == 1);
@@ -6663,7 +6665,7 @@ static void test_session_tnl_info_arms(void)
             mbs_sess->location_dependent = true;
             mbs_sess->area_session_id = 9;
         }
-        pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess);
+        pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess, NULL);
         CHECK(pkbuf != NULL);
         if (!pkbuf) continue;
         memset(&message, 0, sizeof(message));
@@ -7535,6 +7537,7 @@ static void test_apply_action_drop(void)
     /* unicast only (no LL SSM): the first tunnel gives MBSU, the last one's removal gives DROP, a tunnel again MBSU */
     memset(&changes, 0, sizeof(changes));
     changes.count = 1;
+    changes.change[0].upf = mbs_sess->upf;
     changes.change[0].has_add = true;
     changes.change[0].add_id = 1;
     mbs_sess->upf->apply_action = OGS_PFCP_APPLY_ACTION_DROP;
@@ -7543,6 +7546,7 @@ static void test_apply_action_drop(void)
 
     memset(&changes, 0, sizeof(changes));
     changes.count = 1;
+    changes.change[0].upf = mbs_sess->upf;
     changes.change[0].has_remove = true;
     changes.change[0].remove_id = 1;
     smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes);
@@ -7733,7 +7737,7 @@ static void test_usage_reports(void)
     node.up_function_features.mbsch = 1;
     mbs_sess->upf->pfcp_node = &node;
     CHECK(smf_mbs_charging_configure("true", "1000", "60"));
-    urr = smf_mbs_sess_charging_urr(mbs_sess);
+    urr = smf_mbs_sess_charging_urr(mbs_sess->upf);
     CHECK(urr != NULL);
     if (!urr) return;
 
@@ -7816,7 +7820,7 @@ static void test_usage_reports(void)
         del.usage_report[0].usage_report_trigger.u24 = 0x000800;
         del.usage_report[0].volume_measurement.presence = 1;
         ogs_pfcp_build_volume_measurement(&del.usage_report[0].volume_measurement, &vm, vmbuf, sizeof(vmbuf));
-        CHECK(smf_mbs_sess_take_usage_reports_of_deletion_response(mbs_sess, &del, &offending) ==
+        CHECK(smf_mbs_sess_take_usage_reports_of_deletion_response(mbs_sess->upf, &del, &offending) ==
                 OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
         CHECK(mbs_sess->usage_reports == 4 && mbs_sess->usage_total_volume == 1050);
 
@@ -7829,12 +7833,12 @@ static void test_usage_reports(void)
         mod.usage_report[0].usage_report_trigger.u24 = 0x800000;
         mod.usage_report[0].volume_measurement.presence = 1;
         ogs_pfcp_build_volume_measurement(&mod.usage_report[0].volume_measurement, &vm, vmbuf, sizeof(vmbuf));
-        CHECK(smf_mbs_sess_take_usage_reports_of_modification_response(mbs_sess, &mod, &offending) ==
+        CHECK(smf_mbs_sess_take_usage_reports_of_modification_response(mbs_sess->upf, &mod, &offending) ==
                 OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
         CHECK(mbs_sess->usage_reports == 5 && mbs_sess->usage_total_volume == 1100);
         /* a Volume Measurement that cannot be read */
         mod.usage_report[0].volume_measurement.len = 1;
-        CHECK(smf_mbs_sess_take_usage_reports_of_modification_response(mbs_sess, &mod, &offending) ==
+        CHECK(smf_mbs_sess_take_usage_reports_of_modification_response(mbs_sess->upf, &mod, &offending) ==
                 OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT && offending == OGS_PFCP_VOLUME_MEASUREMENT_TYPE);
     }
 
@@ -7879,16 +7883,16 @@ static void test_query_all_urrs(void)
             msg->pfcp_session_modification_request.pfcpsmreq_flags.u8 == 0x04);
 
     /* the chargeable event asks for it only with a URR at the MB-UPF */
-    CHECK(!smf_mbs_sess_has_charging_urr(mbs_sess));
+    CHECK(!smf_mbs_sess_charging_upf(mbs_sess));
     CHECK(smf_mbs_charging_configure("true", "1000", "60"));
-    CHECK(!smf_mbs_sess_has_charging_urr(mbs_sess));       /* on, no URR yet */
-    CHECK(smf_mbs_sess_charging_urr(mbs_sess) != NULL);
-    CHECK(smf_mbs_sess_has_charging_urr(mbs_sess));
+    CHECK(!smf_mbs_sess_charging_upf(mbs_sess));       /* on, no URR yet */
+    CHECK(smf_mbs_sess_charging_urr(mbs_sess->upf) != NULL);
+    CHECK(smf_mbs_sess_charging_upf(mbs_sess) == mbs_sess->upf);
     node.up_function_features.mbsch = 0;
-    CHECK(!smf_mbs_sess_has_charging_urr(mbs_sess));       /* the MB-UPF of the session cannot */
+    CHECK(!smf_mbs_sess_charging_upf(mbs_sess));       /* the MB-UPF of the session cannot */
     node.up_function_features.mbsch = 1;
     CHECK(smf_mbs_charging_configure("false", NULL, NULL));
-    CHECK(!smf_mbs_sess_has_charging_urr(mbs_sess));       /* off again */
+    CHECK(!smf_mbs_sess_charging_upf(mbs_sess));       /* off again */
 
     mbs_sess->upf->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
@@ -10659,7 +10663,7 @@ static void test_mbs_chf_wiring(void)
     pnode.up_function_features.mbsch = 1;
     mbs_sess->upf->pfcp_node = &pnode;
     CHECK(smf_mbs_charging_configure("true", "1000", "60"));
-    urr = smf_mbs_sess_charging_urr(mbs_sess);
+    urr = smf_mbs_sess_charging_urr(mbs_sess->upf);
     CHECK(urr != NULL);
     if (urr) {
         memset(&report, 0, sizeof(report));
@@ -10898,7 +10902,7 @@ static void test_multicast_session_created_without_activity_status_is_active(voi
         mbs_sess->upf->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
         mbs_sess->upf->ll_ssm.src_ip_addr.addr = htonl(0x0a000001);
         mbs_sess->upf->c_teid = 0x01020304;
-        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess, false);
+        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess->upf, false);
         CHECK(pkbuf != NULL);
         if (pkbuf) {
             memset(&transfer, 0, sizeof(transfer));
@@ -11258,7 +11262,7 @@ static void test_multicast_shared_delivery_by_unicast(void)
     CHECK(strstr(tmgi_answer_body, "MBS_DIS_SETUP_RSP") && !strstr(tmgi_answer_body, "llSsm") &&
             !strstr(tmgi_answer_body, "cTeid"));
 
-    pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess, true);
+    pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess->upf, true);
     CHECK(pkbuf != NULL);
     if (pkbuf) {
         memset(&transfer, 0, sizeof(transfer));
@@ -11656,6 +11660,7 @@ static void test_mbs_chf_session_events(void)
     CHECK(chf_test.sends == 2);
 
     /* the update of the context and the connection with the UPF: counts closed for the next request */
+    mbs_sess->upf->pfcp_node = node;
     items = OpenAPI_list_create();
     OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_add, "/mbsServiceArea", NULL,
                 "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}]}"));
@@ -11677,7 +11682,7 @@ static void test_mbs_chf_session_events(void)
     mbs_sess->upf->pfcp_node = &pnode;
     mbs_sess->upf->upf_n4mb_seid = 0x1234;
     CHECK(smf_mbs_charging_configure("true", "1000", "60"));
-    CHECK(smf_mbs_sess_charging_urr(mbs_sess) != NULL);
+    CHECK(smf_mbs_sess_charging_urr(mbs_sess->upf) != NULL);
     ogs_pfcp_xact_init();
     items = OpenAPI_list_create();
     OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"ACTIVE\""));
@@ -13687,7 +13692,7 @@ static void test_multicast_qos_update_transfer(void)
     CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
             "/mbsServInfo/mbsMediaComps/2/mbsQoSReq/5qi", "7") == SMF_MBS_UPDATE_OK);
     CHECK(update.flow_change.num_modified == 1 && update.flow_change.modified_qfi[0] == 2);
-    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, false, &update.flow_change, false, false),
+    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, NULL, false, &update.flow_change, false, false),
             &got);
     CHECK(got.decoded && got.has_session_id && !got.has_area);
     CHECK(got.num_setup == 1 && got.setup_qfi[0] == 2 && got.setup_5qi[0] == 7 && got.num_release == 0);
@@ -13696,7 +13701,7 @@ static void test_multicast_qos_update_transfer(void)
     CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_add, "/mbsServInfo/mbsMediaComps/3",
             "{\"mbsMedCompNum\":3,\"mbsQoSReq\":{\"5qi\":8}}") == SMF_MBS_UPDATE_OK);
     CHECK(update.flow_change.num_added == 1 && update.flow_change.num_modified == 0);
-    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, true, &update.flow_change, false, false),
+    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, NULL, true, &update.flow_change, false, false),
             &got);
     CHECK(got.decoded && got.has_area);
     CHECK(got.num_setup == 1 && got.setup_qfi[0] == 3 && got.setup_5qi[0] == 8 && got.num_release == 0);
@@ -13705,7 +13710,7 @@ static void test_multicast_qos_update_transfer(void)
     CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation__remove,
             "/mbsServInfo/mbsMediaComps/1", NULL) == SMF_MBS_UPDATE_OK);
     CHECK(update.flow_change.num_removed == 1 && update.flow_change.removed[0].qfi == 1);
-    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, false, &update.flow_change, false, false),
+    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, NULL, false, &update.flow_change, false, false),
             &got);
     CHECK(got.decoded && got.num_setup == 0 && got.num_release == 1 && got.release_qfi[0] == 1 &&
             got.release_cause_is_normal_release);

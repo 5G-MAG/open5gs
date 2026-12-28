@@ -116,8 +116,12 @@ int smf_mbs_sess_take_amf_answer(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf,
  * tunnel away clearing it. Returns the number of requests that could not be sent. */
 int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tunnel_changes_t *changes);
 
-/* Gives the FARs of the flows that \p flows added the DL tunnels of the session that their Create FAR did not hold */
-void smf_mbs_sess_send_tunnels_to_added_flows(smf_mbs_sess_t *mbs_sess, const smf_mbs_flow_change_t *flows);
+/* Gives the FARs of the flows that \p flows added the DL tunnels of the MB-UPF that their Create FAR did not hold */
+void smf_mbs_upf_send_tunnels_to_added_flows(smf_mbs_upf_t *upf, const smf_mbs_flow_change_t *flows);
+
+/* The AMF of the NG-RAN node, or a UPF, has another MB-UPF: the one that sent to \p tunnel stops and the other one starts. Up to
+ * two changes are recorded in \p tunnel_changes. */
+void smf_mbs_sess_move_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunnel, smf_mbs_tunnel_changes_t *tunnel_changes);
 
 /* TS 29.244 V18.10.0 clause 5.34.2.2: the Apply Action of the FARs is "DROP" "if only unicast transport is used over
  * N3mb or N19mb and N3mb/N19mb DL F-TEIDs are not known yet". When the MB-UPF gave the session no low layer SSM, the

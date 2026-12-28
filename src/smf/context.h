@@ -1062,6 +1062,8 @@ typedef struct smf_mbs_amf_set_s {
     ogs_plmn_id_t plmn_id;
 } smf_mbs_amf_set_t;
 
+typedef struct smf_mbs_upf_s smf_mbs_upf_t;
+
 typedef struct smf_mbs_amf_s {
     ogs_lnode_t lnode;
 
@@ -1095,6 +1097,9 @@ typedef struct smf_mbs_amf_s {
 
     /* It serves no TAI of the MBS service area any more: its context is being released */
     bool leaving;
+
+    smf_mbs_upf_t *upf;         /* the MB-UPF of the MBS session that serves its NG-RAN nodes */
+    bool upf_changed;           /* another one than its ContextCreate, which is not answered yet, says */
 } smf_mbs_amf_t;
 
 /* An N3mb DL tunnel of an NG-RAN node that wants the session by unicast transport (TS 23.247 V18.8.0 cl. 7.3.1 step
@@ -1109,6 +1114,7 @@ typedef struct smf_mbs_dl_tunnel_s {
     uint16_t unicast_params_id; /* MBS Unicast Parameters ID, from 1: the same for the nodes with the same tunnel */
     ogs_pool_id_t stream_id;    /* the ContextUpdate of the setup of the tunnel, while it waits for the MB-UPF */
     bool n19mb;                 /* the N19mb DL tunnel of a UPF, which ran_id names, and not one of an NG-RAN node */
+    smf_mbs_upf_t *upf;         /* the MB-UPF of the MBS session that sends to it */
 } smf_mbs_dl_tunnel_t;
 
 /* The N19mb DL tunnel of a UPF that delivers a multicast MBS session to PDU sessions of this SMF (TS 29.244 V19.6.0 clause
@@ -1136,6 +1142,7 @@ typedef struct smf_mbs_shared_node_s {
     char *amf_instance_id;      /* NF Instance ID of the AMF (nfcInstanceId of its ContextUpdate) */
     char *ran_id;               /* the NG-RAN node: its GlobalRanNodeId as the AMF sent it (JSON text) */
     smf_mbs_amf_set_t amf_set;  /* the AMF set of the AMF, read when the node set up the shared delivery */
+    smf_mbs_upf_t *upf;         /* the MB-UPF of the MBS session that serves the NG-RAN nodes of the AMF */
 } smf_mbs_shared_node_t;
 
 /* A status subscription of an MBS session (TS 29.532 V18.6.0 cl. 5.3.2.6, StatusSubscribe), the resource
@@ -1157,6 +1164,7 @@ typedef struct smf_mbs_subsc_s {
 /* What the N3mb DL tunnels of an MBS session changed by, for the MB-UPF to be told (one entry for each NG-RAN node
  * whose tunnel came, went or changed). */
 typedef struct smf_mbs_tunnel_change_s {
+    smf_mbs_upf_t *upf;         /* the one that is told */
     bool has_add;               /* a tunnel to give the MB-UPF */
     ogs_ip_t add_addr;
     uint32_t add_teid;
@@ -1181,7 +1189,7 @@ typedef struct smf_mbs_tunnel_changes_s {
 
 /* An MB-UPF of an MBS session, with its N4mb session. The rules (PDR, FAR, QER, URR) are those of the MBS session, the same in
  * each of its MB-UPFs, but for the Apply Action and the tunnels of the FARs. */
-typedef struct smf_mbs_upf_s {
+struct smf_mbs_upf_s {
     ogs_lnode_t lnode;
     smf_mbs_sess_t *mbs_sess;
 
@@ -1201,6 +1209,11 @@ typedef struct smf_mbs_upf_s {
 
     ogs_pfcp_apply_action_t apply_action;   /* of every FAR while the session is active */
 
+    bool establishing;      /* the N4mb Session Establishment Request of a new one is not answered yet */
+    bool deleting;          /* nor its N4mb Session Deletion Request: it serves nothing any more */
+    uint64_t usage_total_volume, usage_downlink_volume;     /* what it has reported, from what the session had before it */
+    ogs_time_t inactivity_reported_at;      /* its last report of inactivity */
+
     /* The PFCP session of the MBS session is being restored at the MB-UPF after an MB-UPF restart (TS 23.527 V19.5.0
      * clause 8.2.2): the establishment request carries the MBS RESTI flag and what the session used before. */
     bool restoring;
@@ -1210,7 +1223,7 @@ typedef struct smf_mbs_upf_s {
     /* the N3mb DL tunnel changes that came while the restoration was pending, for the MB-UPF to be given once the
      * PFCP session is restored (smf_mbs_sess_send_tunnel_changes()) */
     smf_mbs_tunnel_changes_t deferred_tunnel_changes;
-} smf_mbs_upf_t;
+};
 
 typedef struct smf_mbs_sess_s {
     ogs_lnode_t lnode;      /* A node of list_t */
@@ -1258,7 +1271,6 @@ typedef struct smf_mbs_sess_s {
     OpenAPI_mbs_session_activity_status_e activity_status;
     OpenAPI_mbs_security_context_t *mbs_security_context;   /* NULL: the session is not protected (mbs-security.h) */
     bool inactive_by_traffic;               /* INACTIVE for want of MBS data: the MB-UPF buffers it and reports it */
-    ogs_time_t inactivity_reported_at;      /* the last report of inactivity of the MB-UPF */
     const char *state;
 
     ogs_pfcp_sess_t pfcp;   /* the rules of the PFCP sessions at the MB-UPFs */
@@ -1521,6 +1533,8 @@ const ogs_s_nssai_t *smf_mbs_default_s_nssai(void);
 OpenAPI_list_t *smf_mbs_sess_build_fsa_id_list(const smf_mbs_sess_t *mbs_sess);
 OpenAPI_ext_mbs_session_t *smf_mbs_sess_build_representation(const smf_mbs_sess_t *mbs_sess,
         OpenAPI_mbs_service_area_t *red_mbs_serv_area, OpenAPI_mbs_session_subscription_t *mbs_session_subsc);
+/* The ingress tunnel address of each MB-UPF of the session (TS 29.571 V19.8.0 clause 5.9.4.6, ingressTunAddr), NULL for none */
+OpenAPI_list_t *smf_mbs_sess_build_ingress_tun_addr_list(const smf_mbs_sess_t *mbs_sess);
 smf_mbs_nr_red_cap_e smf_mbs_nr_red_cap_from_string(const char *value);
 const char *smf_own_nid(void);
 bool smf_mbs_max_response_time(int *seconds);
@@ -1654,7 +1668,7 @@ bool smf_mbs_subsc_is_expired(const smf_mbs_subsc_t *subsc);
 /* Sets the notification URI (and its client); false if it is not a URI a client can be made for */
 bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri);
 /* Provisions the user plane of the session: a PDR, a FAR and a QER for each MBS QoS flow. Returns false, with
- * nothing provisioned, when no MB-UPF is configured (the session has no pfcp_node then) or there are more flows than the
+ * nothing provisioned, when no MB-UPFs serve the session (it has no pfcp_node then) or there are more flows than the
  * QERs of a PFCP session (OGS_MAX_NUM_OF_QER). */
 bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess);
 /* The QoS flows of a session that the MB-UPF does not have yet are others, with their user plane. \p flows is consumed. */

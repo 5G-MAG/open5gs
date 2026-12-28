@@ -401,6 +401,7 @@ typedef struct pfcp_request_s {
 static pfcp_request_t pfcp_sent[128];
 static int num_of_pfcp_sent = 0;
 static uint8_t mb_upf_report_cause = 0;     /* of the answer to its last PFCP Session Report Request */
+#define MB_UPF_INGRESS_PORT 5000             /* of the ingress tunnel address of its sessions, if they are asked for one */
 static uint32_t mb_upf_c_teid = 0x100;      /* the Common TEID of the last session the MB-UPF took in */
 
 int ogs_pfcp_sendto(ogs_pfcp_node_t *node, ogs_pkbuf_t *pkbuf)
@@ -450,6 +451,8 @@ static inline void mb_upf_answer(pfcp_request_t *r, uint8_t cause)
     ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
     ogs_pfcp_f_seid_t f_seid;
     ogs_pfcp_multicast_transport_information_t mti;
+    ogs_pfcp_local_ingress_tunnel_t ingress;
+    uint32_t address = r->node->config_addr->sin.sin_addr.s_addr;
     char mti_buf[64];
     smf_event_t e;
 
@@ -476,11 +479,21 @@ static inline void mb_upf_answer(pfcp_request_t *r, uint8_t cause)
         mti.ip_multicast_distribution_address.address_length = OGS_IPV4_LEN;
         mti.ip_multicast_distribution_address.ipv4_addr = htobe32(0xe8000000 + mb_upf_c_teid);
         mti.ip_source_address.address_length = OGS_IPV4_LEN;
-        mti.ip_source_address.ipv4_addr = inet_addr("127.0.0.7");
+        mti.ip_source_address.ipv4_addr = address;
         rsp->mbs_session_n4mb_information.presence = 1;
         rsp->mbs_session_n4mb_information.multicast_transport_information.presence = 1;
         ogs_pfcp_build_multicast_transport_information(
                 &rsp->mbs_session_n4mb_information.multicast_transport_information, &mti, mti_buf, 15);
+        if (r->message->pfcp_session_establishment_request.create_traffic_endpoint.local_ingress_tunnel.presence) {
+            memset(&ingress, 0, sizeof(ingress));
+            ingress.ipv4 = 1;
+            ingress.port = htobe16(MB_UPF_INGRESS_PORT);
+            ingress.addr = address;
+            rsp->created_traffic_endpoint.presence = 1;
+            rsp->created_traffic_endpoint.local_ingress_tunnel.presence = 1;
+            rsp->created_traffic_endpoint.local_ingress_tunnel.data = &ingress;
+            rsp->created_traffic_endpoint.local_ingress_tunnel.len = 7;
+        }
         break;
     }
     case OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE:

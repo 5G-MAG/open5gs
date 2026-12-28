@@ -24,6 +24,7 @@
 #include "namf-build.h"
 #include "mbs-join.h"
 #include "mbs-nrf.h"
+#include "mbs-upf-group.h"
 
 int smf_sbi_open(void)
 {
@@ -1570,6 +1571,7 @@ static ogs_sbi_discovery_option_t *amf_discovery_option(const smf_mbs_amf_t *amf
 int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id)
 {
     smf_mbs_amf_t *amf = NULL;
+    smf_mbs_upf_t *upf = NULL;
     int r;
 
     ogs_assert(mbs_sess);
@@ -1578,8 +1580,10 @@ int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess, const ch
      * AMF, so the AMF of the new context is discovered again. The slot is empty for the first Create. */
     mbs_bc_reset_cached_instance(mbs_sess);
 
+    upf = smf_mbs_sess_upf_of_amf(mbs_sess, amf_instance_id);
     amf = smf_mbs_sess_amf_add(mbs_sess);
     amf->nf_instance_id = amf_instance_id ? ogs_strdup(amf_instance_id) : NULL;
+    amf->upf = upf;
     r = smf_sbi_old_discover_and_send(
             OpenAPI_service_name_namf_mbs_bc, amf_discovery_option(amf),
             smf_namf_build_mbs_broadcast_context_create_request,
@@ -1780,16 +1784,18 @@ int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, Ope
     return send_n2_message_transfer_to_all(mbs_sess, &param);
 }
 
-int smf_sbi_send_mbs_multicast_tunnel_update(smf_mbs_sess_t *mbs_sess)
+int smf_sbi_send_mbs_multicast_tunnel_update(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id)
 {
     smf_namf_n2_transfer_param_t param;
 
     ogs_assert(mbs_sess);
+    ogs_assert(amf_instance_id);
 
     memset(&param, 0, sizeof(param));
     param.ngap_ie_type = OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ;
     param.tunnel = true;
-    return send_n2_message_transfer_to_all(mbs_sess, &param);
+    param.amf_instance_id = amf_instance_id;
+    return send_to_amf_instance(mbs_sess, param.amf_instance_id, smf_namf_mbs_comm_build_n2_message_transfer, &param, 0);
 }
 
 int smf_sbi_send_mbs_multicast_n3mb_path_failure(smf_mbs_sess_t *mbs_sess, const smf_mbs_shared_node_t *node)

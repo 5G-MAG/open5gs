@@ -40,6 +40,7 @@
 #include "namf-handler.h"
 #include "mbs-individual.h"
 #include "mbs-location.h"
+#include "mbs-upf-group.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -1581,18 +1582,15 @@ void smf_nmbsmf_mbs_session_charged_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
     ogs_assert(mbs_sess);
     ogs_assert(stream);
 
-    if (smf_5gc_pfcp_n4mb_send_session_establishment_request(mbs_sess->upf, 0, stream) != OGS_OK)
-        smf_n4mb_handle_session_establishment_failure(mbs_sess->upf, stream);
+    smf_mbs_sess_establish_upfs(mbs_sess, stream);
 }
 
 void smf_nmbsmf_mbs_session_release_n4mb(smf_mbs_sess_t *mbs_sess)
 {
     ogs_assert(mbs_sess);
 
-    if (mbs_sess->upf->pfcp_node && mbs_sess->upf->upf_n4mb_seid &&
-            smf_5gc_pfcp_n4mb_send_session_deletion_request(mbs_sess->upf) == OGS_OK)
-        return;
-    smf_nmbsmf_mbs_session_close(mbs_sess);
+    if (!smf_mbs_sess_delete_upfs(mbs_sess))
+        smf_nmbsmf_mbs_session_close(mbs_sess);
 }
 
 /* The release of an MBS session once the MBS Policy Association is deleted (or none was made): the AMFs, the MB-UPF,
@@ -1619,8 +1617,7 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
 
     /* while the session is being restored the MB-UPF has not given the UP F-SEID to delete it with: the answer to the
      * restoration goes on with the release */
-    if (!mbs_sess->upf->restoring && !mbs_sess->upf->relocating)
-        smf_nmbsmf_mbs_session_release_n4mb(mbs_sess);
+    smf_nmbsmf_mbs_session_release_n4mb(mbs_sess);
 
     /*********************************************************************
      * Send HTTP_STATUS_NO_CONTENT (/nmbsmf-mbssession/v1/mbs-sessions) to the consumer NF
@@ -1794,17 +1791,20 @@ static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
     if (update->flow_change.num_added || update->flow_change.num_removed || update->flow_change.num_updated ||
             update->flow_change.num_refiltered) {
         smf_n4mb_modification_t mod;
+        smf_mbs_upf_t *upf = NULL;
 
         memset(&mod, 0, sizeof(mod));
         mod.flows = &update->flow_change;
         mod.modify_flags = OGS_PFCP_MODIFY_MBS_FLOWS;
-        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess->upf, &mod) != OGS_OK)
-            ogs_error("MBS Session Update: the MB-UPF could not be told of the change of the QoS flows "
+        if (smf_mbs_sess_modify_upfs(mbs_sess, &mod))
+            ogs_error("MBS Session Update: an MB-UPF could not be told of the change of the QoS flows "
                     "(mbsSessionRef[%s])", mbs_sess->mbs_session_ref);
-        smf_mbs_sess_send_tunnels_to_added_flows(mbs_sess, &update->flow_change);
+        ogs_list_for_each(&mbs_sess->upf_list, upf)
+            if (smf_mbs_upf_is_ready(upf))
+                smf_mbs_upf_send_tunnels_to_added_flows(upf, &update->flow_change);
         /* the Create FAR of a new flow forwards: in an inactive session it drops */
         if (update->flow_change.num_added && smf_mbs_sess_forwarding_stopped(mbs_sess))
-            smf_mbs_sess_send_apply_action(mbs_sess->upf);
+            smf_mbs_sess_send_apply_actions(mbs_sess);
     }
 
     /* TS 23.247 V19.3.0 cl. 7.3.3 step 2: for a broadcast MBS session "The MB-SMF sends Namf_MBSBroadcast_
@@ -1975,7 +1975,7 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
      * 8.2.2) and is not there to be told of a change of the QoS flows: the update is refused instead of being applied
      * to the MB-SMF alone. TS 29.500 V19.7.1 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error": "The
      * request is rejected due to generic error condition in the NF." (no clause names a cause for this case) */
-    if (mbs_sess->upf->restoring || mbs_sess->upf->relocating) {
+    if (smf_mbs_sess_upfs_are_pending(mbs_sess)) {
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, message,
                 "Internal Server Error", "Requested MBS Session Update failed, the MBS session is being restored at "
                 "the MB-UPF", NMBSMF_MBSSESSION_SYSTEM_FAILURE);
@@ -2260,9 +2260,9 @@ static smf_mbs_sess_t *context_update_session(OpenAPI_nmbsmf_context_update_req_
 }
 
 /* The 200 OK to the ContextUpdate of the setup of the shared delivery, with the MBS Distribution Setup Response Transfer
- * (TS 38.413 clause 9.3.5.8), which the AMF relays to the NG-RAN node */
+ * (TS 38.413 clause 9.3.5.8), which the AMF relays to the NG-RAN node: \p upf is the MB-UPF that serves it */
 static bool send_shared_delivery_answer(
-        ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, smf_mbs_sess_t *mbs_sess, bool unicast)
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, smf_mbs_upf_t *upf, bool unicast)
 {
     ogs_sbi_message_t sendmsg;
     ogs_sbi_response_t *response = NULL;
@@ -2274,7 +2274,7 @@ static bool send_shared_delivery_answer(
     memset(&sendmsg, 0, sizeof(sendmsg));
 
     sendmsg.part[sendmsg.num_of_part].pkbuf =
-            ngap_build_distribution_setup_response_transfer(mbs_sess, unicast);
+            ngap_build_distribution_setup_response_transfer(upf, unicast);
     if (!sendmsg.part[sendmsg.num_of_part].pkbuf) {
         ogs_error("ContextUpdate: could not build MBS Distribution Setup Response Transfer");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
@@ -2293,11 +2293,11 @@ static bool send_shared_delivery_answer(
     ogs_assert(n2_mbs_sm_info);
 
     if (!unicast) {
-        LlSsm = ogs_sbi_build_ssm(&mbs_sess->upf->ll_ssm);
+        LlSsm = ogs_sbi_build_ssm(&upf->ll_ssm);
         ogs_assert(LlSsm);
     }
     ContextUpdateRspData = OpenAPI_nmbsmf_context_update_rsp_data_create(
-            LlSsm, !unicast /* is_c_teid */, unicast ? 0 : mbs_sess->upf->c_teid, n2_mbs_sm_info);
+            LlSsm, !unicast /* is_c_teid */, unicast ? 0 : upf->c_teid, n2_mbs_sm_info);
     ogs_assert(ContextUpdateRspData);
 
     sendmsg.NmbsmfContextUpdateRspData = ContextUpdateRspData;
@@ -2340,7 +2340,7 @@ static void answer_tunnel_setup(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *t
     else if (tunnel->n19mb)
         send_no_content(stream);
     else
-        send_shared_delivery_answer(stream, NULL, mbs_sess, true);
+        send_shared_delivery_answer(stream, NULL, tunnel->upf, true);
 }
 
 /* The MB-UPF has answered the setup that the ContextUpdate of \p stream_id asked for: every node with that tunnel waits for it */
@@ -2388,8 +2388,12 @@ void smf_nmbsmf_shared_tunnel_answered(
 static bool wait_for_tunnel_changes(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, uint64_t modify_flags,
         smf_mbs_tunnel_changes_t *changes, bool *failed)
 {
-    bool waits = changes->count > 0 && !mbs_sess->upf->restoring && !mbs_sess->upf->relocating;
+    bool waits = false;
+    int i;
 
+    for (i = 0; i < changes->count; i++)
+        if (smf_mbs_upf_is_ready(changes->change[i].upf))
+            waits = true;
     *failed = false;
     if (!changes->count)
         return false;
@@ -2440,7 +2444,7 @@ static bool set_up_unicast_tunnel(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *st
         send_no_content(stream);
         return true;
     }
-    return send_shared_delivery_answer(stream, message, mbs_sess, true);
+    return send_shared_delivery_answer(stream, message, tunnel->upf, true);
 }
 
 bool smf_nmbsmf_change_upf_tunnel(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, smf_mbs_sess_t *mbs_sess,
@@ -2476,6 +2480,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
 {
     OpenAPI_nmbsmf_context_update_req_data_t *ContextUpdateReqData = NULL;
     smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_upf_t *upf = NULL;
     int status = 0;
     const char *cause = NULL, *detail = NULL;
     OpenAPI_nmbsmf_n2_mbs_sm_info_t *n2_mbs_sm_info = NULL;
@@ -2563,7 +2568,8 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         return ok;
     }
 
-    if (!mbs_sess->upf->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->upf->ll_ssm.dest_ip_addr.ipv6) {
+    upf = smf_mbs_sess_upf_of_amf(mbs_sess, ContextUpdateReqData->nfc_instance_id);
+    if (!upf->ll_ssm.dest_ip_addr.ipv4 && !upf->ll_ssm.dest_ip_addr.ipv6) {
         /* the MB-UPF has not answered the establishment of the session, or gave no LL SSM */
         ogs_warn("ContextUpdate: session found, but no multicast transport address established yet");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE,
@@ -2586,5 +2592,5 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         ogs_free(ran_id);
     }
 
-    return send_shared_delivery_answer(stream, message, mbs_sess, false);
+    return send_shared_delivery_answer(stream, message, upf, false);
 }

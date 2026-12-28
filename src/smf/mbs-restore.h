@@ -195,7 +195,7 @@ int smf_mbs_node_report_path_failure(ogs_pfcp_node_t *node, const ogs_ip_t *peer
 /* The MB-UPF got a GTP-U Error Indication for the DL tunnel at \p addr with \p teid (TS 23.527 V19.5.0 clauses 8.3.2.3 and
  * 8.3.4): the tunnel is taken away from the MB-UPF. A broadcast MBS session is started again in its NG-RAN nodes, and the
  * NG-RAN node of a multicast one is forgotten. Returns the number of nodes that had the tunnel. */
-int smf_mbs_sess_take_error_indication(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *addr, uint32_t teid);
+int smf_mbs_upf_take_error_indication(smf_mbs_upf_t *upf, const ogs_ip_t *addr, uint32_t teid);
 
 /* The restoration of the PFCP sessions of the MBS sessions of an MB-UPF that restarted.
  * TS 23.527 V19.5.0 clause 8.2.2: “Immediately after the re-establishment of a PFCP association between the MB-SMF and the MB-UPF,

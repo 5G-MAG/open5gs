@@ -52,10 +52,11 @@ typedef struct unicast_params_s {
     uint8_t id[SMF_N4MB_MAX_UNICAST_PARAMS][2];
 } unicast_params_t;
 
-/* The DL tunnels of the session in a Create FAR, as many as it holds */
+/* The DL tunnels of the MB-UPF in a Create FAR, as many as it holds */
 static void build_add_mbs_unicast_parameters(
-        ogs_pfcp_tlv_create_far_t *create_far, smf_mbs_sess_t *mbs_sess, unicast_params_t *params)
+        ogs_pfcp_tlv_create_far_t *create_far, smf_mbs_upf_t *upf, unicast_params_t *params)
 {
+    smf_mbs_sess_t *mbs_sess = upf->mbs_sess;
     smf_mbs_dl_tunnel_t *tunnel = NULL;
     int n = 0;
 
@@ -64,7 +65,7 @@ static void build_add_mbs_unicast_parameters(
 
         if (n >= SMF_N4MB_MAX_UNICAST_PARAMS)
             break;     /* the rest is given by the modification that follows */
-        if (smf_mbs_dl_tunnel_is_repeated(mbs_sess, tunnel))
+        if (tunnel->upf != upf || smf_mbs_dl_tunnel_is_repeated(mbs_sess, tunnel))
             continue;
         memset(&params->ohc[n], 0, sizeof(params->ohc[n]));
         params->ohc[n].teid = htobe32(tunnel->teid);
@@ -242,7 +243,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
          * Add MBS Unicast Parameters ... if unicast transport is used over N3mb or N19mb and N3mb/N19mb DL F-TEIDs
          * are already known, e.g. during an MBS restoration for MB-UPF failure with or without restart procedure" */
         if ((upf->restoring || upf->relocating) && (upf->apply_action & OGS_PFCP_APPLY_ACTION_MBSU))
-            build_add_mbs_unicast_parameters(&req->create_far[i], mbs_sess, &unicast_params);
+            build_add_mbs_unicast_parameters(&req->create_far[i], upf, &unicast_params);
         i++;
     }
 
@@ -263,7 +264,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
      * session in the MB-UPF as defined in clause 5.4.10": a URR of the session, not of a PDR (table 7.5.2.4-1, N4mb
      * column), volume measurement only, no quota. */
     {
-        ogs_pfcp_urr_t *urr = smf_mbs_sess_charging_urr(mbs_sess);
+        ogs_pfcp_urr_t *urr = smf_mbs_sess_charging_urr(upf);
 
         if (urr)
             ogs_pfcp_build_create_urr(&req->create_urr[0], 0, urr);
@@ -613,7 +614,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         ogs_pfcp_build_create_far(&req->create_far[i], i, pdr->far);
         /* the flow goes to the DL tunnels the session already has */
         if (upf->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)
-            build_add_mbs_unicast_parameters(&req->create_far[i], mbs_sess, &unicast_params);
+            build_add_mbs_unicast_parameters(&req->create_far[i], upf, &unicast_params);
         ogs_pfcp_build_create_qer(&req->create_qer[i], i, pdr->qer);
         /* cl. 5.34.2.2: the IQFISN flag in the Create QER IE "shall be set to "1"" */
         req->create_qer[i].qer_indications.presence = 1;

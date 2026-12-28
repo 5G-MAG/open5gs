@@ -25,6 +25,7 @@
 #include "mbs-n3mb.h"
 #include "nmbsmf-handler.h"
 #include "mbs-individual.h"
+#include "mbs-upf-group.h"
 #include "iptv.h"
 
 /* Converts PFCP "Usage Report" "Report Trigger" bitmask to Gy "Reporting-Reason" AVP enum value.
@@ -1349,8 +1350,7 @@ static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
 
         ogs_free(strerror);
 
-        // TODO (borieher): Check if it should be done here or no
-        smf_nmbsmf_mbs_session_close(mbs_sess);
+        smf_mbs_upf_deleted(upf);
         break;
     default:
         ogs_error("Not implemented [type:%d]", type);

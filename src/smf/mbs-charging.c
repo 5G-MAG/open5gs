@@ -74,15 +74,17 @@ bool smf_mbs_charging_enabled(uint64_t *volume_threshold, uint32_t *period)
     return true;
 }
 
-ogs_pfcp_urr_t *smf_mbs_sess_charging_urr(smf_mbs_sess_t *mbs_sess)
+ogs_pfcp_urr_t *smf_mbs_sess_charging_urr(smf_mbs_upf_t *upf)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
     ogs_pfcp_urr_t *urr;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
 
     if (!charging_on)
         return NULL;
-    if (!mbs_sess->upf->pfcp_node || !mbs_sess->upf->pfcp_node->up_function_features.mbsch) {
+    if (!upf->pfcp_node || !upf->pfcp_node->up_function_features.mbsch) {
         ogs_warn("MBS Session mbsSessionRef[%s]: MBS charging is requested, but the MB-UPF does not set MBSCH; "
                 "no URR is provisioned", mbs_sess->mbs_session_ref);
         return NULL;
@@ -106,18 +108,35 @@ ogs_pfcp_urr_t *smf_mbs_sess_charging_urr(smf_mbs_sess_t *mbs_sess)
     return urr;
 }
 
-uint8_t smf_mbs_sess_take_usage_report(smf_mbs_sess_t *mbs_sess, const char *source, const ogs_pfcp_tlv_urr_id_t *urr_id,
+/* [Implementation-defined] Jaime (UPV): the MB-UPFs of an MBS session “receive the same copy of the MBS session data” (TS 29.571
+ * V19.8.0 clause 5.9.4.6, NOTE 2), and no clause tells how their usage reports add up: the usage of the session is that of the
+ * MB-UPF that has reported the most. Returns what \p volume adds to it. */
+static uint64_t count_volume(uint64_t *of_upf, uint64_t *of_session, uint64_t volume)
+{
+    uint64_t added = 0;
+
+    *of_upf += volume;
+    if (*of_upf > *of_session) {
+        added = *of_upf - *of_session;
+        *of_session = *of_upf;
+    }
+    return added;
+}
+
+uint8_t smf_mbs_sess_take_usage_report(smf_mbs_upf_t *upf, const char *source, const ogs_pfcp_tlv_urr_id_t *urr_id,
         const ogs_pfcp_tlv_ur_seqn_t *seqn, const ogs_pfcp_tlv_usage_report_trigger_t *trigger,
         const ogs_pfcp_tlv_start_time_t *start, const ogs_pfcp_tlv_end_time_t *end,
         const ogs_pfcp_tlv_volume_measurement_t *volume, const ogs_pfcp_tlv_time_of_first_packet_t *first_packet,
         const ogs_pfcp_tlv_time_of_last_packet_t *last_packet, uint16_t *offending_ie)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
     ogs_pfcp_volume_measurement_t vm;
     ogs_pfcp_urr_t *urr;
     uint8_t octets[3] = { 0, 0, 0 };
     bool has_volume = false;
 
-    ogs_assert(mbs_sess);
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
     ogs_assert(urr_id && seqn && trigger && start && end && volume && first_packet && last_packet);
     ogs_assert(offending_ie);
 
@@ -170,11 +189,10 @@ uint8_t smf_mbs_sess_take_usage_report(smf_mbs_sess_t *mbs_sess, const char *sou
     octets[2] = trigger->u24 & 0xff;
     mbs_sess->usage_reports++;
     if (has_volume && vm.tovol)
-        mbs_sess->usage_total_volume += vm.total_volume;
-    if (has_volume && vm.dlvol) {
-        mbs_sess->usage_downlink_volume += vm.downlink_volume;
-        smf_mbs_chf_take_volume(mbs_sess, vm.downlink_volume);
-    }
+        count_volume(&upf->usage_total_volume, &mbs_sess->usage_total_volume, vm.total_volume);
+    if (has_volume && vm.dlvol)
+        smf_mbs_chf_take_volume(mbs_sess,
+                count_volume(&upf->usage_downlink_volume, &mbs_sess->usage_downlink_volume, vm.downlink_volume));
     if (first_packet->presence && last_packet->presence)
         smf_mbs_chf_take_packet_times(mbs_sess, ogs_time_from_ntp32(first_packet->u32), ogs_time_from_ntp32(last_packet->u32));
     ogs_info("MBS Session mbsSessionRef[%s]: usage report [%s] URR [%u] UR-SEQN [%u] trigger [%02x %02x %02x] "
@@ -186,10 +204,10 @@ uint8_t smf_mbs_sess_take_usage_report(smf_mbs_sess_t *mbs_sess, const char *sou
     return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 }
 
-#define TAKE_REPORTS(mbs_sess, source, array, offending_ie) do { \
+#define TAKE_REPORTS(upf, source, array, offending_ie) do { \
     int i_; \
     for (i_ = 0; i_ < (int)OGS_ARRAY_SIZE(array) && (array)[i_].presence; i_++) { \
-        uint8_t cause_ = smf_mbs_sess_take_usage_report((mbs_sess), (source), &(array)[i_].urr_id, \
+        uint8_t cause_ = smf_mbs_sess_take_usage_report((upf), (source), &(array)[i_].urr_id, \
                 &(array)[i_].ur_seqn, &(array)[i_].usage_report_trigger, &(array)[i_].start_time, \
                 &(array)[i_].end_time, &(array)[i_].volume_measurement, &(array)[i_].time_of_first_packet, \
                 &(array)[i_].time_of_last_packet, (offending_ie)); \
@@ -198,34 +216,40 @@ uint8_t smf_mbs_sess_take_usage_report(smf_mbs_sess_t *mbs_sess, const char *sou
     } \
 } while (0)
 
-uint8_t smf_mbs_sess_take_usage_reports_of_report_request(smf_mbs_sess_t *mbs_sess,
+uint8_t smf_mbs_sess_take_usage_reports_of_report_request(smf_mbs_upf_t *upf,
         const ogs_pfcp_session_report_request_t *req, uint16_t *offending_ie)
 {
     *offending_ie = 0;
-    TAKE_REPORTS(mbs_sess, "Session Report Request", req->usage_report, offending_ie);
+    TAKE_REPORTS(upf, "Session Report Request", req->usage_report, offending_ie);
     return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 }
 
-uint8_t smf_mbs_sess_take_usage_reports_of_deletion_response(smf_mbs_sess_t *mbs_sess,
+uint8_t smf_mbs_sess_take_usage_reports_of_deletion_response(smf_mbs_upf_t *upf,
         const ogs_pfcp_session_deletion_response_t *rsp, uint16_t *offending_ie)
 {
     *offending_ie = 0;
-    TAKE_REPORTS(mbs_sess, "Session Deletion Response", rsp->usage_report, offending_ie);
+    TAKE_REPORTS(upf, "Session Deletion Response", rsp->usage_report, offending_ie);
     return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 }
 
-uint8_t smf_mbs_sess_take_usage_reports_of_modification_response(smf_mbs_sess_t *mbs_sess,
+uint8_t smf_mbs_sess_take_usage_reports_of_modification_response(smf_mbs_upf_t *upf,
         const ogs_pfcp_session_modification_response_t *rsp, uint16_t *offending_ie)
 {
     *offending_ie = 0;
-    TAKE_REPORTS(mbs_sess, "Session Modification Response", rsp->usage_report, offending_ie);
+    TAKE_REPORTS(upf, "Session Modification Response", rsp->usage_report, offending_ie);
     return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 }
 
-bool smf_mbs_sess_has_charging_urr(smf_mbs_sess_t *mbs_sess)
+smf_mbs_upf_t *smf_mbs_sess_charging_upf(const smf_mbs_sess_t *mbs_sess)
 {
+    smf_mbs_upf_t *upf = NULL;
+
     ogs_assert(mbs_sess);
 
-    return charging_on && !ogs_list_empty(&mbs_sess->pfcp.urr_list) && mbs_sess->upf->pfcp_node &&
-        mbs_sess->upf->pfcp_node->up_function_features.mbsch;
+    if (!charging_on || ogs_list_empty(&mbs_sess->pfcp.urr_list))
+        return NULL;
+    ogs_list_for_each(&mbs_sess->upf_list, upf)
+        if (!upf->deleting && !upf->establishing && upf->pfcp_node && upf->pfcp_node->up_function_features.mbsch)
+            return upf;
+    return NULL;
 }

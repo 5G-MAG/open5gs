@@ -1635,7 +1635,7 @@ static void test_error_indication_on_the_n19mb_tunnel(void)
     addr.addr = inet_addr("127.0.0.7");
     joined_without_mbs_in_ran(first, mbs_sess, qfi, NEW_TUNNEL);
     forget_messages();
-    CHECK(smf_mbs_sess_take_error_indication(mbs_sess, &addr, N19MB_TEID) == 1);
+    CHECK(smf_mbs_upf_take_error_indication(mbs_sess->upf, &addr, N19MB_TEID) == 1);
     n4mb_tunnels(&added, &removed, &teid);
     CHECK(added == 0 && removed == 1);
 

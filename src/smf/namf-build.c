@@ -411,7 +411,8 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_create_request(
 
     message.ContextCreateReqData = ContextCreateReqData;
 
-    message.part[message.num_of_part].pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess);
+    message.part[message.num_of_part].pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(
+            mbs_sess, data ? ((const smf_mbs_amf_t *)data)->nf_instance_id : NULL);
     if (message.part[message.num_of_part].pkbuf) {
         message.part[message.num_of_part].content_id = (char *) OGS_SBI_CONTENT_NGAP_SM_ID;
         message.part[message.num_of_part].content_type = (char *) OGS_SBI_CONTENT_NGAP_TYPE;
@@ -508,7 +509,8 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
         smf_namf_build_mbs_service_area(mbs_sess, "ContextUpdate", &mbs_service_area, &mbs_service_area_info_list);
 
     /* the N2 container: the information the NG-RANs are to use now */
-    n2_pkbuf = ngap_build_mbs_session_modification_request_transfer(mbs_sess, param->n3mb_path_failure);
+    n2_pkbuf = ngap_build_mbs_session_modification_request_transfer(mbs_sess, param->amf->nf_instance_id,
+            param->n3mb_path_failure);
     if (n2_pkbuf) {
         n2_mbs_sm_info = OpenAPI_n2_mbs_sm_info_create(OpenAPI_ngap_ie_type_MBS_SES_REQ,
                 OpenAPI_ref_to_binary_data_create(ogs_strdup((char *) OGS_SBI_CONTENT_NGAP_SM_ID)), NULL);
@@ -797,8 +799,8 @@ ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer(smf_mbs_sess_t *m
         n2_pkbuf = ngap_build_multicast_session_deactivation_request_transfer(mbs_sess->tmgi, mbs_sess->mbs_session_id.nid);
         break;
     case OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ:
-        n2_pkbuf = ngap_build_multicast_session_update_request_transfer(mbs_sess, param->area, param->flows, param->tunnel,
-                param->n3mb_path_failure);
+        n2_pkbuf = ngap_build_multicast_session_update_request_transfer(mbs_sess, param->amf_instance_id, param->area,
+                param->flows, param->tunnel, param->n3mb_path_failure);
         break;
     default:
         ogs_error("N2MessageTransfer: ngapIeType [%d] is not built", (int)param->ngap_ie_type);

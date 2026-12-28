@@ -187,7 +187,7 @@ static uint64_t mbr_of(const ogs_tlv_octet_t *ie)
 /* The QoS flows of the N2 MBS session management information */
 static NGAP_MBS_QoSFlowsToBeSetupList_t *n2_flows(NGAP_MBSSessionSetupOrModRequestTransfer_t *transfer)
 {
-    ogs_pkbuf_t *pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(the_session());
+    ogs_pkbuf_t *pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(the_session(), NULL);
     int i;
 
     ogs_assert(pkbuf);

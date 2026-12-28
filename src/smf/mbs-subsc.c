@@ -435,25 +435,6 @@ bool smf_nmbsmf_handle_status_unsubscribe(
     return true;
 }
 
-static OpenAPI_list_t *build_ingress_tun_addr_list(smf_mbs_sess_t *mbs_sess)
-{
-    OpenAPI_list_t *list;
-    char buf[OGS_ADDRSTRLEN];
-    char *ipv4_str = NULL, *ipv6_str = NULL;
-
-    if (!mbs_sess->upf->ingress_tun_addr)
-        return NULL;
-
-    list = OpenAPI_list_create();
-    if (mbs_sess->upf->ingress_tun_addr->ogs_sa_family == AF_INET)
-        ipv4_str = ogs_strdup(OGS_ADDR(mbs_sess->upf->ingress_tun_addr, buf));
-    else if (mbs_sess->upf->ingress_tun_addr->ogs_sa_family == AF_INET6)
-        ipv6_str = ogs_strdup(OGS_ADDR(mbs_sess->upf->ingress_tun_addr, buf));
-    OpenAPI_list_add(list, OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, OGS_PORT(mbs_sess->upf->ingress_tun_addr)));
-
-    return list;
-}
-
 ogs_sbi_request_t *smf_mbs_subsc_build_status_notify(const smf_mbs_subsc_t *subsc, smf_mbs_sess_t *mbs_sess,
         OpenAPI_mbs_session_event_type_e event_type, OpenAPI_broadcast_delivery_status_e status)
 {
@@ -477,7 +458,7 @@ ogs_sbi_request_t *smf_mbs_subsc_build_status_notify(const smf_mbs_subsc_t *subs
      * delivery status (e.g. the MBS session has been STARTED or TERMINATED); When reporting a
      * INGRESS_TUNNEL_ADD_CHANGE event: new ingress tunnel address used over the N6mb/Nmb9 reference point." */
     if (event_type == OpenAPI_mbs_session_event_type_INGRESS_TUNNEL_ADD_CHANGE) {
-        OpenAPI_list_t *addrs = build_ingress_tun_addr_list(mbs_sess);
+        OpenAPI_list_t *addrs = smf_mbs_sess_build_ingress_tun_addr_list(mbs_sess);
 
         if (!addrs)
             return NULL;
