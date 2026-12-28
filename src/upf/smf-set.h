@@ -41,7 +41,10 @@ typedef struct upf_mbs_sess_s upf_mbs_sess_t;
 typedef struct upf_smf_control_s {
     bool moved;             /* to another SMF of the set, that has yet to take it over */
     uint8_t change_reason;  /* the SMF Change Reason, 0 for none */
-    uint8_t tries;          /* the SMFs that were asked since one answered */
+    ogs_pfcp_node_t *from;  /* the SMF that it comes from, whose alternatives are asked */
+#define UPF_MAX_NUM_OF_TRIED_SMF 16
+    ogs_pfcp_node_t *tried[UPF_MAX_NUM_OF_TRIED_SMF];   /* the SMFs that have not taken it over */
+    int num_of_tried;
 } upf_smf_control_t;
 
 /* What a PFCP Session Modification Request or a PFCP Session Report Response changes of who controls the PFCP session */
@@ -53,8 +56,9 @@ typedef struct upf_smf_change_s {
 
 /* === Associations === */
 
-/* What an SMF tells of itself at the association, or later. IEs that are not present change nothing. */
-void upf_smf_set_learn(ogs_pfcp_node_t *node, const ogs_pfcp_tlv_cp_function_features_t *features,
+/* What an SMF tells of itself in an association that is \p new, or later: then the IEs that are not present change nothing.
+ * \p alternative has OGS_PFCP_MAX_NUM_OF_ALTERNATIVE_SMF elements. */
+void upf_smf_set_learn(ogs_pfcp_node_t *node, bool new, const ogs_pfcp_tlv_cp_function_features_t *features,
         const ogs_pfcp_tlv_smf_set_id_t *smf_set_id, const ogs_pfcp_tlv_alternative_smf_ip_address_t *alternative);
 void upf_smf_set_handle_association_update_request(ogs_pfcp_node_t *node, ogs_pfcp_xact_t *xact,
         const ogs_pfcp_association_update_request_t *req, bool associated);

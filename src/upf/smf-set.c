@@ -90,25 +90,51 @@ static bool read_alternative(const ogs_pfcp_tlv_alternative_smf_ip_address_t *me
     return true;
 }
 
-void upf_smf_set_learn(ogs_pfcp_node_t *node, const ogs_pfcp_tlv_cp_function_features_t *features,
+static void leave_set(ogs_pfcp_node_t *node)
+{
+    if (node->smf_set_id)
+        ogs_free(node->smf_set_id);
+    node->smf_set_id = NULL;
+    node->num_of_alternative_smf = 0;
+}
+
+/* TS 29.244 V19.6.0 table 7.4.4.1-1: “Several IEs with the same IE type may be present to represent multiple alternative (MB-)SMF IP
+ * addresses.” Those of a PFCP Association Update Request replace the former ones. */
+static void take_alternatives(ogs_pfcp_node_t *node, const ogs_pfcp_tlv_alternative_smf_ip_address_t *alternative)
+{
+    int i, num = 0;
+
+    if (!alternative[0].presence)
+        return;
+    for (i = 0; i < OGS_PFCP_MAX_NUM_OF_ALTERNATIVE_SMF && alternative[i].presence; i++) {
+        if (read_alternative(&alternative[i], &node->alternative_smf[num].ip, &node->alternative_smf[num].preferred))
+            num++;
+        else
+            ogs_error("An Alternative SMF IP Address of %s has no address", ogs_sockaddr_to_string_static(node->addr_list));
+    }
+    node->num_of_alternative_smf = num;
+}
+
+void upf_smf_set_learn(ogs_pfcp_node_t *node, bool new, const ogs_pfcp_tlv_cp_function_features_t *features,
         const ogs_pfcp_tlv_smf_set_id_t *smf_set_id, const ogs_pfcp_tlv_alternative_smf_ip_address_t *alternative)
 {
     char fqdn[OGS_MAX_FQDN_LEN + 1];
 
     ogs_assert(node);
+    ogs_assert(alternative);
 
     if (features->presence)
         ogs_pfcp_self()->cp_function_features.octet5 = features->u8;
     if (!upf_self()->smf_set)
         return;
+    if (new)
+        leave_set(node);
     if (features->presence) {
         ogs_pfcp_cp_function_features_t cp;
 
         cp.octet5 = features->u8;
-        if (!cp.mpas && node->smf_set_id) {
-            ogs_free(node->smf_set_id);
-            node->smf_set_id = NULL;
-        }
+        if (!cp.mpas)
+            leave_set(node);
         if (cp.mpas && !smf_set_id->presence && !node->smf_set_id)
             ogs_error("The SMF %s sets MPAS and does not give the SMF Set ID", ogs_sockaddr_to_string_static(node->addr_list));
         if (!cp.mpas)
@@ -127,8 +153,7 @@ void upf_smf_set_learn(ogs_pfcp_node_t *node, const ogs_pfcp_tlv_cp_function_fea
             ogs_info("The SMF %s is of the SMF set [%s]", ogs_sockaddr_to_string_static(node->addr_list), fqdn);
         }
     }
-    if (alternative->presence && !read_alternative(alternative, &node->alternative_smf, &node->alternative_smf_preferred))
-        ogs_error("The Alternative SMF IP Address of %s has no address", ogs_sockaddr_to_string_static(node->addr_list));
+    take_alternatives(node, alternative);
 }
 
 static int send_association_response(ogs_pfcp_xact_t *xact, uint8_t type, uint8_t cause);
@@ -148,7 +173,7 @@ void upf_smf_set_handle_association_update_request(ogs_pfcp_node_t *node, ogs_pf
                 xact, OGS_PFCP_ASSOCIATION_UPDATE_RESPONSE_TYPE, OGS_PFCP_CAUSE_NO_ESTABLISHED_PFCP_ASSOCIATION));
         return;
     }
-    upf_smf_set_learn(node, &req->cp_function_features, &req->smf_set_id, &req->alternative_smf_ip_address);
+    upf_smf_set_learn(node, false, &req->cp_function_features, &req->smf_set_id, req->alternative_smf_ip_address);
     ogs_expect(OGS_OK == send_association_response(
             xact, OGS_PFCP_ASSOCIATION_UPDATE_RESPONSE_TYPE, OGS_PFCP_CAUSE_REQUEST_ACCEPTED));
 }
@@ -204,7 +229,8 @@ static int send_association_response(ogs_pfcp_xact_t *xact, uint8_t type, uint8_
 /* === The PFCP sessions of an SMF that is no more ====================== */
 
 static ogs_pfcp_node_t *node_with_address(const ogs_pfcp_node_t *of_set, const ogs_ip_t *ip);
-static ogs_pfcp_node_t *next_smf(ogs_pfcp_node_t *node, bool first);
+static ogs_pfcp_node_t *next_smf(ogs_pfcp_node_t *node, const upf_smf_control_t *control);
+static void set_tried(upf_smf_control_t *control, ogs_pfcp_node_t *node);
 static bool move_sessions(ogs_pfcp_node_t *node, uint8_t change_reason);
 
 bool upf_smf_set_association_released(ogs_pfcp_node_t *node)
@@ -219,8 +245,8 @@ bool upf_smf_set_association_released(ogs_pfcp_node_t *node)
     moved = move_sessions(node, 0);
     if (node->smf_set_id)
         ogs_free(node->smf_set_id);
+    /* its alternatives are still of use to the PFCP sessions that no SMF has taken over yet */
     node->smf_set_id = NULL;
-    memset(&node->alternative_smf, 0, sizeof(node->alternative_smf));
     return !moved;
 }
 
@@ -233,17 +259,29 @@ bool upf_smf_set_association_failed(ogs_pfcp_node_t *node)
     return !move_sessions(node, SMF_NOT_RESPONDING) && node->smf_set_id;
 }
 
+/* There is another SMF of the set */
+static void give_to_next(controlled_t s, uint8_t change_reason)
+{
+    if (!s.control->moved)
+        s.control->from = *s.node;
+    s.control->moved = true;
+    s.control->change_reason = change_reason;
+    s.control->num_of_tried = 0;
+    set_tried(s.control, *s.node);
+    *s.node = next_smf(*s.node, s.control);
+    ogs_assert(*s.node);
+}
+
 /* [Implementation-defined] Jaime (UPV): one SMF of the set is asked to take over all the PFCP sessions, at once and not when
  * there is something to report of each: TS 23.527 V19.5.0 clause 4.4.3.2 lets the UPF do either. */
 static bool move_sessions(ogs_pfcp_node_t *node, uint8_t change_reason)
 {
-    ogs_pfcp_node_t *other = next_smf(node, true);
     ogs_pfcp_user_plane_report_t report;
     upf_mbs_sess_t *mbs_sess = NULL;
     upf_sess_t *sess = NULL;
-    upf_smf_control_t control = { true, change_reason, 1 };
+    upf_smf_control_t control = { .tried = { node }, .num_of_tried = 1 };
 
-    if (!other)
+    if (!next_smf(node, &control))
         return false;
 
     memset(&report, 0, sizeof(report));
@@ -251,15 +289,13 @@ static bool move_sessions(ogs_pfcp_node_t *node, uint8_t change_reason)
     ogs_list_for_each(&upf_self()->sess_list, sess) {
         if (sess->pfcp_node != node)
             continue;
-        sess->pfcp_node = other;
-        sess->smf_control = control;
+        give_to_next(controlled_of(sess, NULL), change_reason);
         ogs_expect(OGS_OK == upf_pfcp_send_session_report_request(sess, &report));
     }
     ogs_list_for_each(&upf_self()->upf_mbs_sess_list, mbs_sess) {
         if (mbs_sess->pfcp_node != node)
             continue;
-        mbs_sess->pfcp_node = other;
-        mbs_sess->smf_control = control;
+        give_to_next(controlled_of(NULL, mbs_sess), change_reason);
         ogs_expect(OGS_OK == upf_pfcp_n4mb_send_session_report_request(mbs_sess, &report));
     }
     ogs_info("The PFCP sessions of %s go on with another SMF of the set [%s]",
@@ -267,27 +303,50 @@ static bool move_sessions(ogs_pfcp_node_t *node, uint8_t change_reason)
     return true;
 }
 
-/* Another SMF of the set, NULL for none. The \p first one is that whose address \p node gave, if it is associated. */
-static ogs_pfcp_node_t *next_smf(ogs_pfcp_node_t *node, bool first)
+static void set_tried(upf_smf_control_t *control, ogs_pfcp_node_t *node)
 {
-    ogs_pfcp_node_t *other = NULL;
+    if (control->num_of_tried < UPF_MAX_NUM_OF_TRIED_SMF)
+        control->tried[control->num_of_tried++] = node;
+}
 
-    if (!node->smf_set_id)
+static bool is_tried(const upf_smf_control_t *control, const ogs_pfcp_node_t *node)
+{
+    int i;
+
+    for (i = 0; i < control->num_of_tried; i++)
+        if (control->tried[i] == node)
+            return true;
+    return false;
+}
+
+/* The SMF to ask next for a PFCP session that is with \p node, NULL when all those of the set have been tried */
+static ogs_pfcp_node_t *next_smf(ogs_pfcp_node_t *node, const upf_smf_control_t *control)
+{
+    ogs_pfcp_node_t *from = control->moved ? control->from : node, *other = from;
+    int preferred, i;
+
+    if (!node->smf_set_id || control->num_of_tried == UPF_MAX_NUM_OF_TRIED_SMF)
         return NULL;
     /* TS 29.244 V19.6.0 clause 5.22.3: “The UPF shall firstly use the IP addresses included in those Alternative SMF IP Address
      * IE(s) with the PPE flag set to "1" (if available) whenever possible, then it may use the IP addresses included in the
      * Alternative SMF IP Address IE(s) without the PPE flag set to "1", to contact an alternative PFCP entity.” */
-    if (first && node->alternative_smf_preferred && (other = node_with_address(node, &node->alternative_smf)) && other != node)
-        return other;
-    for (other = ogs_list_next(node); other != node; other = ogs_list_next(other)) {
-        if (!other) {
-            other = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
-            if (other == node)
-                break;
+    for (preferred = 1; preferred >= 0; preferred--) {
+        for (i = 0; i < from->num_of_alternative_smf; i++) {
+            if (from->alternative_smf[i].preferred != preferred)
+                continue;
+            other = node_with_address(node, &from->alternative_smf[i].ip);
+            if (other && !is_tried(control, other))
+                return other;
         }
-        if (is_associated(other) && same_set(node, other))
-            return other;
     }
+    other = from;
+    do {
+        other = ogs_list_next(other);
+        if (!other)
+            other = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
+        if (is_associated(other) && same_set(node, other) && !is_tried(control, other))
+            return other;
+    } while (other != from);
     return NULL;
 }
 
@@ -479,17 +538,10 @@ static bool send_again(controlled_t *s, ogs_pfcp_xact_t *xact, ogs_pfcp_node_t *
 {
     const ogs_pkbuf_t *sent = xact->seq[0].pkbuf;
     ogs_pkbuf_t *n4buf = NULL;
-    ogs_pfcp_node_t *node = NULL;
-    int others = 0;
 
-    if (!s->control->tries)
-        s->control->tries = 1;
-    ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node)
-        if (is_associated(node) && same_set(*s->node, node))
-            others++;
-    if (!to || s->control->tries >= others || !sent || sent->len < OGS_PFCP_HEADER_LEN) {
+    if (!to || is_tried(s->control, to) || !sent || sent->len < OGS_PFCP_HEADER_LEN) {
         ogs_error("No SMF of the set takes the PFCP Session Report Request");
-        s->control->tries = 0;
+        s->control->num_of_tried = 0;
         return false;
     }
 
@@ -497,13 +549,13 @@ static bool send_again(controlled_t *s, ogs_pfcp_xact_t *xact, ogs_pfcp_node_t *
     ogs_assert(n4buf);
     ogs_pkbuf_reserve(n4buf, OGS_TLV_MAX_HEADROOM);
     ogs_pkbuf_put_data(n4buf, sent->data + OGS_PFCP_HEADER_LEN, sent->len - OGS_PFCP_HEADER_LEN);
-    *s->node = to;
-    s->control->tries++;
     if (!s->control->moved) {
         s->control->moved = true;
+        s->control->from = *s->node;
         s->control->change_reason = change_reason;
         n4buf = upf_smf_set_add_old_f_seid(s->sess, s->mbs_sess, n4buf);
     }
+    *s->node = to;
     return (s->sess ? upf_pfcp_send_session_report(s->sess, n4buf) :
             upf_pfcp_n4mb_send_session_report(s->mbs_sess, n4buf)) == OGS_OK;
 }
@@ -544,9 +596,13 @@ bool upf_smf_set_handle_report_response(upf_sess_t *sess, upf_mbs_sess_t *mbs_se
             ogs_error("The redirection of a PFCP Session Report Request has no address");
             return false;
         }
+        set_tried(s.control, xact->node);
         return send_again(&s, xact, node_with_address(*s.node, &ip), 0);
     }
-    return s.control->moved && send_again(&s, xact, next_smf(*s.node, false), 0);
+    if (!s.control->moved)
+        return false;
+    set_tried(s.control, xact->node);
+    return send_again(&s, xact, next_smf(*s.node, s.control), 0);
 }
 
 bool upf_smf_set_report_not_answered(upf_sess_t *sess, upf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact)
@@ -557,10 +613,11 @@ bool upf_smf_set_report_not_answered(upf_sess_t *sess, upf_mbs_sess_t *mbs_sess,
 
     if (!(*s.node)->smf_set_id)
         return false;
+    set_tried(s.control, xact->node);
     /* it went to another SMF meanwhile, and that one is asked */
     if (*s.node != xact->node)
         return send_again(&s, xact, *s.node, SMF_NOT_RESPONDING);
     /* TS 29.244 V19.6.0 clause 5.22.3: “The UPF shall initiate PFCP session related requests (e.g. PFCP Session Report
      * Request) towards another PFCP entity pertaining to the same SMF or to another SMF in the SMF set” (6)) */
-    return send_again(&s, xact, next_smf(*s.node, !s.control->moved), SMF_NOT_RESPONDING);
+    return send_again(&s, xact, next_smf(*s.node, s.control), SMF_NOT_RESPONDING);
 }

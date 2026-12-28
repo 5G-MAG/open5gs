@@ -2246,7 +2246,7 @@ typedef struct ogs_pfcp_association_setup_request_s {
     ogs_pfcp_tlv_recovery_time_stamp_t recovery_time_stamp;
     ogs_pfcp_tlv_up_function_features_t up_function_features;
     ogs_pfcp_tlv_cp_function_features_t cp_function_features;
-    ogs_pfcp_tlv_alternative_smf_ip_address_t alternative_smf_ip_address;
+    ogs_pfcp_tlv_alternative_smf_ip_address_t alternative_smf_ip_address[8];
     ogs_pfcp_tlv_smf_set_id_t smf_set_id;
     ogs_pfcp_tlv_pfcp_session_retention_information_within_pfcp_association_setup_request_t pfcp_session_retention_information;
     ogs_pfcp_tlv_ue_ip_address_t ue_ip_address_pool_information;
@@ -2266,7 +2266,7 @@ typedef struct ogs_pfcp_association_setup_response_s {
     ogs_pfcp_tlv_recovery_time_stamp_t recovery_time_stamp;
     ogs_pfcp_tlv_up_function_features_t up_function_features;
     ogs_pfcp_tlv_cp_function_features_t cp_function_features;
-    ogs_pfcp_tlv_alternative_smf_ip_address_t alternative_smf_ip_address;
+    ogs_pfcp_tlv_alternative_smf_ip_address_t alternative_smf_ip_address[8];
     ogs_pfcp_tlv_smf_set_id_t smf_set_id;
     ogs_pfcp_tlv_pfcpasrsp_flags_t pfcpasrsp_flags;
     ogs_pfcp_tlv_clock_drift_control_information_t clock_drift_control_information;
@@ -2286,7 +2286,7 @@ typedef struct ogs_pfcp_association_update_request_s {
     ogs_pfcp_tlv_pfcp_association_release_request_t pfcp_association_release_request;
     ogs_pfcp_tlv_graceful_release_period_t graceful_release_period;
     ogs_pfcp_tlv_pfcpaureq_flags_t pfcpaureq_flags;
-    ogs_pfcp_tlv_alternative_smf_ip_address_t alternative_smf_ip_address;
+    ogs_pfcp_tlv_alternative_smf_ip_address_t alternative_smf_ip_address[8];
     ogs_pfcp_tlv_smf_set_id_t smf_set_id;
     ogs_pfcp_tlv_clock_drift_control_information_t clock_drift_control_information;
     ogs_pfcp_tlv_ue_ip_address_t ue_ip_address_pool_information;

@@ -440,12 +440,12 @@ void upf_pfcp_state_exception(ogs_fsm_t *s, upf_event_t *e)
 
 static void learn_from_request(ogs_pfcp_node_t *node, const ogs_pfcp_association_setup_request_t *req)
 {
-    upf_smf_set_learn(node, &req->cp_function_features, &req->smf_set_id, &req->alternative_smf_ip_address);
+    upf_smf_set_learn(node, true, &req->cp_function_features, &req->smf_set_id, req->alternative_smf_ip_address);
 }
 
 static void learn_from_response(ogs_pfcp_node_t *node, const ogs_pfcp_association_setup_response_t *rsp)
 {
-    upf_smf_set_learn(node, &rsp->cp_function_features, &rsp->smf_set_id, &rsp->alternative_smf_ip_address);
+    upf_smf_set_learn(node, true, &rsp->cp_function_features, &rsp->smf_set_id, rsp->alternative_smf_ip_address);
 }
 
 static void pfcp_restoration(ogs_pfcp_node_t *node)

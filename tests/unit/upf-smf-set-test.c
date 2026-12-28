@@ -199,7 +199,7 @@ static uint32_t sqn_of(int n)
 /* The octets that the IEs point to */
 static struct {
     ogs_pfcp_node_id_t node_id;
-    uint8_t set_id[64], alternative[5], features;
+    uint8_t set_id[64], alternative[OGS_PFCP_MAX_NUM_OF_ALTERNATIVE_SMF][5], features;
     ogs_pfcp_f_seid_t f_seid;
     ogs_pfcp_ue_ip_addr_t ue_ip;
 } ie;
@@ -222,15 +222,25 @@ static void put_set_id(ogs_pfcp_tlv_smf_set_id_t *message, const char *set_id)
     message->len = 1 + ogs_fqdn_build((char *)ie.set_id + 1, set_id, strlen(set_id));
 }
 
-static void put_alternative(ogs_pfcp_tlv_alternative_smf_ip_address_t *message, int n, bool preferred)
+/* \p n negative: without the PPE flag */
+static void put_alternative(ogs_pfcp_tlv_alternative_smf_ip_address_t *message, int i, int n)
 {
-    uint32_t addr = addr_of(n);
+    uint32_t addr = addr_of(abs(n));
 
-    ie.alternative[0] = 0x02 | (preferred ? 0x04 : 0);
-    memcpy(ie.alternative + 1, &addr, 4);
+    ie.alternative[i][0] = 0x02 | (n > 0 ? 0x04 : 0);
+    memcpy(ie.alternative[i] + 1, &addr, 4);
     message->presence = 1;
-    message->data = ie.alternative;
+    message->data = ie.alternative[i];
     message->len = 5;
+}
+
+/* \p alternative ends with 0 */
+static void put_alternatives(ogs_pfcp_tlv_alternative_smf_ip_address_t *message, const int *alternative)
+{
+    int i;
+
+    for (i = 0; alternative[i]; i++)
+        put_alternative(&message[i], i, alternative[i]);
 }
 
 static void put_f_seid(ogs_pfcp_tlv_f_seid_t *message, int n, uint64_t seid)
@@ -244,8 +254,8 @@ static void put_f_seid(ogs_pfcp_tlv_f_seid_t *message, int n, uint64_t seid)
     message->len = 13;
 }
 
-/* \p set_id NULL: without the MPAS feature. \p alternative 0: none */
-static void associate(int n, const char *set_id, int alternative)
+/* \p set_id NULL: without the MPAS feature */
+static void associate_with(int n, const char *set_id, const int *alternative)
 {
     ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
     ogs_pfcp_association_setup_request_t *req = &message->pfcp_association_setup_request;
@@ -260,12 +270,17 @@ static void associate(int n, const char *set_id, int alternative)
     req->cp_function_features.u8 = features.octet5;
     if (set_id)
         put_set_id(&req->smf_set_id, set_id);
-    if (alternative)
-        put_alternative(&req->alternative_smf_ip_address, alternative, true);
+    put_alternatives(req->alternative_smf_ip_address, alternative);
     send_from(n, message, OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE, 0, ++sequence_number);
 }
 
-static uint8_t update(int n, const char *set_id)
+/* \p alternative 0: none */
+static void associate(int n, const char *set_id, int alternative)
+{
+    associate_with(n, set_id, (int[]){ alternative, 0 });
+}
+
+static uint8_t update_with(int n, const char *set_id, const int *alternative)
 {
     ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
     ogs_pfcp_association_update_request_t *req = &message->pfcp_association_update_request;
@@ -274,11 +289,17 @@ static uint8_t update(int n, const char *set_id)
     put_node_id(&req->node_id, n);
     if (set_id)
         put_set_id(&req->smf_set_id, set_id);
+    put_alternatives(req->alternative_smf_ip_address, alternative);
     send_from(n, message, OGS_PFCP_ASSOCIATION_UPDATE_REQUEST_TYPE, 0, ++sequence_number);
     if (!smf[n].message || smf[n].message->h.type != OGS_PFCP_ASSOCIATION_UPDATE_RESPONSE_TYPE ||
             !smf[n].message->pfcp_association_update_response.node_id.presence)
         return 0;
     return smf[n].message->pfcp_association_update_response.cause.u8;
+}
+
+static uint8_t update(int n, const char *set_id)
+{
+    return update_with(n, set_id, (int[]){ 0 });
 }
 
 static uint8_t release(int n)
@@ -434,7 +455,7 @@ static void answer_report(int n, int from, uint64_t up_seid, uint8_t cause, uint
         put_node_id(&rsp->node_id, other);
     }
     if (cause == OGS_PFCP_CAUSE_REDIRECTION_REQUESTED && other)
-        put_alternative(&rsp->alternative_smf_ip_address, other, false);
+        put_alternative(&rsp->alternative_smf_ip_address, 0, -other);
     forget();
     send_from(from, message, OGS_PFCP_SESSION_REPORT_RESPONSE_TYPE, up_seid, sqn);
 }
@@ -651,6 +672,75 @@ static void test_failure_in_a_set(void)
     CHECK(ogs_list_count(&upf_self()->upf_mbs_sess_list) == 0);
 }
 
+/* The SMF that is asked, among those of the set, for the PFCP session of the SMF 1 */
+static int asked(int reason)
+{
+    int n, found = 0;
+
+    for (n = 1; n < NUM_OF_SMF; n++) {
+        if (!smf[n].num)
+            continue;
+        CHECK(!found && asked_to_take_over(n, 1, 11, reason));
+        found = n;
+    }
+    return found;
+}
+
+static int asked_after(int n, int reason)
+{
+    forget();
+    does_not_answer(n);
+    return asked(reason);
+}
+
+/* TS 29.244 V19.6.0 table 7.4.4.1-1: “Several IEs with the same IE type may be present to represent multiple alternative (MB-)SMF IP
+ * addresses.” */
+static void test_several_alternatives(void)
+{
+    upf_mbs_sess_t *mbs_sess = NULL;
+
+    /* the preferred ones first, then the others, then those of the set that the SMF does not name; 7 has no association */
+    associate_with(1, SET_1, (int[]){ -4, 7, 3, 0 });
+    associate(2, SET_1, 0);
+    associate(3, SET_1, 0);
+    associate(4, SET_1, 0);
+    CHECK(node_of(1)->num_of_alternative_smf == 3);
+    mbs_sess = mbs_session(1, 11);
+    forget();
+    fails(1);
+    CHECK(asked(0x01) == 3);
+    CHECK(asked_after(3, 0x01) == 4);
+    CHECK(asked_after(4, 0x01) == 2);
+    CHECK(asked_after(2, 0x01) == 0 && mbs_sess->smf_control.moved);
+    CHECK(release(2) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && asked_to_take_over(3, 1, 11, 0));
+    CHECK(asked_after(3, 0) == 4);
+
+    /* other ones for the same association, after a preferred one that does not answer the report itself */
+    answer_report(4, 4, mbs_sess->upf_n4mb_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0, 0);
+    associate(1, SET_1, 0);
+    associate(2, SET_1, 0);
+    upf_mbs_sess_remove(mbs_sess);
+    mbs_sess = mbs_session(1, 11);
+    CHECK(update_with(1, NULL, (int[]){ 3, 4, 0 }) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(update_with(1, NULL, (int[]){ -3, 4, 0 }) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(node_of(1)->num_of_alternative_smf == 2);
+    CHECK(update(1, NULL) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && node_of(1)->num_of_alternative_smf == 2);
+    report_downlink_data(NULL, mbs_sess);
+    CHECK(asked_after(1, 0x01) == 4 && has_downlink_data(4));
+    CHECK(asked_after(4, 0x01) == 3 && has_downlink_data(3));
+    CHECK(asked_after(3, 0x01) == 2 && has_downlink_data(2));
+    answer_report(2, 2, mbs_sess->upf_n4mb_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0, 0);
+
+    /* a new association without any has none */
+    associate(1, SET_1, 0);
+    CHECK(node_of(1)->num_of_alternative_smf == 0);
+    release(1);
+    release(2);
+    release(3);
+    release(4);
+    CHECK(ogs_list_count(&upf_self()->upf_mbs_sess_list) == 0);
+}
+
 /* TS 29.244 V19.6.0 clause 5.22.3: “When sending the redirected request to another PFCP entity pertaining to the same SMF or to the
  * new SMF, the UPF shall set the SEID field to zero in the header of the PFCP request and include the CP F-SEID assigned by the
  * previous SMF in the request.” */
@@ -776,6 +866,7 @@ int main(void)
     test_same_seid_of_two_smfs();
     test_release_in_a_set();
     test_failure_in_a_set();
+    test_several_alternatives();
     test_answers_to_a_report();
     test_another_smf_takes_over(false);
     test_another_smf_takes_over(true);

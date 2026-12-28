@@ -132,8 +132,12 @@ typedef struct ogs_pfcp_node_s {
 
     /* Of an SMF that supports the MPAS feature (TS 29.244 V19.6.0 clause 5.22.3) */
     char            *smf_set_id;        /* FQDN of its SMF set, NULL for none */
-    ogs_ip_t        alternative_smf;    /* Alternative SMF IP Address, without address for none */
-    bool            alternative_smf_preferred;  /* its PPE flag */
+#define OGS_PFCP_MAX_NUM_OF_ALTERNATIVE_SMF 8
+    struct {
+        ogs_ip_t    ip;
+        bool        preferred;          /* the PPE flag */
+    } alternative_smf[OGS_PFCP_MAX_NUM_OF_ALTERNATIVE_SMF];     /* Alternative SMF IP Addresses */
+    int             num_of_alternative_smf;
 } ogs_pfcp_node_t;
 
 typedef enum {
