@@ -40,6 +40,47 @@ static bool gnb_supports_mbs(const amf_gnb_t *gnb);
 static int page_group(amf_gnb_t *gnb, const amf_mbs_group_paging_t *paging, const ogs_list_t *list);
 static int page_each_ue(amf_gnb_t *gnb, const amf_mbs_group_paging_t *paging, const ogs_list_t *list);
 
+static bool list_has(const uint8_t *list, int num, int value);
+
+/*
+ * TS 23.247 V19.3.0 clause 6.12: "The AMF may take the received ARP and 5QI into consideration in paging differentiation."
+ * [Implementation-defined] Jaime (UPV): by them the operator sets how many times the group is paged and how long the AMF
+ * waits each time. MULTICAST GROUP PAGING has no priority: that of the ARP is in the PAGING of the nodes without MBS.
+ */
+void amf_group_paging_set_strategy(amf_mbs_group_paging_t *paging, int arp, int five_qi)
+{
+    int i;
+
+    ogs_assert(paging);
+
+    paging->max_retry_count = amf_timer_cfg(AMF_TIMER_MBS_GROUP_PAGING)->max_count;
+    paging->interval = amf_timer_cfg(AMF_TIMER_MBS_GROUP_PAGING)->duration;
+    if (arp >= 1 && arp <= AMF_MAX_ARP_PRIORITY_LEVEL)
+        paging->priority = amf_self()->mbs_paging_priority[arp];
+
+    for (i = 0; i < amf_self()->num_of_mbs_paging_strategy; i++) {
+        const struct amf_mbs_paging_strategy_s *strategy = &amf_self()->mbs_paging_strategy[i];
+
+        if (!list_has(strategy->arp, strategy->num_of_arp, arp) ||
+            !list_has(strategy->five_qi, strategy->num_of_5qi, five_qi))
+            continue;
+        paging->max_retry_count = strategy->attempts - 1;
+        paging->interval = strategy->interval;
+        return;
+    }
+}
+
+/* An empty list has any value */
+static bool list_has(const uint8_t *list, int num, int value)
+{
+    int i;
+
+    for (i = 0; i < num; i++)
+        if (list[i] == value)
+            return true;
+    return num == 0;
+}
+
 bool amf_group_paging_send(const amf_mbs_group_paging_t *paging)
 {
     ogs_list_t list;

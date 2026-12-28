@@ -146,6 +146,18 @@ typedef struct amf_context_s {
 #define AMF_MAX_ARP_PRIORITY_LEVEL 15
     uint8_t         mbs_paging_priority[AMF_MAX_ARP_PRIORITY_LEVEL + 1];
 
+    /* amf.mbs.paging_strategy: how often a group is paged, by the 5QI and the ARP of its session. The first one that
+     * applies counts; without any, that of AMF_TIMER_MBS_GROUP_PAGING. */
+    int             num_of_mbs_paging_strategy;
+    struct amf_mbs_paging_strategy_s {
+        int         num_of_5qi;     /* 0: any 5QI, or none */
+        uint8_t     five_qi[256];
+        int         num_of_arp;     /* the ARP priority levels; 0: any, or none */
+        uint8_t     arp[AMF_MAX_ARP_PRIORITY_LEVEL];
+        int         attempts;       /* times that the group is paged */
+        ogs_time_t  interval;       /* the time to answer each one */
+    } *mbs_paging_strategy;
+
     /* amf.mbsr: Mobile Base Station Relays (TS 23.501 V19.9.0 clause 5.35A) */
     struct {
         bool        supported;              /* told to the NG-RAN nodes; false unless configured */
@@ -196,7 +208,8 @@ typedef struct amf_mbs_group_paging_s {
     char                *notify_uri;    /* NULL: the consumer gave none */
     ogs_sbi_client_t    *client;        /* of notify_uri; NULL: it cannot be reached */
     ogs_timer_t         *timer;
-    int                 retry_count;
+    int                 retry_count, max_retry_count;
+    ogs_time_t          interval;       /* until the next paging, or the end */
 
     ogs_mbs_service_area_t *area;       /* all of the MBS service area; NULL: the consumer gave none */
     ogs_list_t          area_items;     /* amf_mbs_area_item_t: that of each Area Session ID, of a location dependent session */

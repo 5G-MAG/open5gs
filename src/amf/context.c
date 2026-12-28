@@ -701,6 +701,8 @@ void amf_context_final(void)
     amf_mbs_group_paging_remove_all();
     if (self.gnb_without_mbs)
         ogs_free(self.gnb_without_mbs);
+    if (self.mbs_paging_strategy)
+        ogs_free(self.mbs_paging_strategy);
 
     ogs_assert(self.gnb_addr_hash);
     ogs_hash_destroy(self.gnb_addr_hash);
@@ -882,6 +884,87 @@ static int parse_mbs_paging_priority(ogs_yaml_iter_t *parent)
     return OGS_OK;
 }
 
+/* One number or a list of them, without repetitions: how many, -1 if one is not valid */
+static int parse_uint8_list(ogs_yaml_iter_t *parent, uint32_t min, uint32_t max, uint8_t *list)
+{
+    ogs_yaml_iter_t iter;
+    int num = 0;
+
+    ogs_yaml_iter_recurse(parent, &iter);
+    if (ogs_yaml_iter_type(&iter) == YAML_MAPPING_NODE)
+        return -1;
+    do {
+        uint32_t value;
+
+        if (ogs_yaml_iter_type(&iter) == YAML_SEQUENCE_NODE && !ogs_yaml_iter_next(&iter))
+            break;
+        if (!parse_uint32(ogs_yaml_iter_value(&iter), min, max, &value) || memchr(list, value, num))
+            return -1;
+        list[num++] = value;
+    } while (ogs_yaml_iter_type(&iter) == YAML_SEQUENCE_NODE);
+
+    return num ? num : -1;
+}
+
+/* amf.mbs.paging_strategy: one strategy or a list of them */
+static int parse_mbs_paging_strategy(ogs_yaml_iter_t *parent)
+{
+    ogs_yaml_iter_t array, iter;
+
+    ogs_yaml_iter_recurse(parent, &array);
+    if (ogs_yaml_iter_type(&array) == YAML_SCALAR_NODE) {
+        ogs_error("Invalid amf.mbs.paging_strategy in '%s': a list of strategies", ogs_app()->file);
+        return OGS_ERROR;
+    }
+    do {
+        struct amf_mbs_paging_strategy_s strategy;
+        bool valid = true;
+
+        if (ogs_yaml_iter_type(&array) == YAML_MAPPING_NODE) {
+            memcpy(&iter, &array, sizeof(iter));
+        } else {
+            if (!ogs_yaml_iter_next(&array))
+                break;
+            ogs_yaml_iter_recurse(&array, &iter);
+        }
+
+        memset(&strategy, 0, sizeof(strategy));
+        while (ogs_yaml_iter_next(&iter)) {
+            const char *key = ogs_yaml_iter_key(&iter);
+            uint32_t value = 0;
+
+            ogs_assert(key);
+            if (!strcmp(key, "5qi")) {
+                strategy.num_of_5qi = parse_uint8_list(&iter, 0, 255, strategy.five_qi);
+                valid = valid && strategy.num_of_5qi > 0;
+            } else if (!strcmp(key, "arp")) {
+                strategy.num_of_arp = parse_uint8_list(&iter, 1, AMF_MAX_ARP_PRIORITY_LEVEL, strategy.arp);
+                valid = valid && strategy.num_of_arp > 0;
+            } else if (!strcmp(key, "attempts")) {
+                valid = valid && parse_uint32(ogs_yaml_iter_value(&iter), 1, 100, &value);
+                strategy.attempts = value;
+            } else if (!strcmp(key, "interval")) {
+                valid = valid && parse_uint32(ogs_yaml_iter_value(&iter), 1, 3600, &value);
+                strategy.interval = ogs_time_from_sec(value);
+            } else {
+                valid = false;
+            }
+        }
+        if (!valid || !strategy.attempts || !strategy.interval) {
+            ogs_error("Invalid amf.mbs.paging_strategy [%d] in '%s': `attempts`, 1 to 100, and `interval`, 1 to 3600 seconds, "
+                    "for the `5qi`, 0 to 255, and the `arp`, 1 to %d, if there are any",
+                    self.num_of_mbs_paging_strategy, ogs_app()->file, AMF_MAX_ARP_PRIORITY_LEVEL);
+            return OGS_ERROR;
+        }
+        self.mbs_paging_strategy = ogs_realloc(self.mbs_paging_strategy,
+                (self.num_of_mbs_paging_strategy + 1) * sizeof(*self.mbs_paging_strategy));
+        ogs_assert(self.mbs_paging_strategy);
+        self.mbs_paging_strategy[self.num_of_mbs_paging_strategy++] = strategy;
+    } while (ogs_yaml_iter_type(&array) == YAML_SEQUENCE_NODE);
+
+    return OGS_OK;
+}
+
 static int parse_mbsr(ogs_yaml_iter_t *parent)
 {
     ogs_yaml_iter_t iter;
@@ -990,6 +1073,9 @@ int amf_context_parse_config(void)
                                 return OGS_ERROR;
                         } else if (!strcmp(mbs_key, "paging_priority")) {
                             if (parse_mbs_paging_priority(&mbs_iter) != OGS_OK)
+                                return OGS_ERROR;
+                        } else if (!strcmp(mbs_key, "paging_strategy")) {
+                            if (parse_mbs_paging_strategy(&mbs_iter) != OGS_OK)
                                 return OGS_ERROR;
                         } else
                             ogs_warn("unknown key `%s`", mbs_key);

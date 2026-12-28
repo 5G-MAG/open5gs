@@ -384,6 +384,11 @@ amf:
 #  o The Paging Priority level, 1 to 8, of those pagings for each ARP priority level, 1 to 15, of the session (TS 23.502
 #    clause 4.2.3.3: "The mapping of ARP values to Paging Priority level (or levels) is configured by operator policy in
 #    the AMF and in NG-RAN."; default: no Paging Priority)
+#
+#  o Multicast MBS sessions: how many times the group is paged at the activation of a session, and the seconds that its
+#    UEs have to answer each time, by the most demanding 5QI and ARP priority level of the session (TS 23.247 clause
+#    6.12). The first entry that has them applies; one without `5qi`, or without `arp`, is for any (default: 3 attempts
+#    of 5 seconds)
 #  mbs:
 #    report_required_release: true
 #    restoration: amf
@@ -393,6 +398,14 @@ amf:
 #    paging_priority:
 #      1: 1
 #      2: 2
+#    paging_strategy:
+#      - 5qi: [1, 65, 66]
+#        arp: [1, 2]
+#        attempts: 5
+#        interval: 3
+#      - arp: 15
+#        attempts: 1
+#        interval: 5
 #
 #  o Mobile Base Station Relays, UEs with a mobile IAB-node (TS 23.501 clause 5.35A). The AMF authorizes them by their
 #    subscription: mbsrOperationAllowed, with the locations and the times where it applies

@@ -30,6 +30,9 @@ extern "C" {
  * paged and somebody was to be. */
 bool amf_group_paging_send(const amf_mbs_group_paging_t *paging);
 
+/* Takes the paging strategy of the operator for the ARP priority level and the 5QI of the session; -1: not known */
+void amf_group_paging_set_strategy(amf_mbs_group_paging_t *paging, int arp, int five_qi);
+
 #ifdef __cplusplus
 }
 #endif

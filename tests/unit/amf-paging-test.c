@@ -67,6 +67,17 @@ static const char *test_config =
     "    paging_priority:\n"
     "      1: 1\n"
     "      2: 3\n"
+    "    paging_strategy:\n"
+    "      - 5qi: [1, 65]\n"
+    "        arp: 2\n"
+    "        attempts: 2\n"
+    "        interval: 3\n"
+    "      - 5qi: 65\n"
+    "        attempts: 4\n"
+    "        interval: 1\n"
+    "      - arp: [1, 3]\n"
+    "        attempts: 1\n"
+    "        interval: 9\n"
     "  plmn_support:\n"
     "    - plmn_id:\n"
     "        mcc: 999\n"
@@ -492,6 +503,114 @@ static void test_each_ue_is_paged_in_a_node_without_mbs(void)
     amf_ue_remove(ue_2);
 }
 
+/* TS 23.247 V19.3.0 clause 6.12: "The AMF may take the received ARP and 5QI into consideration in paging
+ * differentiation.", here the first strategy of the operator for them */
+static void test_the_group_is_paged_with_the_strategy_of_the_session(void)
+{
+#define ARP(__level) ",\"arp\":{\"priorityLevel\":" #__level ",\"preemptCap\":\"NOT_PREEMPT\",\"preemptVuln\":\"PREEMPTABLE\"}"
+    static const struct {
+        const char *qos;
+        int attempts, interval;
+    } cases[] = {
+        { ",\"5qi\":65" ARP(2), 2, 3 },
+        { ",\"5qi\":1" ARP(2), 2, 3 },
+        { ",\"5qi\":65" ARP(9), 4, 1 },
+        { ",\"5qi\":65" ARP(1), 4, 1 },
+        { ",\"5qi\":65", 4, 1 },
+        { ",\"5qi\":9" ARP(3), 1, 9 },
+        { ARP(1), 1, 9 },
+        { ",\"5qi\":9" ARP(2), 3, 5 },
+        { ",\"5qi\":1", 3, 5 },
+        { "", 3, 5 },
+    };
+    amf_ue_t *amf_ue = add_idle_ue(gnb_1, 1, 1, 0x11, 0);
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        char json[512];
+        amf_mbs_group_paging_t *paging = NULL;
+        group_paging_t group;
+        paging_t each;
+        ogs_time_t left;
+        int sent = 0;
+
+        num_notified = 0;
+        snprintf(json, sizeof(json), "{" UES(UE_1) "," TMGI "," URI "%s}", cases[i].qos);
+        CHECK(enable_group_reachability(json) == OGS_SBI_HTTP_STATUS_OK);
+        while ((paging = ogs_list_first(&amf_self()->amf_mbs_group_paging_list)) && sent < 10) {
+            left = paging->timer->timeout - ogs_get_monotonic_time();
+            CHECK(paging->timer->running && num_notified == 0);
+            CHECK(left <= ogs_time_from_sec(cases[i].interval) && left > ogs_time_from_sec(cases[i].interval) - 500000);
+            CHECK(next_group_paging(gnb_1, &group) && nothing_sent_to(gnb_1) && next_group_paging(gnb_3, &group));
+            CHECK(next_paging(gnb_99, &each));
+            sent++;
+            amf_namf_mt_handle_group_paging_timeout(paging->id);
+        }
+        CHECK(sent == cases[i].attempts);
+        CHECK(num_notified == 1 && nothing_sent_to(gnb_1));     /* it did not answer */
+    }
+
+    amf_ue_remove(amf_ue);
+#undef ARP
+}
+
+/* The result of reading this amf.mbs section */
+static int parse_mbs_config(const char *mbs)
+{
+    char yaml[512];
+    yaml_document_t document, *saved = ogs_app()->document;
+    yaml_parser_t parser;
+    int rv;
+
+    snprintf(yaml, sizeof(yaml), "amf: { mbs: { %s } }", mbs);
+    ogs_assert(yaml_parser_initialize(&parser));
+    yaml_parser_set_input_string(&parser, (const unsigned char *)yaml, strlen(yaml));
+    ogs_assert(yaml_parser_load(&parser, &document));
+    ogs_app()->document = &document;
+    rv = amf_context_parse_config();
+    ogs_app()->document = saved;
+    yaml_document_delete(&document);
+    yaml_parser_delete(&parser);
+    return rv;
+}
+
+static void test_an_invalid_paging_strategy_is_refused(void)
+{
+    static const char *invalid[] = {
+        "3",
+        "{ attempts: 3 }",
+        "{ interval: 3 }",
+        "{ attempts: 0, interval: 3 }",
+        "{ attempts: 101, interval: 3 }",
+        "{ attempts: 3, interval: 0 }",
+        "{ attempts: 3, interval: 3601 }",
+        "{ attempts: 3, interval: 3, 5qi: 256 }",
+        "{ attempts: 3, interval: 3, 5qi: [1, 1] }",
+        "{ attempts: 3, interval: 3, 5qi: [] }",
+        "{ attempts: 3, interval: 3, 5qi: { 1: 1 } }",
+        "{ attempts: 3, interval: 3, arp: 0 }",
+        "{ attempts: 3, interval: 3, arp: [1, 16] }",
+        "{ attempts: 3, interval: 3, qfi: 1 }",
+        "[{ attempts: 3, interval: 3 }, { attempts: 3 }]",
+    };
+    char mbs[128];
+    int i, num = amf_self()->num_of_mbs_paging_strategy;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(invalid); i++) {
+        snprintf(mbs, sizeof(mbs), "paging_strategy: %s", invalid[i]);
+        if (parse_mbs_config(mbs) != OGS_ERROR) {
+            failures++;
+            fprintf(stderr, "FAIL %s:%d: accepted %s\n", __FILE__, __LINE__, invalid[i]);
+        }
+        checks++;
+    }
+    CHECK(amf_self()->num_of_mbs_paging_strategy == num + 1);   /* the first of the last list */
+
+    CHECK(parse_mbs_config("paging_strategy: { attempts: 3, interval: 3, 5qi: 255, arp: 15 }") == OGS_OK);
+    CHECK(amf_self()->num_of_mbs_paging_strategy == num + 2);
+    amf_self()->num_of_mbs_paging_strategy = num;
+}
+
 /* More UEs than maxnoofUEsforPaging. TS 38.413 V19.4.0 clause 8.5.2.2: "If absent, the
  * NG-RAN node shall perform multicast group paging of the MBS session in all paging occasions" */
 static void test_a_group_too_large_for_the_ue_paging_list(void)
@@ -605,6 +724,8 @@ int main(void)
     test_the_group_paging_has_the_areas_and_the_ues();
     test_the_paging_area_is_within_the_mbs_service_area();
     test_each_ue_is_paged_in_a_node_without_mbs();
+    test_the_group_is_paged_with_the_strategy_of_the_session();
+    test_an_invalid_paging_strategy_is_refused();
     test_a_group_too_large_for_the_ue_paging_list();
     test_the_session_of_a_paged_ue_is_activated();
 

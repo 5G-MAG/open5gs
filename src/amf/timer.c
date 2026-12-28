@@ -48,7 +48,7 @@ static amf_timer_cfg_t g_amf_timer_cfg[MAX_NUM_OF_AMF_TIMER] = {
     [AMF_TIMER_NG_HOLDING] =
         { .have = true, .duration = ogs_time_from_sec(30) },
 
-    /* MULTICAST GROUP PAGING sent. [Implementation-defined] Jaime (UPV): TS 23.247 V19.3.0 clause 7.2.5.2 NOTE 1 leaves the
+    /* MULTICAST GROUP PAGING sent, unless amf.mbs.paging_strategy says another. [Implementation-defined] Jaime (UPV): TS 23.247 V19.3.0 clause 7.2.5.2 NOTE 1 leaves the
      * paging strategy to the AMF. The group is paged three times, each with the time of a default paging cycle (2.56 s at
      * most) and of the access of the UE, before the UEs that did not answer are reported. */
     [AMF_TIMER_MBS_GROUP_PAGING] =

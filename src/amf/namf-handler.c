@@ -5626,9 +5626,9 @@ void amf_namf_mt_handle_group_paging_timeout(uint32_t mbs_group_paging_id)
     if (!paging)
         return;
 
-    if (paging->retry_count < amf_timer_cfg(AMF_TIMER_MBS_GROUP_PAGING)->max_count && amf_group_paging_send(paging)) {
+    if (paging->retry_count < paging->max_retry_count && amf_group_paging_send(paging)) {
         paging->retry_count++;
-        ogs_timer_start(paging->timer, amf_timer_cfg(AMF_TIMER_MBS_GROUP_PAGING)->duration);
+        ogs_timer_start(paging->timer, paging->interval);
         return;
     }
     group_paging_end(paging);
@@ -5644,11 +5644,8 @@ static amf_mbs_group_paging_t *group_paging_add(
     else if (data->mbs_service_area)
         amf_namf_parse_mbs_service_area(&paging->area, data->mbs_service_area);
 
-    /* TS 23.247 V19.3.0 clause 6.12: "The AMF may take the received ARP and 5QI into consideration in paging
-     * differentiation." MULTICAST GROUP PAGING has no priority: it is that of the PAGING of the nodes without MBS.
-     * [Implementation-defined] Jaime (UPV): the ARP selects the Paging Priority; the 5QI changes nothing. */
-    if (data->arp && data->arp->priority_level >= 1 && data->arp->priority_level <= AMF_MAX_ARP_PRIORITY_LEVEL)
-        paging->priority = amf_self()->mbs_paging_priority[data->arp->priority_level];
+    amf_group_paging_set_strategy(
+            paging, data->arp ? data->arp->priority_level : -1, data->is__5qi ? data->_5qi : -1);
 
     return paging;
 }
@@ -5759,7 +5756,7 @@ int amf_namf_mt_handle_enable_group_reachability(
 
     if (paging) {
         if (amf_group_paging_send(paging))
-            ogs_timer_start(paging->timer, amf_timer_cfg(AMF_TIMER_MBS_GROUP_PAGING)->duration);
+            ogs_timer_start(paging->timer, paging->interval);
         else
             group_paging_end(paging);
     }
