@@ -38,6 +38,25 @@ void pcf_mbs_config_final(void);
 bool pcf_mbs_use_bsf(void);
 bool pcf_mbs_use_udr(void);
 
+/* What the operator wants the PCF to do with a rule that the MB-SMF reports with a failure code */
+typedef struct pcf_mbs_reaction_s {
+    enum {
+        PCF_MBS_RETAIN = 0,         /* the rule stays as the MB-SMF has it, or without it */
+        PCF_MBS_REINSTALL,          /* it is provisioned again as it was */
+        PCF_MBS_MODIFY,             /* with the QoS of a reference */
+        PCF_MBS_REMOVE,
+    } type;
+    int attempts;                   /* to reinstall it */
+    const char *qos_reference;      /* to modify it */
+} pcf_mbs_reaction_t;
+
+pcf_mbs_reaction_t pcf_mbs_reaction_to(const char *failure_code);
+/* Once all the configuration is read: the QoS references exist */
+bool pcf_mbs_check_config(void);
+
+/* The MbsQosDec of the reference that takes the place of qos, NULL if there is none; and the MbsQosChar of its 5QI, or NULL */
+cJSON *pcf_mbs_qos_of_reference(const char *reference, const cJSON *qos, const cJSON **qos_char);
+
 /* Why the PCF does not authorize the MBS service information */
 typedef struct pcf_mbs_reject_s {
     int status;
@@ -58,8 +77,8 @@ cJSON *pcf_mbs_decision_derive(const cJSON *serv_info, const cJSON *mbs_session_
 
 /*
  * Provision a decision in the place of the one of an MBS policy association. *current is replaced with the complete decision and the return
- * value is what changes (the body of the answer to an Update), NULL if nothing does. The rules in failed, that the MB-SMF reported as
- * inactive, are not in current: they are provisioned again only with another content.
+ * value is what changes (the body of the answer to an Update), NULL if nothing does. The rules in failed, that the MB-SMF reported, stay in
+ * current as they are, or out of it: they are provisioned again only with another content.
  */
 cJSON *pcf_mbs_decision_provision(cJSON **current, cJSON *failed, const cJSON *decision);
 

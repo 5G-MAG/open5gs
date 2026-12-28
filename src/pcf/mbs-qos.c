@@ -36,6 +36,7 @@ static struct {
     cJSON *standardized_qos;        /* map(MbsQosDec), by 5QI: what the operator changes in the characteristics of a standardized one */
     cJSON *policy_data;             /* array of { mbsSessionId | afAppId, data: MbsSessPolCtrlData } */
     cJSON *charging;                /* MbsChargingData */
+    cJSON *failure_handling;        /* map({ action, attempts, qosReference }), by failure code */
 } conf;
 
 bool pcf_mbs_use_bsf(void)
@@ -478,12 +479,51 @@ static bool read_charging(const cJSON *charging)
     return true;
 }
 
+static bool read_failure_handling(const cJSON *list)
+{
+    const cJSON *item = NULL;
+
+    conf.failure_handling = cJSON_CreateObject();
+    ogs_assert(conf.failure_handling);
+    cJSON_ArrayForEach(item, list) {
+        const char *code = ogs_sbi_json_get_string(item, "failure_code"), *action = ogs_sbi_json_get_string(item, "action");
+        const char *reference = ogs_sbi_json_get_string(item, "qos_reference");
+        uint64_t attempts = 1;
+        bool has_attempts;
+        cJSON *reaction;
+
+        if (!HAS_ONLY(item, "failure_handling", "failure_code", "action", "attempts", "qos_reference") ||
+            !read_number(item, "attempts", 1, 10, &attempts, &has_attempts))
+            return false;
+        if (!code || OpenAPI_mbs_failure_code_FromString((char *)code) == OpenAPI_mbs_failure_code_NULL) {
+            ogs_error("pcf.mbs.failure_handling: failure_code [%s] is not one of TS 29.537 table 6.1.6.3.4-1", code ? code : "");
+            return false;
+        }
+        if (!action || (strcmp(action, "retain") && strcmp(action, "reinstall") && strcmp(action, "modify") && strcmp(action, "remove"))) {
+            ogs_error("pcf.mbs.failure_handling: action is retain, reinstall, modify or remove");
+            return false;
+        }
+        if ((has_attempts && strcmp(action, "reinstall")) || !reference != !!strcmp(action, "modify")) {
+            ogs_error("pcf.mbs.failure_handling: attempts is only for reinstall, and qos_reference for modify, that needs it");
+            return false;
+        }
+        reaction = cJSON_CreateObject();
+        ogs_assert(reaction);
+        cJSON_AddStringToObject(reaction, "action", action);
+        cJSON_AddNumberToObject(reaction, "attempts", attempts);
+        if (reference)
+            cJSON_AddStringToObject(reaction, "qosReference", reference);
+        ogs_sbi_json_set(conf.failure_handling, code, reaction);
+    }
+    return true;
+}
+
 static bool read_config(const cJSON *mbs)
 {
     const cJSON *item;
 
     if (!HAS_ONLY(mbs, "", "bsf", "udr", "policy_data_required", "default_arp", "default_max_bit_rate", "reservation_priority",
-                "qos_characteristics", "standardized_qos", "policy_data", "charging") ||
+                "qos_characteristics", "standardized_qos", "policy_data", "charging", "failure_handling") ||
         !read_bool(mbs, "bsf", &conf.bsf) || !read_bool(mbs, "udr", &conf.udr) ||
         !read_bool(mbs, "policy_data_required", &conf.policy_data_required))
         return false;
@@ -501,6 +541,8 @@ static bool read_config(const cJSON *mbs)
     if ((item = ogs_sbi_json_get(mbs, "policy_data")) && !read_policy_data(item))
         return false;
     if ((item = ogs_sbi_json_get(mbs, "charging")) && !read_charging(item))
+        return false;
+    if ((item = ogs_sbi_json_get(mbs, "failure_handling")) && !read_failure_handling(item))
         return false;
     return true;
 }
@@ -530,6 +572,7 @@ void pcf_mbs_config_final(void)
     cJSON_Delete(conf.standardized_qos);
     cJSON_Delete(conf.policy_data);
     cJSON_Delete(conf.charging);
+    cJSON_Delete(conf.failure_handling);
     memset(&conf, 0, sizeof(conf));
 }
 
@@ -818,6 +861,49 @@ static bool complete_qos(mbs_qos_t *qos, pcf_mbs_reject_t *reject)
     return true;
 }
 
+pcf_mbs_reaction_t pcf_mbs_reaction_to(const char *failure_code)
+{
+    const cJSON *configured = failure_code ? ogs_sbi_json_get(conf.failure_handling, failure_code) : NULL;
+    const char *action = ogs_sbi_json_get_string(configured, "action");
+    pcf_mbs_reaction_t reaction;
+
+    memset(&reaction, 0, sizeof(reaction));
+    if (!configured)
+        return reaction;
+    if (!strcmp(action, "reinstall"))
+        reaction.type = PCF_MBS_REINSTALL;
+    else if (!strcmp(action, "modify"))
+        reaction.type = PCF_MBS_MODIFY;
+    else if (!strcmp(action, "remove"))
+        reaction.type = PCF_MBS_REMOVE;
+    reaction.attempts = ogs_sbi_json_get(configured, "attempts")->valueint;
+    reaction.qos_reference = ogs_sbi_json_get_string(configured, "qosReference");
+    return reaction;
+}
+
+bool pcf_mbs_check_config(void)
+{
+    const cJSON *configured = NULL;
+
+    cJSON_ArrayForEach(configured, conf.failure_handling) {
+        const char *reference = ogs_sbi_json_get_string(configured, "qosReference");
+        const cJSON *qos_char = NULL;
+        cJSON *qos = cJSON_CreateObject(), *fallback;
+
+        ogs_assert(qos);
+        cJSON_AddStringToObject(qos, "mbsQosId", "check");
+        fallback = reference ? pcf_mbs_qos_of_reference(reference, qos, &qos_char) : NULL;
+        cJSON_Delete(qos);
+        if (reference && !fallback) {
+            ogs_error("pcf.mbs.failure_handling: qos_reference [%s] is not one of the qos_profiles, with a 5QI that is standardized or "
+                    "in qos_characteristics and the bit rate of a GBR one", reference);
+            return false;
+        }
+        cJSON_Delete(fallback);
+    }
+    return true;
+}
+
 static bool read_reservation(const cJSON *object, const cJSON **arp)
 {
     const cJSON *priority = ogs_sbi_json_get(object, "mbsSdfResPrio");
@@ -870,6 +956,60 @@ static int select_precedence(const cJSON *rules, const cJSON *previous, const ch
     return i;
 }
 
+/* The MbsQosDec of a QoS that is complete */
+static cJSON *build_qos_dec(const char *qos_id, const mbs_qos_t *qos, const cJSON *arp)
+{
+    cJSON *dec = cJSON_CreateObject();
+    const cJSON *item;
+    int aver_window = qos->aver_window;
+
+    ogs_assert(dec);
+    cJSON_AddStringToObject(dec, "mbsQosId", qos_id);
+    cJSON_AddNumberToObject(dec, "5qi", qos->five_qi);
+    add_bitrate(dec, "mbrDl", qos->max_dl);
+    add_bitrate(dec, "gbrDl", qos->gua_dl);
+    cJSON_AddItemToObject(dec, "arp", arp ? cJSON_Duplicate(arp, 1) : build_arp(9, false, false));
+    /* TS 29.537 V19.4.0 table 6.1.6.2.8-1, NOTE 1: only a value other than that of the 5QI. The averaging window that is asked for goes
+     * before that of the operator. */
+    if (!aver_window && (item = ogs_sbi_json_get(qos->changed, "averWindow")))
+        aver_window = item->valueint;
+    item = ogs_sbi_json_get(qos->qos_char, "averWindow");
+    if (aver_window && aver_window != (item ? item->valueint : MBS_STANDARDIZED_AVER_WINDOW))
+        cJSON_AddNumberToObject(dec, "averWindow", aver_window);
+    if ((item = ogs_sbi_json_get(qos->changed, "priorityLevel")))
+        cJSON_AddNumberToObject(dec, "priorityLevel", item->valueint);
+    if ((item = ogs_sbi_json_get(qos->changed, "mbsMaxDataBurstVol")))
+        cJSON_AddNumberToObject(dec, "mbsMaxDataBurstVol", item->valueint);
+    return dec;
+}
+
+cJSON *pcf_mbs_qos_of_reference(const char *reference, const cJSON *qos, const cJSON **qos_char)
+{
+    cJSON *ref = cJSON_CreateString(reference), *arp = NULL, *dec = NULL;
+    pcf_mbs_reject_t reject;
+    mbs_qos_t next;
+
+    ogs_assert(ref);
+    ogs_assert(qos_char);
+    memset(&next, 0, sizeof(next));
+    memset(&reject, 0, sizeof(reject));
+    *qos_char = NULL;
+    if (qos_of_reference(ref, &next, &arp, &reject)) {
+        /* what the reference does not have is that of the rule */
+        if (!next.max_dl && !next.gua_dl)
+            read_bitrate(qos, "mbrDl", &next.max_dl);
+        if (complete_qos(&next, &reject)) {
+            dec = build_qos_dec(ogs_sbi_json_get_string(qos, "mbsQosId"), &next, next.arp ? next.arp : ogs_sbi_json_get(qos, "arp"));
+            *qos_char = next.qos_char;
+        }
+    }
+    if (!dec)
+        ogs_error("The QoS reference [%s] cannot be used: %s", reference, reject.detail ? reject.detail : "");
+    cJSON_Delete(ref);
+    cJSON_Delete(arp);
+    return dec;
+}
+
 /* One media component: its MBS PCC rule and its QoS decision are added to the decision */
 static bool derive_component(cJSON *decision, const cJSON *component, const cJSON *serv_info, const cJSON *mbs_session_id,
         const cJSON *policy_data, const cJSON *previous, uint64_t *total_gbr, pcf_mbs_reject_t *reject)
@@ -878,7 +1018,7 @@ static bool derive_component(cJSON *decision, const cJSON *component, const cJSO
     const cJSON *info = ogs_sbi_json_get(component, "mbsMediaInfo"), *ref = ogs_sbi_json_get(component, "qosRef");
     const cJSON *req = ogs_sbi_json_get(component, "mbsQoSReq"), *item = NULL, *limit;
     const cJSON *reservation_arp = NULL, *arp;
-    cJSON *ref_arp = NULL, *rules, *rule, *dec;
+    cJSON *ref_arp = NULL, *rules, *rule;
     char rule_id[24], qos_id[24], key[16];
     mbs_qos_t qos;
     bool ok;
@@ -945,25 +1085,7 @@ static bool derive_component(cJSON *decision, const cJSON *component, const cJSO
 
     rule_names(number->valueint, rule_id, qos_id, sizeof(rule_id));
 
-    dec = cJSON_CreateObject();
-    ogs_assert(dec);
-    cJSON_AddStringToObject(dec, "mbsQosId", qos_id);
-    cJSON_AddNumberToObject(dec, "5qi", qos.five_qi);
-    add_bitrate(dec, "mbrDl", qos.max_dl);
-    add_bitrate(dec, "gbrDl", qos.gua_dl);
-    cJSON_AddItemToObject(dec, "arp", arp ? cJSON_Duplicate(arp, 1) : build_arp(9, false, false));
-    /* TS 29.537 V19.4.0 table 6.1.6.2.8-1, NOTE 1: only a value other than that of the 5QI. The averaging window that is asked for goes
-     * before that of the operator. */
-    if (!qos.aver_window && (item = ogs_sbi_json_get(qos.changed, "averWindow")))
-        qos.aver_window = item->valueint;
-    item = ogs_sbi_json_get(qos.qos_char, "averWindow");
-    if (qos.aver_window && qos.aver_window != (item ? item->valueint : MBS_STANDARDIZED_AVER_WINDOW))
-        cJSON_AddNumberToObject(dec, "averWindow", qos.aver_window);
-    if ((item = ogs_sbi_json_get(qos.changed, "priorityLevel")))
-        cJSON_AddNumberToObject(dec, "priorityLevel", item->valueint);
-    if ((item = ogs_sbi_json_get(qos.changed, "mbsMaxDataBurstVol")))
-        cJSON_AddNumberToObject(dec, "mbsMaxDataBurstVol", item->valueint);
-    cJSON_AddItemToObject(ogs_sbi_json_get(decision, "mbsQosDecs"), qos_id, dec);
+    cJSON_AddItemToObject(ogs_sbi_json_get(decision, "mbsQosDecs"), qos_id, build_qos_dec(qos_id, &qos, arp));
     cJSON_Delete(ref_arp);
 
     if (qos.qos_char) {

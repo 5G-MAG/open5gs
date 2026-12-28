@@ -51,7 +51,9 @@
     "      arp:\n" \
     "        priority_level: 6\n" \
     "        pre_emption_capability: 2\n" \
-    "        pre_emption_vulnerability: 1\n"
+    "        pre_emption_vulnerability: 1\n" \
+    "    - reference: plain\n" \
+    "      qos_index: 7\n"
 
 #define CONFIG_POLICY \
     "  mbs:\n" \
@@ -401,6 +403,126 @@ static void test_error_report(void)
     CHECK(is_json(answer.body, "mbsPolicies.mbsPccRules.pcc-1.mbsDlIpFlowInfo", "[\"permit out 17 from 10.0.0.1 to 232.1.1.1 1\"]"));
     CHECK(is_value(answer.body, "mbsPolicies.mbsQosDecs.qos-1.5qi", 9));
     delete(path);
+}
+
+/* The answer to the report of a failure of pcc-1 */
+static int parse_mbs(const char *yaml);
+
+static void report_failure(const char *path, const char *status, const char *code)
+{
+    char body[256];
+
+    snprintf(body, sizeof(body), "{\"mbsErrorReport\":{\"mbsReports\":[{\"mbsPccRuleIds\":[\"pcc-1\"],"
+            "\"mbsPccRuleStatus\":\"%s\",\"failureCode\":\"%s\"}]}}", status, code);
+    request("POST", sub(path, "/update"), body);
+    CHECK(answer.status == 200);
+}
+
+/* TS 29.537 V19.4.0 clause 5.2.4.1: “Depending on the value of the "failureCode" attribute, the PCF may decide on the necessary updates to be applied to the MBS Policy Decision, if any, including whether to retain, re-install, modify or remove the existing MBS PCC rule(s), or any other action applies.” */
+static void test_reaction_to_a_failure(void)
+{
+    static const char *invalid[] = {
+        "    - failure_code: OTHER\n      action: remove\n",
+        "    - failure_code: NF_MALFUNCTION\n",
+        "    - failure_code: NF_MALFUNCTION\n      action: wait\n",
+        "    - failure_code: NF_MALFUNCTION\n      action: reinstall\n      attempts: 11\n",
+        "    - failure_code: NF_MALFUNCTION\n      action: remove\n      attempts: 1\n",
+        "    - failure_code: NF_MALFUNCTION\n      action: modify\n",
+        "    - failure_code: NF_MALFUNCTION\n      action: remove\n      qos_reference: live\n",
+    };
+    char path[200], config[300];
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(invalid); i++) {
+        snprintf(config, sizeof(config), "mbs:\n  failure_handling:\n%s", invalid[i]);
+        CHECK(parse_mbs(config) != OGS_OK);
+    }
+    CHECK(parse_mbs("mbs:\n  failure_handling:\n    - failure_code: NF_MALFUNCTION\n      action: modify\n      qos_reference: other\n") ==
+            OGS_OK && !pcf_mbs_check_config());
+    CHECK(parse_mbs("mbs:\n"
+                "  default_arp:\n    priority_level: 11\n    pre_emption_capability: 1\n    pre_emption_vulnerability: 2\n"
+                "  failure_handling:\n"
+                "    - failure_code: NF_RESOURCES_UNAVAILABLE\n      action: reinstall\n      attempts: 2\n"
+                "    - failure_code: RESOURCE_ALLOCATION_FAILURE\n      action: modify\n      qos_reference: live\n"
+                "    - failure_code: MBS_QOS_VALIDATION_FAILURE\n      action: remove\n"
+                "    - failure_code: NF_MALFUNCTION\n      action: modify\n      qos_reference: plain\n"
+                "    - failure_code: NO_MBS_QOS_FLOW\n      action: retain\n") == OGS_OK && pcf_mbs_check_config());
+
+#define RULE "mbsPolicies.mbsPccRules.pcc-1"
+#define QOS "mbsPolicies.mbsQosDecs.qos-1"
+#define ONE_RULE(__port, __more) "{" TMGI("00000e") "," SERV(COMP("1", FLOW(__port) __more) "," COMP("2", FLOW("2"))) "}"
+#define UPDATE(__port, __more) request("POST", sub(path, "/update"), \
+        "{" SERV(COMP("1", FLOW(__port) __more) "," COMP("2", FLOW("2"))) "}")
+    /* it is installed again twice */
+    create(ONE_RULE("1", ""), path);
+    for (i = 0; i < 2; i++) {
+        report_failure(path, "INACTIVE", "NF_RESOURCES_UNAVAILABLE");
+        CHECK(at(answer.body, RULE ".mbsPccRuleId") && is_value(answer.body, QOS ".5qi", 9));
+        CHECK(!at(answer.body, "mbsPolicies.mbsPccRules.pcc-2"));
+    }
+    request("GET", path, NULL);
+    CHECK(at(answer.body, RULE ".mbsPccRuleId") != NULL);
+    report_failure(path, "INACTIVE", "NF_RESOURCES_UNAVAILABLE");
+    CHECK(!at(answer.body, "mbsPolicies"));
+    UPDATE("1", "");
+    CHECK(answer.status == 200 && !at(answer.body, "mbsPolicies"));
+    /* another version has its own attempts; its modification fails and the earlier version is active */
+    UPDATE("11", "");
+    CHECK(at(answer.body, RULE ".mbsPccRuleId") != NULL);
+    UPDATE("12", "");
+    report_failure(path, "ACTIVE", "NF_RESOURCES_UNAVAILABLE");
+    CHECK(is_json(answer.body, RULE ".mbsDlIpFlowInfo", "[\"permit out 17 from 10.0.0.1 to 232.1.1.1 12\"]"));
+    report_failure(path, "ACTIVE", "NO_MBS_QOS_FLOW");
+    CHECK(!at(answer.body, "mbsPolicies"));
+    request("GET", path, NULL);
+    CHECK(is_json(answer.body, RULE ".mbsDlIpFlowInfo", "[\"permit out 17 from 10.0.0.1 to 232.1.1.1 11\"]"));
+    /* the report comes with other information for the rule */
+    request("POST", sub(path, "/update"), "{" SERV(COMP("1", FLOW("13"))) ",\"mbsErrorReport\":{\"mbsReports\":[{"
+            "\"mbsPccRuleIds\":[\"pcc-1\"],\"mbsPccRuleStatus\":\"INACTIVE\",\"failureCode\":\"RESOURCE_ALLOCATION_FAILURE\"}]}}");
+    CHECK(is_json(answer.body, RULE ".mbsDlIpFlowInfo", "[\"permit out 17 from 10.0.0.1 to 232.1.1.1 13\"]"));
+    CHECK(is_value(answer.body, QOS ".5qi", 9));
+    delete(path);
+
+    /* once, with the QoS of the reference, that stays while the MBS service information is the same */
+    create(ONE_RULE("1", ",\"mbsQoSReq\":{\"5qi\":2,\"guarBitRate\":\"9 Mbps\"}"), path);
+    report_failure(path, "INACTIVE", "RESOURCE_ALLOCATION_FAILURE");
+    CHECK(at(answer.body, RULE ".mbsPccRuleId") && is_value(answer.body, QOS ".5qi", 4) && is_text(answer.body, QOS ".gbrDl", "3 Mbps"));
+    CHECK(is_text(answer.body, QOS ".mbsQosId", "qos-1") && is_value(answer.body, QOS ".arp.priorityLevel", 6));
+    UPDATE("1", ",\"mbsQoSReq\":{\"5qi\":2,\"guarBitRate\":\"9 Mbps\"}");
+    CHECK(answer.status == 200 && !at(answer.body, "mbsPolicies"));
+    request("GET", path, NULL);
+    CHECK(at(answer.body, RULE ".mbsPccRuleId") && is_value(answer.body, QOS ".5qi", 4));
+    report_failure(path, "INACTIVE", "RESOURCE_ALLOCATION_FAILURE");
+    CHECK(!at(answer.body, "mbsPolicies"));
+    UPDATE("1", ",\"mbsQoSReq\":{\"5qi\":2,\"guarBitRate\":\"9 Mbps\"}");
+    CHECK(answer.status == 200 && !at(answer.body, "mbsPolicies"));
+    request("GET", path, NULL);
+    CHECK(!at(answer.body, RULE) && at(answer.body, "mbsPolicies.mbsPccRules.pcc-2"));
+
+    /* an active rule is taken out of the MB-SMF, and an inactive one is not there */
+    UPDATE("1", "");
+    CHECK(at(answer.body, RULE ".mbsPccRuleId") != NULL);
+    UPDATE("2", "");
+    report_failure(path, "ACTIVE", "MBS_QOS_VALIDATION_FAILURE");
+    CHECK(cJSON_IsNull(at(answer.body, RULE)));
+    UPDATE("2", "");
+    CHECK(answer.status == 200 && !at(answer.body, "mbsPolicies"));
+    UPDATE("3", "");
+    CHECK(at(answer.body, RULE ".mbsPccRuleId") != NULL);
+    report_failure(path, "INACTIVE", "MBS_QOS_VALIDATION_FAILURE");
+    CHECK(!at(answer.body, "mbsPolicies"));
+    delete(path);
+
+    /* the bit rate and the ARP that the reference does not have are those of the rule */
+    create(ONE_RULE("1", ",\"mbsQoSReq\":{\"5qi\":2,\"maxBitRate\":\"4 Mbps\",\"guarBitRate\":\"2 Mbps\"}"), path);
+    report_failure(path, "INACTIVE", "NF_MALFUNCTION");
+    CHECK(is_value(answer.body, QOS ".5qi", 7) && is_text(answer.body, QOS ".mbrDl", "4 Mbps"));
+    CHECK(is_value(answer.body, QOS ".arp.priorityLevel", 11));
+    delete(path);
+#undef RULE
+#undef QOS
+#undef ONE_RULE
+#undef UPDATE
 }
 
 /* An MB-SMF that asks again has lost the earlier association; an instance of a location-dependent service has its own */
@@ -852,6 +974,7 @@ int main(void)
     test_two_identities();
     test_configuration();
     test_changed_standardized_qos();
+    test_reaction_to_a_failure();
     test_bsf();
     test_udr();
 

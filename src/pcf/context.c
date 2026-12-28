@@ -155,7 +155,7 @@ static int pcf_context_prepare(void)
 
 static int pcf_context_validation(void)
 {
-    return pcf_iptv_check_config() ? OGS_OK : OGS_ERROR;
+    return pcf_iptv_check_config() && pcf_mbs_check_config() ? OGS_OK : OGS_ERROR;
 }
 
 static int slice_conf_prepare(void)

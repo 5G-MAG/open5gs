@@ -49,7 +49,7 @@ typedef struct mbs_association_s {
     bool negotiated;        /* the MB-SMF sent suppFeat */
     cJSON *decision;        /* MbsPolicyDecision as the MB-SMF has it */
     cJSON *previous;        /* the decision before the last provisioning */
-    cJSON *failed;          /* the rules that the MB-SMF reported as inactive: map of { rule, qos } */
+    cJSON *failed;          /* the rules that the MB-SMF reported: map of { rule, qos, reinstalled, modified }, with the version that failed */
     uint32_t revision;
 } mbs_association_t;
 
@@ -953,18 +953,22 @@ static void association_apply_report(mbs_association_t *association, const cJSON
     cJSON_ArrayForEach(id, ogs_sbi_json_get(report, "mbsPccRuleIds")) {
         const cJSON *rule = ogs_sbi_json_get(rules, id->valuestring), *before;
         const char *qos_id = rule ? cJSON_GetArrayItem(ogs_sbi_json_get(rule, "refMbsQosDec"), 0)->valuestring : NULL;
+        bool inactive = status && !strcmp(status, "INACTIVE");
 
         ogs_warn("MBS policy association [%s]: the MB-SMF reports a failure of the MBS PCC rule [%s:%s:%s]", association->id,
                 id->valuestring, status ? status : "", code ? code : "");
         if (!rule)
             continue;
-        if (status && !strcmp(status, "INACTIVE")) {
+        /* one that is there already has the version that the PCF wants, before what it did about the failure */
+        if ((inactive || pcf_mbs_reaction_to(code).type != PCF_MBS_RETAIN) && !ogs_sbi_json_get(association->failed, id->valuestring)) {
             cJSON *entry = cJSON_CreateObject();
 
             ogs_assert(entry);
             cJSON_AddItemToObject(entry, "rule", cJSON_Duplicate(rule, 1));
             cJSON_AddItemToObject(entry, "qos", cJSON_Duplicate(ogs_sbi_json_get(decs, qos_id), 1));
             ogs_sbi_json_set(association->failed, id->valuestring, entry);
+        }
+        if (inactive) {
             cJSON_DeleteItemFromObjectCaseSensitive(rules, id->valuestring);
         } else if ((before = ogs_sbi_json_get(ogs_sbi_json_get(association->previous, "mbsPccRules"), id->valuestring))) {
             const cJSON *qos = ogs_sbi_json_get(ogs_sbi_json_get(association->previous, "mbsQosDecs"), qos_id);
@@ -977,12 +981,87 @@ static void association_apply_report(mbs_association_t *association, const cJSON
     }
 }
 
+static void set_in(cJSON *decision, const char *map, const char *id, const cJSON *value)
+{
+    cJSON *entries = ogs_sbi_json_get(decision, map);
+
+    if (!entries) {
+        entries = cJSON_AddObjectToObject(decision, map);
+        ogs_assert(entries);
+    }
+    ogs_sbi_json_set(entries, id, value ? cJSON_Duplicate(value, 1) : cJSON_CreateNull());
+}
+
+/*
+ * TS 29.537 V19.4.0 clause 5.2.4.1: “Depending on the value of the "failureCode" attribute, the PCF may decide on the necessary updates to be applied to the MBS Policy Decision, if any, including whether to retain, re-install, modify or remove the existing MBS PCC rule(s), or any other action applies.”
+ *
+ * [Implementation-defined] Jaime (UPV): the operator chooses for each failure code; by default the rule is retained as the MB-SMF has it. A
+ * version of a rule is installed again a number of times, and modified once: after that it is retained. *changes, what the answer
+ * provisions, gets what is done.
+ */
+static void association_react(mbs_association_t *association, const cJSON *report, cJSON **changes)
+{
+    pcf_mbs_reaction_t reaction = pcf_mbs_reaction_to(ogs_sbi_json_get_string(report, "failureCode"));
+    const cJSON *id = NULL;
+
+    if (reaction.type == PCF_MBS_RETAIN)
+        return;
+    cJSON_ArrayForEach(id, ogs_sbi_json_get(report, "mbsPccRuleIds")) {
+        cJSON *entry = ogs_sbi_json_get(association->failed, id->valuestring), *fallback = NULL;
+        const cJSON *rule = ogs_sbi_json_get(entry, "rule"), *qos = ogs_sbi_json_get(entry, "qos"), *qos_char = NULL, *count;
+
+        /* the PCF does not have it, or it has provisioned another version meanwhile */
+        if (!entry)
+            continue;
+        if (!*changes) {
+            *changes = cJSON_CreateObject();
+            ogs_assert(*changes);
+        }
+        if (reaction.type == PCF_MBS_REMOVE) {
+            if (!ogs_sbi_json_get(ogs_sbi_json_get(association->decision, "mbsPccRules"), id->valuestring))
+                continue;
+            cJSON_DeleteItemFromObjectCaseSensitive(ogs_sbi_json_get(association->decision, "mbsPccRules"), id->valuestring);
+            set_in(*changes, "mbsPccRules", id->valuestring, NULL);
+            continue;
+        }
+        if (reaction.type == PCF_MBS_REINSTALL) {
+            int done = (count = ogs_sbi_json_get(entry, "reinstalled")) ? count->valueint : 0;
+
+            if (done >= reaction.attempts || ogs_sbi_json_get(entry, "modified"))
+                continue;
+            ogs_sbi_json_set(entry, "reinstalled", cJSON_CreateNumber(done + 1));
+        } else {
+            if (ogs_sbi_json_get(entry, "modified"))
+                continue;
+            ogs_sbi_json_set(entry, "modified", cJSON_CreateTrue());
+            fallback = pcf_mbs_qos_of_reference(reaction.qos_reference, qos, &qos_char);
+            if (!fallback)
+                continue;
+            qos = fallback;
+        }
+        set_in(association->decision, "mbsPccRules", id->valuestring, rule);
+        set_in(*changes, "mbsPccRules", id->valuestring, rule);
+        set_in(association->decision, "mbsQosDecs", ogs_sbi_json_get_string(qos, "mbsQosId"), qos);
+        set_in(*changes, "mbsQosDecs", ogs_sbi_json_get_string(qos, "mbsQosId"), qos);
+        if (qos_char && !ogs_sbi_json_get(ogs_sbi_json_get(association->decision, "mbsQosChars"), qos_char->string)) {
+            set_in(association->decision, "mbsQosChars", qos_char->string, qos_char);
+            set_in(*changes, "mbsQosChars", qos_char->string, qos_char);
+        }
+        cJSON_Delete(fallback);
+    }
+    if (*changes && !(*changes)->child) {
+        cJSON_Delete(*changes);
+        *changes = NULL;
+    }
+}
+
 static void execute_update_association(mbs_operation_t *op, ogs_sbi_stream_t *stream)
 {
     mbs_association_t *association = association_find(op->resource_id);
     const cJSON *serv_info = operation_serv_info(op), *report = NULL;
+    const cJSON *reports = ogs_sbi_json_get(ogs_sbi_json_get(op->body, "mbsErrorReport"), "mbsReports");
     pcf_mbs_reject_t reject;
-    cJSON *decision = NULL, *changes = NULL;
+    cJSON *decision = NULL, *changes = NULL, *before;
     mbs_app_t *app;
 
     if (!association) {
@@ -999,8 +1078,9 @@ static void execute_update_association(mbs_operation_t *op, ogs_sbi_stream_t *st
         }
     }
 
-    cJSON_ArrayForEach(report, ogs_sbi_json_get(ogs_sbi_json_get(op->body, "mbsErrorReport"), "mbsReports"))
+    cJSON_ArrayForEach(report, reports)
         association_apply_report(association, report);
+    before = cJSON_Duplicate(association->decision, 1);
 
     if (decision) {
         /* [Implementation-defined] Jaime (UPV): the updated MBS service information is complete, it takes the place of the earlier one */
@@ -1012,6 +1092,14 @@ static void execute_update_association(mbs_operation_t *op, ogs_sbi_stream_t *st
         app = session_bound_app(association->session, association->doc);
         if (app && (int32_t)(app->revision - association->revision) > 0)
             changes = association_provision(association, app->decision);
+    }
+    cJSON_ArrayForEach(report, reports)
+        association_react(association, report, &changes);
+    if (changes) {
+        cJSON_Delete(association->previous);
+        association->previous = before;
+    } else {
+        cJSON_Delete(before);
     }
     send_association(stream, OGS_SBI_HTTP_STATUS_OK, association, changes);
     cJSON_Delete(changes);

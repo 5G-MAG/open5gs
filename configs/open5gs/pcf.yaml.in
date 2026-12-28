@@ -123,6 +123,9 @@ pcf:
 #                        an AF application, or, in an entry with neither, for any other. What is not in an entry is not limited.
 # charging             : the rating group and the metering method (DURATION, VOLUME, DURATION_VOLUME or EVENT) of all the PCC rules, for
 #                        an MB-SMF that supports the feature 5MBS2.
+# failure_handling     : what the PCF does with a PCC rule that the MB-SMF reports with a failure_code of TS 29.537 table 6.1.6.3.4-1:
+#                        retain it as the MB-SMF has it (the default), reinstall it as it was (attempts from 1 to 10, 1 by default),
+#                        modify it, once, with the QoS of a qos_reference, or remove it.
 #
 #  mbs:
 #    bsf: false
@@ -175,6 +178,13 @@ pcf:
 #    charging:
 #      rating_group: 77
 #      metering_method: VOLUME
+#    failure_handling:
+#      - failure_code: NF_RESOURCES_UNAVAILABLE
+#        action: reinstall
+#        attempts: 2
+#      - failure_code: RESOURCE_ALLOCATION_FAILURE
+#        action: modify
+#        qos_reference: live
 
 ################################################################################
 # IPTV: IP multicast over the PDU sessions
