@@ -254,6 +254,36 @@ static void test_session_of_a_cp_f_seid(void)
     ogs_free(message);
 }
 
+/* Two SMFs may give the same SEID: each PFCP session is found by its whole CP F-SEID, and the end of one leaves the other.
+ * TS 29.244 V19.6.0 clause 5.6.2: “The SEID uniquely identifies a PFCP session at an IP address of a PFCP entity.” */
+static void test_same_seid_of_two_smfs(void)
+{
+    ogs_pfcp_f_seid_t one, two, key;
+    upf_sess_t *first, *second;
+
+    memset(&one, 0, sizeof(one));
+    one.seid = 77;
+    one.ipv4 = 1;
+    one.addr = htobe32(0x7f000005);
+    two = one;
+    two.addr = htobe32(0x7f000006);
+    first = upf_sess_add(&one);
+    second = upf_sess_add(&two);
+    CHECK(first && second && first != second);
+    key = one;
+    CHECK(upf_sess_find_by_smf_n4_f_seid(&key) == first);
+    key = two;
+    CHECK(upf_sess_find_by_smf_n4_f_seid(&key) == second);
+    if (first)
+        upf_sess_remove(first);
+    key = two;
+    CHECK(upf_sess_find_by_smf_n4_f_seid(&key) == second);
+    key = one;
+    CHECK(upf_sess_find_by_smf_n4_f_seid(&key) == NULL);
+    if (second)
+        upf_sess_remove(second);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -265,6 +295,7 @@ int main(void)
     test_the_timers_of_a_removed_urr_end();
     test_the_usage_of_a_removed_urr_is_reported();
     test_session_of_a_cp_f_seid();
+    test_same_seid_of_two_smfs();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
