@@ -230,6 +230,10 @@ typedef struct smf_context_s {
      * session, a TMGI that another MB-SMF allocated. On unless configured. */
     bool mbs_accept_foreign_tmgi;
 
+    /* The release of an active multicast MBS session deactivates it in the NG-RAN first (smf.yaml `mbsDeactivateOnRelease`).
+     * Off unless configured. */
+    bool mbs_deactivate_on_release;
+
     /* Seconds a TMGI stays allocated from its allocation or refresh (smf.yaml `mbsTmgiValidity`) */
     int mbs_tmgi_validity;
 
@@ -1573,6 +1577,8 @@ bool smf_mbs_policy_control_configure(const char *enabled, const char *failure_a
 /* The configuration smf.mbsAcceptForeignTmgi: "true" or "false"; false is returned, and the setting left, for any other
  * text. */
 bool smf_mbs_foreign_tmgi_configure(const char *value);
+/* The same for smf.mbsDeactivateOnRelease */
+bool smf_mbs_deactivate_on_release_configure(const char *value);
 /* The configuration smf.mbsIndividualDelivery: \p enabled "true" or "false", \p n19mb_transport "unicast" or "multicast",
  * either NULL when it is absent. Returns false, and the setting stays, for anything else or for a transport without enabled. */
 bool smf_mbs_individual_delivery_configure(const char *enabled, const char *n19mb_transport, const char *keep_n19mb);

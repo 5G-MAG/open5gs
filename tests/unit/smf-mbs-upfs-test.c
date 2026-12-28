@@ -513,6 +513,33 @@ static void test_multicast_transport_of_each_amf(void)
     release_session();
 }
 
+/* The AMFs of all the MB-UPFs deactivate the MBS session before the MB-UPFs release it */
+static void test_deactivation_before_the_release(void)
+{
+    static const char *const amfs[] = { "1", "2" };
+    int i;
+
+    CHECK(smf_mbs_deactivate_on_release_configure("true"));
+    create_session("MULTICAST", AREA(TAI("1") "," TAI("2") "," TAI("3")));
+    CHECK(distribution_setup(AMF_ID("1"), RAN("000001"), 0) == OGS_SBI_HTTP_STATUS_OK && c_teid_of_answer() == c_teid[7]);
+    CHECK(distribution_setup(AMF_ID("2"), RAN("000002"), 0) == OGS_SBI_HTTP_STATUS_OK && c_teid_of_answer() == c_teid[8]);
+    forget_sent();
+
+    receive_request("DELETE", session_uri, NULL, NULL);
+    for (i = 0; i < OGS_ARRAY_SIZE(amfs); i++) {
+        sent_request_t *request = request_to_amf("POST", amfs[i], TRANSFER);
+        cJSON *json = request ? sent_json(request) : NULL;
+
+        CHECK(jstr_is(json, "n2MbsSmInfo.ngapIeType", "MBS_SES_DEACT_REQ"));
+        cJSON_Delete(json);
+    }
+    CHECK(num_of_pfcp_sent == 2 && DELETION(7) && DELETION(8));
+    mb_upf_accepts_all();
+    CHECK(num_of_sessions() == 0);
+    forget_sent();
+    CHECK(smf_mbs_deactivate_on_release_configure("false"));
+}
+
 /* Two NG-RAN nodes with a common user plane entity give the same tunnel, and the MB-UPF never answers: both ContextUpdates fail,
  * and the tunnel is not kept, so that the next one is sent */
 static void test_mb_upf_that_does_not_answer(void)
@@ -1036,6 +1063,7 @@ int main(void)
     test_refused_create();
     test_broadcast_transport_of_each_amf();
     test_multicast_transport_of_each_amf();
+    test_deactivation_before_the_release();
     test_mb_upf_that_does_not_answer();
     test_same_tunnel_that_one_leaves();
     test_mb_upf_that_changes_meanwhile();

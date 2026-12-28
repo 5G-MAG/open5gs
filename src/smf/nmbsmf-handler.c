@@ -1719,7 +1719,10 @@ void smf_nmbsmf_mbs_session_release_start(smf_mbs_sess_t *mbs_sess, ogs_sbi_stre
     mbs_sess->release_triggered = true;
 
     /* TS 23.247 V19.3.0 clause 7.2.2.3: "the MB-SMF notifies the SMF of multicast session release, and the SMF initiates
-     * procedures to remove all joined UEs from the MBS session." */
+     * procedures to remove all joined UEs from the MBS session." and “For the active MBS session, to release radio resources as early as possible, the MB-SMF may trigger Multicast Session Deactivation towards the NG-RAN as specified in steps 5-9 of clause 7.2.5.3, prior to or in parallel with triggering MBS Session Release to the SMF.” */
+    if (smf_self()->mbs_deactivate_on_release && ogs_strcasecmp(mbs_sess->service_type, "MULTICAST") == 0 &&
+            mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE)
+        smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, false, NULL);
     smf_mbs_context_report_release(mbs_sess);
 
     /* TS 23.247 V19.3.0 clause 7.1.1.5 (MBS Session Deletion with PCC): "The MB-SMF sends the Npcf_MBSPolicyControl_Delete

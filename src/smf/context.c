@@ -37,6 +37,7 @@
 #include "mbs-nas.h"
 #include "mbs-individual.h"
 #include "mbs-nrf.h"
+#include "mbs-config.h"
 #include "mbs-upf.h"
 #include "mbs-upf-group.h"
 #include "mbs-upf-nrf.h"
@@ -1254,6 +1255,13 @@ int smf_context_parse_config(void)
 
                     if (!smf_mbs_foreign_tmgi_configure(value)) {
                         ogs_error("`smf.mbsAcceptForeignTmgi` [%s] is not true or false", value ? value : "");
+                        return OGS_ERROR;
+                    }
+                } else if (!strcmp(smf_key, "mbsDeactivateOnRelease")) {
+                    const char *value = ogs_yaml_iter_value(&smf_iter);
+
+                    if (!smf_mbs_deactivate_on_release_configure(value)) {
+                        ogs_error("`smf.mbsDeactivateOnRelease` [%s] is not true or false", value ? value : "");
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "mbsTmgiValidity")) {
@@ -4708,15 +4716,12 @@ bool smf_mbs_policy_control_enabled(smf_mbs_pcf_failure_action_e *action)
 
 bool smf_mbs_foreign_tmgi_configure(const char *value)
 {
-    if (!value)
-        return false;
-    if (!strcmp(value, "true"))
-        self.mbs_accept_foreign_tmgi = true;
-    else if (!strcmp(value, "false"))
-        self.mbs_accept_foreign_tmgi = false;
-    else
-        return false;
-    return true;
+    return smf_mbs_config_bool(value, &self.mbs_accept_foreign_tmgi);
+}
+
+bool smf_mbs_deactivate_on_release_configure(const char *value)
+{
+    return smf_mbs_config_bool(value, &self.mbs_deactivate_on_release);
 }
 
 bool smf_mbs_accepts_foreign_tmgi(void)

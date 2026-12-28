@@ -647,6 +647,64 @@ static void test_amf_failure_multicast(void)
     release_session(&session);
 }
 
+/* The requests of a type of N2 information that an AMF gets for \p rans */
+static int count_transfers(const char *address, const char *type, const char *rans)
+{
+    int i, count = 0;
+
+    for (i = 0; i < num_of_sent; i++) {
+        cJSON *json = NULL;
+
+        if (!strstr(sent[i].uri, TRANSFER) || !strstr(sent[i].uri, address))
+            continue;
+        json = sent_json(&sent[i]);
+        if (jstr_is(json, "n2MbsSmInfo.ngapIeType", type) && is_for(&sent[i], "ranNodeIdList", rans))
+            count++;
+        cJSON_Delete(json);
+    }
+    return count;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.2.3: “For the active MBS session, to release radio resources as early as possible, the MB-SMF may trigger Multicast Session Deactivation towards the NG-RAN” */
+static void test_release_with_deactivation(void)
+{
+    static const struct {
+        bool on;
+        const char *status;
+        int count;
+    } cases[] = { { true, NULL, 1 }, { true, "INACTIVE", 0 }, { false, NULL, 0 } };
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        test_session_t session;
+        smf_mbs_sess_t *mbs_sess = NULL;
+
+        create_session(&session, "MULTICAST", "");
+        set_up_delivery(&session, AMF_ID("1"), RAN("1"), 0);
+        set_up_delivery(&session, AMF_ID("1"), RAN("2"), 0x22);
+        set_up_delivery(&session, AMF_ID("2"), RAN("3"), 0);
+        mbs_sess = smf_mbs_upf_find_by_seid(session.seid)->mbs_sess;
+        CHECK(mbs_sess && mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE);
+        if (cases[i].status && mbs_sess)
+            mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_FromString((char *)cases[i].status);
+        forget_sent();
+
+        smf_self()->mbs_deactivate_on_release = cases[i].on;
+        receive_request("DELETE", session.uri, NULL, NULL);
+        CHECK(count_transfers("127.0.1.1:7777", "MBS_SES_DEACT_REQ", "12") == cases[i].count);
+        CHECK(count_transfers("127.0.1.2:7777", "MBS_SES_DEACT_REQ", "3") == cases[i].count);
+        CHECK(num_of_sent == 2 * cases[i].count);
+        mb_upf_accept_all();
+        CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        forget_sent();
+    }
+    smf_self()->mbs_deactivate_on_release = false;
+
+    CHECK(!smf_mbs_deactivate_on_release_configure("maybe") && !smf_self()->mbs_deactivate_on_release);
+    CHECK(smf_mbs_deactivate_on_release_configure("true") && smf_self()->mbs_deactivate_on_release);
+    CHECK(smf_mbs_deactivate_on_release_configure("false") && !smf_self()->mbs_deactivate_on_release);
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -662,6 +720,7 @@ int main(void)
     test_amf_restart_broadcast();
     test_path_failure_multicast();
     test_amf_failure_multicast();
+    test_release_with_deactivation();
 
     printf("smf-mbs-restore: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
