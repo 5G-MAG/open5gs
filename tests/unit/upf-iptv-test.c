@@ -437,24 +437,24 @@ static upf_sess_t *establish(int n, const char *gnb, const char *channels, const
     memcpy(ue_ip.both.addr6, prefix.addr6, OGS_IPV6_LEN);
     pdr = add_pdr(req, DL_PDR, 65535, DL_FAR);
     set_octets(&pdr->pdi.ue_ip_address, &ue_ip, 21);
-    pdr->qer_id.presence = 1;
-    pdr->qer_id.u32 = 1;
+    pdr->qer_id[0].presence = 1;
+    pdr->qer_id[0].u32 = 1;
     set_uplink(add_pdr(req, UL_PDR, 65535, UL_FAR), n);
     if (channels) {
         add_control(req, n, IGMP_PDR, 100, ACCEPT_FAR, channels, 1);
         add_control(req, n, IGMP_DENY_PDR, 200, DENY_FAR, NULL, 0);
         pdr = add_pdr(req, CHANNEL_PDR, 100, DL_FAR);
         set_channels(pdr->pdi.ip_multicast_addressing_info, channels);
-        pdr->qer_id.presence = 1;
-        pdr->qer_id.u32 = 2;
+        pdr->qer_id[0].presence = 1;
+        pdr->qer_id[0].u32 = 2;
     }
     if (mld_channels) {
         add_control(req, n, MLD_PDR, 100, ACCEPT_FAR, mld_channels, 2);
         add_control(req, n, MLD_DENY_PDR, 200, DENY_FAR, NULL, 2);
         pdr = add_pdr(req, MLD_CHANNEL_PDR, 100, DL_FAR);
         set_channels(pdr->pdi.ip_multicast_addressing_info, mld_channels);
-        pdr->qer_id.presence = 1;
-        pdr->qer_id.u32 = 2;
+        pdr->qer_id[0].presence = 1;
+        pdr->qer_id[0].u32 = 2;
     }
 
     create_far(far, DL_FAR, gnb ? OGS_PFCP_APPLY_ACTION_FORW : OGS_PFCP_APPLY_ACTION_BUFF | OGS_PFCP_APPLY_ACTION_NOCP);

@@ -1020,7 +1020,7 @@ static n4_content_t rules_sent(smf_sess_t *sess)
         content.urr &= pdr->urr_id[0].presence && req->create_urr[i].presence &&
             req->create_urr[i].urr_id.u32 == pdr->urr_id[0].u32;
         for (j = 0; j < 4; j++)
-            if (req->create_qer[j].presence && req->create_qer[j].qer_id.u32 == pdr->qer_id.u32) {
+            if (req->create_qer[j].presence && req->create_qer[j].qer_id.u32 == pdr->qer_id[0].u32) {
                 ogs_pfcp_bitrate_t bitrate;
 
                 content.qfi[i] = req->create_qer[j].qos_flow_identifier.u8;

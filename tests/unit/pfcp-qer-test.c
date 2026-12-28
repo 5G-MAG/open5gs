@@ -473,6 +473,51 @@ static void pfcp_qer_rate_allow(abts_case *tc, void *data)
     ABTS_TRUE(tc, bytes >= 1240000);
 }
 
+/* A packet that a QER of the PDR drops does not count in the others, and it goes in the direction whose gates are open */
+static void pfcp_pdr_qers(abts_case *tc, void *data)
+{
+    ogs_pfcp_pdr_t *pdr[2];
+    ogs_pfcp_qer_t *own[2], *common;
+    ogs_time_t now = 1000000;
+    int i;
+
+    qer_indications_setup();
+    common = ogs_pfcp_qer_add(&sess);
+    common->mbr.downlink = 1000000;             /* 100 packets of 1250 octets in 1000 ms */
+    for (i = 0; i < 2; i++) {
+        pdr[i] = ogs_pfcp_pdr_add(&sess);
+        own[i] = ogs_pfcp_qer_add(&sess);
+        ABTS_TRUE(tc, ogs_pfcp_pdr_add_qer(pdr[i], common));
+        ABTS_TRUE(tc, ogs_pfcp_pdr_add_qer(pdr[i], own[i]));
+        ABTS_TRUE(tc, ogs_pfcp_pdr_add_qer(pdr[i], own[i]));
+        ABTS_INT_EQUAL(tc, 1, pdr[i]->num_of_other_qer);
+        ABTS_PTR_EQUAL(tc, common, pdr[i]->qer);
+        own[i]->qfi = i + 1;
+        ogs_pfcp_qer_mark_pdrs(own[i]);
+        ABTS_PTR_EQUAL(tc, own[i], pdr[i]->qer);        /* the one with the QFI */
+        ABTS_PTR_EQUAL(tc, common, pdr[i]->other_qer[0]);
+    }
+    own[0]->mbr.downlink = 100000;              /* 10 packets */
+    for (i = 0; i < 50; i++)
+        ABTS_INT_EQUAL(tc, i < 10, ogs_pfcp_pdr_qers_allow(pdr[0], true, 1250, now, 1000));
+    for (i = 0; i < 100; i++)
+        ABTS_INT_EQUAL(tc, i < 90, ogs_pfcp_pdr_qers_allow(pdr[1], true, 1250, now, 1000));
+
+    common->mbr.downlink = 0;
+    common->gate_status.downlink = OGS_PFCP_GATE_CLOSE;
+    ABTS_TRUE(tc, !ogs_pfcp_pdr_qers_allow(pdr[1], true, 1250, now, 1000));
+    ABTS_TRUE(tc, ogs_pfcp_pdr_qers_allow(pdr[1], false, 1250, now, 1000));
+
+    ogs_pfcp_qer_remove(own[1]);
+    ABTS_PTR_EQUAL(tc, common, pdr[1]->qer);
+    ABTS_INT_EQUAL(tc, 0, pdr[1]->num_of_other_qer);
+    ogs_pfcp_qer_remove(common);
+    ABTS_PTR_EQUAL(tc, NULL, pdr[1]->qer);
+    ABTS_PTR_EQUAL(tc, own[0], pdr[0]->qer);
+    ABTS_INT_EQUAL(tc, 0, pdr[0]->num_of_other_qer);
+    qer_indications_teardown();
+}
+
 abts_suite *test_pfcp_qer(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -486,6 +531,7 @@ abts_suite *test_pfcp_qer(abts_suite *suite)
     abts_run_test(suite, pfcp_qer_rate_parse, NULL);
     abts_run_test(suite, pfcp_qer_bitrate_length, NULL);
     abts_run_test(suite, pfcp_qer_rate_allow, NULL);
+    abts_run_test(suite, pfcp_pdr_qers, NULL);
 
     return suite;
 }

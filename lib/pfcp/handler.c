@@ -980,16 +980,17 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
     }
 
     pdr->qer = NULL;
+    pdr->num_of_other_qer = 0;
 
-    if (message->qer_id.presence) {
-        qer = ogs_pfcp_qer_find_or_add(sess, message->qer_id.u32);
+    for (i = 0; i < OGS_ARRAY_SIZE(message->qer_id) && message->qer_id[i].presence; i++) {
+        qer = ogs_pfcp_qer_find_or_add(sess, message->qer_id[i].u32);
         if (!qer) {
             ogs_error("ogs_pfcp_qer_find_or_add() failed");
             *cause_value = OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE;
             *offending_ie_value = OGS_PFCP_QER_ID_TYPE;
             return NULL;
         }
-        ogs_pfcp_pdr_associate_qer(pdr, qer);
+        ogs_assert(ogs_pfcp_pdr_add_qer(pdr, qer));
     }
 
     /* a PDR that is created again (PFCP session restoration) keeps none of them */
@@ -1946,6 +1947,10 @@ ogs_pfcp_qer_t *ogs_pfcp_handle_create_qer(ogs_pfcp_sess_t *sess,
     qer->insert_mbs_qfi_sn = false;
     if (message->qer_indications.presence && message->qer_indications.len >= 1)
         qer->insert_mbs_qfi_sn = *(const uint8_t *)message->qer_indications.data & 0x01;
+
+    /* the Create PDR comes before */
+    if (qer->qfi)
+        ogs_pfcp_qer_mark_pdrs(qer);
 
     return qer;
 }

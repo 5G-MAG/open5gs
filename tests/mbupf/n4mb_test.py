@@ -2562,6 +2562,67 @@ def t_session_without_room_for_another_rule_answers_cause_75():
                     [ie(T_CREATE_TE, [ie(T_TE_ID, b'\x01'), lit_choose()]), n4mb_ctrl()])
     assert U.alive(), 'the daemon stopped for nine QERs in an establishment'
     assert r is not None and cause(r) != CAUSE_ACCEPTED, 'nine QERs: cause %s' % (cause(r) if r else None)
+def seen_by_qfi(r, ports, payload):
+    """Sends a packet to each of the ports into the session's ingress tunnel; how many of each QFI came out."""
+    lit = created_te(r)[T_LIT]
+    lst = N3mbListener(mc_group_of(r))
+    try:
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        for dport in ports:
+            sk.sendto(ip_packet(dport=dport, payload=payload), (socket.inet_ntoa(lit[3:7]), struct.unpack('>H', lit[1:3])[0]))
+        sk.close()
+        time.sleep(0.5)
+        qfis = [gtpu_parse(p)['ext'][0][1][1] & 0x3f for p in lst.packets()]
+    finally:
+        lst.close()
+    return {q: qfis.count(q) for q in set(qfis)}
+
+
+def common_qer(qer_id, mbr_kbps, gate=0):
+    """The QER of the Session-AMBR: no QFI."""
+    kbps = struct.pack('>Q', mbr_kbps)[3:]
+    return ie(T_CREATE_QER, [ie(T_QER_ID, struct.pack('>I', qer_id)), ie(T_GATE, bytes([gate])), ie(T_MBR, kbps + kbps)])
+
+
+@test
+def t_the_qers_of_a_pdr_are_all_enforced():
+    """TS 29.244 table 7.5.2.2-1, QER ID: "Several IEs within the same IE type may be present to represent a list of QERs to
+    be associated to the PDR."; table 7.5.2.5-1, Maximum Bitrate: "the Session-AMBR, for a QER that is referenced by all the
+    PDRs of the non-GBR QoS flows". With 1 kbps two packets of 1028 octets pass, of both flows together."""
+    payload = b'mbs-data' + bytes(992)
+    also_9 = ie(T_QER_ID, struct.pack('>I', 9))
+    pdrs = []
+    for n, dport in ((1, 5000), (2, 6000)):
+        pdi = [ie(T_SRC_IF, b'\x01'), ie(T_TE_ID, b'\x01'), sdf('permit out 17 from 10.46.0.1 to 232.1.1.1 %d' % dport)]
+        own = ie(T_QER_ID, struct.pack('>I', n))
+        # the common one after that of the flow, and before it
+        pdrs.append(ie(T_CREATE_PDR, [ie(T_PDR_ID, struct.pack('>H', n)), ie(T_PRECEDENCE, struct.pack('>I', n)), ie(T_PDI, pdi),
+                                      ie(T_FAR_ID, struct.pack('>I', n))] + ([own, also_9] if n == 1 else [also_9, own])))
+    r = U.establish([node_id(), fseid(0xf4b1), *pdrs, far(), far(far_id=2), common_qer(9, 1), qer(), qer(qer_id=2, qfi=2),
+                     ie(T_CREATE_TE, [ie(T_TE_ID, b'\x01'), lit_choose()]), n4mb_ctrl(flags=0x01)])
+    s = accepted(r, 'two flows with a QER of both')
+    try:
+        assert seen_by_qfi(r, [5000, 6000, 5000, 6000, 5000, 6000], payload) == {1: 1, 2: 1}, 'the common bit rate'
+        # the list of the PDR is replaced: flow 2 has only its own QER
+        m = modify(s, ie(T_REMOVE_QER, [also_9]))
+        assert m and cause(m) == CAUSE_RULE_FAILURE and offending(m) == T_QER_ID, 'a QER in use was removed'
+        m = modify(s, update_pdr(2, qer_id=2))
+        assert m and cause(m) == CAUSE_ACCEPTED, 'Update PDR: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        assert seen_by_qfi(r, [6000] * 4, payload) == {2: 4}, 'flow 2 is still limited by the common QER'
+        # and a list with one that nobody has is refused
+        m = modify(s, update_pdr(2, qer_id=2, extra=[ie(T_QER_ID, struct.pack('>I', 8))]))
+        assert m and cause(m) == CAUSE_MANDATORY_INCORRECT and offending(m) == T_QER_ID, 'unknown QER'
+        # the gate of any of them stops the flow
+        m = modify(s, common_qer(8, 1000, gate=0x01), update_pdr(2, qer_id=2, extra=[ie(T_QER_ID, struct.pack('>I', 8))]))
+        assert m and cause(m) == CAUSE_ACCEPTED, 'second QER: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        assert seen_by_qfi(r, [6000] * 2, payload) == {}, 'the closed gate of the second QER'
+        # both go when no PDR has them
+        m = modify(s, update_pdr(1, qer_id=1), update_pdr(2, qer_id=2), ie(T_REMOVE_QER, [also_9]),
+                   ie(T_REMOVE_QER, [ie(T_QER_ID, struct.pack('>I', 8))]))
+        assert m and cause(m) == CAUSE_ACCEPTED, 'Remove QER: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        assert seen_by_qfi(r, [5000, 6000] * 3, payload) == {1: 3, 2: 3}, 'without the common QERs'
+    finally:
+        U.delete(s)
 
 
 @test

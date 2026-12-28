@@ -1714,6 +1714,48 @@ void ogs_pfcp_pdr_associate_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer)
     ogs_assert(qer);
 
     pdr->qer = qer;
+    pdr->num_of_other_qer = 0;
+}
+
+bool ogs_pfcp_pdr_add_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer)
+{
+    int i;
+
+    ogs_assert(pdr);
+    ogs_assert(qer);
+
+    if (!pdr->qer) {
+        pdr->qer = qer;
+        return true;
+    }
+    if (pdr->qer == qer)
+        return true;
+    for (i = 0; i < pdr->num_of_other_qer; i++)
+        if (pdr->other_qer[i] == qer)
+            return true;
+    if (pdr->num_of_other_qer == OGS_ARRAY_SIZE(pdr->other_qer))
+        return false;
+    pdr->other_qer[pdr->num_of_other_qer++] = qer;
+    if (qer->qfi)
+        ogs_pfcp_qer_mark_pdrs(qer);
+    return true;
+}
+
+void ogs_pfcp_qer_mark_pdrs(ogs_pfcp_qer_t *qer)
+{
+    ogs_pfcp_pdr_t *pdr = NULL;
+    int i;
+
+    ogs_assert(qer);
+
+    ogs_list_for_each(&qer->sess->pdr_list, pdr) {
+        for (i = 0; i < pdr->num_of_other_qer; i++) {
+            if (pdr->other_qer[i] == qer && !pdr->qer->qfi) {
+                pdr->other_qer[i] = pdr->qer;
+                pdr->qer = qer;
+            }
+        }
+    }
 }
 
 void ogs_pfcp_pdr_set_ip_multicast(ogs_pfcp_pdr_t *pdr, const ogs_pfcp_ip_multicast_flow_t *flow, int num_of_flow)
@@ -2248,7 +2290,7 @@ void ogs_pfcp_urr_remove_all(ogs_pfcp_sess_t *sess)
 /* A QER whose burst allowance is smaller than this would never pass a full size packet */
 #define OGS_PFCP_QER_RATE_MIN_BURST 3000
 
-bool ogs_pfcp_qer_rate_allow(ogs_pfcp_qer_t *qer, bool downlink, uint32_t octets, ogs_time_t now, uint32_t default_window_ms)
+static bool rate_has_room(ogs_pfcp_qer_t *qer, bool downlink, uint32_t octets, ogs_time_t now, uint32_t default_window_ms)
 {
     uint64_t rate;
     uint32_t window_ms;
@@ -2276,10 +2318,47 @@ bool ogs_pfcp_qer_rate_allow(ogs_pfcp_qer_t *qer, bool downlink, uint32_t octets
     }
     qer->meter[dir].last = now;
 
-    if (qer->meter[dir].tokens < octets)
-        return false;
+    return qer->meter[dir].tokens >= octets;
+}
 
-    qer->meter[dir].tokens -= octets;
+static void rate_take(ogs_pfcp_qer_t *qer, bool downlink, uint32_t octets)
+{
+    if (downlink ? qer->mbr.downlink : qer->mbr.uplink)
+        qer->meter[downlink ? 1 : 0].tokens -= octets;
+}
+
+bool ogs_pfcp_qer_rate_allow(ogs_pfcp_qer_t *qer, bool downlink, uint32_t octets, ogs_time_t now, uint32_t default_window_ms)
+{
+    if (!rate_has_room(qer, downlink, octets, now, default_window_ms))
+        return false;
+    rate_take(qer, downlink, octets);
+    return true;
+}
+
+static bool gate_is_closed(const ogs_pfcp_qer_t *qer, bool downlink)
+{
+    return (downlink ? qer->gate_status.downlink : qer->gate_status.uplink) == OGS_PFCP_GATE_CLOSE;
+}
+
+bool ogs_pfcp_pdr_qers_allow(
+        ogs_pfcp_pdr_t *pdr, bool downlink, uint32_t octets, ogs_time_t now, uint32_t default_window_ms)
+{
+    int i;
+
+    ogs_assert(pdr);
+
+    if (!pdr->qer)
+        return true;
+    if (gate_is_closed(pdr->qer, downlink) || !rate_has_room(pdr->qer, downlink, octets, now, default_window_ms))
+        return false;
+    for (i = 0; i < pdr->num_of_other_qer; i++)
+        if (gate_is_closed(pdr->other_qer[i], downlink) ||
+                !rate_has_room(pdr->other_qer[i], downlink, octets, now, default_window_ms))
+            return false;
+
+    rate_take(pdr->qer, downlink, octets);
+    for (i = 0; i < pdr->num_of_other_qer; i++)
+        rate_take(pdr->other_qer[i], downlink, octets);
     return true;
 }
 
@@ -2345,6 +2424,17 @@ ogs_pfcp_qer_t *ogs_pfcp_qer_find_or_add(
     return qer;
 }
 
+static void pdr_forget_qer(ogs_pfcp_pdr_t *pdr, const ogs_pfcp_qer_t *qer)
+{
+    int i;
+
+    if (pdr->qer == qer)
+        pdr->qer = pdr->num_of_other_qer ? pdr->other_qer[--pdr->num_of_other_qer] : NULL;
+    for (i = 0; i < pdr->num_of_other_qer; i++)
+        if (pdr->other_qer[i] == qer)
+            pdr->other_qer[i--] = pdr->other_qer[--pdr->num_of_other_qer];
+}
+
 void ogs_pfcp_qer_remove(ogs_pfcp_qer_t *qer)
 {
     ogs_pfcp_sess_t *sess = NULL;
@@ -2356,8 +2446,7 @@ void ogs_pfcp_qer_remove(ogs_pfcp_qer_t *qer)
 
     ogs_list_remove(&sess->qer_list, qer);
     ogs_list_for_each(&sess->pdr_list, pdr)
-        if (pdr->qer == qer)
-            pdr->qer = NULL;
+        pdr_forget_qer(pdr, qer);
 
     if (qer->id_node)
         ogs_pool_free(&qer->sess->qer_id_pool, qer->id_node);

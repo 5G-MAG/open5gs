@@ -305,23 +305,10 @@ void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t 
         return;
     }
 
-    /* The Maximum Bitrate of the QER is enforced on the MBS session's flow */
-    if (!sess && pdr->qer && !upf_mbs_qer_admits(pdr->qer, recvbuf->len, ogs_get_monotonic_time())) {
-        ogs_debug("MBS data discarded: the Maximum Bitrate of the QER is used up");
-        ogs_pkbuf_free(recvbuf);
-        return;
-    }
-
-    /* TS 29.244 clause 5.4.2 and 8.2.7: a closed downlink gate of the QER drops the packet */
-    if (pdr->qer && pdr->qer->gate_status.downlink == OGS_PFCP_GATE_CLOSE) {
-        ogs_debug("DL packet dropped, the gate of QER[%d] is closed", pdr->qer->id);
-        ogs_pkbuf_free(recvbuf);
-        return;
-    }
-
-    /* TS 29.244 clause 7.5.2.5: the maximum bit rate of the QER is enforced, a packet above it is dropped */
-    if (sess && pdr->qer && !ogs_pfcp_qer_rate_allow(pdr->qer, true, recvbuf->len, ogs_get_monotonic_time(), upf_self()->qer_averaging_window)) {
-        ogs_debug("DL packet dropped, QER[%d] is above its maximum bit rate", pdr->qer->id);
+    /* TS 29.244 clauses 5.4.2, 7.5.2.5 and 8.2.7: a closed downlink gate, or the maximum bit rate, of a QER drops the packet */
+    if (sess ? !ogs_pfcp_pdr_qers_allow(pdr, true, recvbuf->len, ogs_get_monotonic_time(), upf_self()->qer_averaging_window) :
+            !upf_mbs_qers_admit(pdr, recvbuf->len, ogs_get_monotonic_time())) {
+        ogs_debug("DL packet dropped by a QER of PDR[%d]: its gate is closed, or it is above its maximum bit rate", pdr->id);
         ogs_pkbuf_free(recvbuf);
         return;
     }
@@ -716,17 +703,10 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
         far = pdr->far;
         ogs_assert(far);
 
-        /* TS 29.244 clause 5.4.2 and 8.2.7: a closed uplink gate of the QER drops the packet */
+        /* TS 29.244 clauses 5.4.2, 7.5.2.5 and 8.2.7: a closed uplink gate, or the maximum bit rate, of a QER drops the packet */
         if (pdr->src_if == OGS_PFCP_INTERFACE_ACCESS &&
-            pdr->qer && pdr->qer->gate_status.uplink == OGS_PFCP_GATE_CLOSE) {
-            ogs_debug("UL packet dropped, the gate of QER[%d] is closed", pdr->qer->id);
-            goto cleanup;
-        }
-
-        /* TS 29.244 clause 7.5.2.5: the maximum bit rate of the QER is enforced, a packet above it is dropped */
-        if (pdr->src_if == OGS_PFCP_INTERFACE_ACCESS && pdr->qer &&
-            !ogs_pfcp_qer_rate_allow(pdr->qer, false, pkbuf->len, ogs_get_monotonic_time(), upf_self()->qer_averaging_window)) {
-            ogs_debug("UL packet dropped, QER[%d] is above its maximum bit rate", pdr->qer->id);
+            !ogs_pfcp_pdr_qers_allow(pdr, false, pkbuf->len, ogs_get_monotonic_time(), upf_self()->qer_averaging_window)) {
+            ogs_debug("UL packet dropped by a QER of PDR[%d]: its gate is closed, or it is above its maximum bit rate", pdr->id);
             goto cleanup;
         }
 
@@ -1336,9 +1316,7 @@ void upf_gtp_deliver_copy(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_gtp2_header
 
     if (!(pdr->far->apply_action & (OGS_PFCP_APPLY_ACTION_FORW | OGS_PFCP_APPLY_ACTION_BUFF)))
         return;
-    if (pdr->qer && (pdr->qer->gate_status.downlink == OGS_PFCP_GATE_CLOSE ||
-                !ogs_pfcp_qer_rate_allow(pdr->qer, true, pkbuf->len, ogs_get_monotonic_time(),
-                    upf_self()->qer_averaging_window)))
+    if (!ogs_pfcp_pdr_qers_allow(pdr, true, pkbuf->len, ogs_get_monotonic_time(), upf_self()->qer_averaging_window))
         return;
 
     /* each copy gets the GTP-U header of its PDU session, and may stay in the buffer of the FAR */

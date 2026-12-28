@@ -269,8 +269,8 @@ static void add_mbs(mbs_request_t *mbs, buffers_t *b,
     }
     pdr->far_id.presence = 1;
     pdr->far_id.u32 = 1;
-    pdr->qer_id.presence = 1;
-    pdr->qer_id.u32 = 2;
+    pdr->qer_id[0].presence = 1;
+    pdr->qer_id[0].u32 = 2;
     create_qer(qer, 2, mbs->associated_qfi);
     if (mbs->urr) {
         pdr->urr_id[0].presence = 1;
@@ -343,8 +343,8 @@ static upf_sess_t *establish(int n, const char *gnb, mbs_request_t *mbs)
     pdr->pdi.ue_ip_address.len = 5;
     pdr->far_id.presence = 1;
     pdr->far_id.u32 = 1;
-    pdr->qer_id.presence = 1;
-    pdr->qer_id.u32 = 1;
+    pdr->qer_id[0].presence = 1;
+    pdr->qer_id[0].u32 = 1;
     create_qer(&req->create_qer[0], 1, DEFAULT_QFI);
     req->pdn_type.presence = 1;
     req->pdn_type.u8 = OGS_PDU_SESSION_TYPE_IPV4;
@@ -1067,8 +1067,8 @@ static uint32_t forward_indirectly(upf_sess_t *sess, uint32_t teid, const char *
     pdr->pdi.local_f_teid.len = 1;
     pdr->far_id.presence = 1;
     pdr->far_id.u32 = FORWARDING_ID;
-    pdr->qer_id.presence = 1;
-    pdr->qer_id.u32 = 1;
+    pdr->qer_id[0].presence = 1;
+    pdr->qer_id[0].u32 = 1;
     far->presence = 1;
     far->far_id.presence = 1;
     far->far_id.u32 = FORWARDING_ID;

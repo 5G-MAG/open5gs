@@ -397,7 +397,7 @@ def get_cells(cells):
             tlv_more = "7"
         if ie_type == 'Activate Predefined Rules' or ie_type == 'Deactivate Predefined Rules':
             tlv_more = "3"
-    if ie_type == 'URR ID' and comment.find('Several IEs within the same IE type may be present') != -1:
+    if ie_type in ('URR ID', 'QER ID') and comment.find('Several IEs within the same IE type may be present') != -1:
         tlv_more = "7"
 
     if int(tlv_more) > int(type_list[ie_type]["max_tlv_more"]):

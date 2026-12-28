@@ -46,8 +46,9 @@ ssize_t upf_mbs_tunnel_recv(ogs_socket_t fd, void *buf, unsigned int mtu, unsign
 bool upf_mbs_far_drops_packets(const ogs_pfcp_far_t *far);
 
 /* Whether a packet of \p octets of the MBS data of a flow, at the monotonic time \p now, is within the Maximum Bitrate of
- * its QER, measured over the averaging window as for a unicast flow (TS 23.501 V19.9.0 clause 5.7.3.6) */
-bool upf_mbs_qer_admits(ogs_pfcp_qer_t *qer, uint32_t octets, ogs_time_t now);
+ * each QER of its PDR, measured over the averaging window as for a unicast flow (TS 23.501 V19.9.0 clause 5.7.3.6), and
+ * their gates are open */
+bool upf_mbs_qers_admit(ogs_pfcp_pdr_t *pdr, uint32_t octets, ogs_time_t now);
 
 void upf_n4mb_handle_session_deletion_request(
         upf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,

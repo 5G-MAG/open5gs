@@ -399,6 +399,23 @@ static void build_ip_multicast(
     }
 }
 
+void ogs_pfcp_build_qer_ids(ogs_pfcp_tlv_qer_id_t *message, const ogs_pfcp_pdr_t *pdr)
+{
+    int i;
+
+    ogs_assert(message);
+    ogs_assert(pdr);
+
+    if (!pdr->qer)
+        return;
+    message[0].presence = 1;
+    message[0].u32 = pdr->qer->id;
+    for (i = 0; i < pdr->num_of_other_qer; i++) {
+        message[i + 1].presence = 1;
+        message[i + 1].u32 = pdr->other_qer[i]->id;
+    }
+}
+
 void ogs_pfcp_build_create_pdr(
     ogs_pfcp_tlv_create_pdr_t *message, int i, ogs_pfcp_pdr_t *pdr)
 {
@@ -529,10 +546,7 @@ void ogs_pfcp_build_create_pdr(
         message->urr_id[j].u32 = pdr->urr[j]->id;
     }
 
-    if (pdr->qer) {
-        message->qer_id.presence = 1;
-        message->qer_id.u32 = pdr->qer->id;
-    }
+    ogs_pfcp_build_qer_ids(message->qer_id, pdr);
 
     // IP Multicast Addressing Info in PDI IE. The IEs are encoded as TS 29.244 V18.10.0 figures 8.2.137-1 and
     // 8.2.138-1 draw them, not copied from the structure, which holds an IPv6 address after the IPv4 one.

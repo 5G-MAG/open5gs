@@ -165,6 +165,9 @@ typedef struct ogs_pfcp_qer_s ogs_pfcp_qer_t;
 typedef struct ogs_pfcp_bar_s ogs_pfcp_bar_t;
 typedef struct ogs_pfcp_srr_s ogs_pfcp_srr_t;
 
+/* The QERs of one PDR */
+#define OGS_PFCP_MAX_QER_OF_PDR 8
+
 typedef struct ogs_pfcp_pdr_s {
     ogs_pfcp_object_t       obj;
 
@@ -220,7 +223,10 @@ typedef struct ogs_pfcp_pdr_s {
     int                     num_of_urr;
     ogs_pfcp_urr_t          *urr[OGS_MAX_NUM_OF_URR];
 
+    /* The QERs of the PDR: the one that has a QFI, if any, is qer. The packets pass those of all of them. */
     ogs_pfcp_qer_t          *qer;
+    int                     num_of_other_qer;
+    ogs_pfcp_qer_t          *other_qer[OGS_PFCP_MAX_QER_OF_PDR - 1];
 
     int                     num_of_flow;
     struct {
@@ -614,7 +620,16 @@ void ogs_pfcp_pdr_reorder_by_precedence(
         ogs_pfcp_pdr_t *pdr, ogs_pfcp_precedence_t precedence);
 void ogs_pfcp_pdr_associate_far(ogs_pfcp_pdr_t *pdr, ogs_pfcp_far_t *far);
 void ogs_pfcp_pdr_associate_urr(ogs_pfcp_pdr_t *pdr, ogs_pfcp_urr_t *urr);
+/* The only QER of the PDR */
 void ogs_pfcp_pdr_associate_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer);
+/* One more QER of the PDR; false when it has OGS_PFCP_MAX_QER_OF_PDR */
+bool ogs_pfcp_pdr_add_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer);
+/* The PDRs of the QER \p qer, that has a QFI, have it as their qer */
+void ogs_pfcp_qer_mark_pdrs(ogs_pfcp_qer_t *qer);
+/* Whether the QERs of the PDR let a packet of \p octets pass in the direction: all their gates are open, and none is above
+ * its maximum bit rate. A packet that one of them drops does not count in the others. */
+bool ogs_pfcp_pdr_qers_allow(
+        ogs_pfcp_pdr_t *pdr, bool downlink, uint32_t octets, ogs_time_t now, uint32_t default_window_ms);
 /* The IP multicast flows of \p pdr are \p num_of_flow copies of \p flow, instead of those that it had */
 void ogs_pfcp_pdr_set_ip_multicast(ogs_pfcp_pdr_t *pdr, const ogs_pfcp_ip_multicast_flow_t *flow, int num_of_flow);
 void ogs_pfcp_pdr_remove(ogs_pfcp_pdr_t *pdr);

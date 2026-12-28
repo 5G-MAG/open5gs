@@ -728,8 +728,7 @@ bool upf_iptv_receive_uplink(upf_sess_t *sess, const ogs_gtp2_header_desc_t *hea
             break;
     if (!pdr)
         return false;
-    if (pdr->qer && (pdr->qer->gate_status.uplink == OGS_PFCP_GATE_CLOSE ||
-                !ogs_pfcp_qer_rate_allow(pdr->qer, false, pkbuf->len, ogs_get_monotonic_time(), upf_self()->qer_averaging_window)))
+    if (!ogs_pfcp_pdr_qers_allow(pdr, false, pkbuf->len, ogs_get_monotonic_time(), upf_self()->qer_averaging_window))
         return true;
     if (upf_igmp_mld_parse(&message, pkbuf->data, pkbuf->len) != OGS_OK)
         return true;

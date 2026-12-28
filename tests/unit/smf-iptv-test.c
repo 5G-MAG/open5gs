@@ -328,8 +328,8 @@ static const char *rules(smf_sess_t *sess, int i)
             add("data ");
         }
         add("%s %u", action_of(sess, pdr->far_id.u32), pdr->precedence.u32);
-        if (pdr->qer_id.presence) {
-            ogs_pfcp_qer_t *qer = ogs_pfcp_qer_find(&sess->pfcp, pdr->qer_id.u32);
+        if (pdr->qer_id[0].presence) {
+            ogs_pfcp_qer_t *qer = ogs_pfcp_qer_find(&sess->pfcp, pdr->qer_id[0].u32);
 
             add(" QFI %d", qer ? qer->qfi : -1);
         }

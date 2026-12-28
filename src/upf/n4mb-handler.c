@@ -1293,6 +1293,18 @@ static bool _creates_far(const ogs_pfcp_session_modification_request_t *req, uin
     return false;
 }
 
+static bool _removes_qer_of(const ogs_pfcp_session_modification_request_t *req, const ogs_pfcp_pdr_t *pdr)
+{
+    int i;
+
+    if (pdr->qer && _removes_qer(req, pdr->qer->id))
+        return true;
+    for (i = 0; i < pdr->num_of_other_qer; i++)
+        if (_removes_qer(req, pdr->other_qer[i]->id))
+            return true;
+    return false;
+}
+
 static bool _creates_qer(const ogs_pfcp_session_modification_request_t *req, uint32_t id)
 {
     size_t i;
@@ -1418,10 +1430,10 @@ static int _check_flow_changes(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_session_
                 !(ogs_pfcp_far_find(&mbs_sess->pfcp, u->far_id.u32) && !_removes_far(req, u->far_id.u32)) &&
                 !_creates_far(req, u->far_id.u32))
             FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_FAR_ID_TYPE);
-        if (u->qer_id.presence &&
-                !(ogs_pfcp_qer_find(&mbs_sess->pfcp, u->qer_id.u32) && !_removes_qer(req, u->qer_id.u32)) &&
-                !_creates_qer(req, u->qer_id.u32))
-            FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_QER_ID_TYPE);
+        for (j = 0; j < OGS_ARRAY_SIZE(u->qer_id) && u->qer_id[j].presence; j++)
+            if (!(ogs_pfcp_qer_find(&mbs_sess->pfcp, u->qer_id[j].u32) && !_removes_qer(req, u->qer_id[j].u32)) &&
+                    !_creates_qer(req, u->qer_id[j].u32))
+                FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_QER_ID_TYPE);
         if (u->pdi.presence) {
             if (!u->pdi.source_interface.presence)
                 FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_MISSING, OGS_PFCP_SOURCE_INTERFACE_TYPE);
@@ -1464,7 +1476,7 @@ static int _check_flow_changes(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_session_
         u = _updates_pdr(req, pdr->id);
         if (!(u && u->far_id.presence) && pdr->far && _removes_far(req, pdr->far->id))
             FAIL(OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, OGS_PFCP_FAR_ID_TYPE);
-        if (!(u && u->qer_id.presence) && pdr->qer && _removes_qer(req, pdr->qer->id))
+        if (!(u && u->qer_id[0].presence) && _removes_qer_of(req, pdr))
             FAIL(OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, OGS_PFCP_QER_ID_TYPE);
     }
 
@@ -1491,10 +1503,10 @@ static int _check_flow_changes(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_session_
         if (!(ogs_pfcp_far_find(&mbs_sess->pfcp, c->far_id.u32) && !_removes_far(req, c->far_id.u32)) &&
                 !_creates_far(req, c->far_id.u32))
             FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_FAR_ID_TYPE);
-        if (c->qer_id.presence &&
-                !(ogs_pfcp_qer_find(&mbs_sess->pfcp, c->qer_id.u32) && !_removes_qer(req, c->qer_id.u32)) &&
-                !_creates_qer(req, c->qer_id.u32))
-            FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_QER_ID_TYPE);
+        for (j = 0; j < OGS_ARRAY_SIZE(c->qer_id) && c->qer_id[j].presence; j++)
+            if (!(ogs_pfcp_qer_find(&mbs_sess->pfcp, c->qer_id[j].u32) && !_removes_qer(req, c->qer_id[j].u32)) &&
+                    !_creates_qer(req, c->qer_id[j].u32))
+                FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_QER_ID_TYPE);
         if (_check_flow_pdi(mbs_sess, &c->pdi, cause_value, offending_ie_value) != OGS_OK)
             return OGS_ERROR;
         if (_unknown_application_id(&c->pdr_id, &c->pdi)) {
@@ -1642,8 +1654,14 @@ static void _update_pdrs(upf_mbs_sess_t *mbs_sess, ogs_pfcp_session_modification
             ogs_pfcp_pdr_reorder_by_precedence(pdr, u->precedence.u32);
         if (u->far_id.presence)
             ogs_pfcp_pdr_associate_far(pdr, ogs_pfcp_far_find(&mbs_sess->pfcp, u->far_id.u32));
-        if (u->qer_id.presence)
-            ogs_pfcp_pdr_associate_qer(pdr, ogs_pfcp_qer_find(&mbs_sess->pfcp, u->qer_id.u32));
+        /* TS 29.244 V19.6.0 table 7.5.4.2-1: “When present, this IE shall contain the list of all the QER IDs to be associated to the PDR.” */
+        if (u->qer_id[0].presence) {
+            size_t j;
+
+            ogs_pfcp_pdr_associate_qer(pdr, ogs_pfcp_qer_find(&mbs_sess->pfcp, u->qer_id[0].u32));
+            for (j = 1; j < OGS_ARRAY_SIZE(u->qer_id) && u->qer_id[j].presence; j++)
+                ogs_assert(ogs_pfcp_pdr_add_qer(pdr, ogs_pfcp_qer_find(&mbs_sess->pfcp, u->qer_id[j].u32)));
+        }
         if (u->outer_header_removal.presence) {
             memset(&pdr->outer_header_removal, 0, sizeof(pdr->outer_header_removal));
             pdr->outer_header_removal_len = ogs_min(u->outer_header_removal.len, sizeof(pdr->outer_header_removal));
@@ -2066,13 +2084,15 @@ bool upf_mbs_far_drops_packets(const ogs_pfcp_far_t *far)
     return far && (far->apply_action & OGS_PFCP_APPLY_ACTION_DROP);
 }
 
-bool upf_mbs_qer_admits(ogs_pfcp_qer_t *qer, uint32_t octets, ogs_time_t now)
+bool upf_mbs_qers_admit(ogs_pfcp_pdr_t *pdr, uint32_t octets, ogs_time_t now)
 {
-    /* No averaging window comes over N4mb. TS 29.244 V19.6.0 clause 7.5.2.5: "For a GBR QoS flow, as 5QI is not signalled
-     * over N4, one default averaging window shall be pre-configured in the UPF." [Implementation-defined] Jaime (UPV):
-     * For the Session-AMBR of a non-GBR flow the same configured window (upf.qer_averaging_window), as for the unicast
+    /* No averaging window comes over N4mb.
+     * TS 29.244 V19.6.0 clause 7.5.2.5: "For a GBR QoS flow, as 5QI is not signalled over N4, one
+     * default averaging window shall be pre-configured in the UPF."
+     * [Implementation-defined] Jaime (UPV):
+     * For the Session-AMBR of the non-GBR flows the same configured window (upf.qer_averaging_window), as for the unicast
      * flows. */
-    return ogs_pfcp_qer_rate_allow(qer, true, octets, now, upf_self()->qer_averaging_window);
+    return ogs_pfcp_pdr_qers_allow(pdr, true, octets, now, upf_self()->qer_averaging_window);
 }
 
 static void _mbs_tunnel_poll_handler(short when, ogs_socket_t fd, void *data)

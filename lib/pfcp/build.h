@@ -39,6 +39,8 @@ ogs_pkbuf_t *ogs_pfcp_up_build_association_setup_response(uint8_t type,
 void ogs_pfcp_pdrbuf_init(void);
 void ogs_pfcp_pdrbuf_clear(void);
 
+/* The QER IDs of a Create PDR or of an Update PDR, an array of OGS_PFCP_MAX_QER_OF_PDR */
+void ogs_pfcp_build_qer_ids(ogs_pfcp_tlv_qer_id_t *message, const ogs_pfcp_pdr_t *pdr);
 void ogs_pfcp_build_create_pdr(
     ogs_pfcp_tlv_create_pdr_t *message, int i, ogs_pfcp_pdr_t *pdr);
 bool ogs_pfcp_build_created_pdr(

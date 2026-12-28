@@ -310,10 +310,13 @@ static void test_transport_level_marking(int family)
 static void test_mbs_maximum_bitrate_window(void)
 {
     ogs_pfcp_qer_t qer;
+    ogs_pfcp_pdr_t pdr;
     ogs_time_t now = ogs_time_from_sec(1000);
     int i, passed = 0;
 
+    memset(&pdr, 0, sizeof(pdr));
     memset(&qer, 0, sizeof(qer));
+    pdr.qer = &qer;
     qer.mbr.downlink = 1000000;
     upf_self()->qer_averaging_window = 2000;
 
@@ -322,20 +325,22 @@ static void test_mbs_maximum_bitrate_window(void)
         ogs_pfcp_qer_t open;
 
         memset(&open, 0, sizeof(open));
-        CHECK(upf_mbs_qer_admits(&open, 1400, now));
+        pdr.qer = &open;
+        CHECK(upf_mbs_qers_admit(&pdr, 1400, now));
+        pdr.qer = &qer;
     }
 
     for (i = 0; i < 10; i++)
-        passed += upf_mbs_qer_admits(&qer, 1400, now);
+        passed += upf_mbs_qers_admit(&pdr, 1400, now);
     CHECK(passed == 10);
     for (i = 10; i < 200; i++)
-        passed += upf_mbs_qer_admits(&qer, 1400, now);
+        passed += upf_mbs_qers_admit(&pdr, 1400, now);
     CHECK(passed == 250000 / 1400);
 
     /* one second later the rate has given 125 000 octets back */
     passed = 0;
     for (i = 0; i < 200; i++)
-        passed += upf_mbs_qer_admits(&qer, 1400, now + ogs_time_from_sec(1));
+        passed += upf_mbs_qers_admit(&pdr, 1400, now + ogs_time_from_sec(1));
     CHECK(passed == (125000 + 250000 % 1400) / 1400);
 }
 
