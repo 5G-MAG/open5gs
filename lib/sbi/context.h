@@ -95,6 +95,7 @@ typedef struct ogs_sbi_context_s {
         int priority;
         int capacity;
         const char *locality;
+        ogs_time_t recovery_time;
     } nf_profile;
 
     ogs_list_t server_list;
@@ -180,6 +181,7 @@ typedef struct ogs_sbi_nf_instance_s {
 
     char *fqdn;
     char *locality;
+    ogs_time_t recovery_time; /* When it started, 0 if it is not known */
     char *hnrf_uri; /* NRF Only */
 
 #define OGS_SBI_MAX_NUM_OF_IP_ADDRESS 8

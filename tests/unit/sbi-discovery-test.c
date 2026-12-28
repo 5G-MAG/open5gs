@@ -254,6 +254,12 @@ static void test_registered_profile(void)
     service = profile->nf_services->first->data;
     CHECK(profile->is_priority && profile->priority == 12 && profile->is_capacity && profile->capacity == 65535);
     CHECK(profile->locality && !strcmp(profile->locality, "north"));
+    {
+        ogs_time_t started = 0;
+
+        CHECK(profile->recovery_time && ogs_sbi_time_from_string(&started, profile->recovery_time));
+        CHECK(started == ogs_sbi_self()->nf_profile.recovery_time && started <= ogs_time_now() && ogs_time_now() - started < ogs_time_from_sec(60));
+    }
     CHECK(service->is_priority && service->priority == 12 && service->is_capacity && service->capacity == 65535);
     ogs_nnrf_nfm_free_nf_profile(profile);
 }
@@ -469,6 +475,50 @@ static void test_backup_amf(void)
     }
 }
 
+static int num_of_restarted;
+
+static void nf_restarted(ogs_sbi_nf_instance_t *nf_instance)
+{
+    num_of_restarted++;
+    CHECK(!strcmp(nf_instance->id, ID_A) && ogs_time_sec(nf_instance->recovery_time) == 1767225600 + num_of_restarted);
+    /* The profile is the new one and can be used */
+    CHECK(ogs_list_count(&nf_instance->nf_service_list) == 1 &&
+            ((ogs_sbi_nf_service_t *)ogs_list_first(&nf_instance->nf_service_list))->client);
+}
+
+static void discover_started_at(const char *recovery_time)
+{
+    char *text = ogs_msprintf("{\"validityPeriod\":30,\"nfInstances\":[{\"nfInstanceId\":\"" ID_A "\",\"nfType\":\"MB_SMF\",\"nfStatus\":\"REGISTERED\","
+            "\"ipv4Addresses\":[\"127.0.0.21\"]%s%s%s," SERVICES(SERVICE("a", AT("127.0.0.21"))) "}]}",
+            recovery_time ? ",\"recoveryTime\":\"" : "", recovery_time ? recovery_time : "", recovery_time ? "\"" : "");
+    cJSON *json = cJSON_Parse(text);
+    OpenAPI_search_result_t *result = OpenAPI_search_result_parseFromJSON(json);
+
+    ogs_assert(result);
+    ogs_nnrf_disc_handle_nf_discover_search_result(result);
+    OpenAPI_search_result_free(result);
+    cJSON_Delete(json);
+    ogs_free(text);
+}
+
+/* TS 29.510 V19.8.0 clause 6.1.6.2.2: “This may be used to detect a restart of a NF and to trigger appropriate actions” */
+static void test_restart(void)
+{
+    ogs_sbi_restart_set_cb(nf_restarted);
+    discover_started_at("2026-01-01T00:00:01Z");
+    CHECK(num_of_restarted == 1);
+    discover_started_at("2026-01-01T00:00:01Z");
+    CHECK(num_of_restarted == 1);
+    discover_started_at("2026-01-01T01:00:02+01:00");
+    CHECK(num_of_restarted == 2);
+    discover_started_at("2026-01-01T00:00:01Z");
+    discover_started_at(NULL);
+    discover_started_at("then");
+    CHECK(num_of_restarted == 2);
+    ogs_sbi_restart_set_cb(NULL);
+    forget_all();
+}
+
 /* Those with what is preferred are the ones to choose, and all of them if none has it */
 static void test_preferences(void)
 {
@@ -542,6 +592,7 @@ int main(void)
     test_amf_set();
     test_backup_amf();
     test_preferences();
+    test_restart();
 
     ogs_sbi_context_final();
     ogs_app_terminate();

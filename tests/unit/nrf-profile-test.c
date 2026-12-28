@@ -148,6 +148,31 @@ static void test_backup_amf(void)
     de_register('1');
 }
 
+/* TS 29.510 V19.8.0 clause 6.1.6.2.2: “The NRF shall notify NFs subscribed to receiving notifications of changes of the NF profile, if the NF
+ * recoveryTime or the nfStatus is changed.” */
+static void test_new_recovery_time(void)
+{
+#define STARTED(time) "\"recoveryTime\":\"2026-01-01T00:00:" time "Z\""
+    request("POST", "nnrf-nfm/v1/subscriptions", "{\"nfStatusNotificationUri\":\"http://127.0.0.4:7777/nnrf-nfm/v1/nf-status-notify\","
+            "\"reqNfInstanceId\":\"00000000-bbbb-41ed-8000-000000000001\",\"reqNfType\":\"SMF\",\"subscrCond\":{\"nfType\":\"AMF\"}}");
+    CHECK(answer.status == 201);
+
+    memset(&notified, 0, sizeof(notified));
+    CHECK(put('1', STARTED("01")) == 201);
+    CHECK(notified.num == 1 && !strcmp(notified.event, "NF_REGISTERED") && !strcmp(notified.recovery_time, "2026-01-01T00:00:01.000000Z"));
+
+    /* The same profile, with another load */
+    CHECK(put('1', STARTED("01") ",\"load\":7,\"loadTimeStamp\":\"2026-01-01T00:00:02Z\"") == 200 && notified.num == 1);
+
+    CHECK(put('1', STARTED("30")) == 200 && notified.num == 2);
+    CHECK(!strcmp(notified.event, "NF_PROFILE_CHANGED") && !strcmp(notified.recovery_time, "2026-01-01T00:00:30.000000Z"));
+
+    request_with_query("PATCH", "nnrf-nfm/v1/nf-instances/" AMF_ID "1", NULL, OGS_SBI_CONTENT_PATCH_TYPE,
+            "[{\"op\":\"replace\",\"path\":\"/recoveryTime\",\"value\":\"2026-01-01T00:00:45Z\"}]");
+    CHECK(answer.status == 204 && notified.num == 3 && !strcmp(notified.recovery_time, "2026-01-01T00:00:45.000000Z"));
+    de_register('1');
+}
+
 int main(void)
 {
     static const char config[] =
@@ -166,6 +191,7 @@ int main(void)
     peer_init("127.0.0.10", (ogs_fsm_handler_t)nrf_state_operational);
 
     test_backup_amf();
+    test_new_recovery_time();
 
     printf("%s: %d checks, %d failures\n", failures ? "FAILED" : "OK", checks, failures);
     return failures ? 1 : 0;

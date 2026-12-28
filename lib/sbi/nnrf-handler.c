@@ -112,6 +112,13 @@ bool ogs_nnrf_nfm_handle_nf_profile(
         nf_instance->fqdn = ogs_strdup(NFProfile->fqdn);
     if (NFProfile->locality)
         nf_instance->locality = ogs_strdup(NFProfile->locality);
+    nf_instance->recovery_time = 0;
+    if (NFProfile->recovery_time && !ogs_sbi_time_from_string(
+                &nf_instance->recovery_time, NFProfile->recovery_time)) {
+        ogs_error("[%s] Invalid recoveryTime [%s] in NFProfile",
+                NFProfile->nf_instance_id, NFProfile->recovery_time);
+        nf_instance->recovery_time = 0;
+    }
 
     nf_instance->priority = NFProfile->is_priority ?
         NFProfile->priority : OGS_SBI_DEFAULT_PRIORITY;
@@ -1344,6 +1351,7 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
          NotificationData->nf_profile)) {
 
         OpenAPI_nf_profile_t *NFProfile = NULL;
+        ogs_time_t recovery_time;
         bool nf_instance_created = false;
 
         NFProfile = NotificationData->nf_profile;
@@ -1419,6 +1427,7 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
             }
         }
 
+        recovery_time = nf_instance->recovery_time;
         if (ogs_nnrf_nfm_handle_nf_profile(nf_instance, NFProfile) == false) {
             ogs_error("[%s] (NRF-notify) Invalid NFProfile [type:%s]",
                     NFProfile->nf_instance_id,
@@ -1460,6 +1469,8 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
         default:
             break;
         }
+
+        ogs_sbi_restart_check(nf_instance, recovery_time);
 
     } else if (NotificationData->event ==
             OpenAPI_notification_event_type_NF_DEREGISTERED) {
@@ -1514,6 +1525,7 @@ void ogs_nnrf_disc_handle_nf_discover_search_result(
 
     OpenAPI_list_for_each(SearchResult->nf_instances, node) {
         OpenAPI_nf_profile_t *NFProfile = NULL;
+        ogs_time_t recovery_time;
         bool nf_instance_created = false;
 
         if (!node->data) continue;
@@ -1570,6 +1582,7 @@ void ogs_nnrf_disc_handle_nf_discover_search_result(
         }
 
         if (NF_INSTANCE_ID_IS_OTHERS(nf_instance->id)) {
+            recovery_time = nf_instance->recovery_time;
             if (ogs_nnrf_nfm_handle_nf_profile(
                         nf_instance, NFProfile) == false) {
                 ogs_error("[%s] (NRF-discover) Invalid NFProfile [type:%s]",
@@ -1612,6 +1625,8 @@ void ogs_nnrf_disc_handle_nf_discover_search_result(
                     NFProfile->nf_instance_id,
                     OpenAPI_nf_type_ToString(NFProfile->nf_type),
                     nf_instance->time.validity_duration);
+
+            ogs_sbi_restart_check(nf_instance, recovery_time);
         }
     }
 }

@@ -94,6 +94,27 @@ static cJSON *copy_profile(const nrf_event_t *e)
     return profile;
 }
 
+/*
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “The NRF shall notify NFs subscribed to
+ * receiving notifications of changes of the NF profile, if the NF recoveryTime
+ * or the nfStatus is changed.” The load, which changes all the time, does not
+ * count.
+ */
+static bool is_same_profile(const cJSON *a, const cJSON *b)
+{
+    cJSON *i = cJSON_Duplicate(a, 1), *j = cJSON_Duplicate(b, 1);
+    bool is_same;
+
+    cJSON_DeleteItemFromObjectCaseSensitive(i, "load");
+    cJSON_DeleteItemFromObjectCaseSensitive(i, "loadTimeStamp");
+    cJSON_DeleteItemFromObjectCaseSensitive(j, "load");
+    cJSON_DeleteItemFromObjectCaseSensitive(j, "loadTimeStamp");
+    is_same = cJSON_Compare(i, j, 1);
+    cJSON_Delete(i);
+    cJSON_Delete(j);
+    return is_same;
+}
+
 void nrf_nf_state_will_register(ogs_fsm_t *s, nrf_event_t *e)
 {
     bool handled = false;
@@ -316,8 +337,17 @@ void nrf_nf_state_registered(ogs_fsm_t *s, nrf_event_t *e)
                          * still valid - only this one update was bad).
                          */
                         cJSON_Delete(profile);
-                    } else if (profile)
+                    } else if (profile) {
+                        bool changed = !is_same_profile(
+                                nf_instance->profile, profile);
+
                         nrf_access_token_set_profile(nf_instance, profile);
+                        if (changed)
+                            ogs_expect(true ==
+                                nrf_nnrf_nfm_send_nf_status_notify_all(
+                        OpenAPI_notification_event_type_NF_PROFILE_CHANGED,
+                                    nf_instance));
+                    }
                     break;
 
                 CASE(OGS_SBI_HTTP_METHOD_DELETE)

@@ -66,6 +66,7 @@ void ogs_sbi_context_init(OpenAPI_nf_type_e nf_type)
 
     self.nf_profile.priority = OGS_SBI_DEFAULT_PRIORITY;
     self.nf_profile.capacity = OGS_SBI_DEFAULT_CAPACITY;
+    self.nf_profile.recovery_time = ogs_time_now();
 
     /* Add SELF NF-Instance */
     self.nf_instance = ogs_sbi_nf_instance_add();
@@ -2220,6 +2221,7 @@ void ogs_sbi_nf_instance_build_default(ogs_sbi_nf_instance_t *nf_instance)
 
     nf_instance->priority = ogs_sbi_self()->nf_profile.priority;
     nf_instance->capacity = ogs_sbi_self()->nf_profile.capacity;
+    nf_instance->recovery_time = ogs_sbi_self()->nf_profile.recovery_time;
     if (ogs_sbi_self()->nf_profile.locality) {
         nf_instance->locality = ogs_strdup(ogs_sbi_self()->nf_profile.locality);
         ogs_assert(nf_instance->locality);

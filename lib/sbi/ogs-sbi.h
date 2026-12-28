@@ -170,6 +170,7 @@
 #include "sbi/client.h"
 #include "sbi/context.h"
 #include "sbi/discovery.h"
+#include "sbi/restart.h"
 #include "sbi/json-body.h"
 #include "sbi/jwt.h"
 #include "sbi/oauth2.h"
