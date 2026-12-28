@@ -28,6 +28,7 @@
 #include "mbs-nrf.h"
 #include "mbs-upf-nrf.h"
 #include "mbs-restore.h"
+#include "mbs-retained.h"
 #include "mbs-charging.h"
 #include "mbs-chf.h"
 #include "mbs-redirect.h"
@@ -200,6 +201,7 @@ void smf_context_final(void)
     smf_ue_remove_all();
     smf_mbs_ngran_restoration_remove_all();
     smf_mbs_sess_remove_all();
+    smf_mbs_retained_final();
     smf_tmgi_remove_all();
     smf_iptv_config_final();
     smf_vn_config_final();
@@ -1470,6 +1472,31 @@ int smf_context_parse_config(void)
                     }
                     self.has_mbs_context_retry_delay = true;
                     self.mbs_context_retry_delay = (int)seconds;
+                } else if (!strcmp(smf_key, "mbsRemovalRetry")) {
+                    /* The removal of the QoS flows of an MBS session that an MB-UPF has not taken is retained and sent again; no clause says
+                     * how long to wait or how often to try, so it is the operator's: 10 seconds and 5 times unless given.
+                     * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.4.1. */
+                    ogs_yaml_iter_t retry_iter;
+                    const char *delay = NULL, *retries = NULL;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &retry_iter);
+                    while (ogs_yaml_iter_next(&retry_iter)) {
+                        const char *retry_key = ogs_yaml_iter_key(&retry_iter);
+                        ogs_assert(retry_key);
+                        if (!strcmp(retry_key, "delay")) {
+                            delay = ogs_yaml_iter_value(&retry_iter);
+                        } else if (!strcmp(retry_key, "retries")) {
+                            retries = ogs_yaml_iter_value(&retry_iter);
+                        } else {
+                            ogs_error("unknown key `smf.mbsRemovalRetry.%s`", retry_key);
+                            return OGS_ERROR;
+                        }
+                    }
+                    if (!smf_mbs_retained_configure(delay ? atoi(delay) : 10, retries ? atoi(retries) : 5)) {
+                        ogs_error("`smf.mbsRemovalRetry` [delay: %s, retries: %s] is not acceptable: both are positive numbers",
+                                delay ? delay : "", retries ? retries : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "tsnCuc")) {
                     /* this SMF is a CUC (Centralized User Configuration) for the TSN in the transport network: TS 23.501 clause 5.28a and Annex M; default false */
                     self.tsn_cuc = ogs_yaml_iter_bool(&smf_iter);
@@ -5777,6 +5804,8 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
         ogs_list_for_each_safe(&smf_mbs_sess->mbs_qos_flow_list, next_qos_flow, qos_flow)
             smf_mbs_qos_flow_free(qos_flow);
     }
+
+    smf_mbs_retained_clear(smf_mbs_sess, 0);
 
     {
         smf_mbs_fsa_id_t *fsa_id = NULL, *next_fsa_id = NULL;

@@ -28,6 +28,7 @@
 // NOTE (borieher): Needed for the SBI request
 #include "sbi-path.h"
 #include "mbs-restore.h"
+#include "mbs-retained.h"
 #include "mbs-legs.h"
 #include "mbs-charging.h"
 #include "mbs-chf.h"
@@ -453,6 +454,7 @@ uint8_t smf_n4mb_handle_session_modification_response(
 {
     uint8_t cause_value = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
     uint64_t modify_flags;
+    uint32_t xid;
 
     ogs_assert(mbs_sess);
     ogs_assert(xact);
@@ -461,6 +463,7 @@ uint8_t smf_n4mb_handle_session_modification_response(
     ogs_debug("N4mb Session Modification Response");
 
     modify_flags = xact->modify_flags;
+    xid = xact->xid;
     ogs_pfcp_xact_commit(xact);
 
     if (rsp->cause.presence) {
@@ -478,6 +481,12 @@ uint8_t smf_n4mb_handle_session_modification_response(
         ogs_error("N4mb Session Modification Response: No Cause");
         cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
     }
+
+    /* [Implementation-defined] the removal of QoS flows that the MB-UPF refused is retained: it is sent again later, as the removal of an
+     * MBS PCC rule does not fail (src/smf/mbs-retained.c). "Session context not found" is not: the MB-UPF has no session, and the
+     * restoration gives it the state of the MB-SMF. */
+    smf_mbs_retained_answered(mbs_sess, xid, cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED ? SMF_MBS_RETAINED_ACCEPTED :
+            cause_value == OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND ? SMF_MBS_RETAINED_NO_SESSION : SMF_MBS_RETAINED_REFUSED);
 
     /* [Implementation-defined] Jaime (UPV): what the CP function does when the UP function refuses a PFCP Session
      * Modification is not specified: TS 29.244 V19.6.0 clause 6.3.3.3 has the UP function keep its context "as if the

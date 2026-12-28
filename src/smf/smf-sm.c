@@ -39,6 +39,7 @@
 #include "mbs-aoi.h"
 #include "mbs-subsc.h"
 #include "mbs-restore.h"
+#include "mbs-retained.h"
 #include "mbs-tmgi.h"
 #include "mbs-pcf.h"
 #include "mbs-chf.h"
@@ -468,6 +469,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
     case SMF_EVT_MBS_CONTEXT_RETRY:
         smf_mbs_context_retry_expired();
+        break;
+
+    case SMF_EVT_MBS_RETAINED_RETRY:
+        smf_mbs_retained_retry_expired();
         break;
 
     case SMF_EVT_MBS_TMGI_EXPIRY:

@@ -19,6 +19,7 @@
 
 #include "context.h"
 #include "mbs-restore.h"
+#include "mbs-retained.h"
 #include "mbs-legs.h"
 #include "mbs-n3mb.h"
 #include "sbi-path.h"
@@ -787,7 +788,9 @@ int smf_mbs_sess_restore_n4mb(smf_mbs_sess_t *mbs_sess)
     ogs_assert(mbs_sess);
     ogs_assert(mbs_sess->pfcp_node);
 
-    /* a new PFCP session at the MB-UPF: the request goes with SEID 0 (TS 29.244 V18.10.0 clause 7.2.2.4.2) */
+    /* a new PFCP session at the MB-UPF: the request goes with SEID 0 (TS 29.244 V18.10.0 clause 7.2.2.4.2); it has the flows that the
+     * MB-SMF has, so what was retained to be removed at the old one is not */
+    smf_mbs_retained_clear(mbs_sess, mbs_sess->smf_n4mb_seid);
     mbs_sess->restoring = true;
     mbs_sess->upf_n4mb_seid = 0;
     ogs_info("MBS Session mbsSessionRef[%s]: restoring its PFCP session at the MB-UPF", mbs_sess->mbs_session_ref);

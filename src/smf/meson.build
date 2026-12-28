@@ -88,6 +88,7 @@ libsmf_sources = files('''
     mbs-legs.h
     mbs-n3mb.h
     mbs-restore.h
+    mbs-retained.h
     mbs-tmgi.h
     mbs-charging.h
     mbs-chf.h
@@ -160,6 +161,7 @@ libsmf_sources = files('''
     mbs-legs.c
     mbs-n3mb.c
     mbs-restore.c
+    mbs-retained.c
     mbs-tmgi.c
     mbs-charging.c
     mbs-chf.c

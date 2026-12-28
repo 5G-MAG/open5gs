@@ -21,6 +21,7 @@
 #include "pfcp-path.h"
 #include "mbs-legs.h"
 #include "mbs-restore.h"
+#include "mbs-retained.h"
 #include "n4mb-handler.h"
 #include "mbs-chf.h"
 
@@ -1426,6 +1427,8 @@ static void mbs_sess_5gc_timeout_in_scope(ogs_pfcp_xact_t *xact, void *data)
                 NULL, "Gateway Timeout", strerror, NULL);
         }
         ogs_free(strerror);
+        /* a removal of QoS flows that the MB-UPF did not answer is retained for a new attempt */
+        smf_mbs_retained_answered(mbs_sess, xact->xid, SMF_MBS_RETAINED_REFUSED);
         break;
     case OGS_PFCP_SESSION_DELETION_REQUEST_TYPE:
         // TODO (borieher): Add identifiers depending on TMGI or SSM as MBS Session ID
@@ -1588,6 +1591,10 @@ static int n4mb_send_session_modification_request(
 
     rv = ogs_pfcp_xact_commit(xact);
     ogs_expect(rv == OGS_OK);
+
+    /* the removal of QoS flows that this request asks for is retained until the MB-UPF has done it */
+    if (rv == OGS_OK && mod->flows)
+        smf_mbs_retained_sent(mbs_sess, xact->xid, xact->local_seid, mod->flows);
 
     return rv;
 }

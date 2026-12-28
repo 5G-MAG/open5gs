@@ -157,6 +157,12 @@ smf:
 #  mbsOverload:
 #    requests: 2000
 #    seconds: 1
+  # The removal of the QoS flows of an MBS session that an MB-UPF refused, or did not answer, is retained and sent again (TS 29.537 clause
+  # 5.2.4.1: the removal of an MBS PCC rule does not fail and is performed when it is possible): after `delay` seconds (10 if absent), up to
+  # `retries` times (5 if absent). No clause says how long to wait or how often to try.
+#  mbsRemovalRetry:
+#    delay: 10
+#    retries: 5
   # Whether the congestion of mbsRateLimit and mbsOverload is that of the NF instance (`nf`: the answers have the causes NF_CONGESTION_RISK and
   # NF_CONGESTION) or of its service instance (`service`, the default: NF_SERVICE_CONGESTION_RISK and NF_SERVICE_CONGESTION), TS 29.500 table 5.2.7.2-1.
 #  mbsCongestionScope: service

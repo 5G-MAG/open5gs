@@ -33,6 +33,7 @@
 #include "mbs-subsc.h"
 #include "mbs-n3mb.h"
 #include "mbs-restore.h"
+#include "mbs-retained.h"
 #include "mbs-tmgi.h"
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
@@ -11982,6 +11983,162 @@ out:
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* The identifiers of the PDRs that the N4mb Session Modification Request of xact removes; returns how many */
+static int removed_pdrs_sent(ogs_pfcp_xact_t *xact, uint16_t *ids, int max)
+{
+    ogs_pkbuf_t *pkbuf = ogs_pkbuf_copy(xact->seq[0].pkbuf);
+    ogs_pfcp_message_t *msg = pkbuf ? ogs_pfcp_parse_msg(pkbuf) : NULL;
+    int n = 0;
+
+    while (msg && n < max && n < OGS_ARRAY_SIZE(msg->pfcp_session_modification_request.remove_pdr) &&
+            msg->pfcp_session_modification_request.remove_pdr[n].presence) {
+        ids[n] = msg->pfcp_session_modification_request.remove_pdr[n].pdr_id.u16;
+        n++;
+    }
+    if (msg)
+        ogs_pfcp_message_free(msg);
+    if (pkbuf)
+        ogs_pkbuf_free(pkbuf);
+    return n;
+}
+
+/*
+ * TS 29.537 V19.4.0 clause 5.2.4.1: “the removal of MBS PCC rule(s) shall not fail. The NF service consumer (MB-SMF) shall retain the MBS PCC rule(s) removal request and perform the related necessary actions/procedures in the network when it is possible.”
+ * The removal of the QoS flows of an MBS PCC rule that the MB-UPF refuses (a change of the flows that removes one) is retained: it is sent
+ * again, with the identifiers of the rules that it removes, after smf.mbsRemovalRetry.delay, and given up after smf.mbsRemovalRetry.retries
+ * refusals. The MB-UPF that has no session is not asked again (the restoration gives it the state of the MB-SMF).
+ */
+static void test_df607e5111ab_a_removal_that_the_mb_upf_refused_is_retained_and_sent_again(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    const char *new_info = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}";
+    ogs_pfcp_node_t *node = mbs_sess ? mbs_sess->pfcp_node : NULL;
+    ogs_pfcp_xact_t *xact;
+    OpenAPI_list_t *items;
+    uint16_t first[8], again[8];
+    int n_first, n_again, i;
+
+    CHECK(mbs_sess != NULL && node != NULL);
+    if (!mbs_sess || !node)
+        return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    mbs_sess->upf_n4mb_seid = 0x1234;
+    ogs_pfcp_xact_init();
+    memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
+    CHECK(smf_mbs_retained_configure(1, 2));
+
+    /* one flow less: the Modification removes the flow of the second media component; the MB-UPF refuses it */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServInfo", NULL, new_info));
+    CHECK(smf_nmbsmf_mbs_session_patch_apply(mbs_sess, (ogs_sbi_stream_t *)&tmgi_stream, NULL, items, true));
+    free_patch_items(items);
+    xact = ogs_list_last(&node->local_list);
+    CHECK(ogs_list_count(&node->local_list) == 1 && xact);
+    if (!xact)
+        goto out;
+    n_first = removed_pdrs_sent(xact, first, 8);
+    CHECK(n_first >= 1);
+    CHECK(smf_mbs_retained_count(mbs_sess) == 0);
+    answer_modification(mbs_sess, xact, OGS_PFCP_CAUSE_REQUEST_REJECTED);
+    CHECK(ogs_list_count(&node->local_list) == 0);
+    CHECK(smf_mbs_retained_count(mbs_sess) == 1);
+    CHECK(smf_mbs_retained_retry_scheduled());
+
+    /* the wait is over: the removal goes again, the same rules */
+    smf_mbs_retained_retry_expired();
+    CHECK(smf_mbs_retained_count(mbs_sess) == 0);
+    xact = ogs_list_last(&node->local_list);
+    CHECK(ogs_list_count(&node->local_list) == 1 && xact);
+    if (!xact)
+        goto out;
+    n_again = removed_pdrs_sent(xact, again, 8);
+    CHECK(n_again == n_first);
+    for (i = 0; i < n_again && i < n_first; i++)
+        CHECK(again[i] == first[i]);
+
+    /* refused again: retained again (the second refusal; two attempts to send it again are allowed) */
+    answer_modification(mbs_sess, xact, OGS_PFCP_CAUSE_REQUEST_REJECTED);
+    CHECK(smf_mbs_retained_count(mbs_sess) == 1);
+    smf_mbs_retained_retry_expired();
+    xact = ogs_list_last(&node->local_list);
+    CHECK(ogs_list_count(&node->local_list) == 1 && xact);
+    if (!xact)
+        goto out;
+
+    /* the third refusal gives it up: nothing is sent again */
+    answer_modification(mbs_sess, xact, OGS_PFCP_CAUSE_REQUEST_REJECTED);
+    CHECK(smf_mbs_retained_count(mbs_sess) == 0);
+    smf_mbs_retained_retry_expired();
+    CHECK(ogs_list_count(&node->local_list) == 0);
+
+    /* accepted at the first try: nothing is retained */
+    CHECK(smf_mbs_retained_configure(1, 2));
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServInfo", NULL, serv_info_2_text));
+    CHECK(smf_nmbsmf_mbs_session_patch_apply(mbs_sess, (ogs_sbi_stream_t *)&tmgi_stream, NULL, items, true));
+    free_patch_items(items);
+    xact = ogs_list_last(&node->local_list);
+    if (xact)
+        answer_modification(mbs_sess, xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServInfo", NULL, new_info));
+    CHECK(smf_nmbsmf_mbs_session_patch_apply(mbs_sess, (ogs_sbi_stream_t *)&tmgi_stream, NULL, items, true));
+    free_patch_items(items);
+    xact = ogs_list_last(&node->local_list);
+    CHECK(xact != NULL);
+    if (xact)
+        answer_modification(mbs_sess, xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(smf_mbs_retained_count(mbs_sess) == 0);
+
+    /* "Session context not found": the MB-UPF has no session to take it, the restoration gives it the state of the MB-SMF */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServInfo", NULL, serv_info_2_text));
+    CHECK(smf_nmbsmf_mbs_session_patch_apply(mbs_sess, (ogs_sbi_stream_t *)&tmgi_stream, NULL, items, true));
+    free_patch_items(items);
+    xact = ogs_list_last(&node->local_list);
+    if (xact)
+        answer_modification(mbs_sess, xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServInfo", NULL, new_info));
+    CHECK(smf_nmbsmf_mbs_session_patch_apply(mbs_sess, (ogs_sbi_stream_t *)&tmgi_stream, NULL, items, true));
+    free_patch_items(items);
+    xact = ogs_list_last(&node->local_list);
+    CHECK(xact != NULL);
+    if (xact)
+        answer_modification(mbs_sess, xact, OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND);
+    CHECK(smf_mbs_retained_count(mbs_sess) == 0);
+
+    /* a request that the MB-UPF did not answer is retained as a refused one, and a restoration drops what was retained for the old PFCP session */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServInfo", NULL, serv_info_2_text));
+    CHECK(smf_nmbsmf_mbs_session_patch_apply(mbs_sess, (ogs_sbi_stream_t *)&tmgi_stream, NULL, items, true));
+    free_patch_items(items);
+    xact = ogs_list_last(&node->local_list);
+    if (xact)
+        answer_modification(mbs_sess, xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServInfo", NULL, new_info));
+    CHECK(smf_nmbsmf_mbs_session_patch_apply(mbs_sess, (ogs_sbi_stream_t *)&tmgi_stream, NULL, items, true));
+    free_patch_items(items);
+    xact = ogs_list_last(&node->local_list);
+    CHECK(xact != NULL);
+    if (xact) {
+        smf_mbs_retained_answered(mbs_sess, xact->xid, SMF_MBS_RETAINED_REFUSED);     /* what the timeout of the request does */
+        CHECK(smf_mbs_retained_count(mbs_sess) == 1);
+        smf_mbs_retained_clear(mbs_sess, mbs_sess->smf_n4mb_seid);                   /* what the restoration does */
+        CHECK(smf_mbs_retained_count(mbs_sess) == 0);
+    }
+
+out:
+    ogs_pfcp_xact_delete_all(node);
+    ogs_pfcp_xact_final();
+    mbs_sess->upf_n4mb_seid = 0;
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.6, step 3: "The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer service operation (MBS
  * Session ID, [Area Session ID], N2 SM message container (TMGI, [QoS profile(s) for multicast MBS session], [MBS Service Area],
  * [Area Session Id])) to the AMF(s)." */
@@ -13925,6 +14082,7 @@ int main(void)
     test_activity_status_is_taken_with_the_update();
     test_multicast_session_created_without_activity_status_is_active();
     test_refused_apply_action_is_sent_once_more();
+    test_df607e5111ab_a_removal_that_the_mb_upf_refused_is_retained_and_sent_again();
     test_multicast_area_update_goes_to_the_joined_ues();
     test_activation_goes_once_to_each_joined_pdu_session();
     test_activation_sets_up_a_deactivated_user_plane();

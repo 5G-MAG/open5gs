@@ -1310,6 +1310,7 @@ typedef struct smf_mbs_sess_s {
     char *pcf_patch_json;       /* the Update waiting for the answer of the PCF: its patch items, as a JSON array */
     char *pcf_report_json;      /* the MbsErrorReport that waits to be sent to the PCF, as JSON */
     char *pcf_report_sent;      /* the one that is in flight */
+    ogs_list_t retained_list;    /* smf_mbs_retained_t (src/smf/mbs-retained.c): the removals of QoS flows that an MB-UPF has not taken yet */
     struct smf_mbs_pcc_s *pcc;  /* the MBS PCC rules of the MBS Policy Decision of the PCF (src/smf/mbs-pcc.c), NULL for none */
 
     /* The charging session of the MBS session at the CHF (src/smf/mbs-chf.c), NULL when MBS charging does not use a CHF */
