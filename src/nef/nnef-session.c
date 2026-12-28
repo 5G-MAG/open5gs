@@ -431,7 +431,7 @@ char *nef_session_af_create_rsp(const char *producer_body, unsigned features, bo
  * A service area the MB-SMF reduced goes to the AF in the MbsSessionUpdateResp.
  * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.3.
  */
-char *nef_session_af_update_rsp(const char *producer_body)
+char *nef_session_af_update_rsp(const char *producer_body, const char *requested_ext_area)
 {
     cJSON *rsp = producer_body ? cJSON_Parse(producer_body) : NULL, *session = NULL, *out = NULL, *area = NULL;
     char *text = NULL;
@@ -442,7 +442,19 @@ char *nef_session_af_update_rsp(const char *producer_body)
         ogs_assert(out);
         area = cJSON_GetObjectItemCaseSensitive(session, "redMbsServArea");
         if (area) {
-            cJSON_AddItemToObject(out, "reducedMbsServArea", cJSON_Duplicate(area, 1));
+            /*
+             * Why: an AF that gave the service area of its update as geographical areas or civic addresses is told the reduced
+             * area in that form, as the one of the two attributes (they are mutually exclusive) that is for that form.
+             * Basis: 3GPP TS 29.522 V19.7.0, clause 5.20.5.2.10.
+             */
+            cJSON *requested = requested_ext_area ? cJSON_Parse(requested_ext_area) : NULL;
+            cJSON *kept = requested ? nef_area_reduced_external(requested, area) : NULL;
+
+            if (kept)
+                cJSON_AddItemToObject(out, "reducedExtMbsServArea", kept);
+            else
+                cJSON_AddItemToObject(out, "reducedMbsServArea", cJSON_Duplicate(area, 1));
+            cJSON_Delete(requested);
         } else {
             area = cJSON_GetObjectItemCaseSensitive(session, "extRedMbsServArea");
             if (area)
@@ -2093,8 +2105,10 @@ static void handle_session_response(nef_res_t *res, ogs_sbi_stream_t *stream, og
             res->pcf_text = NULL;
         }
     } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_PATCH)) {
+        /* the area of the update in the external form is what the reduced area is told in, if the AF gave it in that form */
         char *af_body = response->status == OGS_SBI_HTTP_STATUS_OK && (res->supp_feat & NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA) ?
-                nef_session_af_update_rsp(content) : NULL;
+                nef_session_af_update_rsp(content, res->pending_ext_area && strcmp(res->pending_ext_area, "null") ?
+                        res->pending_ext_area : NULL) : NULL;
 
         /* the MB-SMF holds the new service area, which is what the next modification of it is applied to */
         if (res->pending_ext_area) {

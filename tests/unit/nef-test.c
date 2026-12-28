@@ -2362,6 +2362,39 @@ static void test_23d3c7b4fe01_the_part_of_an_element_in_the_tiles_that_the_reduc
  * NEF API stay with the NEF, and the attributes the MB-SMF API adds to the data type are not the AF's to set.
  * TS 29.522 V19.7.0 clause 4.4.29.3.2: “the NEF shall interact with the MB-SMF using the Nmbsmf_MBSSession service API to request the creation of a corresponding MBS session at the MB-SMF as specified in 3GPP TS 29.532 [52];”
  */
+/*
+ * Case 722c8f8947de: the answer of an update of the service area of a session reduces the area in the form in which the AF gave it: an AF
+ * that gave geographical areas or civic addresses in its update is told the reduced area as reducedExtMbsServArea (the elements that the
+ * MB-SMF kept), and one that gave it in another form, or none, as reducedMbsServArea; the two are never together.
+ * TS 29.522 V19.7.0 clause 5.20.5.2.10: “When present, it shall contain the reduced external MBS Service Area in which the MBS session has been updated.”
+ * TS 29.522 V19.7.0 clause 5.20.5.2.10: “These attributes are mutually exclusive.”
+ */
+static void test_722c8f8947de_the_update_answer_names_the_reduced_area_in_the_external_form_of_the_update(void)
+{
+    const char *civic = "{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"GE\"},{\"country\":\"CH\",\"A1\":\"VD\"}]}";
+    const char *tai = "{\"taiList\":[" GM_T1 "," GM_T2 "]}";
+    const char *kept_geneva = "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":[" GM_T1 "]}}}";
+    const char *kept_other = "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":[" GM_T3 "]}}}";
+    const char *kept_ext = "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"extRedMbsServArea\":{\"civicAddressList\":[{\"country\":\"CH\"}]}}}";
+
+    /* the AF gave civic addresses: the MB-SMF kept Geneva, and that is what it is told, in the form of its request */
+    CHECK(json_is(nef_session_af_update_rsp(kept_geneva, civic),
+            "{\"reducedExtMbsServArea\":{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"GE\"}]}}"));
+    /* an AF that gave a service area in the other forms, or none in the update, is told the reduced area as before */
+    CHECK(json_is(nef_session_af_update_rsp(kept_geneva, tai),
+            "{\"reducedMbsServArea\":{\"taiList\":[" GM_T1 "]}}"));
+    CHECK(json_is(nef_session_af_update_rsp(kept_geneva, NULL),
+            "{\"reducedMbsServArea\":{\"taiList\":[" GM_T1 "]}}"));
+    /* nothing of what the AF asked for is kept in a tile that can be told in its form: the area goes in the other attribute */
+    CHECK(json_is(nef_session_af_update_rsp(kept_other, civic),
+            "{\"reducedMbsServArea\":{\"taiList\":[" GM_T3 "]}}"));
+    /* the area that the MB-SMF itself gave in the external form is told as it is, whatever the AF gave */
+    CHECK(json_is(nef_session_af_update_rsp(kept_ext, civic),
+            "{\"reducedExtMbsServArea\":{\"civicAddressList\":[{\"country\":\"CH\"}]}}"));
+    /* an area that was not reduced is not told */
+    CHECK(nef_session_af_update_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\"}}", civic) == NULL);
+}
+
 static void test_session_translation(void)
 {
     cJSON *af = cJSON_Parse("{\"afId\":\"af\",\"suppFeat\":\"3\",\"mbsSession\":{\"serviceType\":\"BROADCAST\","
@@ -2466,12 +2499,12 @@ static void test_session_translation(void)
      * The update answer carries the reduced MBS service area, if the MB-SMF reduced it.
      * TS 29.522 V19.7.0 clause 4.4.29.3.3: “an HTTP "200 OK" status code with the response body including the reduced MBS Service Area information within the MbsSessionUpdateResp data structure.”
      */
-    CHECK(json_is(nef_session_af_update_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":[]}}}"),
+    CHECK(json_is(nef_session_af_update_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":[]}}}", NULL),
             "{\"reducedMbsServArea\":{\"taiList\":[]}}"));
-    CHECK(json_is(nef_session_af_update_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"extRedMbsServArea\":{}}}"),
+    CHECK(json_is(nef_session_af_update_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"extRedMbsServArea\":{}}}", NULL),
             "{\"reducedExtMbsServArea\":{}}"));
-    CHECK(nef_session_af_update_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\"}}") == NULL);
-    CHECK(nef_session_af_update_rsp(NULL) == NULL);
+    CHECK(nef_session_af_update_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\"}}", NULL) == NULL);
+    CHECK(nef_session_af_update_rsp(NULL, NULL) == NULL);
 
     /*
      * The subscription request goes to the MB-SMF with the NEF as its notification URI, and the AF has the resource back with the
@@ -3892,6 +3925,7 @@ int main(void)
     test_session_5mbs2();
     test_session_translation();
     test_23d3c7b4fe01_the_part_of_an_element_in_the_tiles_that_the_reduced_area_holds_is_told();
+    test_722c8f8947de_the_update_answer_names_the_reduced_area_in_the_external_form_of_the_update();
     test_session_policy_authorization();
     test_session_pcf_binding();
     test_session_pcf_routing_binding_d957f8104333();

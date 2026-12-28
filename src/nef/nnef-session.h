@@ -145,8 +145,10 @@ int nef_session_area_patch(cJSON *items, const char *held, char **patch_text, ch
 char *nef_session_patch_contact_pcf(const char *patch_text);
 /* The ProblemDetails of the PCF or the MB-SMF with the cause the API of the NEF has for it; NULL if there is nothing to translate */
 char *nef_session_af_problem(const char *producer_body);
-/* The MbsSessionUpdateResp for the AF from the UpdateRspData the MB-SMF answered; NULL if the service area was not reduced */
-char *nef_session_af_update_rsp(const char *producer_body);
+/* The MbsSessionUpdateResp for the AF from the UpdateRspData the MB-SMF answered; NULL if the service area was not reduced.
+ * \p requested_ext_area is the service area the AF gave in the update as geographical areas or civic addresses (NULL if it gave
+ * a service area in another form, or none): the reduced area then goes in that form, as reducedExtMbsServArea. */
+char *nef_session_af_update_rsp(const char *producer_body, const char *requested_ext_area);
 
 /* The StatusSubscribeReqData for the MB-SMF from the MbsSessionSubsc \p af, with \p callback as the notification URI */
 char *nef_session_build_subscribe(cJSON *af, const char *callback);
