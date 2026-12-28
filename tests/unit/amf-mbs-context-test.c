@@ -36,7 +36,7 @@ static const char *test_config =
     "  level: error\n"
     "global:\n"
     "  max:\n"
-    "    ue: 64\n"
+    "    ue: 1024\n"
     "amf:\n"
     "  sbi:\n"
     "    server:\n"
@@ -1319,6 +1319,50 @@ static void test_method_not_taken_by_an_mbs_broadcast_resource(void)
     CHECK(bc_allow[0] == 0);
 }
 
+/*
+ * Case 9c52423ca8db: the AMF holds the MBS sessions of 800 concurrently operating groups, and a multicast session is activated at
+ * every NG-RAN node of the area, so the contexts it keeps for the nodes are those of 800 sessions at each of two nodes.
+ * TS 22.261 V19.15.0 clause 6.13.2: “The 5G system shall be able to support broadcast/multicast of voice, data and video group communication, allowing at least 800 concurrently operating groups per geographic area.”
+ */
+static void test_9c52423ca8db_the_amf_holds_800_groups_at_every_node(void)
+{
+    enum { GROUPS = 800 };
+    amf_gnb_t *a = make_gnb(0x200), *b = make_gnb(0x201);
+    amf_mbs_multicast_gnb_context_t *ctx = NULL, *next = NULL;
+    amf_mbs_context_t **broadcast = ogs_calloc(GROUPS, sizeof(*broadcast));
+    char service_id[8];
+    int i, refused = 0, refused_broadcast = 0;
+
+    CHECK(ogs_global_conf()->max.mbs.mbs_sessions >= GROUPS);
+    for (i = 0; i < GROUPS; i++) {
+        ogs_tmgi_t tmgi;
+
+        snprintf(service_id, sizeof(service_id), "%06x", 0x1000 + i);
+        tmgi = make_tmgi(service_id);
+        if (!amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, a))
+            refused++;
+        if (!amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, b))
+            refused++;
+        broadcast[i] = amf_mbs_context_create(&tmgi);
+        if (!broadcast[i])
+            refused_broadcast++;
+    }
+    CHECK(refused == 0);
+    CHECK(refused_broadcast == 0);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_multicast_gnb_context_list) == 2 * GROUPS - refused);
+
+    ogs_list_for_each_safe(&amf_self()->amf_mbs_multicast_gnb_context_list, next, ctx)
+        amf_mbs_multicast_gnb_context_remove(ctx);
+    for (i = 0; i < GROUPS; i++)
+        if (broadcast[i])
+            amf_mbs_context_remove(broadcast[i]);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_context_list));
+    ogs_free(broadcast);
+    ogs_free(a);
+    ogs_free(b);
+}
+
 static void test_final_frees_contexts(void)
 {
     ogs_tmgi_t t1 = make_tmgi("000001"), t2 = make_tmgi("000002");
@@ -1355,6 +1399,7 @@ int main(void)
     test_notify_of_a_failure_of_the_ran_node();
     test_n2_message_transfer_response_waits_for_the_ran();
     test_method_not_taken_by_an_mbs_broadcast_resource();
+    test_9c52423ca8db_the_amf_holds_800_groups_at_every_node();
     test_final_frees_contexts();
 
     ogs_sbi_context_final();

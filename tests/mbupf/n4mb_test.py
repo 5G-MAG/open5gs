@@ -73,7 +73,7 @@ class Upf:
         self.pre_net()
         self.start()
 
-    def write_config(self, port_yaml, extra_upf='', gtpu_port=None, gtpu6=None, gtpu_only6=False, gtpu_wild=False, tunnel_addr='127.0.0.31', no_ipv4=False, max_peer=None):
+    def write_config(self, port_yaml, extra_upf='', gtpu_port=None, gtpu6=None, gtpu_only6=False, gtpu_wild=False, tunnel_addr='127.0.0.31', no_ipv4=False, max_peer=None, max_mbs_sessions=None):
         text = ("""logger:
   level: debug
   file:
@@ -96,16 +96,17 @@ upf:
       port: %s
 %s""" % (self.log, '        port: %d\n' % gtpu_port if gtpu_port else '', '      - address: %s\n' % gtpu6 if gtpu6 else '', tunnel_addr, port_yaml, extra_upf))
         if max_peer:
-            text = text.replace('global:\n', 'global:\n  max:\n    peer: %d\n' % max_peer, 1)
+            # the pool of GTP-U nodes holds max.peer nodes and one for the low layer SSM of each of max.mbs.mbs_sessions sessions
+            text = text.replace('global:\n', 'global:\n  max:\n    peer: %d\n%s' % (max_peer, '    mbs:\n      mbs_sessions: %d\n' % max_mbs_sessions if max_mbs_sessions else ''), 1)
         if gtpu_wild:
             text = text.replace('  gtpu:\n    server:\n      - address: 127.0.0.31\n', '  gtpu:\n    server:\n      - address: 0.0.0.0\n')
         if gtpu_only6:
             text = text.replace('  gtpu:\n    server:\n      - address: 127.0.0.31\n', '  gtpu:\n    server:\n      - address: fd00::31\n')
         open(self.cfg, 'w').write(text)
 
-    def restart(self, port_yaml='0', extra_upf='', gtpu_port=None, gtpu6=None, gtpu_only6=False, gtpu_wild=False, max_peer=None):
+    def restart(self, port_yaml='0', extra_upf='', gtpu_port=None, gtpu6=None, gtpu_only6=False, gtpu_wild=False, max_peer=None, max_mbs_sessions=None):
         self.stop()
-        self.write_config(port_yaml, extra_upf, gtpu_port, gtpu6, gtpu_only6, gtpu_wild, max_peer=max_peer)
+        self.write_config(port_yaml, extra_upf, gtpu_port, gtpu6, gtpu_only6, gtpu_wild, max_peer=max_peer, max_mbs_sessions=max_mbs_sessions)
         self.start()
 
     def start(self):
@@ -375,17 +376,32 @@ def t_U01_3_missing_node_id():
 
 @test
 def t_U01_1_pool_exhausted_is_not_a_missing_ie():
-    # max.mbs.mbs_sessions defaults to 20: the 21st session is refused for lack of resources, not for a missing IE
+    # max.mbs.mbs_sessions defaults to 1024 (TS 22.261 clause 6.13.2: at least 800 concurrently operating groups): the next
+    # session is refused for lack of resources, not for a missing IE
     seids = []
     try:
-        for i in range(20):
+        for i in range(1024):
             seids.append(accepted(U.establish(good(cp_seid=0x2000 + i)), 'session %d' % i))
-        r = U.establish(good(cp_seid=0x2100))
+        r = U.establish(good(cp_seid=0x6100))
         assert r and cause(r) == CAUSE_NO_RESOURCES, 'cause %s' % (cause(r) if r else None)
     finally:
         for sid in seids:
             U.delete(sid)
-    accepted_and_deleted(U.establish(good(cp_seid=0x2200)), 'after the sessions were deleted')
+    accepted_and_deleted(U.establish(good(cp_seid=0x6200)), 'after the sessions were deleted')
+
+
+@test
+def t_9c52423ca8db_the_mb_upf_holds_800_concurrently_operating_groups():
+    # Case 9c52423ca8db. Each MBS session has the GTP-U node of its low layer SSM, so the sessions of 800 groups need as many nodes
+    # as the pool of GTP-U peers (64 by default) cannot give; with the configuration as it is shipped all 800 are accepted.
+    # TS 22.261 V19.15.0 clause 6.13.2: “The 5G system shall be able to support broadcast/multicast of voice, data and video group communication, allowing at least 800 concurrently operating groups per geographic area.”
+    seids = []
+    try:
+        for i in range(800):
+            seids.append(accepted(U.establish(good(cp_seid=0x4000 + i)), 'group %d' % i))
+    finally:
+        for sid in seids:
+            U.delete(sid)
 
 
 @test
@@ -3178,14 +3194,16 @@ def t_mbs_multicast_parameters_need_destination_interface_and_outer_header_creat
 @test
 def t_far_node_failure_is_not_a_success_cause():
     """Rule creation/modification Failure (cl. 8.2.1): "if a received Rule failed to be stored and be applied in the UP function"."""
-    # three GTP nodes in all (the UPF keeps three NF instances, itself, the NRF and the SCP, in a pool of the same size):
-    # three unicast peers take them, and the node of an allocated low layer SSM has none
-    U.restart(max_peer=3)
+    # five GTP nodes in all (the UPF keeps three NF instances, itself, the NRF and the SCP, in a pool of the same size; the pool
+    # of GTP-U nodes holds max.peer = 3 nodes and one for the low layer SSM of each of the 2 sessions that max.mbs.mbs_sessions
+    # allows): five unicast peers take them, and the node of an allocated low layer SSM has none
+    U.restart(max_peer=3, max_mbs_sessions=2)
     try:
         cfar = ie(T_CREATE_FAR, [ie(T_FAR_ID, struct.pack('>I', 1)), ie(T_APPLY, struct.pack('>H', APPLY_MBSU)),
                                  add_unicast(1, 0x1111, '127.0.0.41'), add_unicast(2, 0x2222, '127.0.0.42'),
-                                 add_unicast(3, 0x3333, '127.0.0.43')])
-        s = accepted(U.establish(replace_ie(mc_request(0xfc01, b'\x02' + V4G, None, flags=0x00), T_CREATE_FAR, cfar)), 'three peers')
+                                 add_unicast(3, 0x3333, '127.0.0.43'), add_unicast(4, 0x4444, '127.0.0.44'),
+                                 add_unicast(5, 0x5555, '127.0.0.45')])
+        s = accepted(U.establish(replace_ie(mc_request(0xfc01, b'\x02' + V4G, None, flags=0x00), T_CREATE_FAR, cfar)), 'five peers')
         try:
             r = U.establish(good(0xfc02))
             assert U.alive()

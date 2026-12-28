@@ -466,9 +466,12 @@ void amf_context_init(void)
     ogs_pool_init(&amf_mbs_context_pool, ogs_global_conf()->max.mbs.mbs_sessions);
     ogs_list_init(&self.amf_mbs_context_list);
 
-    // No clause governs this pool's own size; it follows the sibling amf_mbs_context_pool above: the configured
-    // maximum number of MBS sessions (max.mbs.mbs_sessions).
-    ogs_pool_init(&amf_mbs_multicast_gnb_context_pool, ogs_global_conf()->max.mbs.mbs_sessions);
+    // There is one of these for each NG-RAN node that a multicast MBS session (and each of its areas) is activated at, so the pool
+    // holds the configured maximum number of MBS sessions for each NG-RAN node the AMF serves, not one for all of them: with the
+    // 800 groups of the requirement it holds the contexts of 800 sessions at every node.
+    // Basis: 3GPP TS 22.261 V19.15.0, clause 6.13.2.
+    ogs_pool_init(&amf_mbs_multicast_gnb_context_pool,
+            ogs_global_conf()->max.mbs.mbs_sessions * ogs_global_conf()->max.peer);
     ogs_list_init(&self.amf_mbs_multicast_gnb_context_list);
     ogs_list_init(&self.amf_mbs_comm_pending_list);
     ogs_list_init(&self.amf_mbs_comm_transfer_list);
@@ -4651,7 +4654,7 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
     ogs_pool_id_calloc(&amf_mbs_multicast_gnb_context_pool, &ctx);
     if (!ctx) {
         ogs_error("Maximum number of MBS Multicast gNB Contexts[%lu] reached",
-                (unsigned long)ogs_global_conf()->max.mbs.mbs_sessions);
+                (unsigned long)(ogs_global_conf()->max.mbs.mbs_sessions * ogs_global_conf()->max.peer));
         return NULL;
     }
 

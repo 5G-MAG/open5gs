@@ -42,7 +42,7 @@ static const char *test_config =
     "  level: error\n"
     "global:\n"
     "  max:\n"
-    "    ue: 64\n"
+    "    ue: 1024\n"
     "amf:\n"
     "  sbi:\n"
     "    server:\n"
@@ -114,7 +114,7 @@ static int amf_context_setup(void)
  * The streams of the consumer. A stream is open from the moment a handler is given it until the response is sent on it, as
  * a stream of the SBI server is, and ogs_sbi_stream_find_by_id() finds it only then.
  */
-#define NUM_STREAMS 64
+#define NUM_STREAMS 2048
 
 typedef struct fake_stream_s {
     ogs_sbi_stream_common_t common;     /* must come first: the SBI code reads the stream as this */

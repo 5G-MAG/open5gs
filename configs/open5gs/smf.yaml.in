@@ -8,8 +8,8 @@ global:
     ue: 1024  # The number of UE can be increased depending on memory size.
 #    peer: 64
 #    mbs:
-#      tmgis: 20
-#      mbs_sessions: 20
+#      tmgis: 1024         # 1024 when absent (TS 22.261 clause 6.13.2: at least 800 concurrently operating groups)
+#      mbs_sessions: 1024  # 1024 when absent
 
 smf:
 #  # Validity of the TMGIs that the MB-SMF allocates or refreshes, in seconds (TS 29.532 clause 5.2.2.2.1, the

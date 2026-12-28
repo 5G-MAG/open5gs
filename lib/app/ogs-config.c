@@ -19,8 +19,13 @@
 
 #include "ogs-app.h"
 
-#define DEFAULT_MAX_NUM_OF_TMGIS 255
-#define DEFAULT_MAX_NUM_OF_MBS_SESSIONS 20
+/*
+ * Why: the 5G system supports 800 concurrently operating groups per geographic area, so the configuration as it is shipped holds
+ * that many MBS sessions and as many TMGIs; 1024 is the next power of two, as for the number of UEs.
+ * Basis: 3GPP TS 22.261 V19.15.0, clause 6.13.2.
+ */
+#define DEFAULT_MAX_NUM_OF_TMGIS 1024
+#define DEFAULT_MAX_NUM_OF_MBS_SESSIONS 1024
 
 static ogs_app_global_conf_t global_conf;
 static ogs_app_local_conf_t local_conf;
@@ -89,6 +94,13 @@ static void recalculate_pool_size(void)
     ogs_app()->pool.gtp_node = ogs_app()->pool.nf;
     if (global_conf.max.gtp_peer)
         ogs_app()->pool.gtp_node = global_conf.max.gtp_peer;
+    /*
+     * Why: the MB-UPF keeps a GTP-U node for the low layer SSM of each MBS session it holds, besides the nodes of its peers,
+     * so the pool has the room for as many MBS sessions as are configured (the 800 groups of the requirement) and does not
+     * run out at the number of peers.
+     * Basis: 3GPP TS 22.261 V19.15.0, clause 6.13.2.
+     */
+    ogs_app()->pool.gtp_node += global_conf.max.mbs.mbs_sessions;
 
     /* Num of TAI-LAI Mapping Table */
     ogs_app()->pool.csmap = ogs_app()->pool.nf;

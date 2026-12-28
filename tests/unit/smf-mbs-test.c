@@ -148,7 +148,7 @@ static const char *test_config =
     "  max:\n"
     "    ue: 1024\n"
     "    mbs:\n"
-    "      mbs_sessions: 48\n"
+    "      mbs_sessions: 1024\n"
     "smf:\n"
     "  sbi:\n"
     "    server:\n"
@@ -726,7 +726,7 @@ static void test_create_outcomes(void)
     char *expiration = smf_tmgi_gen_expiration_time(60);
     ogs_tmgi_t *tmgi = smf_tmgi_allocate(expiration);
     smf_mbs_sess_create_result_e result;
-    smf_mbs_sess_t *a, *b, *c, *many[64];
+    smf_mbs_sess_t *a, *b, *c, *many[2048];
     int before, tmgis_before, n, max;
 
     ogs_free(expiration);
@@ -785,7 +785,7 @@ static void test_create_outcomes(void)
     CHECK(tmgi != NULL);
     if (!tmgi) return;
     max = (int)ogs_global_conf()->max.mbs.mbs_sessions;
-    CHECK(max > 0 && max < 64);
+    CHECK(max > 0 && max <= 2048);
     for (n = 0; n < max; n++) {
         char tac[16];
         snprintf(tac, sizeof(tac), "%d", 100 + n);
@@ -1442,6 +1442,45 @@ static void test_7ba40fb27217_note_1_one_of_the_session_id_and_the_tmgi_request_
     check_create_is_refused_as_erroneous(
         "{\"mbsSession\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"0000ff\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},"
         "\"tmgiAllocReq\":true,\"serviceType\":\"BROADCAST\",\"snssai\":{\"sst\":1}}}");
+}
+
+/*
+ * Case 9c52423ca8db: the MB-SMF holds the MBS sessions of 800 concurrently operating groups, each with a TMGI of its own, in the
+ * configuration as it is shipped.
+ * TS 22.261 V19.15.0 clause 6.13.2: “The 5G system shall be able to support broadcast/multicast of voice, data and video group communication, allowing at least 800 concurrently operating groups per geographic area.”
+ */
+static void test_9c52423ca8db_the_mb_smf_holds_800_groups(void)
+{
+    enum { GROUPS = 800 };
+    smf_mbs_sess_t **sess = ogs_calloc(GROUPS, sizeof(*sess));
+    smf_mbs_sess_create_result_e result;
+    int i, refused = 0, before = ogs_list_count(&smf_self()->smf_mbs_sess_list);
+    int tmgis_before = smf_tmgi_count();
+
+    CHECK(ogs_global_conf()->max.mbs.mbs_sessions >= GROUPS);
+    CHECK(ogs_global_conf()->max.mbs.tmgis >= GROUPS);
+    for (i = 0; i < GROUPS; i++) {
+        char *expiration = smf_tmgi_gen_expiration_time(60);
+        ogs_tmgi_t *tmgi = smf_tmgi_allocate(expiration);
+
+        ogs_free(expiration);
+        if (!tmgi) {
+            refused++;
+            continue;
+        }
+        sess[i] = create_session(tmgi, true, false, NULL, NULL, &result);
+        if (!sess[i])
+            refused++;
+    }
+    CHECK(refused == 0);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before + GROUPS - refused);
+    CHECK(smf_tmgi_count() == tmgis_before + GROUPS - refused);
+    for (i = 0; i < GROUPS; i++)
+        if (sess[i])
+            smf_mbs_sess_release(sess[i]);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before);
+    CHECK(smf_tmgi_count() == tmgis_before);
+    ogs_free(sess);
 }
 
 /* TS 29.571 V18.12.0 DateTime (RFC 3339 date-time): the MBS start and termination times of a Create request */
@@ -7228,7 +7267,7 @@ static void test_foreign_tmgi(void)
     static const char loc_dep[] = "{\"serviceType\":\"BROADCAST\",\"locationDependent\":true}";
     static const char not_loc_dep[] = "{\"serviceType\":\"BROADCAST\"}";
     OpenAPI_ext_mbs_session_t *dep, *plain;
-    ogs_tmgi_t received, *tmgi = NULL, *found, *filler[256];
+    ogs_tmgi_t received, *tmgi = NULL, *found, *filler[2048];
     ogs_plmn_id_t plmn;
     cJSON *json;
     int count = smf_tmgi_count(), nfill = 0, i;
@@ -7308,14 +7347,14 @@ static void test_foreign_tmgi(void)
 
     /* the pool of TMGIs is full */
     received.mbs_service_id = (char *)"0dEaD1";
-    while (nfill < 256) {
+    while (nfill < 2048) {
         char *expiration = smf_tmgi_gen_expiration_time(60);
         filler[nfill] = smf_tmgi_allocate(expiration);
         ogs_free(expiration);
         if (!filler[nfill]) break;
         nfill++;
     }
-    CHECK(nfill > 0 && nfill < 256);
+    CHECK(nfill > 0 && nfill < 2048);
     CHECK(smf_nmbsmf_accept_foreign_tmgi(dep, &received, false, &tmgi) == SMF_NMBSMF_FOREIGN_TMGI_NO_ROOM);
     CHECK(smf_tmgi_add_foreign(&received, &invalid) == NULL && !invalid);
     for (i = 0; i < nfill; i++)
@@ -14093,6 +14132,7 @@ int main(void)
     test_create_with_an_ssm_prefix_is_refused();
     test_create_with_an_mbs_session_id_without_tmgi_nor_ssm_is_refused();
     test_7ba40fb27217_note_1_one_of_the_session_id_and_the_tmgi_request_is_there_and_both_only_for_a_ssm();
+    test_9c52423ca8db_the_mb_smf_holds_800_groups();
     test_status_subscription_to_a_location_dependent_session_names_its_area();
     test_mbs_session_found_by_its_ssm();
     test_service_info_validity();
