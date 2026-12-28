@@ -213,6 +213,9 @@ static ogs_sbi_request_t *build_request(nef_request_t *from, void *data)
      */
     ogs_sbi_header_set(request->http.headers, OGS_SBI_USER_AGENT,
             OpenAPI_nf_type_ToString(OpenAPI_nf_type_NEF));
+    if (from->routing_binding)
+        ogs_sbi_header_set(request->http.headers,
+                OGS_SBI_CUSTOM_ROUTING_BINDING, from->routing_binding);
     if (from->body) {
         request->http.content = cJSON_PrintUnformatted(from->body);
         ogs_assert(request->http.content);
@@ -229,12 +232,51 @@ static ogs_sbi_request_t *build_request(nef_request_t *from, void *data)
 
 /* === Their answers ======================================================== */
 
+/*
+ * The first Binding Indication of a response, without what a Routing Binding Indication does not have: TS 29.500 V19.7.1 clause 5.2.3.2.5
+ */
+static char *routing_binding_from(const char *indication)
+{
+    static const char *names[] = {
+        "bl", "nfinst", "nfset", "nfservinst", "nfserviceset", "backupamfinst", "backupnf",
+    };
+    char *value = NULL;
+    const char *end = NULL;
+    int i;
+
+    for (; indication && *indication && *indication != ','; indication = end) {
+        bool is_quoted = false;
+        size_t length;
+
+        indication += strspn(indication, "; \t");
+        for (end = indication; *end && (is_quoted || (*end != ';' && *end != ',')); end++)
+            if (*end == '"')
+                is_quoted = !is_quoted;
+        length = strcspn(indication, "=");
+        for (i = 0; i < OGS_ARRAY_SIZE(names); i++)
+            if (length == strlen(names[i]) && !ogs_strncasecmp(indication, names[i], length))
+                break;
+        /* the level is the first one */
+        if (i == OGS_ARRAY_SIZE(names) || !value != !i)
+            continue;
+        value = ogs_mstrcatf(value, "%s%.*s", value ? "; " : "", (int)(end - indication), indication);
+        ogs_assert(value);
+    }
+    /* a level needs the entity that it is about */
+    if (value && !strchr(value, ';')) {
+        ogs_free(value);
+        value = NULL;
+    }
+    return value;
+}
+
 void nef_txn_handle_response(
         ogs_pool_id_t xact_id, ogs_sbi_response_t *response)
 {
     ogs_sbi_xact_t *xact = ogs_sbi_xact_find_by_id(xact_id);
     nef_answer_t answer;
     nef_txn_t *txn = NULL;
+    char *binding = NULL;
 
     ogs_assert(response);
 
@@ -251,6 +293,9 @@ void nef_txn_handle_response(
             response->http.headers, OGS_SBI_LOCATION);
     answer.nf_instance_id =
         txn->sbi.service_name_array[xact->service_name].nf_instance_id;
+    binding = routing_binding_from(ogs_sbi_header_get(
+                response->http.headers, OGS_SBI_CUSTOM_BINDING));
+    answer.binding = binding;
     if (response->http.content)
         answer.json = cJSON_ParseWithLength(
                 response->http.content, response->http.content_length);
@@ -258,6 +303,7 @@ void nef_txn_handle_response(
     ogs_sbi_xact_remove(xact);
     give_answer(txn, &answer);
     cJSON_Delete(answer.json);
+    ogs_free(binding);
 }
 
 void nef_txn_handle_discovery(

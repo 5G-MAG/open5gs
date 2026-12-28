@@ -79,6 +79,7 @@ static void keep(sent_t *sent, ogs_sbi_http_message_t *http)
     sent->user_agent = header_dup(http->headers, OGS_SBI_USER_AGENT);
     sent->content_type = header_dup(http->headers, OGS_SBI_CONTENT_TYPE);
     sent->location = header_dup(http->headers, OGS_SBI_LOCATION);
+    sent->routing_binding = header_dup(http->headers, "3gpp-Sbi-Routing-Binding");
     if (http->content) {
         sent->content = malloc(http->content_length + 1);
         memcpy(sent->content, http->content, http->content_length);
@@ -271,6 +272,13 @@ static ogs_sbi_response_t *make_response(int status, const char *json, const cha
     return response;
 }
 
+static const char *next_binding;
+
+void bind_next_answer(const char *binding)
+{
+    next_binding = binding;
+}
+
 void answer_from(sent_t *request, const char *nf_instance_id, int status, const char *json, const char *location)
 {
     nef_event_t *e;
@@ -287,6 +295,9 @@ void answer_from(sent_t *request, const char *nf_instance_id, int status, const 
 
     e = nef_event_new(OGS_EVENT_SBI_CLIENT);
     e->h.sbi.response = make_response(status, json, location);
+    if (next_binding)
+        ogs_sbi_header_set(e->h.sbi.response->http.headers, "3gpp-Sbi-Binding", next_binding);
+    next_binding = NULL;
     e->h.sbi.response->h.method = ogs_strdup(request->method);
     e->h.sbi.response->h.uri = strstr(request->uri, "://") ?
         ogs_strdup(request->uri) : ogs_msprintf("http://127.0.0.4:7777/%s", request->uri);

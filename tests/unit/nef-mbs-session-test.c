@@ -579,6 +579,131 @@ static void test_location_dependent_session(void)
     }
 }
 
+static bool is_bound(const sent_t *r, const char *routing_binding)
+{
+    return r && (routing_binding ? r->routing_binding && !strcmp(r->routing_binding, routing_binding) : !r->routing_binding);
+}
+
+/* TS 29.513 V19.7.0 clause 8.6.2.2: “If the NF received a PCF set ID or a PCF instance ID with a level of SBA binding as result of the Nbsf management service registration or discovery service operations, it should use that information as NF set level or NF instance level SBA Binding Indication to route requests to the PCF.” */
+static void test_routing_to_the_pcf_of_the_bsf(void)
+{
+#define PCF_ID "54804518-4191-46b3-955c-ac631f953ed8"
+#define PCF_SET "set1.pcfset.5gc.mnc070.mcc999"
+#define OF_INSTANCE "bl=nf-instance; nfinst=" PCF_ID "; nfset=" PCF_SET
+    static const struct {
+        const char *binding;
+        const char *routing_binding;
+        const char *created;        /* 3gpp-Sbi-Binding of the PCF */
+        const char *later;
+    } cases[] = {
+        { "'pcfId':'" PCF_ID "','pcfSetId':'" PCF_SET "','bindLevel':'NF_INSTANCE'", OF_INSTANCE, NULL, OF_INSTANCE },
+        { "'pcfId':'" PCF_ID "','bindLevel':'NF_INSTANCE'", "bl=nf-instance; nfinst=" PCF_ID,
+            "bl=nf-set;nfset=" PCF_SET ";recoverytime=\"Tue, 04 Feb 2020 08:49:37 GMT\"; nfinst=" PCF_ID ";group=true,"
+                "bl=nf-set; nfset=other", "bl=nf-set; nfset=" PCF_SET "; nfinst=" PCF_ID },
+        { "'pcfSetId':'" PCF_SET "','bindLevel':'NF_SET'", "bl=nf-set; nfset=" PCF_SET, "bl=nf-set",
+            "bl=nf-set; nfset=" PCF_SET },
+        { "'pcfId':'" PCF_ID "','pcfSetId':'" PCF_SET "','bindLevel':'NF_SET'", "bl=nf-set; nfset=" PCF_SET "; nfinst=" PCF_ID,
+            "nfset=" PCF_SET "; nfinst=" PCF_ID, "bl=nf-set; nfset=" PCF_SET "; nfinst=" PCF_ID },
+        { "'pcfId':'" PCF_ID "','pcfSetId':'" PCF_SET "'", NULL, NULL, NULL },
+        { "'pcfId':'" PCF_ID "','bindLevel':'NF_SET'", NULL, NULL, NULL },
+        { "'pcfSetId':'a;b','bindLevel':'NF_SET'", NULL, "bl=nf-instance; nfinst=" PCF_ID, "bl=nf-instance; nfinst=" PCF_ID },
+    };
+    ogs_pool_id_t s;
+    sent_t *r;
+    char *path;
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        s = create("'mbsSessionId':{'tmgi':" TMGI("0000f4") "},'locationDependent':true,'serviceType':'BROADCAST',"
+                "'mbsServiceArea':{'taiList':[" TAI("000001") "]},'mbsServInfo':" SERVICE_INFO("1 Mbps"), "");
+        r = next_request();
+        CHECK(is_bound(r, NULL));
+        answer(r, 200, fmt("[{'pcfFqdn':'pcf.example.org',%s}]", cases[i].binding), NULL);
+        r = next_request();
+        CHECK(r && !strcmp(r->uri, "http://pcf.example.org/npcf-mbspolicyauth/v1/contexts") && is_bound(r, cases[i].routing_binding));
+        bind_next_answer(cases[i].created);
+        answer(r, 201, "{'areaSessPolId':5,'suppFeat':'1'}", PCF_CONTEXT);
+        r = next_request();
+        CHECK(is_bound(r, NULL));
+        if (i == 1) {
+            /* what was done in the PCF is undone there */
+            answer(r, 403, NULL, NULL);
+            r = next_request_to(PCF_CONTEXT);
+            CHECK(r && !strcmp(r->method, "DELETE") && is_bound(r, cases[i].later));
+            answer(r, 204, NULL, NULL);
+            CHECK(status_of(s) == 403);
+            continue;
+        }
+        answer_from(r, SMF_A, 201, "{'mbsSession':{'serviceType':'BROADCAST','areaSessionId':2,"
+                "'areaSessionPolicyId':5}}", SMF_SESSION);
+        CHECK(status_of(s) == 201);
+        path = strdup(response_of(s)->location + strlen(NORTHBOUND));
+
+        s = patch(path, "[{'op':'replace','path':'/mbsServInfo/mbsMediaComps/1/mbsQoSReq/maxBitRate','value':'2 Mbps'}]");
+        r = next_request_to(PCF_CONTEXT);
+        CHECK(r && !strcmp(r->method, "PATCH") && is_bound(r, cases[i].later));
+        bind_next_answer(i ? NULL : "bl=nf-set; nfset=set2");
+        answer(r, 204, NULL, NULL);
+        CHECK(status_of(s) == 204);
+
+        s = af_sends("DELETE", path, NULL);
+        r = next_request();
+        CHECK(r && !strcmp(r->method, "DELETE") && is_bound(r, i ? cases[i].later : "bl=nf-set; nfset=set2"));
+        answer(r, 204, NULL, NULL);
+        answer(next_request(), 204, NULL, NULL);
+        CHECK(status_of(s) == 204);
+        free(path);
+    }
+#undef PCF_ID
+#undef PCF_SET
+#undef OF_INSTANCE
+}
+
+/* The PCF that has the policy of the MBS session gets the request, even if the NRF gives another one with a better priority */
+static void test_registered_pcf_of_the_bsf(void)
+{
+#define PCF(id, priority) "{\"nfInstanceId\":\"" id "\",\"nfType\":\"PCF\",\"nfStatus\":\"REGISTERED\",\"priority\":" priority \
+    ",\"ipv4Addresses\":[\"127.0.0.13\"],\"nfServices\":[{\"serviceInstanceId\":\"1\",\"serviceName\":\"npcf-mbspolicyauth\"," \
+    "\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\"}]}"
+#define PCF_A "7a1f0c4e-0002-41f0-8000-00000000000a"
+#define PCF_B "7a1f0c4e-0002-41f0-8000-00000000000b"
+    static const char *const profiles[] = { PCF(PCF_B, "1"), PCF(PCF_A, "9") }, *const ids[] = { PCF_B, PCF_A };
+    ogs_sbi_nf_instance_t *instances[2];
+    ogs_sbi_xact_t *xact = NULL;
+    const char *selected = NULL;
+    sent_t *r = NULL;
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        cJSON *json = cJSON_Parse(profiles[i]);
+        OpenAPI_nf_profile_t *profile = OpenAPI_nf_profile_parseFromJSON(json);
+
+        instances[i] = ogs_sbi_nf_instance_add();
+        ogs_sbi_nf_instance_set_id(instances[i], (char *)ids[i]);
+        ogs_nnrf_nfm_handle_nf_profile(instances[i], profile);
+        ogs_sbi_client_associate(instances[i]);
+        OpenAPI_nf_profile_free(profile);
+        cJSON_Delete(json);
+    }
+
+    create("'mbsSessionId':{'tmgi':" TMGI("0000f5") "},'locationDependent':true,'serviceType':'BROADCAST',"
+            "'mbsServiceArea':{'taiList':[" TAI("000001") "]},'mbsServInfo':" SERVICE_INFO("1 Mbps"), "");
+    answer(next_request(), 200, "[{'pcfFqdn':'pcf.example.org','pcfId':'" PCF_A "','bindLevel':'NF_INSTANCE'}]", NULL);
+    r = next_request();
+    CHECK(r && !strcmp(r->uri, "npcf-mbspolicyauth/v1/contexts") && r->target && !strcmp(r->target, PCF_A));
+    CHECK(is_bound(r, "bl=nf-instance; nfinst=" PCF_A));
+    xact = r ? ogs_sbi_xact_find_by_id(r->id) : NULL;
+    selected = xact ? xact->sbi_object->service_name_array[xact->service_name].nf_instance_id : NULL;
+    CHECK(selected && !strcmp(selected, PCF_A));
+    answer(r, 403, NULL, NULL);
+
+    for (i = 0; i < 2; i++)
+        ogs_sbi_nf_instance_remove(instances[i]);
+#undef PCF
+#undef PCF_A
+#undef PCF_B
+}
+
 static void test_without_policy_authorization(void)
 {
     ogs_pool_id_t s;
@@ -873,6 +998,8 @@ int main(void)
     test_policy_authorization();
     test_a_creation_that_fails_is_undone();
     test_location_dependent_session();
+    test_routing_to_the_pcf_of_the_bsf();
+    test_registered_pcf_of_the_bsf();
     test_without_policy_authorization();
 
     test_subscription_with_the_session();

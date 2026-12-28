@@ -49,6 +49,7 @@ typedef struct sent_s {
     char *content;
     size_t content_length;
     cJSON *json;
+    char *routing_binding;
     char *target;               /* the NF instance that must receive a request */
     cJSON *factors;             /* the other parameters to discover it */
     bool is_http1;              /* a request that does not start with HTTP/2 */
@@ -85,6 +86,8 @@ int num_of_unseen(void);
 /* The other NF, whose instance is nf_instance_id, answers */
 void answer(sent_t *request, int status, const char *json, const char *location);
 void answer_from(sent_t *request, const char *nf_instance_id, int status, const char *json, const char *location);
+/* The next answer has this 3gpp-Sbi-Binding */
+void bind_next_answer(const char *binding);
 /* The other NF does not answer in time */
 void answer_nothing(sent_t *request);
 /* The AF answers a notification */

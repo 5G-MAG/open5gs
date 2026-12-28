@@ -163,7 +163,7 @@ static bool translate_area(nef_txn_t *txn, cJSON *session)
 
 /*
  * The state has "session", the one for the MB-SMF; "tmgi" and "expirationTime", if the NEF asked for the TMGI before the
- * session; "pcf", the URI of the context in the PCF; and "subscriptionRef".
+ * session; "pcf", the URI of the context in the PCF; "pcfBinding", the Routing Binding Indication for it; and "subscriptionRef".
  */
 
 static void session_mb_smf_selected(nef_txn_t *txn);
@@ -336,6 +336,30 @@ static void find_pcf(nef_txn_t *txn)
     ogs_free(id);
 }
 
+/* What an NF Instance ID and an NF Set ID can have */
+#define NF_ID_CHARS "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-_"
+
+/*
+ * TS 29.513 V19.7.0 clause 8.6.2.2: “If the NF received a PCF set ID or a PCF instance ID with a level of SBA binding as result of the Nbsf management service registration or discovery service operations, it should use that information as NF set level or NF instance level SBA Binding Indication to route requests to the PCF.”
+ */
+static char *routing_binding_to_pcf(const cJSON *binding)
+{
+    const char *level = nef_json_string(binding, "bindLevel");
+    const char *id = nef_json_string(binding, "pcfId");
+    const char *set = nef_json_string(binding, "pcfSetId");
+
+    /* they are tokens of a header */
+    if (id && (!*id || id[strspn(id, NF_ID_CHARS)]))
+        id = NULL;
+    if (set && (!*set || set[strspn(set, NF_ID_CHARS)]))
+        set = NULL;
+    if (level && !strcmp(level, "NF_SET") && set)
+        return ogs_msprintf("bl=nf-set; nfset=%s%s%s", set, id ? "; nfinst=" : "", id ? id : "");
+    if (level && !strcmp(level, "NF_INSTANCE") && id)
+        return ogs_msprintf("bl=nf-instance; nfinst=%s%s%s", id, set ? "; nfset=" : "", set ? set : "");
+    return NULL;
+}
+
 /* Without a binding, the NRF gives the PCF. */
 static void pcf_binding_found(nef_txn_t *txn, nef_answer_t *answer)
 {
@@ -348,7 +372,7 @@ static void pcf_binding_found(nef_txn_t *txn, nef_answer_t *answer)
     const char *ipv6 = nef_json_string(end_point, "ipv6Address");
     const cJSON *port = get(end_point, "port");
     const char *id = nef_json_string(binding, "pcfId");
-    char *uri = NULL;
+    char *uri = NULL, *routing_binding = NULL;
 
     if (!NEF_IS_SUCCESS(answer->status)) {
         ogs_warn("The BSF gives no PCF [%d]", answer->status);
@@ -371,8 +395,12 @@ static void pcf_binding_found(nef_txn_t *txn, nef_answer_t *answer)
                 !fqdn && !ipv4 ? "]" : "", port_buf);
     }
 
+    routing_binding = routing_binding_to_pcf(binding);
+    if (routing_binding)
+        nef_json_set_string(txn->state, "pcfBinding", routing_binding);
     authorize_session(txn, uri, id);
     ogs_free(uri);
+    ogs_free(routing_binding);
 }
 
 static void authorize_session(
@@ -387,6 +415,7 @@ static void authorize_session(
     request.uri = pcf_uri;
     request.component[0] = "contexts";
     request.nf_instance_id = pcf_id;
+    request.routing_binding = nef_json_string(txn->state, "pcfBinding");
 
     request.body = cJSON_CreateObject();
     cJSON_AddItemToObject(request.body, "mbsSessionId",
@@ -419,6 +448,11 @@ static void session_authorized(nef_txn_t *txn, nef_answer_t *answer)
     }
 
     cJSON_AddStringToObject(txn->state, "pcf", answer->location);
+    /*
+     * TS 29.513 V19.7.0 clause 8.6.2.2: “This SBA Binding Indication shall then be used instead of any PCF information received from the BSF.”
+     */
+    if (answer->binding)
+        nef_json_set_string(txn->state, "pcfBinding", answer->binding);
     /* the MB-SMF gets it from the PCF */
     cJSON_DeleteItemFromObjectCaseSensitive(session, "mbsServInfo");
     if (policy_id)
@@ -478,6 +512,9 @@ static void session_created(nef_txn_t *txn, nef_answer_t *answer)
     if (nef_json_string(txn->state, "pcf"))
         cJSON_AddStringToObject(resource->upstream, "pcf",
                 nef_json_string(txn->state, "pcf"));
+    if (nef_json_string(txn->state, "pcfBinding"))
+        cJSON_AddStringToObject(resource->upstream, "pcfBinding",
+                nef_json_string(txn->state, "pcfBinding"));
 
     session = session_for_the_af(txn, requested, created);
     if (subscription_ref)
@@ -569,6 +606,7 @@ static void undo_creation(nef_txn_t *txn, const char *session_uri)
         request.service_name = OpenAPI_service_name_npcf_mbspolicyauth;
         request.method = OGS_SBI_HTTP_METHOD_DELETE;
         request.uri = pcf;
+        request.routing_binding = nef_json_string(txn->state, "pcfBinding");
         nef_send_and_forget(&request);
     }
     if (tmgi) {
@@ -820,6 +858,7 @@ static void update_policy(nef_txn_t *txn)
     request.service_name = OpenAPI_service_name_npcf_mbspolicyauth;
     request.method = OGS_SBI_HTTP_METHOD_PATCH;
     request.uri = nef_resource_upstream(resource, "pcf");
+    request.routing_binding = nef_resource_upstream(resource, "pcfBinding");
     request.content_type = OGS_SBI_CONTENT_MERGE_PATCH_TYPE;
     request.body = policy_patch(get(resource->body, "mbsServInfo"), new);
     nef_txn_send(txn, &request, policy_updated);
@@ -837,6 +876,9 @@ static void policy_updated(nef_txn_t *txn, nef_answer_t *answer)
         return;
     }
 
+    if (answer->binding)
+        nef_json_set_string(
+                txn->resource->upstream, "pcfBinding", answer->binding);
     cJSON_AddItemToObject(txn->state, "undo", cJSON_Duplicate(
                 get(txn->resource->body, "mbsServInfo"), true));
     if (nef_json_is_true(answer->json, "contactPcfInd")) {
@@ -884,6 +926,8 @@ static void session_updated(nef_txn_t *txn, nef_answer_t *answer)
             request.service_name = OpenAPI_service_name_npcf_mbspolicyauth;
             request.method = OGS_SBI_HTTP_METHOD_PATCH;
             request.uri = nef_resource_upstream(resource, "pcf");
+            request.routing_binding =
+                nef_resource_upstream(resource, "pcfBinding");
             request.content_type = OGS_SBI_CONTENT_MERGE_PATCH_TYPE;
             request.body = policy_patch(
                     get(get(txn->state, "body"), "mbsServInfo"), undo);
@@ -936,6 +980,8 @@ void nef_handle_mbs_session_delete(nef_txn_t *txn)
     request.service_name = OpenAPI_service_name_npcf_mbspolicyauth;
     request.method = OGS_SBI_HTTP_METHOD_DELETE;
     request.uri = pcf;
+    request.routing_binding =
+        nef_resource_upstream(txn->resource, "pcfBinding");
     nef_txn_send(txn, &request, policy_deleted);
 }
 
@@ -1021,6 +1067,8 @@ static void release_session(nef_txn_t *txn)
         request.service_name = OpenAPI_service_name_npcf_mbspolicyauth;
         request.method = OGS_SBI_HTTP_METHOD_DELETE;
         request.uri = pcf;
+        request.routing_binding =
+            nef_resource_upstream(txn->resource, "pcfBinding");
         nef_send_and_forget(&request);
     }
 

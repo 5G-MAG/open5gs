@@ -42,6 +42,7 @@ typedef struct nef_answer_s {
     cJSON *json;
     const char *location;
     const char *nf_instance_id; /* NULL if it is not known who answered */
+    const char *binding;        /* for the later requests to the resource, as routing_binding */
 } nef_answer_t;
 
 #define NEF_IS_SUCCESS(__sTATUS) ((__sTATUS) >= 200 && (__sTATUS) < 300)
@@ -65,6 +66,7 @@ typedef struct nef_request_s {
     const char *content_type;   /* application/json if NULL */
 
     const char *nf_instance_id; /* the one that must receive it */
+    const char *routing_binding; /* the value of 3gpp-Sbi-Routing-Binding */
     const ogs_5gs_tai_t *tai;   /* that it must serve */
 } nef_request_t;
 
