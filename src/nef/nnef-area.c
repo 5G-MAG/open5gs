@@ -938,8 +938,76 @@ cJSON *nef_area_subtract(cJSON *area, cJSON *retained)
     return out;
 }
 
+/* The element of the external form that the part of it that lies in the tile \p e of the table is: a geographical area whose box is in
+ * the box of the tile is itself; one that reaches out of it is the rectangle of the box it has in the tile (nothing when that is a line
+ * or a point); a civic address is the elements of both (the address and the tile do not contradict each other) */
+static cJSON *part_in_entry(cJSON *element, const nef_area_entry_t *e, bool geographic)
+{
+    cJSON *out = NULL, *want = NULL, *polygon = NULL;
+    double min_lat, max_lat, min_lon, max_lon, lat0, lat1, lon0, lon1;
+    int i;
+
+    if (!geographic) {
+        out = cJSON_Duplicate(element, 1);
+        ogs_assert(out);
+        cJSON_ArrayForEach(want, e->civic) {
+            if (!item(out, want->string))
+                cJSON_AddStringToObject(out, want->string, want->valuestring);
+        }
+        return out;
+    }
+
+    if (!shape_box(element, &min_lat, &max_lat, &min_lon, &max_lon))
+        return NULL;
+    if (e->min_lat <= min_lat && e->max_lat >= max_lat && e->min_lon <= min_lon && e->max_lon >= max_lon)
+        return cJSON_Duplicate(element, 1);
+
+    lat0 = e->min_lat > min_lat ? e->min_lat : min_lat;
+    lat1 = e->max_lat < max_lat ? e->max_lat : max_lat;
+    lon0 = e->min_lon > min_lon ? e->min_lon : min_lon;
+    lon1 = e->max_lon < max_lon ? e->max_lon : max_lon;
+    if (lat0 >= lat1 || lon0 >= lon1)
+        return NULL;
+
+    out = cJSON_CreateObject();
+    ogs_assert(out);
+    cJSON_AddStringToObject(out, "shape", "POLYGON");
+    polygon = cJSON_AddArrayToObject(out, "pointList");
+    ogs_assert(polygon);
+    for (i = 0; i < 4; i++) {
+        cJSON *point = cJSON_CreateObject();
+
+        ogs_assert(point);
+        cJSON_AddNumberToObject(point, "lon", (i == 0 || i == 3) ? lon0 : lon1);
+        cJSON_AddNumberToObject(point, "lat", (i < 2) ? lat0 : lat1);
+        cJSON_AddItemToArray(polygon, point);
+    }
+
+    return out;
+}
+
+static void add_part(cJSON **out, const char *name, cJSON *part)
+{
+    cJSON *have = NULL;
+
+    if (!*out) {
+        *out = cJSON_CreateObject();
+        ogs_assert(*out);
+        cJSON_AddItemToObject(*out, name, cJSON_CreateArray());
+    }
+    cJSON_ArrayForEach(have, item(*out, name)) {
+        if (cJSON_Compare(have, part, 1)) {
+            cJSON_Delete(part);
+            return;
+        }
+    }
+    cJSON_AddItemToArray(item(*out, name), part);
+}
+
 /*
- * Why: the reduced area goes to an AF that gave its area as geographical areas or civic addresses in the form it gave it in.
+ * Why: the reduced area goes to an AF that gave its area as geographical areas or civic addresses in the form it gave it in: an element
+ * that the reduced area holds whole as it is, and of an element that it holds a part of the part that lies in the tiles of the table
+ * (the translation of the operator) that it holds whole; what lies in a tile that it holds only a part of cannot be told in that form.
  * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6.
  */
 cJSON *nef_area_reduced_external(cJSON *requested, cJSON *reduced)
@@ -951,9 +1019,12 @@ cJSON *nef_area_reduced_external(cJSON *requested, cJSON *reduced)
     if (nef_area_form(requested) != NEF_AREA_FORM_EXTERNAL || !cJSON_IsObject(reduced))
         return NULL;
 
+    ensure_table();
     cJSON_ArrayForEach(element, item(requested, name)) {
         cJSON *whole = nef_area_translate_element(element, geographic), *left = NULL;
-        bool kept = false;
+        nef_area_entry_t *e = NULL;
+        double min_lat = 0, max_lat = 0, min_lon = 0, max_lon = 0;
+        bool kept = false, boxed = geographic && shape_box(element, &min_lat, &max_lat, &min_lon, &max_lon);
 
         if (whole) {
             left = nef_area_subtract(whole, reduced);
@@ -961,14 +1032,29 @@ cJSON *nef_area_reduced_external(cJSON *requested, cJSON *reduced)
             cJSON_Delete(left);
             cJSON_Delete(whole);
         }
-        if (!kept)
+        if (kept) {
+            add_part(&out, name, cJSON_Duplicate(element, 1));
             continue;
-        if (!out) {
-            out = cJSON_CreateObject();
-            ogs_assert(out);
-            cJSON_AddItemToObject(out, name, cJSON_CreateArray());
         }
-        cJSON_AddItemToArray(item(out, name), cJSON_Duplicate(element, 1));
+
+        /* the tiles that the element has a part in, and the reduced area holds whole */
+        ogs_list_for_each(&table, e) {
+            bool match = geographic ? (boxed && e->has_box && e->min_lat <= max_lat && e->max_lat >= min_lat &&
+                                       e->min_lon <= max_lon && e->max_lon >= min_lon)
+                                    : civic_matches(e, element);
+            cJSON *part = NULL;
+
+            if (!match)
+                continue;
+            left = nef_area_subtract(e->area, reduced);
+            if (left) {
+                cJSON_Delete(left);
+                continue;
+            }
+            part = part_in_entry(element, e, geographic);
+            if (part)
+                add_part(&out, name, part);
+        }
     }
 
     return out;

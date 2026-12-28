@@ -2314,6 +2314,49 @@ static void test_groupmsg_status(void)
     cJSON_free(text);
 }
 
+static void test_23d3c7b4fe01_the_part_of_an_element_in_the_tiles_that_the_reduced_area_holds_is_told(void)
+{
+    /*
+     * Case 23d3c7b4fe01: of an element of the request that the reduced area holds a part of, the part that lies in the tiles of the table
+     * (the translation of the operator: Geneva is TAC 1 with its box, Vaud TAC 2 with its box, the boxes overlap) that the reduced area holds
+     * whole goes in the form of the request: the element with the elements of the tile for a civic address, the element itself or the
+     * rectangle of its box in the tile for a geographical area. What lies in a tile that the reduced area holds only a part of cannot be said.
+     * TS 29.571 V19.8.0 clause 5.9.4.6: “This attribute shall be present if the requested MBS service area is not entirely contained within the service area of a single MB-SMF.”
+     * TS 29.571 V19.8.0 clause 5.9.4.6: “When present, it shall contain the reduced MBS Service Area in which the MBS session has been created, which shall either be geographical area information or civic address information.”
+     */
+    {
+        const char *only_t1 = "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":[" GM_T1 "]}}}";
+        const char *only_t2 = "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":[" GM_T2 "]}}}";
+        const char *country = "{\"civicAddressList\":[{\"country\":\"CH\"}]}";
+        const char *polygon = "{\"geographicAreaList\":[{\"shape\":\"POLYGON\",\"pointList\":[{\"lon\":6.15,\"lat\":46.15},"
+                "{\"lon\":6.25,\"lat\":46.15},{\"lon\":6.25,\"lat\":46.55},{\"lon\":6.15,\"lat\":46.55}]}]}";
+        const char *overlap_point = "{\"geographicAreaList\":[{\"shape\":\"POINT\",\"point\":{\"lon\":6.2,\"lat\":46.35}}]}";
+        unsigned f = NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA;
+
+        /* Switzerland is Geneva and Vaud; the reduced area holds Geneva whole: the address of Geneva, Vaud is not told */
+        CHECK(json_is(nef_session_af_create_rsp(only_t1, f, true, NULL, NULL, country),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\","
+                "\"extRedMbsServArea\":{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"GE\"}]}},\"suppFeat\":\"2\"}"));
+        CHECK(json_is(nef_session_af_create_rsp(only_t2, f, true, NULL, NULL, country),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\","
+                "\"extRedMbsServArea\":{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"VD\"}]}},\"suppFeat\":\"2\"}"));
+        /* a polygon over both boxes: the rectangle of the box of the polygon in the box of Geneva */
+        CHECK(json_is(nef_session_af_create_rsp(only_t1, f, true, NULL, NULL, polygon),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"extRedMbsServArea\":{\"geographicAreaList\":[{\"shape\":\"POLYGON\","
+                "\"pointList\":[{\"lon\":6.15,\"lat\":46.15},{\"lon\":6.25,\"lat\":46.15},{\"lon\":6.25,\"lat\":46.40},"
+                "{\"lon\":6.15,\"lat\":46.40}]}]}},\"suppFeat\":\"2\"}"));
+        /* a point in both boxes: the point, as Geneva holds it */
+        CHECK(json_is(nef_session_af_create_rsp(only_t1, f, true, NULL, NULL, overlap_point),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\","
+                "\"extRedMbsServArea\":{\"geographicAreaList\":[{\"shape\":\"POINT\",\"point\":{\"lon\":6.2,\"lat\":46.35}}]}},"
+                "\"suppFeat\":\"2\"}"));
+        /* no tile that the element has a part in is held whole: the area as the MB-SMF gave it */
+        CHECK(json_is(nef_session_af_create_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":[" GM_T3 "]}}}",
+                    f, true, NULL, NULL, country),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":[" GM_T3 "]}},\"suppFeat\":\"2\"}"));
+    }
+}
+
 /*
  * What the NEF sends the MB-SMF is the MbsSession of the AF in the CreateReqData of TS 29.532: the AF and the features of the
  * NEF API stay with the NEF, and the attributes the MB-SMF API adds to the data type are not the AF's to set.
@@ -2363,9 +2406,9 @@ static void test_session_translation(void)
 
     /*
      * Case 23d3c7b4fe01: to an AF that gave its service area as geographical areas or civic addresses the reduced area goes as the
-     * extRedMbsServArea of the same form: the elements of the request that the MB-SMF kept whole. An element the reduced area holds
-     * only a part of cannot be said in that form, and when no element is kept whole the reduced area goes as redMbsServArea, which
-     * the specification names as the other way ("either"). The two are never together (TS 29.571 NOTE 3).
+     * extRedMbsServArea of the same form: the elements of the request that the MB-SMF kept whole (those it kept a part of are
+     * told by that part, in the next test), and when no tile of the table is kept whole the reduced area goes as redMbsServArea,
+     * which the specification names as the other way ("either"). The two are never together (TS 29.571 NOTE 3).
      * TS 29.522 V19.7.0 clause 4.4.29.3.2: “if the "ReducedMbsServArea" feature is supported and the MB-SMF reduced the MBS Service Area initially requested by the AF, the reduced MBS Service Area that can be supported by the MB-SMF within either the "redMbsServArea" attribute or the "extRedMbsServArea" attribute; and”
      * TS 29.571 V19.8.0 clause 5.9.4.6: “When present, it shall contain the reduced MBS Service Area in which the MBS session has been created, which shall either be geographical area information or civic address information.”
      */
@@ -3848,6 +3891,7 @@ int main(void)
     test_session_features();
     test_session_5mbs2();
     test_session_translation();
+    test_23d3c7b4fe01_the_part_of_an_element_in_the_tiles_that_the_reduced_area_holds_is_told();
     test_session_policy_authorization();
     test_session_pcf_binding();
     test_session_pcf_routing_binding_d957f8104333();
