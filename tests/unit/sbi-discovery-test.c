@@ -17,7 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* What an NF does with the NFProfiles that the NRF gives it: which NF instance and service instance it uses. */
+/* What an NF does with the NFProfiles that the NRF gives it: which NF instance, service instance and address it uses. */
 
 #include <unistd.h>
 
@@ -201,6 +201,44 @@ static void test_service_instances(void)
     CHECK(first > 120 && second > 120 && first + second == 400);
 }
 
+/* TS 29.510 V19.8.0 clause 6.1.6.2.3, NOTE 7 of table 6.1.6.2.3-1 */
+static void test_addresses(void)
+{
+    static const char end_points[] = ",\"ipEndPoints\":[{\"ipv4Address\":\"127.0.0.21\",\"port\":7001},{\"ipv6Address\":\"::1\",\"port\":7002},"
+        "{\"ipv4Address\":\"127.0.0.23\",\"port\":7003}]";
+    char *services = ogs_msprintf("\"nfServices\":[" SERVICE("a", "%s") "]", end_points);
+    ogs_sbi_nf_instance_t *a = NULL;
+    ogs_sbi_client_t *client = NULL;
+    int i, first = 0, third = 0;
+
+    for (i = 0; i < 400; i++) {
+        a = nf(ID_A, "MB_SMF", services);
+        client = ogs_sbi_client_find_by_service(a, OpenAPI_service_name_nmbsmf_mbssession);
+        CHECK(client && !client->addr6);
+        first += uses(client, "127.0.0.21") && client->fqdn_port == 7001;
+        third += uses(client, "127.0.0.23") && client->fqdn_port == 7003;
+        /* The NF changes something else of its profile */
+        a = nf(ID_A, "MB_SMF", services);
+        CHECK(ogs_sbi_client_find_by_service(a, OpenAPI_service_name_nmbsmf_mbssession) == client);
+        forget_all();
+    }
+    CHECK(first > 120 && third > 120 && first + third == 400);
+    ogs_free(services);
+
+    /* Those of the NF, which has more than one too */
+    for (i = 0, first = third = 0; i < 400; i++) {
+        a = nf(ID_A, "MB_SMF", "\"ipv4Addresses\":[\"127.0.0.31\",\"127.0.0.33\"]," SERVICES(SERVICE("a", "")));
+        client = ogs_sbi_client_find_by_service(a, OpenAPI_service_name_nmbsmf_mbssession);
+        first += uses(client, "127.0.0.31") && OGS_PORT(client->addr) == 80;
+        third += uses(client, "127.0.0.33") && OGS_PORT(client->addr) == 80;
+        forget_all();
+    }
+    CHECK(first > 120 && third > 120 && first + third == 400);
+    a = nf(ID_A, "MB_SMF", "\"ipv4Addresses\":[\"127.0.0.31\"]," SERVICES(SERVICE("a", AT("127.0.0.21"))));
+    CHECK(uses(ogs_sbi_client_find_by_service(a, OpenAPI_service_name_nmbsmf_mbssession), "127.0.0.21"));
+    forget_all();
+}
+
 /* sbi.nf_instance of the configuration */
 static void test_registered_profile(void)
 {
@@ -240,6 +278,7 @@ int main(void)
     test_nf_instances();
     test_smf_info();
     test_service_instances();
+    test_addresses();
     test_registered_profile();
 
     ogs_sbi_context_final();

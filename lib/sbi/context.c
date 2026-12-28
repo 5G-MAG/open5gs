@@ -2316,6 +2316,16 @@ ogs_sbi_nf_service_t *ogs_sbi_nf_service_build_default(
     return nf_service;
 }
 
+/* One of the addresses of the NF, at random as those of its services */
+static void select_instance_address(ogs_sbi_nf_instance_t *nf_instance,
+        ogs_sockaddr_t **addr, ogs_sockaddr_t **addr6)
+{
+    if (nf_instance->num_of_ipv4)
+        *addr = nf_instance->ipv4[nf_instance->lot % nf_instance->num_of_ipv4];
+    if (nf_instance->num_of_ipv6)
+        *addr6 = nf_instance->ipv6[nf_instance->lot % nf_instance->num_of_ipv6];
+}
+
 static ogs_sbi_client_t *nf_instance_find_client(
         ogs_sbi_nf_instance_t *nf_instance)
 {
@@ -2358,9 +2368,7 @@ static ogs_sbi_client_t *nf_instance_find_client(
         break;
     }
 
-    /* At this point, CLIENT selection method is very simple. */
-    if (nf_instance->num_of_ipv4) addr = nf_instance->ipv4[0];
-    if (nf_instance->num_of_ipv6) addr6 = nf_instance->ipv6[0];
+    select_instance_address(nf_instance, &addr, &addr6);
 
     if (port) {
         if (addr)
@@ -2390,18 +2398,71 @@ static ogs_sbi_client_t *nf_instance_find_client(
     return client;
 }
 
+static bool is_like_the_first(const ogs_sbi_nf_service_t *nf_service, int i);
+
+/*
+ * TS 29.510 V19.8.0 clause 6.1.6.2.3: “If multiple ipv4 addresses and/or ipv6
+ * addresses are included in the NF Service, the NF Service Consumer of the
+ * discovery service shall select one of these addresses randomly, unless
+ * operator defined local policy of IP address selection, in order to avoid
+ * overload for a specific ipv4 address and/or ipv6 address.”
+ * [Implementation-defined] Jaime (UPV): it is one of those with the same IP
+ * versions as the first one, and the same one while the profile has them.
+ */
+static int select_end_point(ogs_sbi_nf_service_t *nf_service)
+{
+    int i, num = 0, selected;
+
+    for (i = 0; i < nf_service->num_of_addr; i++)
+        if (is_like_the_first(nf_service, i))
+            num++;
+    selected = nf_service->nf_instance->lot % num;
+    for (i = 0; i < nf_service->num_of_addr; i++)
+        if (is_like_the_first(nf_service, i) && selected-- == 0)
+            break;
+    return i;
+}
+
+static bool is_like_the_first(const ogs_sbi_nf_service_t *nf_service, int i)
+{
+    return !nf_service->addr[i].ipv4 == !nf_service->addr[0].ipv4 &&
+        !nf_service->addr[i].ipv6 == !nf_service->addr[0].ipv6;
+}
+
 static void nf_service_associate_client(ogs_sbi_nf_service_t *nf_service)
 {
     ogs_sbi_client_t *client = NULL;
     ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+    ogs_sbi_nf_instance_t *nf_instance = nf_service->nf_instance;
+    char *fqdn = NULL;
     uint16_t port = 0;
+    int i;
 
+    ogs_assert(nf_instance);
     ogs_assert(nf_service->scheme);
 
-    /* At this point, CLIENT selection method is very simple. */
-    if (nf_service->num_of_addr) {
-        addr = nf_service->addr[0].ipv4;
-        addr6 = nf_service->addr[0].ipv6;
+    /*
+     * TS 29.510 V19.8.0 clause 6.1.6.2.3: “If TLS is used, the FQDN present in
+     * the NF Service Profile, if any; otherwise, the FQDN present in the NF
+     * Profile.”
+     */
+    fqdn = nf_service->fqdn;
+    if (!fqdn && (nf_service->scheme == OpenAPI_uri_scheme_https ||
+                !nf_service->num_of_addr))
+        fqdn = nf_instance->fqdn;
+
+    if (!nf_service->num_of_addr) {
+        select_instance_address(nf_instance, &addr, &addr6);
+        port = ogs_sbi_default_client_port(nf_service->scheme);
+        if (addr)
+            addr->ogs_sin_port = htobe16(port);
+        if (addr6)
+            addr6->ogs_sin_port = htobe16(port);
+        port = 0;
+    } else {
+        i = select_end_point(nf_service);
+        addr = nf_service->addr[i].ipv4;
+        addr6 = nf_service->addr[i].ipv6;
 
         /*
          * Added support for using custom port numbers with FQDN.
@@ -2413,17 +2474,17 @@ static void nf_service_associate_client(ogs_sbi_nf_service_t *nf_service)
          * This ensures that services using non-default ports can be accessed
          * correctly, regardless of whether TLS is enabled or not.
          */
-        if (nf_service->addr[0].is_port)
-            port = nf_service->addr[0].port;
+        if (nf_service->addr[i].is_port)
+            port = nf_service->addr[i].port;
     }
 
-    if (nf_service->fqdn || addr || addr6) {
+    if (fqdn || addr || addr6) {
         client = ogs_sbi_client_find(
-                nf_service->scheme, nf_service->fqdn, port, addr, addr6);
+                nf_service->scheme, fqdn, port, addr, addr6);
         if (!client) {
             ogs_debug("%s: ogs_sbi_client_add()", OGS_FUNC);
             client = ogs_sbi_client_add(
-                    nf_service->scheme, nf_service->fqdn, port, addr, addr6);
+                    nf_service->scheme, fqdn, port, addr, addr6);
             if (!client) {
                 ogs_error("%s: ogs_sbi_client_add() failed", OGS_FUNC);
                 return;
