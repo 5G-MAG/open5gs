@@ -19,6 +19,7 @@
 
 #include "nnrf-handler.h"
 #include "mbs-info.h"
+#include "backup-amf.h"
 #include "sbi-path.h"
 
 static int discover_handler(
@@ -1532,6 +1533,17 @@ static int find_candidates(
     ogs_sbi_discovery_option_t *discovery_option =
         recvmsg->param.discovery_option;
     int i, j, num = find_matching(candidates, recvmsg);
+
+    /*
+     * TS 29.510 V19.8.0 table 6.2.3.2.3.1-1: “If this parameter is present and no AMF supporting the requested GUAMI is available due to AMF Failure or planned AMF removal, the NRF shall return in the response AMF instances acting as a backup for AMF failure or planned AMF removal respectively for this GUAMI”
+     */
+    if (!num && discovery_option && discovery_option->guami_presence) {
+        ogs_sbi_backup_e backup = nrf_backup_amf_of(&discovery_option->guami);
+
+        discovery_option->backup_of_guami[backup] = true;
+        num = find_matching(candidates, recvmsg);
+        discovery_option->backup_of_guami[backup] = false;
+    }
 
     if (discovery_option)
         num = ogs_sbi_candidate_prefer(candidates, num, discovery_option,

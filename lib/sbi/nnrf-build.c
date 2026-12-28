@@ -28,6 +28,7 @@ static OpenAPI_scp_info_t *build_scp_info(ogs_sbi_nf_info_t *nf_info);
 static OpenAPI_sepp_info_t *build_sepp_info(ogs_sbi_nf_info_t *nf_info);
 static void free_smf_info(OpenAPI_smf_info_t *SmfInfo);
 static void free_amf_info(OpenAPI_amf_info_t *AmfInfo);
+static void free_backup_guami(OpenAPI_list_t *list);
 static void free_scp_info(OpenAPI_scp_info_t *ScpInfo);
 static void free_sepp_info(OpenAPI_sepp_info_t *SeppInfo);
 
@@ -1014,6 +1015,36 @@ static OpenAPI_smf_info_t *build_smf_info(ogs_sbi_nf_info_t *nf_info)
     return SmfInfo;
 }
 
+static OpenAPI_list_t *build_backup_guami(
+        const ogs_sbi_amf_info_t *amf_info, ogs_sbi_backup_e backup)
+{
+    OpenAPI_list_t *list = NULL;
+    int i;
+
+    for (i = 0; i < amf_info->backup[backup].num; i++) {
+        OpenAPI_guami_t *Guami = ogs_sbi_build_guami(
+                (ogs_guami_t *)&amf_info->backup[backup].guami[i]);
+
+        ogs_assert(Guami);
+        if (!list)
+            list = OpenAPI_list_create();
+        ogs_assert(list);
+        OpenAPI_list_add(list, Guami);
+    }
+    return list;
+}
+
+static void free_backup_guami(OpenAPI_list_t *list)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!list)
+        return;
+    OpenAPI_list_for_each(list, node)
+        ogs_sbi_free_guami(node->data);
+    OpenAPI_list_free(list);
+}
+
 static OpenAPI_amf_info_t *build_amf_info(ogs_sbi_nf_info_t *nf_info)
 {
     int i, j;
@@ -1095,6 +1126,11 @@ static OpenAPI_amf_info_t *build_amf_info(ogs_sbi_nf_info_t *nf_info)
     else
         OpenAPI_list_free(guamiAmfInfoList);
 
+
+    AmfInfo->backup_info_amf_failure =
+        build_backup_guami(&nf_info->amf, OGS_SBI_BACKUP_FOR_FAILURE);
+    AmfInfo->backup_info_amf_removal =
+        build_backup_guami(&nf_info->amf, OGS_SBI_BACKUP_FOR_REMOVAL);
 
     /* TAI list */
     TaiList = OpenAPI_list_create();
@@ -1510,6 +1546,8 @@ static void free_amf_info(OpenAPI_amf_info_t *AmfInfo)
     }
 
     OpenAPI_list_free(guamiAmfInfoList);
+    free_backup_guami(AmfInfo->backup_info_amf_failure);
+    free_backup_guami(AmfInfo->backup_info_amf_removal);
 
     TaiList = AmfInfo->tai_list;
     OpenAPI_list_for_each(TaiList, node) {
@@ -1952,6 +1990,8 @@ ogs_sbi_request_t *ogs_nnrf_disc_build_discover(
     message.param.requester_nf_type = requester_nf_type;
 
     message.param.discovery_option = discovery_option;
+    if (discovery_option)
+        discovery_option->nrf_was_asked = true;
 
     request = ogs_sbi_build_request(&message);
     ogs_expect(request);

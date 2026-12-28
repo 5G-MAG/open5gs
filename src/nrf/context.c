@@ -18,6 +18,7 @@
  */
 
 #include "context.h"
+#include "backup-amf.h"
 
 static nrf_context_t self;
 
@@ -60,6 +61,7 @@ void nrf_context_final(void)
     }
 
     nrf_assoc_remove_all();
+    nrf_backup_amf_final();
 
     ogs_pool_final(&nrf_assoc_pool);
 

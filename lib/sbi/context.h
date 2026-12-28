@@ -515,12 +515,24 @@ typedef struct ogs_sbi_sepp_info_s {
     ogs_port_t http, https;
 } ogs_sbi_sepp_info_t;
 
+typedef enum {
+    OGS_SBI_BACKUP_FOR_FAILURE,
+    OGS_SBI_BACKUP_FOR_REMOVAL,
+    OGS_SBI_NUM_OF_BACKUP
+} ogs_sbi_backup_e;
+
 typedef struct ogs_sbi_amf_info_s {
     uint16_t amf_set_id;
     uint8_t amf_region_id;
 
     int num_of_guami;
     ogs_guami_t guami[OGS_MAX_NUM_OF_SERVED_GUAMI];
+
+    /* Those of other AMFs, for each ogs_sbi_backup_e */
+    struct {
+        int num;
+        ogs_guami_t guami[OGS_MAX_NUM_OF_SERVED_GUAMI];
+    } backup[OGS_SBI_NUM_OF_BACKUP];
 
     int num_of_nr_tai;
     ogs_5gs_tai_t nr_tai[OGS_MAX_NUM_OF_TAI];
@@ -634,6 +646,9 @@ ogs_sbi_nf_info_t *ogs_sbi_nf_info_find(
 
 bool ogs_sbi_check_amf_info_guami(
         ogs_sbi_amf_info_t *amf_info, ogs_guami_t *guami);
+bool ogs_sbi_check_amf_info_backup(
+        ogs_sbi_amf_info_t *amf_info, const ogs_guami_t *guami,
+        ogs_sbi_backup_e backup);
 bool ogs_sbi_check_smf_info_slice(
         ogs_sbi_smf_info_t *smf_info, ogs_s_nssai_t *s_nssai, char *dnn);
 bool ogs_sbi_smf_info_is_matched(ogs_sbi_smf_info_t *smf_info,

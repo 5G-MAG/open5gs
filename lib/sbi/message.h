@@ -609,6 +609,9 @@ typedef struct ogs_sbi_discovery_option_s {
 
     bool guami_presence;
     ogs_guami_t guami;
+    bool backup_of_guami[2];    /* of ogs_sbi_backup_e, instead of the AMF */
+
+    bool nrf_was_asked;
 
     int num_of_target_plmn_list;
     ogs_plmn_id_t target_plmn_list[OGS_MAX_NUM_OF_PLMN];

@@ -437,6 +437,38 @@ static void test_amf_set(void)
     forget_all();
 }
 
+/* TS 29.510 V19.8.0 clause 6.1.6.2.11: “indicates the GUAMIs for which the AMF can act as Backup, when the serving AMF has failed or under
+ * planned removal” */
+static void test_backup_amf(void)
+{
+#define GUAMI(amf_id) "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"amfId\":\"" amf_id "\"}"
+#define AMF_INFO(amf_id, more) "\"amfInfo\":{\"amfRegionId\":\"02\",\"amfSetId\":\"001\",\"guamiList\":[" GUAMI(amf_id) "]" more "}"
+    static const char *backups[] = { "backupInfoAmfFailure", "backupInfoAmfRemoval" };
+    ogs_guami_t guami;
+    int i;
+
+    memset(&guami, 0, sizeof(guami));
+    ogs_plmn_id_build(&guami.plmn_id, 999, 70, 2);
+    ogs_amf_id_from_string(&guami.amf_id, "020043");
+    for (i = 0; i < OGS_ARRAY_SIZE(backups); i++) {
+        ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+        char *attributes = ogs_msprintf("\"amfInfo\":{\"amfRegionId\":\"02\",\"amfSetId\":\"001\",\"guamiList\":[" GUAMI("020042") "],"
+                "\"%s\":[" GUAMI("020043") "]}", backups[i]);
+        ogs_sbi_nf_instance_t *backup = nf(ID_B, "AMF", attributes);
+
+        ogs_free(attributes);
+        nf(ID_A, "AMF", AMF_INFO("020041", ""));
+        ogs_sbi_discovery_option_set_guami(option, &guami);
+        /* The NRF is the one that knows if the AMF of the GUAMI is gone */
+        CHECK(!ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_AMF, OpenAPI_nf_type_SMF, option));
+        option->nrf_was_asked = true;
+        CHECK(selected(backup, OpenAPI_nf_type_AMF, option) == SELECTIONS);
+        CHECK(selected(nf(ID_C, "AMF", AMF_INFO("020043", "")), OpenAPI_nf_type_AMF, option) == SELECTIONS);
+        ogs_sbi_discovery_option_free(option);
+        forget_all();
+    }
+}
+
 /* Those with what is preferred are the ones to choose, and all of them if none has it */
 static void test_preferences(void)
 {
@@ -508,6 +540,7 @@ int main(void)
     test_parameters_of_a_discovery();
     test_required_features();
     test_amf_set();
+    test_backup_amf();
     test_preferences();
 
     ogs_sbi_context_final();

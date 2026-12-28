@@ -874,6 +874,26 @@ static bool handle_sepp_info(
     return true;
 }
 
+static void take_backup_guami(ogs_sbi_amf_info_t *amf_info,
+        ogs_sbi_backup_e backup, OpenAPI_list_t *list)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    OpenAPI_list_for_each(list, node) {
+        OpenAPI_guami_t *Guami = node->data;
+
+        if (!Guami || !Guami->amf_id || !Guami->plmn_id ||
+            !Guami->plmn_id->mcc || !Guami->plmn_id->mnc)
+            continue;
+        if (amf_info->backup[backup].num == OGS_MAX_NUM_OF_SERVED_GUAMI) {
+            ogs_error("Too many GUAMIs of other AMFs");
+            return;
+        }
+        ogs_sbi_parse_guami(&amf_info->backup[backup].
+                guami[amf_info->backup[backup].num++], Guami);
+    }
+}
+
 static bool handle_amf_info(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_amf_info_t *AmfInfo)
 {
@@ -927,6 +947,11 @@ static bool handle_amf_info(
         }
     }
     if (rv == false) goto out;
+
+    take_backup_guami(&nf_info->amf,
+            OGS_SBI_BACKUP_FOR_FAILURE, AmfInfo->backup_info_amf_failure);
+    take_backup_guami(&nf_info->amf,
+            OGS_SBI_BACKUP_FOR_REMOVAL, AmfInfo->backup_info_amf_removal);
 
     TaiList = AmfInfo->tai_list;
     OpenAPI_list_for_each(TaiList, node) {

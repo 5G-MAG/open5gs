@@ -1668,6 +1668,19 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_by_discovery_param(
     if (!nf_instance)
         nf_instance = select_nf_instance(target_nf_type, requester_nf_type,
                 discovery_option, NULL, true);
+
+    /* The NRF returns the backup AMFs only if no AMF serves the GUAMI */
+    if (!nf_instance && discovery_option &&
+        discovery_option->guami_presence && discovery_option->nrf_was_asked) {
+        bool *backup = discovery_option->backup_of_guami;
+
+        backup[OGS_SBI_BACKUP_FOR_FAILURE] =
+            backup[OGS_SBI_BACKUP_FOR_REMOVAL] = true;
+        nf_instance = select_nf_instance(target_nf_type, requester_nf_type,
+                discovery_option, NULL, false);
+        backup[OGS_SBI_BACKUP_FOR_FAILURE] =
+            backup[OGS_SBI_BACKUP_FOR_REMOVAL] = false;
+    }
     return nf_instance;
 }
 
@@ -2081,22 +2094,38 @@ ogs_sbi_nf_info_t *ogs_sbi_nf_info_find(
     return NULL;
 }
 
+static bool guami_is_in(
+        const ogs_guami_t *list, int num, const ogs_guami_t *guami);
+
 bool ogs_sbi_check_amf_info_guami(
         ogs_sbi_amf_info_t *amf_info, ogs_guami_t *guami)
 {
-    int i;
-
     ogs_assert(amf_info);
     ogs_assert(guami);
 
-    for (i = 0; i < amf_info->num_of_guami; i++) {
-        if ((memcmp(&amf_info->guami[i].amf_id, &guami->amf_id,
-                        sizeof(ogs_amf_id_t)) == 0) &&
-            (memcmp(&amf_info->guami[i].plmn_id, &guami->plmn_id,
-                    OGS_PLMN_ID_LEN) == 0)) {
+    return guami_is_in(amf_info->guami, amf_info->num_of_guami, guami);
+}
+
+bool ogs_sbi_check_amf_info_backup(
+        ogs_sbi_amf_info_t *amf_info, const ogs_guami_t *guami,
+        ogs_sbi_backup_e backup)
+{
+    ogs_assert(amf_info);
+    ogs_assert(guami);
+
+    return guami_is_in(amf_info->backup[backup].guami,
+            amf_info->backup[backup].num, guami);
+}
+
+static bool guami_is_in(
+        const ogs_guami_t *list, int num, const ogs_guami_t *guami)
+{
+    int i;
+
+    for (i = 0; i < num; i++)
+        if (!memcmp(&list[i].amf_id, &guami->amf_id, sizeof(ogs_amf_id_t)) &&
+            !memcmp(&list[i].plmn_id, &guami->plmn_id, OGS_PLMN_ID_LEN))
             return true;
-        }
-    }
 
     return false;
 }
@@ -2527,6 +2556,36 @@ static void nf_service_associate_client_all(ogs_sbi_nf_instance_t *nf_instance)
         nf_service_associate_client(nf_service);
 }
 
+/* By one of the AmfInfo of the AMF, or as the backup of another AMF */
+static bool guami_is_served(ogs_sbi_nf_instance_t *nf_instance,
+        ogs_sbi_discovery_option_t *discovery_option)
+{
+    const bool *backup = discovery_option->backup_of_guami;
+    ogs_guami_t *guami = &discovery_option->guami;
+    ogs_sbi_nf_info_t *nf_info = NULL;
+
+    ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
+        ogs_sbi_amf_info_t *amf = &nf_info->amf;
+
+        if (nf_info->nf_type != OpenAPI_nf_type_AMF)
+            continue;
+        if (!backup[OGS_SBI_BACKUP_FOR_FAILURE] &&
+            !backup[OGS_SBI_BACKUP_FOR_REMOVAL]) {
+            if (ogs_sbi_check_amf_info_guami(amf, guami))
+                return true;
+            continue;
+        }
+        if ((backup[OGS_SBI_BACKUP_FOR_FAILURE] &&
+             ogs_sbi_check_amf_info_backup(
+                 amf, guami, OGS_SBI_BACKUP_FOR_FAILURE)) ||
+            (backup[OGS_SBI_BACKUP_FOR_REMOVAL] &&
+             ogs_sbi_check_amf_info_backup(
+                 amf, guami, OGS_SBI_BACKUP_FOR_REMOVAL)))
+            return true;
+    }
+    return false;
+}
+
 bool ogs_sbi_discovery_option_is_matched(
         ogs_sbi_nf_instance_t *nf_instance,
         OpenAPI_nf_type_e requester_nf_type,
@@ -2611,6 +2670,11 @@ bool ogs_sbi_discovery_option_is_matched(
         return false;
 
     if (nf_instance->nf_type == OpenAPI_nf_type_AMF &&
+            discovery_option->guami_presence &&
+            !guami_is_served(nf_instance, discovery_option))
+        return false;
+
+    if (nf_instance->nf_type == OpenAPI_nf_type_AMF &&
             !ogs_sbi_discovery_option_amf_tais_are_matched(nf_instance, discovery_option))
         return false;
 
@@ -2635,18 +2699,8 @@ bool ogs_sbi_discovery_option_is_matched(
             return false;
         }
 
-        /* --- AMF --- */
-        if (nf_info->nf_type == OpenAPI_nf_type_AMF) {
-            if (requester_nf_type == OpenAPI_nf_type_AMF &&
-                discovery_option->guami_presence &&
-                ogs_sbi_check_amf_info_guami(
-                    &nf_info->amf,
-                    &discovery_option->guami) == false)
-                return false;
-        }
-
         /* --- SMF --- */
-        else if (nf_info->nf_type == OpenAPI_nf_type_SMF) {
+        if (nf_info->nf_type == OpenAPI_nf_type_SMF) {
             /* Skip expensive checks if no SMF filter is requested */
             smf_info_checked = true;
 

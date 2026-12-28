@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "nnrf-handler.h"
+#include "backup-amf.h"
 #include "access-token.h"
 
 void nrf_state_initial(ogs_fsm_t *s, nrf_event_t *e)
@@ -198,6 +199,7 @@ void nrf_state_operational(ogs_fsm_t *s, nrf_event_t *e)
                         if (OGS_FSM_CHECK(&nf_instance->sm,
                                     nrf_nf_state_de_registered)) {
                             ogs_info("[%s] NF de-registered", nf_instance->id);
+                            nrf_backup_amf_left(nf_instance, true);
                             nrf_nf_fsm_fini(nf_instance);
                             ogs_sbi_nf_instance_remove(nf_instance);
                         } else if (OGS_FSM_CHECK(&nf_instance->sm,
@@ -317,6 +319,7 @@ void nrf_state_operational(ogs_fsm_t *s, nrf_event_t *e)
             ogs_warn("[%s] No heartbeat", nf_instance->id);
             nf_instance->nf_status = OpenAPI_nf_status_SUSPENDED;
 
+            nrf_backup_amf_left(nf_instance, false);
             nrf_nf_fsm_fini(nf_instance);
             ogs_sbi_nf_instance_remove(nf_instance);
 

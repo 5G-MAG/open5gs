@@ -209,6 +209,17 @@ nrf_access_token_unit_exe = executable('nrf-access-token',
 
 test('nrf-access-token', nrf_access_token_unit_exe, is_parallel : false, suite: 'unit')
 
+nrf_profile_unit_exe = executable('nrf-profile',
+    sources : files('nrf-profile-test.c'),
+    include_directories : include_directories('../../src/nrf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_discover_and_send',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libnrf_dep)
+
+test('nrf-profile', nrf_profile_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_unit_exe = executable('smf-mbs',
     sources : files('smf-mbs-test.c'),
     include_directories : include_directories('../../src/smf'),
