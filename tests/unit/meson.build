@@ -177,6 +177,13 @@ sbi_client_unit_exe = executable('sbi-client',
 
 test('sbi-client', sbi_client_unit_exe, is_parallel : false, suite: 'unit')
 
+sbi_server_unit_exe = executable('sbi-server',
+    sources : files('sbi-server-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : [libsbi_dep, libapp_dep])
+
+test('sbi-server', sbi_server_unit_exe, is_parallel : false, suite: 'unit')
+
 sbi_discovery_unit_exe = executable('sbi-discovery',
     sources : files('sbi-discovery-test.c'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],

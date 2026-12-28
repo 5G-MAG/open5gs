@@ -399,6 +399,45 @@ bool ogs_sbi_server_send_error(ogs_sbi_stream_t *stream,
     return true;
 }
 
+static bool has_json(const ogs_sbi_request_t *request)
+{
+    const char *type =
+        ogs_sbi_header_find(request->http.headers, OGS_SBI_CONTENT_TYPE);
+    size_t len = type ? strcspn(type, "; \t") : 0;
+
+    return len >= 5 && (!ogs_strncasecmp(type + len - 5, "/json", 5) ||
+            !ogs_strncasecmp(type + len - 5, "+json", 5));
+}
+
+bool ogs_sbi_request_is_too_large(
+        const ogs_sbi_request_t *request, uint64_t content_length)
+{
+    /*
+     * TS 29.501 V19.5.0 clause 6.2: “The maximum size of the JSON body of any
+     * HTTP request/response shall not exceed 16 million octets before
+     * compression is applied, if any.”
+     */
+    static const uint64_t max_json = 16000000, max = 256 * 1024 * 1024;
+
+    return content_length > (has_json(request) ? max_json : max);
+}
+
+/*
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “If the received HTTP request contains
+ * content larger than the NF is able to process, the NF shall reject the HTTP
+ * request with the HTTP status code "413 Content Too Large".”
+ */
+bool ogs_sbi_server_send_too_large(
+        ogs_sbi_stream_t *stream, const ogs_sbi_request_t *request)
+{
+    ogs_error("[%s] %s: the content is too large",
+            request->h.method, request->h.uri);
+    return ogs_sbi_server_send_error(stream,
+            OGS_SBI_HTTP_STATUS_PAYLOAD_TOO_LARGE, NULL,
+            "Content Too Large", "The content exceeds the maximum size",
+            has_json(request) ? "MAX_JSON_SIZE_EXCEEDED" : NULL);
+}
+
 /* 405 with the methods of the target resource in an Allow header field (TS 29.500 clause 5.2.7.2). */
 bool ogs_sbi_server_send_method_not_allowed(ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *message, const char *allow)

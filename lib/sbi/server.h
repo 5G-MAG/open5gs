@@ -196,6 +196,11 @@ bool ogs_sbi_server_send_error(ogs_sbi_stream_t *stream,
         int status, ogs_sbi_message_t *message,
         const char *title, const char *detail, const char *cause);
 
+/* The NF does not process a content of this size, which is that of the request or more */
+bool ogs_sbi_request_is_too_large(
+        const ogs_sbi_request_t *request, uint64_t content_length);
+bool ogs_sbi_server_send_too_large(
+        ogs_sbi_stream_t *stream, const ogs_sbi_request_t *request);
 bool ogs_sbi_server_send_problem(
         ogs_sbi_stream_t *stream, OpenAPI_problem_details_t *problem);
 /*

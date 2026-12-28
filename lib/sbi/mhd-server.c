@@ -67,7 +67,6 @@ static void notify_connection(void *cls,
         struct MHD_Connection *connection,
         void **socket_context,
         enum MHD_ConnectionNotificationCode toe);
-#define MAX_HTTP_CONTENT_LEN (256 * 1024 * 1024) /* 256MB */
 
 static _MHD_Result access_handler(
         void *cls,
@@ -618,6 +617,7 @@ static _MHD_Result access_handler(
     ogs_sbi_server_t *server = NULL;
     ogs_sbi_request_t *request = NULL;
     ogs_sbi_session_t *sbi_sess = NULL;
+    const char *content_length = NULL;
 
     server = cls;
     ogs_assert(server);
@@ -649,7 +649,16 @@ static _MHD_Result access_handler(
         request->h.uri = ogs_strdup(url);
         ogs_assert(request->h.uri);
 
-        if (ogs_sbi_header_find(request->http.headers, "Content-Length") ||
+        /* The content is not read, and the connection ends with the response */
+        content_length = ogs_sbi_header_find(
+                request->http.headers, OGS_SBI_CONTENT_LENGTH);
+        if (content_length && ogs_sbi_request_is_too_large(
+                    request, strtoull(content_length, NULL, 10))) {
+            request->too_large = true;
+            goto suspend;
+        }
+
+        if (content_length ||
             ogs_sbi_header_find(request->http.headers, "Transfer-Encoding")) {
 
             /* FIXME : check if POST_DATA is on MHD_POSTDATA_KIND */
@@ -664,15 +673,12 @@ static _MHD_Result access_handler(
         size_t offset = 0;
         size_t new_length = 0;
 
-        /* the same bound as the HTTP/2 server (nghttp2-server.c) */
-        if (*upload_data_size > MAX_HTTP_CONTENT_LEN -
-                request->http.content_length) {
-            ogs_error("Payload too large : Content-Length[%d], "
-                    "upload_data_size[%d]",
-                    (int)request->http.content_length,
-                    (int)*upload_data_size);
+        /* A response has to wait for the end of a content without its length */
+        if (request->too_large || ogs_sbi_request_is_too_large(request,
+                    request->http.content_length + *upload_data_size)) {
+            request->too_large = true;
             *upload_data_size = 0;
-            return MHD_NO;
+            return MHD_YES;
         }
 
         new_length = request->http.content_length + *upload_data_size;
@@ -711,6 +717,12 @@ suspend:
 
     sbi_sess = session_add(server, request, connection);
     ogs_assert(sbi_sess);
+
+    if (request->too_large) {
+        ogs_assert(true == ogs_sbi_server_send_too_large(
+                    (ogs_sbi_stream_t *)sbi_sess, request));
+        return MHD_YES;
+    }
 
     ogs_assert(server->cb);
     if (server->cb(request,

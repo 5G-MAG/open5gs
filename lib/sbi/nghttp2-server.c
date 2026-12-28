@@ -97,7 +97,7 @@ typedef struct ogs_sbi_stream_s {
 
     int32_t                 stream_id;
     ogs_sbi_request_t       *request;
-    bool                    memory_overflow;
+    bool                    is_refused; /* Answered before its end */
 
     /* how much of the response body has been sent in DATA frames */
     size_t                  content_sent;
@@ -1583,37 +1583,17 @@ static int on_frame_recv(nghttp2_session *session,
 
         /* HEADERS or DATA frame with +END_STREAM flag */
         if (frame->hd.flags & NGHTTP2_FLAG_END_STREAM) {
-            ogs_log_level_e level = OGS_LOG_DEBUG;
-
-            if (stream->memory_overflow == true)
-                level = OGS_LOG_ERROR;
-
-            ogs_log_message(level, 0,
-                    "[%s] %s", request->h.method, request->h.uri);
+            ogs_debug("[%s] %s", request->h.method, request->h.uri);
 
             if (request->http.content_length && request->http.content) {
-                ogs_log_message(level, 0,
-                        "RECEIVED: %d", (int)request->http.content_length);
+                ogs_debug("RECEIVED: %d", (int)request->http.content_length);
                 if (!ogs_sbi_uri_has_secrets(request->h.uri))
-                    ogs_log_message(level, 0, "%s", request->http.content);
+                    ogs_debug("%s", request->http.content);
             }
 
-            if (stream->memory_overflow == true) {
-                /* BUG FIX (M8): this used to drop the connection with no HTTP response at all on
-                 * overflow, regardless of whether the overflow was the new OGS_MAX_SDU_LEN check
-                 * above (a real request that is genuinely too large) or a real allocation
-                 * failure (the pre-existing behaviour for that case, unchanged in kind, now also
-                 * answered rather than silently dropped). TS 29.500 V18.10.0 clause 5.2.7.1:
-                 * "If the received HTTP request contains content larger than the NF is able to
-                 * process, the NF shall reject the HTTP request with the HTTP status code"
-                 * 413 Content Too Large. Table 5.2.7.1-1 marks 413 mandatory for PATCH/POST. */
-                ogs_error("[DROP] Overflow");
-                ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_PAYLOAD_TOO_LARGE, NULL,
-                        "Payload Too Large", "Request body exceeds the maximum size this server accepts", NULL));
+            /* It has already been answered */
+            if (stream->is_refused)
                 break;
-            }
 
             if (server->cb(request,
                         OGS_UINT_TO_POINTER(stream->common.id)) != OGS_OK) {
@@ -1716,6 +1696,8 @@ static int on_stream_close(nghttp2_session *session, int32_t stream_id,
     stream_remove(stream);
     return 0;
 }
+
+static void refuse_incorrect_length(ogs_sbi_stream_t *stream);
 
 static int on_header(nghttp2_session *session, const nghttp2_frame *frame,
                      nghttp2_rcbuf *name, nghttp2_rcbuf *value,
@@ -1824,12 +1806,65 @@ static int on_header(nghttp2_session *session, const nghttp2_frame *frame,
 
         ogs_sbi_header_set(request->http.headers, namestr, valuestr);
 
+        if (!ogs_strcasecmp(namestr, OGS_SBI_CONTENT_LENGTH) &&
+            (frame->hd.flags & NGHTTP2_FLAG_END_STREAM) &&
+            strtoull(valuestr, NULL, 10) && !stream->is_refused)
+            refuse_incorrect_length(stream);
     }
 
     ogs_free(namestr);
     ogs_free(valuestr);
 
     return 0;
+}
+
+static void refuse_too_large(ogs_sbi_stream_t *stream)
+{
+    stream->is_refused = true;
+    ogs_assert(true ==
+            ogs_sbi_server_send_too_large(stream, stream->request));
+    /* RFC 9113 section 8.1: the rest of the request is not needed */
+    nghttp2_submit_rst_stream(stream->session->session,
+            NGHTTP2_FLAG_NONE, stream->stream_id, NGHTTP2_NO_ERROR);
+}
+
+/*
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected
+ * due to incorrect value of a Content-length header field.” After the response,
+ * nghttp2 resets the stream, as RFC 9113 section 8.1.1 has it.
+ */
+static void refuse_incorrect_length(ogs_sbi_stream_t *stream)
+{
+    ogs_error("The content has not the length of the Content-Length");
+    stream->is_refused = true;
+    ogs_assert(true == ogs_sbi_server_send_error(stream,
+                OGS_SBI_HTTP_STATUS_LENGTH_REQUIRED, NULL, "Length Required",
+                "Incorrect Content-Length", "INCORRECT_LENGTH"));
+}
+
+static void check_length(
+        ogs_sbi_stream_t *stream, const nghttp2_frame_hd *data)
+{
+    const char *value = NULL;
+    uint64_t expected, received;
+
+    if (!stream || stream->is_refused)
+        return;
+    value = ogs_sbi_header_find(
+            stream->request->http.headers, OGS_SBI_CONTENT_LENGTH);
+    if (!value)
+        return;
+
+    expected = strtoull(value, NULL, 10);
+    if (ogs_sbi_request_is_too_large(stream->request, expected)) {
+        refuse_too_large(stream);
+        return;
+    }
+    /* The length of the frame has that of the padding */
+    received = stream->request->http.content_length + data->length;
+    if ((received > expected && !(data->flags & NGHTTP2_FLAG_PADDED)) ||
+        (received < expected && (data->flags & NGHTTP2_FLAG_END_STREAM)))
+        refuse_incorrect_length(stream);
 }
 
 static int on_data_chunk_recv(nghttp2_session *session, uint8_t flags,
@@ -1856,18 +1891,13 @@ static int on_data_chunk_recv(nghttp2_session *session, uint8_t flags,
     ogs_assert(data);
     ogs_assert(len);
 
-#define MAX_HTTP_CONTENT_LEN (256 * 1024 * 1024) /* 256MB */
-    if (request->http.content_length + len > MAX_HTTP_CONTENT_LEN) {
-        stream->memory_overflow = true;
+    if (stream->is_refused)
+        return 0;
 
-        ogs_error("Payload too large : Content-Length[%d], len[%d]",
-                    (int)request->http.content_length, (int)len);
-
-        ogs_sbi_server_send_error(stream,
-                OGS_SBI_HTTP_STATUS_PAYLOAD_TOO_LARGE,
-                NULL, "Payload too large", NULL, NULL);
-
-        return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+    if (ogs_sbi_request_is_too_large(
+                request, request->http.content_length + len)) {
+        refuse_too_large(stream);
+        return 0;
     }
 
     if (request->http.content == NULL) {
@@ -1883,7 +1913,7 @@ static int on_data_chunk_recv(nghttp2_session *session, uint8_t flags,
     }
 
     if (!content) {
-        stream->memory_overflow = true;
+        stream->is_refused = true;
 
         ogs_error("Memory Overflow : Content-Length[%d], len[%d]",
                     (int)request->http.content_length, (int)len);
@@ -1996,6 +2026,10 @@ static int on_begin_frame(nghttp2_session *session, const nghttp2_frame_hd *hd,
                 hd->stream_id, sbi_sess->last_stream_id);
         return NGHTTP2_ERR_CALLBACK_FAILURE;
     }
+
+    if (hd->type == NGHTTP2_DATA)
+        check_length(nghttp2_session_get_stream_user_data(
+                    session, hd->stream_id), hd);
 
     return 0;
 }
