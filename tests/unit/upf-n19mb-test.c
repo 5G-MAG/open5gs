@@ -930,7 +930,8 @@ static void test_extension_header_deletion(void)
     pdr->outer_header_removal_len = 1;
     /* towards the data network or a PGW there is none */
     pdr->far->dst_if_type_presence = false;
-    CHECK(header_made(pdr, ul).qos_flow_identifier == 0);
+    made = header_made(pdr, ul);
+    CHECK(made.qos_flow_identifier == 0 && !made.mbs_sequence_number_presence);
 
     /* MBS data over N19mb, with and without a QER that modifies the QFI */
     pdr->src_if = OGS_PFCP_INTERFACE_CORE;
@@ -1037,6 +1038,71 @@ static void test_session_of_a_cp_f_seid(void)
     ogs_free(message);
 }
 
+
+#define FORWARDING_ID 30
+
+/* The indirect data forwarding of a handover to \p gnb, with the QER of the default QoS flow; returns its TEID in the UPF */
+static uint32_t forward_indirectly(upf_sess_t *sess, uint32_t teid, const char *gnb)
+{
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
+    ogs_pfcp_session_modification_request_t *req = &message->pfcp_session_modification_request;
+    ogs_pfcp_tlv_create_pdr_t *pdr = &req->create_pdr[0];
+    ogs_pfcp_tlv_create_far_t *far = &req->create_far[0];
+    ogs_pfcp_pdr_t *created = NULL;
+    buffers_t b;
+
+    memset(&b, 0, sizeof(b));
+    pdr->presence = 1;
+    pdr->pdr_id.presence = 1;
+    pdr->pdr_id.u16 = FORWARDING_ID;
+    pdr->precedence.presence = 1;
+    pdr->precedence.u32 = 65535;
+    pdr->pdi.presence = 1;
+    pdr->pdi.source_interface.presence = 1;
+    pdr->pdi.source_interface.u8 = OGS_PFCP_INTERFACE_ACCESS;
+    b.f_teid.ipv4 = 1;
+    b.f_teid.ch = 1;
+    pdr->pdi.local_f_teid.presence = 1;
+    pdr->pdi.local_f_teid.data = &b.f_teid;
+    pdr->pdi.local_f_teid.len = 1;
+    pdr->far_id.presence = 1;
+    pdr->far_id.u32 = FORWARDING_ID;
+    pdr->qer_id.presence = 1;
+    pdr->qer_id.u32 = 1;
+    far->presence = 1;
+    far->far_id.presence = 1;
+    far->far_id.u32 = FORWARDING_ID;
+    far->apply_action.presence = 1;
+    far->apply_action.u16 = OGS_PFCP_APPLY_ACTION_FORW;
+    far->forwarding_parameters.presence = 1;
+    far->forwarding_parameters.destination_interface.presence = 1;
+    far->forwarding_parameters.destination_interface.u8 = OGS_PFCP_INTERFACE_ACCESS;
+    b.ohc.gtpu4 = 1;
+    b.ohc.teid = htobe32(teid);
+    b.ohc.addr = inet_addr(gnb);
+    far->forwarding_parameters.outer_header_creation.presence = 1;
+    far->forwarding_parameters.outer_header_creation.data = &b.ohc;
+    far->forwarding_parameters.outer_header_creation.len = 10;
+    send_to_upf(sess, message, OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE);
+    created = ogs_pfcp_pdr_find(&sess->pfcp, FORWARDING_ID);
+    ogs_assert(created);
+    return created->f_teid.teid;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.3.5: “When the UPF forwards the received MBS data packet, the sequence number shall not be changed.” */
+static void test_indirect_data_forwarding(void)
+{
+    upf_sess_t *sess = establish(1, "127.0.0.2", NULL);
+    uint32_t teid = forward_indirectly(sess, 0x2001, "127.0.0.3");
+    ogs_gtp2_header_desc_t desc;
+    int payload;
+
+    send_mbs_data(UPF_ADDR, teid, DEFAULT_QFI, 0x01020304);
+    CHECK(gnb_received(gnb2, &desc, &payload) && is_mbs_data(&desc, payload, 0x2001, DEFAULT_QFI, 0x01020304));
+    CHECK(nothing_received());
+    delete(sess);
+}
+
 int main(void)
 {
     if (upf_context_setup() != OGS_OK) {
@@ -1058,6 +1124,7 @@ int main(void)
     test_extension_header_deletion();
     test_unknown_outer_header_removal();
     test_session_of_a_cp_f_seid();
+    test_indirect_data_forwarding();
 
     clear_response();
     printf("upf-n19mb: %d checks, %d failures\n", checks, failures);

@@ -374,8 +374,11 @@ bool ogs_pfcp_up_handle_pdr(
         }
 
         if (recvhdr) {
-            /* TS 29.244 V19.6.0 clause 5.34.3.2: “The UPF shall forward the MBS DL QFI Sequence Number in the PDU Session Container (see TS 38.415 [34]) of MBS data packets received from the MB-UPF unmodified.” */
-            if (pdr->mbs.presence && recvhdr->mbs_sequence_number_presence && !deletes_pdu_session_container(pdr)) {
+            /* TS 23.247 V19.3.0 clause 7.2.3.5: “When the UPF forwards the received MBS data packet, the sequence number shall not be changed.”
+             * so between the tunnels of an indirect data forwarding too, whose PDR has no MBS session.
+             * TS 29.244 V19.6.0 clause 5.34.3.2: “The UPF shall forward the MBS DL QFI Sequence Number in the PDU Session Container (see TS 38.415 [34]) of MBS data packets received from the MB-UPF unmodified.” */
+            if (recvhdr->mbs_sequence_number_presence && !sendhdr.mbs_sequence_number_presence &&
+                    !deletes_pdu_session_container(pdr)) {
                 sendhdr.mbs_sequence_number_presence = true;
                 sendhdr.mbs_sequence_number = recvhdr->mbs_sequence_number;
             }
