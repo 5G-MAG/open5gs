@@ -271,11 +271,18 @@ static void service_created(nef_txn_t *txn, nef_answer_t *answer)
             session, session_created);
 }
 
-/* The announcement that the MBSF has for the AF, if the answer brings it */
+/*
+ * The announcement that the MBSF has for the AF, if the answer brings it, and the area that the MB-SMF retains if it is
+ * smaller than the one asked for
+ */
 static bool take_announcement(nef_txn_t *txn, const nef_answer_t *answer)
 {
     const cJSON *item = get(answer->json, "mbsUserServiceAnmt");
+    const cJSON *retained = get(get(get(answer->json, "redMbsServAreaInfo"),
+                DISTRIBUTION_SESSION), "reducedMbsServArea");
 
+    if (cJSON_IsObject(retained))
+        nef_json_set(txn->state, "retained", cJSON_Duplicate(retained, true));
     if (!cJSON_IsObject(item)) return false;
 
     nef_json_set(txn->state, "announcement", cJSON_Duplicate(item, true));
@@ -389,12 +396,47 @@ static void set_body(nef_resource_t *resource, const cJSON *body)
     resource->body = json;
 }
 
+/*
+ * TS 23.247 V19.3.0 clause 7.5.1: “The NEF may further include the area where MBS is not supported within the MBS service area in the Nnef_MBSGroupMsgDelivery_Create response to the AF.”
+ *
+ * [Implementation-defined] Jaime (UPV): it is the places that the operator relates to no tracking area, and what the MB-SMF
+ * takes out of the area, in the terms, places or tracking areas, of the AF. NULL if there is none.
+ */
+static cJSON *area_without_mbs(const nef_txn_t *txn)
+{
+    const cJSON *external = get(txn->resource->body, "mbsServArea");
+    const cJSON *retained = get(txn->state, "retained");
+    cJSON *result = nef_area_unknown_places(external);
+    cJSON *asked = NULL, *lost = NULL, *places = NULL, *item = NULL;
+
+    if (retained) {
+        asked = service_area(txn->resource->body);
+        lost = nef_area_subtract(asked, retained);
+        cJSON_Delete(asked);
+    }
+    if (!lost || get(external, "taiList") || get(external, "ncgiList"))
+        return lost ? lost : result;
+
+    places = nef_area_to_external(external, lost);
+    cJSON_Delete(lost);
+    if (!result || !places)
+        return result ? result : places;
+    while ((item = cJSON_DetachItemFromArray(places->child, 0)))
+        cJSON_AddItemToArray(result->child, item);
+    cJSON_Delete(places);
+
+    return result;
+}
+
 static cJSON *response(const nef_txn_t *txn)
 {
     cJSON *json = cJSON_Duplicate(txn->resource->body, true);
+    cJSON *area = area_without_mbs(txn);
     const cJSON *announcement = get(txn->state, "announcement");
 
     ogs_assert(json);
+    if (area)
+        cJSON_AddItemToObject(json, "servAreaWithoutMbs", area);
     if (announcement)
         cJSON_AddItemToObject(json, "mbsUserServAnmt",
                 cJSON_Duplicate(announcement, true));

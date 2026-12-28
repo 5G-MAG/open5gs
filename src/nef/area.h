@@ -39,6 +39,12 @@ cJSON *nef_area_from_external(const cJSON *external);
 /* The places of the operator that are in both areas, NULL if there is none */
 cJSON *nef_area_to_external(const cJSON *external, const cJSON *area);
 
+/* The places that the operator relates to no tracking area, NULL if there is none */
+cJSON *nef_area_unknown_places(const cJSON *external);
+
+/* What the area has and the part has not, NULL if it is nothing */
+cJSON *nef_area_subtract(const cJSON *area, const cJSON *part);
+
 /* The part of the area whose tracking areas are accepted, NULL if none is */
 typedef bool (*nef_area_accept_f)(const cJSON *tai, const void *data);
 cJSON *nef_area_filter(

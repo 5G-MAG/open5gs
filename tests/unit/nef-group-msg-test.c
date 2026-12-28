@@ -259,6 +259,66 @@ static void test_update(void)
     delete(path);
 }
 
+/*
+ * servAreaWithoutMbs, in TS 29.522 V19.8.0 table 5.29.5.2.3-1: “Contains the service area without MBS capability.”
+ * It is what is not in the area of TS 29.580 V19.6.0 table 6.2.6.2.2-1: “the corresponding retained (reduced) MBS Service Area”
+ */
+static void test_area_without_mbs(void)
+{
+#define RETAINED(area) "{'redMbsServAreaInfo':{'1':{'reducedMbsServArea':" area "}}}"
+#define CELL(id) "{'plmnId':" PLMN ",'nrCellId':'" id "'}"
+#define CELLS(tac, list) "{'tai':" TAI(tac) ",'cellList':[" list "]}"
+#define ADDRESS(name) "{'country':'ES','A3':'Valencia','A6':'" name "'}"
+    static const struct {
+        const char *area, *answer, *without;
+    } cases[] = {
+        /* tracking areas and cells */
+        { "{'taiList':[" TAI("00000a") "," TAI("000009") "]}", RETAINED("{'taiList':[" TAI("00000A") "]}"),
+            "{'taiList':[" TAI("000009") "]}" },
+        { "{'taiList':[" TAI("000001") "]}", RETAINED("{'taiList':[" TAI("000001") "]}"), NULL },
+        { "{'taiList':[" TAI("000001") "]}", "{}", NULL },
+        { "{'ncgiList':[" CELLS("000001", CELL("000000001") "," CELL("000000002")) ","
+                CELLS("000002", CELL("000000003")) "," CELLS("000003", CELL("000000004")) "]}",
+            RETAINED("{'ncgiList':[" CELLS("000001", CELL("000000001")) "],'taiList':[" TAI("000002") "]}"),
+            "{'ncgiList':[" CELLS("000001", CELL("000000002")) "," CELLS("000003", CELL("000000004")) "]}" },
+        /* places: what the operator does not know, and what is left out */
+        { "{'civicAddressList':[" ADDRESS("Colon") "," ADDRESS("Unknown") "]}", "{}",
+            "{'civicAddressList':[" ADDRESS("Unknown") "]}" },
+        { "{'civicAddressList':[" ADDRESS("Colon") "," ADDRESS("Unknown") "," ADDRESS("Camino de Vera") "]}",
+            RETAINED("{'taiList':[" TAI("000001") "]}"),
+            "{'civicAddressList':[" ADDRESS("Unknown") "," ADDRESS("Colon") "]}" },
+        { "{'civicAddressList':[" ADDRESS("Colon") "," ADDRESS("Camino de Vera") "]}",
+            RETAINED("{'taiList':[" TAI("000001") "]}"), "{'civicAddressList':[" ADDRESS("Colon") "]}" },
+    };
+    ogs_pool_id_t s;
+    char *uri, *path;
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        s = create(fmt("'extGroupId':'" GROUP "','payload':'" ONE "','mbsServArea':%s,'startTime':'" START_TIME "',"
+                    "'endTime':'" END_TIME "','notifUri':'" AF_URI "'", cases[i].area));
+        answer_from(next_request(), MBSF_ID, 201, "{}", MBSF_SERVICE);
+        answer(next_request(), 201, "{}", MBSF_SESSION);
+        answer(next_request(), 201, "{}", MBSF_SUBSCRIPTION);
+        answer(next_request(), 200, cases[i].answer, NULL);
+        CHECK(status_of(s) == 201 && has(response_of(s), "/servAreaWithoutMbs", cases[i].without));
+        CHECK(has(response_of(s), "/mbsServArea", cases[i].area));
+        path = strdup(response_of(s)->location + strlen(NORTHBOUND));
+
+        /* only the responses of the creation and of the modification have it */
+        s = af_sends("GET", path, NULL);
+        CHECK(status_of(s) == 200 && has(response_of(s), "/servAreaWithoutMbs", NULL));
+        delete(path);
+    }
+
+    path = have_delivery(USUAL, &uri);
+    s = af_sends("PATCH", path, "{'mbsServArea':{'taiList':[" TAI("000008") "," TAI("000009") "]}}");
+    answer(next_request(), 200, RETAINED("{'taiList':[" TAI("000009") "]}"), NULL);
+    CHECK(status_of(s) == 200 && has(response_of(s), "/servAreaWithoutMbs", "{'taiList':[" TAI("000008") "]}"));
+    free(uri);
+    delete(path);
+}
+
 static void test_status(void)
 {
     static const struct {
@@ -367,6 +427,7 @@ int main(void)
     test_creation();
     test_a_creation_that_fails_is_undone();
     test_update();
+    test_area_without_mbs();
     test_status();
     test_end_that_the_mbsf_does_not_notify();
     test_requests_with_errors();

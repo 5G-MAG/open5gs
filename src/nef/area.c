@@ -255,6 +255,36 @@ cJSON *nef_area_to_external(const cJSON *external, const cJSON *area)
     return without_empty_lists(result);
 }
 
+cJSON *nef_area_unknown_places(const cJSON *external)
+{
+    static const char *const names[] =
+        { "geographicAreaList", "civicAddressList" };
+    cJSON *result = cJSON_CreateObject(), *list = NULL;
+    const cJSON *item = NULL, *entry = NULL;
+    int i;
+
+    ogs_assert(result);
+    for (i = 0; i < OGS_ARRAY_SIZE(names); i++) {
+        list = cJSON_AddArrayToObject(result, names[i]);
+        cJSON_ArrayForEach(item,
+                cJSON_GetObjectItemCaseSensitive(external, names[i])) {
+            bool is_known = false;
+
+            cJSON_ArrayForEach(entry, nef_self()->area_list)
+                if (i ? civic_address_matches(cJSON_GetObjectItemCaseSensitive(
+                                entry, "civicAddress"), item) :
+                        geographic_area_matches(
+                            cJSON_GetObjectItemCaseSensitive(
+                                entry, "geographicArea"), item))
+                    is_known = true;
+            if (!is_known)
+                cJSON_AddItemToArray(list, cJSON_Duplicate(item, true));
+        }
+    }
+
+    return without_empty_lists(result);
+}
+
 static bool entry_matches(const cJSON *entry, const cJSON *external)
 {
     const cJSON *item = NULL;
@@ -489,6 +519,81 @@ cJSON *nef_area_filter(
             cJSON_AddItemToArray(tais, cJSON_Duplicate(item, true));
 
     return without_empty_lists(result);
+}
+
+static bool cell_is_in(const cJSON *ncgi, const cJSON *area);
+static bool tai_is_in(const cJSON *tai, const cJSON *area, bool any_cell);
+
+cJSON *nef_area_subtract(const cJSON *area, const cJSON *part)
+{
+    cJSON *result = cJSON_CreateObject();
+    cJSON *cells = NULL, *tais = NULL;
+    const cJSON *item = NULL, *ncgi = NULL;
+
+    ogs_assert(result);
+    cells = cJSON_AddArrayToObject(result, "ncgiList");
+    tais = cJSON_AddArrayToObject(result, "taiList");
+
+    cJSON_ArrayForEach(item,
+            cJSON_GetObjectItemCaseSensitive(area, "ncgiList")) {
+        const cJSON *tai = cJSON_GetObjectItemCaseSensitive(item, "tai");
+        cJSON *left = NULL, *list = NULL;
+
+        if (tai_is_in(tai, part, false)) continue;
+        left = cJSON_CreateObject();
+        ogs_assert(left);
+        cJSON_AddItemToObject(left, "tai", cJSON_Duplicate(tai, true));
+        list = cJSON_AddArrayToObject(left, "cellList");
+        cJSON_ArrayForEach(ncgi,
+                cJSON_GetObjectItemCaseSensitive(item, "cellList"))
+            if (!cell_is_in(ncgi, part))
+                cJSON_AddItemToArray(list, cJSON_Duplicate(ncgi, true));
+        if (list->child)
+            cJSON_AddItemToArray(cells, left);
+        else
+            cJSON_Delete(left);
+    }
+    /* of a tracking area of which only some cells are left out there is no list */
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(area, "taiList"))
+        if (!tai_is_in(item, part, true))
+            cJSON_AddItemToArray(tais, cJSON_Duplicate(item, true));
+
+    return without_empty_lists(result);
+}
+
+static bool cell_is_in(const cJSON *ncgi, const cJSON *area)
+{
+    const char *id = nef_json_string(ncgi, "nrCellId");
+    const cJSON *item = NULL, *cell = NULL;
+
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(area, "ncgiList"))
+        cJSON_ArrayForEach(cell,
+                cJSON_GetObjectItemCaseSensitive(item, "cellList")) {
+            const char *other = nef_json_string(cell, "nrCellId");
+
+            if (id && other && !ogs_strcasecmp(id, other) && cJSON_Compare(
+                        cJSON_GetObjectItemCaseSensitive(ncgi, "plmnId"),
+                        cJSON_GetObjectItemCaseSensitive(cell, "plmnId"), true))
+                return true;
+        }
+
+    return false;
+}
+
+/* any_cell: also if only cells of it are there */
+static bool tai_is_in(const cJSON *tai, const cJSON *area, bool any_cell)
+{
+    const cJSON *item = NULL;
+
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(area, "taiList"))
+        if (nef_tai_is_equal(item, tai)) return true;
+    if (any_cell)
+        cJSON_ArrayForEach(item,
+                cJSON_GetObjectItemCaseSensitive(area, "ncgiList"))
+            if (nef_tai_is_equal(cJSON_GetObjectItemCaseSensitive(
+                            item, "tai"), tai)) return true;
+
+    return false;
 }
 
 int nef_area_count(const cJSON *area)
