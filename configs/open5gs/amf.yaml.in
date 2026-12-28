@@ -368,7 +368,9 @@ amf:
 #      additional_uli: whether the AMF considers the Additional ULI that the NG-RAN node gives for a UE that an MBSR
 #        serves (a may of TS 23.501 clause 5.35A.6 and TS 23.502 clause D.1) when it determines the presence of the UE in
 #        an Area Of Interest: the UE is in the service area when its TAI or cell, or the TAI or cell of its Additional
-#        ULI, is one of the area. The AMF keeps the Additional ULI in either case.
+#        ULI, is one of the area. The AMF keeps the Additional ULI in either case. The Additional ULI is the Mobile
+#        IAB-MT User Location Information that the NG-RAN node gives (TS 38.413 clause 9.3.1.16), or else its Additional
+#        ULI IE.
 #      oam_dnn: the DNN of the PDU session that gives OAM access to an MBSR. When an MBSR that is registered stops being
 #        authorized and remains registered, the AMF asks the SMF to release the PDU sessions of that DNN with the cause
 #        REL_DUE_TO_MBSR_NOT_AUTHORIZED (TS 23.501 clause 5.35A.4); no document says how the AMF knows which PDU session

@@ -129,7 +129,51 @@ typedef struct uli_s {
     bool        additional;         /* with the Additional ULI */
     uint32_t    additional_tac;
     uint64_t    additional_cell;
+    bool        mobile_iab_mt;      /* the location of the MBSR is in the Mobile IAB-MT User Location Information instead */
+    bool        wab;                /* with the Additional ULI of a UE served by a WAB-gNB, TAC 9 and cell 0x999, as well */
 } uli_t;
+
+/* An extension of the User Location Information (NR): the Mobile IAB-MT User Location Information (TS 38.413 V19.4.0 clause
+ * 9.3.1.260) or the Additional ULI (clause 9.3.1.280), of the TAC \p tac and the cell \p cell */
+static void add_location_extension(NGAP_ProtocolExtensionContainer_14713P459_t *ext, bool mobile_iab_mt, uint32_t tac,
+        uint64_t cell)
+{
+    NGAP_UserLocationInformationNR_ExtIEs_t *ext_ie = ogs_calloc(1, sizeof(*ext_ie));
+    NGAP_NR_CGI_t **cgi_asn;
+    NGAP_TAI_t **tai_asn;
+    ogs_nr_cgi_t cgi;
+    ogs_5gs_tai_t tai;
+
+    if (mobile_iab_mt) {
+        NGAP_MobileIAB_MTUserLocationInformation_t *location = ogs_calloc(1, sizeof(*location));
+
+        ext_ie->id = NGAP_ProtocolIE_ID_id_MobileIAB_MTUserLocationInformation;
+        ext_ie->extensionValue.present = NGAP_UserLocationInformationNR_ExtIEs__extensionValue_PR_MobileIAB_MTUserLocationInformation;
+        ext_ie->extensionValue.choice.MobileIAB_MTUserLocationInformation = location;
+        cgi_asn = &location->nRCGI;
+        tai_asn = &location->tAI;
+    } else {
+        NGAP_AdditionalULI_t *location = ogs_calloc(1, sizeof(*location));
+
+        ext_ie->id = NGAP_ProtocolIE_ID_id_AdditionalULI;
+        ext_ie->extensionValue.present = NGAP_UserLocationInformationNR_ExtIEs__extensionValue_PR_AdditionalULI;
+        ext_ie->extensionValue.choice.AdditionalULI = location;
+        cgi_asn = &location->nRCGI;
+        tai_asn = &location->tAI;
+    }
+    ext_ie->criticality = NGAP_Criticality_ignore;
+    *cgi_asn = ogs_calloc(1, sizeof(NGAP_NR_CGI_t));
+    *tai_asn = ogs_calloc(1, sizeof(NGAP_TAI_t));
+    memset(&cgi, 0, sizeof(cgi));
+    ogs_plmn_id_build(&cgi.plmn_id, 999, 70, 2);
+    cgi.cell_id = cell;
+    ogs_ngap_nr_cgi_to_ASN(&cgi, *cgi_asn);
+    memset(&tai, 0, sizeof(tai));
+    ogs_plmn_id_build(&tai.plmn_id, 999, 70, 2);
+    tai.tac.v = tac;
+    ogs_ngap_5gs_tai_to_ASN(&tai, *tai_asn);
+    ASN_SEQUENCE_ADD(&ext->list, ext_ie);
+}
 
 /* The User Location Information IE value (NR) of \p uli, with or without the Additional ULI extension */
 static NGAP_UserLocationInformation_t *build_uli(const uli_t *uli)
@@ -152,27 +196,14 @@ static NGAP_UserLocationInformation_t *build_uli(const uli_t *uli)
     tai.tac.v = uli->tac;
     ogs_ngap_5gs_tai_to_ASN(&tai, nr->tAI);
 
-    if (uli->additional) {
+    if (uli->additional || uli->wab) {
         NGAP_ProtocolExtensionContainer_14713P459_t *ext = ogs_calloc(1, sizeof(*ext));
-        NGAP_UserLocationInformationNR_ExtIEs_t *ext_ie = ogs_calloc(1, sizeof(*ext_ie));
-        NGAP_AdditionalULI_t *additional = ogs_calloc(1, sizeof(*additional));
 
-        additional->nRCGI = ogs_calloc(1, sizeof(NGAP_NR_CGI_t));
-        additional->tAI = ogs_calloc(1, sizeof(NGAP_TAI_t));
-        memset(&cgi, 0, sizeof(cgi));
-        ogs_plmn_id_build(&cgi.plmn_id, 999, 70, 2);
-        cgi.cell_id = uli->additional_cell;
-        ogs_ngap_nr_cgi_to_ASN(&cgi, additional->nRCGI);
-        memset(&tai, 0, sizeof(tai));
-        ogs_plmn_id_build(&tai.plmn_id, 999, 70, 2);
-        tai.tac.v = uli->additional_tac;
-        ogs_ngap_5gs_tai_to_ASN(&tai, additional->tAI);
-
-        ext_ie->id = NGAP_ProtocolIE_ID_id_AdditionalULI;
-        ext_ie->criticality = NGAP_Criticality_ignore;
-        ext_ie->extensionValue.present = NGAP_UserLocationInformationNR_ExtIEs__extensionValue_PR_AdditionalULI;
-        ext_ie->extensionValue.choice.AdditionalULI = additional;
-        ASN_SEQUENCE_ADD(&ext->list, ext_ie);
+        /* the one of the WAB-gNB comes first, to show that the other is taken before it, and not the first one */
+        if (uli->wab)
+            add_location_extension(ext, false, 9, 0x999);
+        if (uli->additional)
+            add_location_extension(ext, uli->mobile_iab_mt, uli->additional_tac, uli->additional_cell);
         nr->iE_Extensions = (struct NGAP_ProtocolExtensionContainer *)ext;
     }
     return info;
@@ -393,6 +424,49 @@ static void test_7094e3769d8e_the_additional_uli_of_the_uplink_nas_transport_is_
     CHECK(!amf_ue->additional_uli.present);
 }
 
+/*
+ * TS 38.413 V19.4.0 clause 9.3.1.16: the Mobile IAB-MT User Location Information "Indicates the user location information of a
+ * mobile IAB-MT, which is co-located with the mobile IAB-DU which serves the UE.", and the Additional ULI "Indicates the
+ * Additional User Location Information for a UE served by a WAB-gNB."
+ *
+ * The location of the MBSR that serves the UE is the one of the Mobile IAB-MT User Location Information: the AMF takes it
+ * as the additional location of the UE, in the Initial UE Message and in the Uplink NAS Transport, and it takes it before
+ * the Additional ULI if the NG-RAN node gives both.
+ */
+static void test_the_location_of_the_mbsr_is_the_mobile_iab_mt_user_location_information(void)
+{
+    amf_gnb_t *gnb = add_gnb(0x300, 4123);
+    ran_ue_t *ran_ue = NULL;
+    amf_ue_t *amf_ue;
+    uli_t mbsr = { .tac = 1, .cell = 0x3001, .additional = true, .additional_tac = 7, .additional_cell = 0x777,
+        .mobile_iab_mt = true };
+    uli_t both = { .tac = 1, .cell = 0x3002, .additional = true, .additional_tac = 8, .additional_cell = 0x888,
+        .mobile_iab_mt = true, .wab = true };
+
+    receive_initial_ue_message(gnb, 21, &mbsr);
+    ran_ue = ran_ue_find_by_ran_ue_ngap_id(gnb, 21);
+    CHECK(ran_ue != NULL);
+    if (ran_ue)
+        CHECK(additional_is(&ran_ue->saved.additional_uli, 7, 0x777));
+
+    receive_initial_ue_message(gnb, 22, &both);
+    ran_ue = ran_ue_find_by_ran_ue_ngap_id(gnb, 22);
+    CHECK(ran_ue != NULL);
+    if (ran_ue)
+        CHECK(additional_is(&ran_ue->saved.additional_uli, 8, 0x888));
+
+    ran_ue = ran_ue_add(gnb, 23);
+    ogs_assert(ran_ue);
+    amf_ue = amf_ue_add(ran_ue);
+    ogs_assert(amf_ue);
+    amf_ue_associate_ran_ue(amf_ue, ran_ue);
+    receive_uplink_nas_transport(gnb, ran_ue, &mbsr);
+    CHECK(amf_ue->nr_cgi.cell_id == 0x3001);
+    CHECK(additional_is(&amf_ue->additional_uli, 7, 0x777));
+    receive_uplink_nas_transport(gnb, ran_ue, &both);
+    CHECK(additional_is(&amf_ue->additional_uli, 8, 0x888));
+}
+
 /* The option is read: this configuration sets it to false, and the Additional ULI is kept all the same */
 static void test_7094e3769d8e_the_option_is_read_from_the_configuration(void)
 {
@@ -409,6 +483,7 @@ int main(void)
     test_7094e3769d8e_the_option_is_read_from_the_configuration();
     test_7094e3769d8e_the_additional_uli_of_the_initial_ue_message_is_kept();
     test_7094e3769d8e_the_additional_uli_of_the_uplink_nas_transport_is_the_one_of_the_ue();
+    test_the_location_of_the_mbsr_is_the_mobile_iab_mt_user_location_information();
 
     amf_context_final();
     ogs_sbi_context_final();

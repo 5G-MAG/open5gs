@@ -659,8 +659,13 @@ void ngap_handle_ng_setup_request(amf_gnb_t *gnb, ogs_ngap_message_t *message)
     amf_namf_handle_mbs_broadcast_ng_setup(gnb);
 }
 
-/* The Additional ULI of an UE served by an MBSR is an extension of the NR user location information; none is none.
- * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.6. */
+/* TS 23.501 V19.9.0 clause 5.35A.6: “The 'Additional ULI' is the ULI of the IAB-UE.” Without it the UE has left the MBSR.
+ *
+ * The location of the MBSR that serves a UE is an extension of the NR user location information: the Mobile IAB-MT User
+ * Location Information, which TS 38.413 V19.4.0 clause 9.3.1.16 describes as: “Indicates the user location information of a
+ * mobile IAB-MT, which is co-located with the mobile IAB-DU which serves the UE.” It is taken before the Additional ULI,
+ * which that clause describes as: “Indicates the Additional User Location Information for a UE served by a WAB-gNB.” The
+ * Additional ULI is the location of the UE only if the NG-RAN node does not give the other one. None is none. */
 void ngap_additional_uli_from_asn(
         const NGAP_UserLocationInformationNR_t *nr, amf_additional_uli_t *uli)
 {
@@ -674,6 +679,24 @@ void ngap_additional_uli_from_asn(
     extensions = (const NGAP_ProtocolExtensionContainer_14713P459_t *)nr->iE_Extensions;
     if (!extensions)
         return;
+
+    for (i = 0; i < extensions->list.count; i++) {
+        const NGAP_UserLocationInformationNR_ExtIEs_t *ie = extensions->list.array[i];
+        const NGAP_MobileIAB_MTUserLocationInformation_t *mobile_iab_mt;
+
+        if (!ie || ie->id != NGAP_ProtocolIE_ID_id_MobileIAB_MTUserLocationInformation ||
+                ie->extensionValue.present !=
+                    NGAP_UserLocationInformationNR_ExtIEs__extensionValue_PR_MobileIAB_MTUserLocationInformation)
+            continue;
+        mobile_iab_mt = ie->extensionValue.choice.MobileIAB_MTUserLocationInformation;
+        if (!mobile_iab_mt || !mobile_iab_mt->nRCGI || !mobile_iab_mt->tAI)
+            continue;
+
+        ogs_ngap_ASN_to_nr_cgi(mobile_iab_mt->nRCGI, &uli->cgi);
+        ogs_ngap_ASN_to_5gs_tai(mobile_iab_mt->tAI, &uli->tai);
+        uli->present = true;
+        return;
+    }
 
     for (i = 0; i < extensions->list.count; i++) {
         const NGAP_UserLocationInformationNR_ExtIEs_t *ie = extensions->list.array[i];
