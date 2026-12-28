@@ -237,6 +237,9 @@ typedef struct smf_context_s {
      * (mbs-activity.h) */
     uint32_t mbs_inactivity_time;
 
+    /* smf.mbsDeleteInactiveTunnels: an MB-UPF does not keep the DL tunnels of an inactive multicast MBS session */
+    bool mbs_delete_inactive_tunnels;
+
     /* Whether the MB-SMF requests MBS policies of a PCF (smf.yaml `mbsPolicyControl`), and what it does with an
      * MBS session the PCF denies (`failureAction`). Off unless configured. */
     bool mbs_pcf_enabled;
@@ -1208,6 +1211,7 @@ struct smf_mbs_upf_s {
     ogs_sockaddr_t *ingress_tun_addr;   /* MBS UDP Tunnel */
 
     ogs_pfcp_apply_action_t apply_action;   /* of every FAR while the session is active */
+    bool without_tunnels;   /* the session is inactive and the DL tunnels are not at the MB-UPF (smf.mbsDeleteInactiveTunnels) */
 
     bool establishing;      /* the N4mb Session Establishment Request of a new one is not answered yet */
     bool deleting;          /* nor its N4mb Session Deletion Request: it serves nothing any more */

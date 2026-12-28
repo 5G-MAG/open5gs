@@ -196,6 +196,104 @@ static void test_requests_that_are_refused(void)
     release_session();
 }
 
+/* A UPF with an address of its own; returns the status of the answer, 0 while it waits */
+static int upf_tunnel(const char *action, uint8_t host)
+{
+    const uint8_t f_teid[] = { 0x57, 0x00, 0x09, 0x00, 0xa9, 0x11, 0x22, 0x33, 0x44, 10, 20, 30, host };
+    char encoded[32], rest[128];
+
+    ogs_base64_encode_from_buffer(encoded, sizeof(encoded), f_teid, sizeof(f_teid));
+    ogs_snprintf(rest, sizeof(rest), ",\"requestedAction\":\"%s\",\"dlTunnelInfo\":\"%s\"", action, encoded);
+    return context_update(service_id, rest);
+}
+
+/* The Add MBS Unicast Parameters of the Update FAR of the first QoS flow, of all the requests to the MB-UPF */
+static int tunnels_given(void)
+{
+    int i, k, n = 0;
+
+    for (i = 0; i < num_of_pfcp_sent; i++) {
+        ogs_pfcp_tlv_update_far_t *far = &pfcp_sent[i].message->pfcp_session_modification_request.update_far[0];
+
+        for (k = 0; k < (int)OGS_ARRAY_SIZE(far->add_mbs_unicast_parameters); k++)
+            if (far->add_mbs_unicast_parameters[k].presence)
+                n++;
+    }
+    return n;
+}
+
+static bool deletes_tunnels(void)
+{
+    const ogs_pfcp_tlv_pfcpsmreq_flags_t *flags = &pfcp_sent[0].message->pfcp_session_modification_request.pfcpsmreq_flags;
+
+    return num_of_pfcp_sent > 0 && flags->presence && (flags->u8 & 0x20);      /* DETEID, bit 6 */
+}
+
+#define PATCH_STATUS(status) receive_request("PATCH", session_uri, "[{\"op\":\"replace\",\"path\":\"/activityStatus\"," \
+            "\"value\":\"" status "\"}]", OGS_SBI_CONTENT_PATCH_TYPE)
+
+/* At the deactivation, TS 29.244 V19.6.0 clause 5.34.2.4: “optionally, to delete all unicast DL N3mb F-TEIDs and all unicast DL
+ * N19mb F-TEIDs”, “by setting the "DETEID" flag to "1" in the PFCPSMReq-Flags”.
+ * At the activation, TS 29.244 V19.6.0 clause 5.34.2.4: “provisioning all unicast NG-RAN DL N3mb F-TEIDs and UPF
+ * N19mb F-TEID (which are stored and were possibly updated in the MB-SMF)” */
+static void test_tunnels_of_an_inactive_session(void)
+{
+    int host;
+
+    /* not configured: “Otherwise, MB-UPF will keep all unicast DL N3mb F-TEIDs and all unicast DL N19mb F-TEIDs” */
+    create_session("MULTICAST");
+    CHECK(upf_tunnel("START", 1) == 0);
+    mb_upf_accept_all();
+    PATCH_STATUS("INACTIVE");
+    CHECK(update_far(0)->apply_action.u16 == OGS_PFCP_APPLY_ACTION_DROP && !deletes_tunnels());
+    mb_upf_accept_all();
+    PATCH_STATUS("ACTIVE");
+    CHECK(update_far(0)->apply_action.u16 == (OGS_PFCP_APPLY_ACTION_FSSM | OGS_PFCP_APPLY_ACTION_MBSU));
+    CHECK(tunnels_given() == 0);
+    mb_upf_accept_all();
+    release_session();
+
+    smf_self()->mbs_delete_inactive_tunnels = true;
+    create_session("MULTICAST");
+    for (host = 1; host <= 9; host++) {
+        CHECK(upf_tunnel("START", host) == 0);
+        mb_upf_accept_all();
+    }
+    PATCH_STATUS("INACTIVE");
+    CHECK(update_far(0)->apply_action.u16 == OGS_PFCP_APPLY_ACTION_DROP && deletes_tunnels());
+    /* refused: asked for once more */
+    mb_upf_answer(&pfcp_sent[0], OGS_PFCP_CAUSE_SYSTEM_FAILURE);
+    CHECK(num_of_pfcp_sent == 2);
+    CHECK(num_of_pfcp_sent == 2 && pfcp_sent[1].message->pfcp_session_modification_request.pfcpsmreq_flags.u8 == 0x20);
+    mb_upf_accept_all();
+
+    /* the tunnels that change meanwhile are answered at once and stay in the MB-SMF */
+    CHECK(upf_tunnel("START", 10) == OGS_SBI_HTTP_STATUS_NO_CONTENT && num_of_pfcp_sent == 0);
+    CHECK(upf_tunnel("TERMINATE", 1) == OGS_SBI_HTTP_STATUS_NO_CONTENT && num_of_pfcp_sent == 0);
+    CHECK(upf_tunnel("START", 11) == OGS_SBI_HTTP_STATUS_NO_CONTENT && num_of_pfcp_sent == 0);
+
+    /* ten tunnels: eight fit in the Update FAR of the activation */
+    PATCH_STATUS("ACTIVE");
+    CHECK(num_of_pfcp_sent == 3 && tunnels_given() == 10);
+    CHECK(pfcp_sent[0].message->pfcp_session_modification_request.update_far[0].apply_action.u16 ==
+            (OGS_PFCP_APPLY_ACTION_FSSM | OGS_PFCP_APPLY_ACTION_MBSU));
+    CHECK(pfcp_sent[0].message->pfcp_session_modification_request.update_far[1].add_mbs_unicast_parameters[7].presence);
+    CHECK(!deletes_tunnels());
+    mb_upf_accept_all();
+
+    /* all of them end while it is inactive */
+    PATCH_STATUS("INACTIVE");
+    CHECK(deletes_tunnels());
+    mb_upf_accept_all();
+    for (host = 2; host <= 11; host++)
+        CHECK(upf_tunnel("TERMINATE", host) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    PATCH_STATUS("ACTIVE");
+    CHECK(update_far(0)->apply_action.u16 == OGS_PFCP_APPLY_ACTION_FSSM && tunnels_given() == 0);
+    mb_upf_accept_all();
+    release_session();
+    smf_self()->mbs_delete_inactive_tunnels = false;
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -207,6 +305,7 @@ int main(void)
     test_the_mb_upf_refuses();
     test_multicast_transport();
     test_requests_that_are_refused();
+    test_tunnels_of_an_inactive_session();
 
     printf("smf-mbs-update: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

@@ -18,6 +18,9 @@ smf:
 #  # Seconds without MBS data after which a multicast MBS session is deactivated; the MB-UPF then buffers the data that comes,
 #  # which activates it again (TS 23.247 clause 7.2.5). When absent, only the AF activates and deactivates it.
 #  mbsInactivityTime: 60
+#  # Whether the MB-UPF deletes the unicast N3mb and N19mb DL tunnels of a multicast MBS session while it is inactive; the
+#  # MB-SMF gives them again at the activation (TS 29.244 clause 5.34.2.4, optional). The MB-UPF keeps them when absent.
+#  mbsDeleteInactiveTunnels: true
 #  # The MB-UPFs among the peers of `pfcp.client.upf` and what each one serves, for the MB-UPF selection (TS 23.247 clause
 #  # 7.1.3). An MBS session goes to one that serves its whole MBS service area, its S-NSSAI and its DNN, or when none serves
 #  # the whole area to the fewest that serve it together, at most 8; a key that is absent restricts nothing. When mbUpf is

@@ -308,7 +308,7 @@ static int remove_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunne
         tc->has_remove = true;
         tc->remove_id = gone.unicast_params_id;
     }
-    charge_tunnel(mbs_sess, &gone, false, unused);
+    charge_tunnel(mbs_sess, &gone, false, unused && !gone.upf->without_tunnels);
     ogs_free(gone.ran_id);
     return 1;
 }
@@ -381,7 +381,7 @@ static int set_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, const cha
         tc.has_remove = true;
         tc.remove_id = old_id;
     }
-    charge_tunnel(mbs_sess, tunnel, true, tc.has_add || tc.has_remove);
+    charge_tunnel(mbs_sess, tunnel, true, (tc.has_add || tc.has_remove) && !upf->without_tunnels);
     if (!tc.has_add && !tc.has_remove)
         return 0;
     if (tunnel_changes && tunnel_changes->count < SMF_MBS_MAX_TUNNEL_CHANGES)
@@ -850,6 +850,7 @@ int smf_mbs_sess_answer_transport_requests(smf_mbs_sess_t *mbs_sess, smf_mbs_amf
 }
 
 static bool defer_tunnel_change(smf_mbs_upf_t *upf, const smf_mbs_tunnel_change_t *change);
+static bool set_unicast_flag(smf_mbs_upf_t *upf, const smf_mbs_tunnel_change_t *change, bool last);
 static int send_tunnel_change(smf_mbs_upf_t *upf, const smf_mbs_tunnel_change_t *change, bool query, bool last,
         ogs_pool_id_t stream_id, uint64_t modify_flags);
 
@@ -863,7 +864,8 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
 
     charging_upf = smf_mbs_sess_charging_upf(mbs_sess);
     for (i = 0; i < changes->count; i++)
-        if (!smf_mbs_upf_is_pending(changes->change[i].upf) && !changes->change[i].upf->deleting)
+        if (!smf_mbs_upf_is_pending(changes->change[i].upf) && !changes->change[i].upf->deleting &&
+                !changes->change[i].upf->without_tunnels)
             last_sent = i;
 
     for (i = 0; i < changes->count; i++) {
@@ -888,6 +890,11 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
                 query = false;
             if (k > i)
                 last = false;
+        }
+        /* the MB-UPF gets the tunnels at the activation */
+        if (upf->without_tunnels) {
+            set_unicast_flag(upf, change, last);
+            continue;
         }
         if (send_tunnel_change(upf, change, query, last, i == last_sent ? changes->stream_id : OGS_INVALID_POOL_ID,
                     i == last_sent ? changes->modify_flags : 0) != OGS_OK) {
@@ -933,9 +940,16 @@ static int send_tunnel_change(smf_mbs_upf_t *upf, const smf_mbs_tunnel_change_t 
      * applies the update. */
     mod.query_all_urrs = query;
 
-    /* TS 29.244 V18.10.0 cl. 5.34.2.2: "the MB-SMF shall send a PFCP Session Modification Request to change the
-     * FAR by setting the Apply Action to "MBSU", together with one or more Add MBS Unicast Parameters". The flag
-     * is set with the first tunnel given and cleared with the last one taken away. */
+    mod.update_apply_action = set_unicast_flag(upf, change, last);
+
+    return smf_5gc_pfcp_n4mb_send_session_modification_request(upf, &mod);
+}
+
+/* TS 29.244 V18.10.0 cl. 5.34.2.2: "the MB-SMF shall send a PFCP Session Modification Request to change the FAR by setting the
+ * Apply Action to "MBSU", together with one or more Add MBS Unicast Parameters". The flag is set with the first tunnel given and
+ * cleared with the last one taken away. Returns true when the Apply Action changed. */
+static bool set_unicast_flag(smf_mbs_upf_t *upf, const smf_mbs_tunnel_change_t *change, bool last)
+{
     if (change->has_add && !(upf->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)) {
         /* "One and only one of the DROP, FORW, BUFF, IPMA, IPMD and (FFSM and/or MBSU) flags shall be set to
          * "1"" (TS 29.244 V18.10.0 clause 8.2.26): the DROP of a session whose DL tunnels were not known
@@ -944,15 +958,12 @@ static int send_tunnel_change(smf_mbs_upf_t *upf, const smf_mbs_tunnel_change_t 
             upf->apply_action = OGS_PFCP_APPLY_ACTION_MBSU;
         else
             upf->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
-        mod.update_apply_action = true;
+        return true;
     }
-    if (!change->has_add && last && !has_dl_tunnel(upf) && clear_unicast_flag(upf))
-        mod.update_apply_action = true;
-
-    return smf_5gc_pfcp_n4mb_send_session_modification_request(upf, &mod);
+    return !change->has_add && last && !has_dl_tunnel(upf) && clear_unicast_flag(upf);
 }
 
-void smf_mbs_upf_send_tunnels_to_added_flows(smf_mbs_upf_t *upf, const smf_mbs_flow_change_t *flows)
+void smf_mbs_upf_send_other_tunnels(smf_mbs_upf_t *upf, const smf_mbs_flow_change_t *flows)
 {
     smf_mbs_sess_t *mbs_sess = NULL;
     smf_mbs_dl_tunnel_t *tunnel = NULL;
@@ -960,9 +971,8 @@ void smf_mbs_upf_send_tunnels_to_added_flows(smf_mbs_upf_t *upf, const smf_mbs_f
 
     ogs_assert(upf);
     mbs_sess = upf->mbs_sess;
-    ogs_assert(flows);
 
-    if (!flows->num_added)
+    if ((flows && !flows->num_added) || upf->without_tunnels)
         return;
     ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
         smf_mbs_tunnel_change_t change;
@@ -979,8 +989,8 @@ void smf_mbs_upf_send_tunnels_to_added_flows(smf_mbs_upf_t *upf, const smf_mbs_f
         mod.tunnel = &change;
         mod.tunnel_flows = flows;
         if (smf_5gc_pfcp_n4mb_send_session_modification_request(upf, &mod) != OGS_OK)
-            ogs_error("The MB-UPF could not be told of the N3mb DL tunnel of NG-RAN [%s] for the new flows of "
-                    "mbsSessionRef[%s]", tunnel->ran_id, mbs_sess->mbs_session_ref);
+            ogs_error("The MB-UPF could not be told of the DL tunnel of [%s] for the flows of mbsSessionRef[%s]",
+                    tunnel->ran_id, mbs_sess->mbs_session_ref);
     }
 }
 
@@ -1005,23 +1015,53 @@ bool smf_mbs_sess_forwarding_stopped(const smf_mbs_sess_t *mbs_sess)
             (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE || mbs_sess->without_smfs);
 }
 
+static int send_apply_action(smf_mbs_upf_t *upf, bool tunnels, uint64_t modify_flags);
+
 int smf_mbs_sess_send_apply_action(smf_mbs_upf_t *upf)
 {
-    smf_mbs_sess_t *mbs_sess = NULL;
-    smf_n4mb_modification_t mod;
+    bool without_tunnels = false, changed = false;
     int rv;
 
     ogs_assert(upf);
-    mbs_sess = upf->mbs_sess;
+
+    without_tunnels = smf_self()->mbs_delete_inactive_tunnels && smf_mbs_sess_forwarding_stopped(upf->mbs_sess);
+    changed = upf->without_tunnels != without_tunnels;
+    upf->without_tunnels = without_tunnels;
+    rv = send_apply_action(upf, changed, OGS_PFCP_MODIFY_MBS_APPLY_ACTION | (changed ? OGS_PFCP_MODIFY_MBS_TUNNELS : 0));
+    if (rv != OGS_OK && changed)
+        upf->without_tunnels = !without_tunnels;
+    return rv;
+}
+
+void smf_mbs_sess_apply_action_refused(smf_mbs_upf_t *upf, bool tunnels)
+{
+    ogs_assert(upf);
+
+    /* not marked: a second refusal is only logged */
+    send_apply_action(upf, tunnels, 0);
+}
+
+/* \p tunnels: with the deletion of the DL tunnels at the MB-UPF, or with all of them, as the session has it now */
+static int send_apply_action(smf_mbs_upf_t *upf, bool tunnels, uint64_t modify_flags)
+{
+    smf_mbs_sess_t *mbs_sess = upf->mbs_sess;
+    smf_n4mb_modification_t mod;
+    int rv;
 
     memset(&mod, 0, sizeof(mod));
     mod.update_apply_action = true;
-    mod.modify_flags = OGS_PFCP_MODIFY_MBS_APPLY_ACTION;
+    mod.modify_flags = modify_flags;
+    if (tunnels && has_dl_tunnel(upf)) {
+        mod.delete_all_tunnels = upf->without_tunnels;
+        mod.all_tunnels = !upf->without_tunnels;
+    }
     /* TS 29.244 V19.6.0 clause 5.34.2.4: at the activation, "optionally including a User Plane Inactivity Timer IE" */
     mod.inactivity_timer = smf_mbs_sess_inactivity_timer(mbs_sess);
     rv = smf_5gc_pfcp_n4mb_send_session_modification_request(upf, &mod);
     if (rv != OGS_OK)
         ogs_error("The MB-UPF could not be told of the Apply Action of the FARs of mbsSessionRef[%s]",
                 mbs_sess->mbs_session_ref);
+    else if (mod.all_tunnels)
+        smf_mbs_upf_send_other_tunnels(upf, NULL);
     return rv;
 }

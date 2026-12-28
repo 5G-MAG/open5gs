@@ -512,16 +512,8 @@ uint8_t smf_n4mb_handle_session_modification_response(
         smf_mbs_pcf_report_failures(mbs_sess);
     }
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED && cause_value != OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND &&
-            (modify_flags & OGS_PFCP_MODIFY_MBS_APPLY_ACTION)) {
-        smf_n4mb_modification_t mod;
-
-        /* not marked: a second refusal is only logged */
-        memset(&mod, 0, sizeof(mod));
-        mod.update_apply_action = true;
-        if (smf_5gc_pfcp_n4mb_send_session_modification_request(upf, &mod) != OGS_OK)
-            ogs_error("The refused Apply Action of mbsSessionRef[%s] could not be sent again",
-                    mbs_sess->mbs_session_ref);
-    }
+            (modify_flags & OGS_PFCP_MODIFY_MBS_APPLY_ACTION))
+        smf_mbs_sess_apply_action_refused(upf, modify_flags & OGS_PFCP_MODIFY_MBS_TUNNELS);
 
     /* the usage reports of a Query URR (Usage Report Trigger IMMER) or of a removed URR (TS 29.244 V18.10.0 clause
      * 5.2.2.3.1) */
@@ -841,6 +833,7 @@ uint8_t smf_n4mb_handle_session_restoration_response(
         smf_mbs_dl_tunnel_t *tunnel = NULL;
         int n = 0;
 
+        upf->without_tunnels = false;       /* the Create FARs gave them */
         memset(&changes, 0, sizeof(changes));
         changes = upf->deferred_tunnel_changes;
         memset(&upf->deferred_tunnel_changes, 0, sizeof(upf->deferred_tunnel_changes));

@@ -116,8 +116,9 @@ int smf_mbs_sess_take_amf_answer(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf,
  * tunnel away clearing it. Returns the number of requests that could not be sent. */
 int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tunnel_changes_t *changes);
 
-/* Gives the FARs of the flows that \p flows added the DL tunnels of the MB-UPF that their Create FAR did not hold */
-void smf_mbs_upf_send_tunnels_to_added_flows(smf_mbs_upf_t *upf, const smf_mbs_flow_change_t *flows);
+/* Gives the FARs of the flows that \p flows added, or with NULL all of them, the DL tunnels of the MB-UPF that did not fit in the
+ * request that gave them the others */
+void smf_mbs_upf_send_other_tunnels(smf_mbs_upf_t *upf, const smf_mbs_flow_change_t *flows);
 
 /* The AMF of the NG-RAN node, or a UPF, has another MB-UPF: the one that sent to \p tunnel stops and the other one starts. Up to
  * two changes are recorded in \p tunnel_changes. */
@@ -131,9 +132,12 @@ bool smf_mbs_sess_drop_until_dl_tunnels(smf_mbs_upf_t *upf);
 /* A multicast MBS session that is inactive: its FARs drop at the MB-UPF, whatever their Apply Action at the MB-SMF */
 bool smf_mbs_sess_forwarding_stopped(const smf_mbs_sess_t *mbs_sess);
 
-/* Tells the MB-UPF of the Apply Action of every FAR of the session, once more if the MB-UPF refuses it. Returns what the
- * sending returns. */
+/* Tells the MB-UPF of the Apply Action of every FAR of the session, once more if the MB-UPF refuses it, and to delete the DL
+ * tunnels of a session that is inactive, or gives them again, when it does not keep them. Returns what the sending returns. */
 int smf_mbs_sess_send_apply_action(smf_mbs_upf_t *upf);
+
+/* The MB-UPF has refused that, with \p tunnels also about the DL tunnels: it is sent once more */
+void smf_mbs_sess_apply_action_refused(smf_mbs_upf_t *upf, bool tunnels);
 
 #ifdef __cplusplus
 }

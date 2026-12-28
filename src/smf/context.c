@@ -1269,6 +1269,8 @@ int smf_context_parse_config(void)
                                 value ? value : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbsDeleteInactiveTunnels")) {
+                    self.mbs_delete_inactive_tunnels = ogs_yaml_iter_bool(&smf_iter);
                 } else if (!strcmp(smf_key, "mbUpf")) {
                     ogs_yaml_iter_t mb_upf_iter;
 

@@ -52,16 +52,16 @@ typedef struct unicast_params_s {
     uint8_t id[SMF_N4MB_MAX_UNICAST_PARAMS][2];
 } unicast_params_t;
 
-/* The DL tunnels of the MB-UPF in a Create FAR, as many as it holds */
+/* The DL tunnels of the MB-UPF in a Create FAR or an Update FAR, as many as it holds */
 static void build_add_mbs_unicast_parameters(
-        ogs_pfcp_tlv_create_far_t *create_far, smf_mbs_upf_t *upf, unicast_params_t *params)
+        ogs_pfcp_tlv_add_mbs_unicast_parameters_t *adds, smf_mbs_upf_t *upf, unicast_params_t *params)
 {
     smf_mbs_sess_t *mbs_sess = upf->mbs_sess;
     smf_mbs_dl_tunnel_t *tunnel = NULL;
     int n = 0;
 
     ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
-        ogs_pfcp_tlv_add_mbs_unicast_parameters_t *add = &create_far->add_mbs_unicast_parameters[n];
+        ogs_pfcp_tlv_add_mbs_unicast_parameters_t *add = &adds[n];
 
         if (n >= SMF_N4MB_MAX_UNICAST_PARAMS)
             break;     /* the rest is given by the modification that follows */
@@ -243,7 +243,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
          * Add MBS Unicast Parameters ... if unicast transport is used over N3mb or N19mb and N3mb/N19mb DL F-TEIDs
          * are already known, e.g. during an MBS restoration for MB-UPF failure with or without restart procedure" */
         if ((upf->restoring || upf->relocating) && (upf->apply_action & OGS_PFCP_APPLY_ACTION_MBSU))
-            build_add_mbs_unicast_parameters(&req->create_far[i], upf, &unicast_params);
+            build_add_mbs_unicast_parameters(req->create_far[i].add_mbs_unicast_parameters, upf, &unicast_params);
         i++;
     }
 
@@ -462,6 +462,21 @@ ogs_pkbuf_t *smf_n4mb_build_session_deletion_request(
     return pkbuf;
 }
 
+/* The Apply Action as the session is now, by TS 29.244 V19.6.0 clause 5.34.2.4: at deactivation the MB-SMF requests the
+ * MB-UPF “to change the Apply Action IE from "FSSM and/or MBSU" to "DROP" or "BUFF" in the FAR of the PFCP session corresponding
+ * to the MBS session, if the deactivation is requested by the AF;”, and “to report the receipt of subsequent DL MBS session
+ * data, by setting the Apply Action IE from "FSSM and/or MBSU" to "BUFF and NOCP"”, “if the activation of the MBS session is to be
+ * triggered upon receiving DL data report from the MB-UPF” */
+static uint16_t apply_action_now(const smf_mbs_upf_t *upf)
+{
+    const smf_mbs_sess_t *mbs_sess = upf->mbs_sess;
+
+    if (!smf_mbs_sess_forwarding_stopped(mbs_sess))
+        return upf->apply_action;
+    return mbs_sess->inactive_by_traffic && !mbs_sess->without_smfs ?
+        OGS_PFCP_APPLY_ACTION_BUFF | OGS_PFCP_APPLY_ACTION_NOCP : OGS_PFCP_APPLY_ACTION_DROP;
+}
+
 static bool far_is_of_added_flow(const ogs_pfcp_far_t *far, const smf_mbs_flow_change_t *flows)
 {
     int i;
@@ -532,16 +547,13 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
             req->update_far[i].far_id.u32 = far->id;
             if (mod->update_apply_action) {
                 req->update_far[i].apply_action.presence = 1;
-                /* TS 29.244 V19.6.0 clause 5.34.2.4: at deactivation the MB-SMF requests the MB-UPF "to change the
-                 * Apply Action IE from "FSSM and/or MBSU" to "DROP" or "BUFF" in the FAR of the PFCP session
-                 * corresponding to the MBS session, if the deactivation is requested by the AF;", and "to report the
-                 * receipt of subsequent DL MBS session data, by setting the Apply Action IE from "FSSM and/or MBSU" to
-                 * "BUFF and NOCP"", "if the activation of the MBS session is to be triggered upon receiving DL data
-                 * report from the MB-UPF" */
-                req->update_far[i].apply_action.u16 = !smf_mbs_sess_forwarding_stopped(mbs_sess) ? upf->apply_action :
-                    mbs_sess->inactive_by_traffic && !mbs_sess->without_smfs ? OGS_PFCP_APPLY_ACTION_BUFF | OGS_PFCP_APPLY_ACTION_NOCP :
-                    OGS_PFCP_APPLY_ACTION_DROP;
+                req->update_far[i].apply_action.u16 = apply_action_now(upf);
             }
+            /* the same clause, at the activation: “provisioning all unicast NG-RAN DL N3mb F-TEIDs and UPF N19mb F-TEID (which
+             * are stored and were possibly updated in the MB-SMF) in the Add MBS Unicast Parameters IEs”, “if all the DL N3mb
+             * and N19mb F-TEIDs were deleted during the MBS session deactivation procedure” */
+            if (mod->all_tunnels)
+                build_add_mbs_unicast_parameters(req->update_far[i].add_mbs_unicast_parameters, upf, &unicast_params);
             if (mod->tunnel && mod->tunnel->has_add) {
                 memset(&outer_header_creation, 0, sizeof(outer_header_creation));
                 outer_header_creation.teid = htobe32(mod->tunnel->add_teid);
@@ -610,11 +622,11 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
             req->create_pdr[i].pdi.traffic_endpoint_id.data = &traffic_endpoint_id;
             req->create_pdr[i].pdi.traffic_endpoint_id.len = sizeof(traffic_endpoint_id);
         }
-        pdr->far->apply_action = upf->apply_action;
+        pdr->far->apply_action = apply_action_now(upf);
         ogs_pfcp_build_create_far(&req->create_far[i], i, pdr->far);
         /* the flow goes to the DL tunnels the session already has */
-        if (upf->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)
-            build_add_mbs_unicast_parameters(&req->create_far[i], upf, &unicast_params);
+        if ((upf->apply_action & OGS_PFCP_APPLY_ACTION_MBSU) && !upf->without_tunnels)
+            build_add_mbs_unicast_parameters(req->create_far[i].add_mbs_unicast_parameters, upf, &unicast_params);
         ogs_pfcp_build_create_qer(&req->create_qer[i], i, pdr->qer);
         /* cl. 5.34.2.2: the IQFISN flag in the Create QER IE "shall be set to "1"" */
         req->create_qer[i].qer_indications.presence = 1;
@@ -652,9 +664,10 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
     /* TS 29.244 V18.10.0 clause 5.34.2.5: "The MB-SMF may request the MB-UPF, in a PFCP Session Modification Request, to
      * report its ongoing volume measurement for one or multiple URRs of the PFCP session, by including one or more
      * Query URR IEs or by setting the QAURR (Query All URRs) flag, as defined in clause 5.2.2.3.1" */
-    if (mod->query_all_urrs) {
+    if (mod->query_all_urrs || mod->delete_all_tunnels) {
         smreq_flags.value = 0;
-        smreq_flags.query_all_urrs = 1;
+        smreq_flags.query_all_urrs = mod->query_all_urrs;
+        smreq_flags.delete_all_dl_n3mb_and_or_n19mb_f_teids = mod->delete_all_tunnels;
         pfcp_message->pfcp_session_modification_request.pfcpsmreq_flags.presence = 1;
         pfcp_message->pfcp_session_modification_request.pfcpsmreq_flags.u8 = smreq_flags.value;
     }

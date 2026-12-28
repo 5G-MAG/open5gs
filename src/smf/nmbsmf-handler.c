@@ -1804,7 +1804,7 @@ static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
                     "(mbsSessionRef[%s])", mbs_sess->mbs_session_ref);
         ogs_list_for_each(&mbs_sess->upf_list, upf)
             if (smf_mbs_upf_is_ready(upf))
-                smf_mbs_upf_send_tunnels_to_added_flows(upf, &update->flow_change);
+                smf_mbs_upf_send_other_tunnels(upf, &update->flow_change);
         /* the Create FAR of a new flow forwards: in an inactive session it drops */
         if (update->flow_change.num_added && smf_mbs_sess_forwarding_stopped(mbs_sess))
             smf_mbs_sess_send_apply_actions(mbs_sess);
@@ -2470,7 +2470,7 @@ static bool wait_for_tunnel_changes(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *
     int i;
 
     for (i = 0; i < changes->count; i++)
-        if (smf_mbs_upf_is_ready(changes->change[i].upf))
+        if (smf_mbs_upf_is_ready(changes->change[i].upf) && !changes->change[i].upf->without_tunnels)
             waits = true;
     *failed = false;
     if (!changes->count)
