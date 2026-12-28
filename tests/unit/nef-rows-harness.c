@@ -415,6 +415,8 @@ void rows_af_request(rows_request_f handler, const char *service, const char *me
     ogs_sbi_request_free(request);
 }
 
+const char *rows_answer_binding = NULL;
+
 void rows_producer_answers(rows_response_f handler, nef_res_t *res, const char *method, int status, const char *location,
         const char *body)
 {
@@ -426,6 +428,8 @@ void rows_producer_answers(rows_response_f handler, nef_res_t *res, const char *
     response->h.method = ogs_strdup(method);
     if (location)
         ogs_sbi_header_set(response->http.headers, OGS_SBI_LOCATION, location);
+    if (rows_answer_binding)
+        ogs_sbi_header_set(response->http.headers, OGS_SBI_CUSTOM_BINDING, rows_answer_binding);
     if (body) {
         response->http.content = ogs_strdup(body);
         response->http.content_length = strlen(body);

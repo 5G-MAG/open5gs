@@ -615,6 +615,61 @@ char *nef_session_bsf_routing_binding(const char *answer)
     return header;
 }
 
+/*
+ * The first Binding Indication of the 3gpp-Sbi-Binding header of an answer, as the Routing Binding Indication of the later requests: the
+ * level and the identifiers of the entity, without what a Routing Binding Indication does not have (TS 29.500 V19.7.1 clause 5.2.3.2.5).
+ * Basis: 3GPP TS 29.513 V19.7.0, clause 8.6.2.2.
+ */
+char *nef_session_routing_binding_from(const char *indication)
+{
+    static const char *names[] = {
+        "bl", "nfinst", "nfset", "nfservinst", "nfserviceset", "backupamfinst", "backupnf",
+    };
+    char *value = NULL;
+    const char *end = NULL;
+    int i;
+
+    for (; indication && *indication && *indication != ','; indication = end) {
+        bool is_quoted = false;
+        size_t length;
+
+        indication += strspn(indication, "; \t");
+        for (end = indication; *end && (is_quoted || (*end != ';' && *end != ',')); end++)
+            if (*end == '"')
+                is_quoted = !is_quoted;
+        length = strcspn(indication, "=");
+        for (i = 0; i < OGS_ARRAY_SIZE(names); i++)
+            if (length == strlen(names[i]) && !ogs_strncasecmp(indication, names[i], length))
+                break;
+        /* the level is the first one */
+        if (i == OGS_ARRAY_SIZE(names) || !value != !i)
+            continue;
+        value = ogs_mstrcatf(value, "%s%.*s", value ? "; " : "", (int)(end - indication), indication);
+        ogs_assert(value);
+    }
+    /* a level needs the entity that it is about */
+    if (value && !strchr(value, ';')) {
+        ogs_free(value);
+        value = NULL;
+    }
+    return value;
+}
+
+/*
+ * The PCF may give a Binding Indication in its answer: it is used instead of what the BSF said for the later requests to the PCF.
+ * TS 29.513 V19.7.0 clause 8.6.2.2: “This SBA Binding Indication shall then be used instead of any PCF information received from the BSF.”
+ */
+static void take_pcf_binding(nef_res_t *res, ogs_sbi_response_t *response)
+{
+    char *binding = nef_session_routing_binding_from(ogs_sbi_header_get(response->http.headers, OGS_SBI_CUSTOM_BINDING));
+
+    if (!binding)
+        return;
+    if (res->pcf_binding)
+        ogs_free(res->pcf_binding);
+    res->pcf_binding = binding;
+}
+
 /* A token of a JSON Pointer (RFC 6901) as a new string, with ~1 and ~0 undone */
 static char *pointer_token(const char *begin, size_t len)
 {
@@ -2307,6 +2362,7 @@ void nef_session_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_s
         res->pcf_uri = ogs_strdup(location);
         res->pcf_text = ogs_strdup(content);
         ogs_assert(res->pcf_uri && res->pcf_text);
+        take_pcf_binding(res, response);
         hold_serv_info(res);
         create_mbsmf(res, stream);
         break;
@@ -2317,6 +2373,7 @@ void nef_session_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_s
         char *body = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(rsp, "contactPcfInd")) ?
                 nef_session_patch_contact_pcf(res->pending_body) : NULL;
 
+        take_pcf_binding(res, response);
         /* the PCF holds the new MBS service information, which is what the next modification is applied to */
         if (res->pending_serv_info) {
             if (res->serv_info)

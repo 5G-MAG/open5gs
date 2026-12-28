@@ -451,6 +451,71 @@ static void test_50248ff8b7ec_the_nef_uses_the_pcf_that_the_bsf_names(void)
 }
 
 /*
+ * The PCF may give a Binding Indication in its answers: the NEF uses it, instead of what the BSF said, for the later requests to the PCF
+ * (the modification and the deletion of the context); the first Binding Indication of the header is the one, and it needs the entity
+ * that its level is about.
+ *
+ * TS 29.513 V19.7.0 clause 8.6.2.2: “For an ongoing NF service session, the PCF may provide SBA Binding Indication to the NF (see clause 6.3.1.0 of 3GPP TS 23.501 [2]). This SBA Binding Indication shall then be used instead of any PCF information received from the BSF.”
+ * TS 29.500 V19.7.1 clause 5.2.3.2.6: “This header contains a comma-delimited list of Binding Indications from an HTTP server for storage and subsequent use by an HTTP client (see clause 6.12).”
+ */
+static void test_936d728d6b_the_binding_indication_of_the_pcf_replaces_the_one_of_the_bsf(void)
+{
+    nef_res_t *res = NULL;
+
+    s_reset();
+    nef_self()->mbs_policy_authorization = true;
+    nef_self()->mbs_pcf_binding_lookup = true;
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsServInfo\":" SERV_INFO ",\"locationDependent\":true"));
+    res = out.res;
+    s_ans(200, NULL, "[{\"pcfId\":\"" PCF_NF_ID "\",\"pcfSetId\":\"set1.pcfset.5gc.mnc070.mcc999\",\"bindLevel\":\"NF_INSTANCE\"}]");
+    CHECK_STR("bl=nf-instance; nfinst=" PCF_NF_ID "; nfset=set1.pcfset.5gc.mnc070.mcc999", out.routing_binding);
+
+    /* the PCF creates the context and gives its binding: the first indication of the header, with the entities of its level only */
+    rows_answer_binding = "bl=nf-set;nfset=set1.pcfset.5gc.mnc070.mcc999;recoverytime=\"Tue, 04 Feb 2020 08:49:37 GMT\"; "
+            "nfinst=" PCF_NF_ID ";group=true,bl=nf-set; nfset=other";
+    s_ans(201, PCF_LOC, "{" SESSION_ID ",\"mbsServInfo\":" SERV_INFO "}");
+    rows_answer_binding = NULL;
+    s_ans(201, MBSMF_LOC, MBSMF_ANSWER(""));
+    CHECK(res && res->pcf_binding != NULL);
+    if (res && res->pcf_binding)
+        CHECK_STR("bl=nf-set; nfset=set1.pcfset.5gc.mnc070.mcc999; nfinst=" PCF_NF_ID, res->pcf_binding);
+
+    /* a modification: the request to the PCF has it, and the answer has another one */
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_PATCH, res->res_id, NULL, "[{\"op\":\"replace\",\"path\":\"/mbsServInfo\",\"value\":" SERV_INFO_2 "}]");
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    CHECK_STR("bl=nf-set; nfset=set1.pcfset.5gc.mnc070.mcc999; nfinst=" PCF_NF_ID, out.routing_binding);
+    rows_answer_binding = "bl=nf-set; nfset=set2";
+    s_ans(200, NULL, "{}");
+    rows_answer_binding = NULL;
+    CHECK_STR("nmbsmf-mbssession", out.service_name);
+    s_ans(204, NULL, NULL);
+
+    /* the deletion: the context at the PCF is deleted with the last binding */
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_DELETE, res->res_id, NULL, NULL);
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_DELETE, out.method);
+    CHECK_STR("bl=nf-set; nfset=set2", out.routing_binding);
+    s_reset();
+
+    /* an indication that is not about an entity, or that does not start with the level, is not taken */
+    nef_self()->mbs_policy_authorization = true;
+    nef_self()->mbs_pcf_binding_lookup = true;
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsServInfo\":" SERV_INFO ",\"locationDependent\":true"));
+    res = out.res;
+    s_ans(200, NULL, "[{\"pcfId\":\"" PCF_NF_ID "\",\"bindLevel\":\"NF_INSTANCE\"}]");
+    rows_answer_binding = "bl=nf-set";
+    s_ans(201, PCF_LOC, "{" SESSION_ID ",\"mbsServInfo\":" SERV_INFO "}");
+    rows_answer_binding = NULL;
+    s_ans(201, MBSMF_LOC, MBSMF_ANSWER(""));
+    CHECK(res && res->pcf_binding != NULL);
+    if (res && res->pcf_binding)
+        CHECK_STR("bl=nf-instance; nfinst=" PCF_NF_ID, res->pcf_binding);
+    s_reset();
+}
+
+/*
  * TS 29.522 V19.7.0 clause 4.4.29.3.2: “At the reception of this HTTP POST request for MBS session creation”
  * Without a PCF that already serves the sessions of the MBS, or without the BSF (lookup not set, no PCF named, no answer of the
  * BSF), the PCF is the instance the NRF discovery selects: the request names no instance.
@@ -1389,6 +1454,7 @@ int main(void)
     test_47e57498435a_the_nef_allocates_the_tmgi_at_the_mbsmf_before_it_asks_the_pcf();
     test_f4c2e4fed128_the_created_session_has_the_tmgi_that_was_allocated();
     test_50248ff8b7ec_the_nef_uses_the_pcf_that_the_bsf_names();
+    test_936d728d6b_the_binding_indication_of_the_pcf_replaces_the_one_of_the_bsf();
     test_a97b06c33a16_the_pcf_is_discovered_at_the_nrf_when_the_bsf_names_none();
     test_2757c28bb227_the_nef_selects_the_pcf_by_the_bsf_or_the_nrf();
     test_59f7c7c3bf64_the_pcf_instance_is_selected_among_those_of_the_nrf();

@@ -2856,6 +2856,42 @@ static void test_session_pcf_binding(void)
 }
 
 /*
+ * The Binding Indication that the PCF gives in the 3gpp-Sbi-Binding header becomes the Routing Binding Indication of the later requests:
+ * the first of the comma-delimited list, that starts with its level, with the parameters that name the entity and not the others.
+ *
+ * TS 29.500 V19.7.1 clause 5.2.3.2.6: “This header contains a comma-delimited list of Binding Indications from an HTTP server for storage and subsequent use by an HTTP client (see clause 6.12).”
+ */
+static void test_session_pcf_binding_indication_936d728d6b(void)
+{
+    static const struct {
+        const char *indication;
+        const char *expected;
+    } cases[] = {
+        { "bl=nf-instance; nfinst=a1", "bl=nf-instance; nfinst=a1" },
+        { "bl=nf-set;nfset=s1;recoverytime=\"Tue, 04 Feb 2020 08:49:37 GMT\"; nfinst=a1;group=true,bl=nf-set; nfset=other",
+            "bl=nf-set; nfset=s1; nfinst=a1" },
+        { "bl=nf-set; nfset=s1; scope=callback; nr=http://nf/cb", "bl=nf-set; nfset=s1" },
+        { "bl=nf-set", NULL },
+        { "nfset=s1; nfinst=a1", NULL },
+        { "", NULL },
+        { NULL, NULL },
+    };
+    char *text;
+    int i;
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(cases); i++) {
+        text = nef_session_routing_binding_from(cases[i].indication);
+        if (cases[i].expected) {
+            CHECK_STR(cases[i].expected, text);
+        } else {
+            CHECK(text == NULL);
+        }
+        if (text)
+            ogs_free(text);
+    }
+}
+
+/*
  * Case d957f8104333: the PCF set identifier or the PCF instance identifier that the BSF names, with the level of the binding, is the
  * Routing Binding Indication of the requests to the PCF: the header 3gpp-Sbi-Routing-Binding with the binding level and the identifier
  * of its entity (the instance identifier, the set identifier for the set level; the instance level may name the set as well).
@@ -4033,6 +4069,7 @@ int main(void)
     test_session_policy_authorization();
     test_37ff23ade4df_the_indication_is_in_the_set_of_requested_modifications();
     test_session_pcf_binding();
+    test_session_pcf_binding_indication_936d728d6b();
     test_session_pcf_routing_binding_d957f8104333();
     test_966ec8456d24_session_area_910069203cdd();
     test_session_area_patch_734f808d726f();

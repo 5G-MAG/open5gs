@@ -154,6 +154,9 @@ typedef void (*rows_response_f)(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sb
 void rows_producer_answers(rows_response_f handler, nef_res_t *res, const char *method, int status, const char *location,
         const char *body);
 
+/* The value of the 3gpp-Sbi-Binding header of the next answers of the producers (NULL: none) */
+extern const char *rows_answer_binding;
+
 /* The response of a producer to the request that the NEF made last (the one that out holds) */
 void rows_producer_answers_last(rows_response_f handler, int status, const char *location, const char *body);
 

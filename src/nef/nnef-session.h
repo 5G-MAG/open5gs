@@ -114,6 +114,11 @@ void nef_session_drop_creation(nef_res_t *res);
  */
 char *nef_session_bsf_routing_binding(const char *answer);
 /*
+ * The Routing Binding Indication for the later requests to the PCF that the first Binding Indication of the 3gpp-Sbi-Binding header of an
+ * answer gives (\p indication, the value of the header), as a new string for ogs_free(); NULL if there is none, or it names no entity.
+ */
+char *nef_session_routing_binding_from(const char *indication);
+/*
  * A request of the NEF for the session of \p res timed out (no producer answered it). The creation of a session is dropped; but when the
  * BSF was the one that did not answer, the creation goes on with the PCF the NRF discovers and true is returned. False: the AF is to be
  * told that no answer came.
