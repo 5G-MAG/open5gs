@@ -834,6 +834,7 @@ bool ogs_sbi_client_transmit(
     ogs_debug("[%s] %s", request->h.method, request->h.uri);
 
     ogs_sbi_cca_add(client, request);
+    ogs_sbi_peer_info_add(client, request);
 
     conn = connection_add(client, client_cb, request, data);
     if (!conn) {
@@ -940,6 +941,7 @@ static const char *response_header_name(const char *name)
         OGS_SBI_CUSTOM_MESSAGE_PRIORITY,
         OGS_SBI_CUSTOM_BINDING, OGS_SBI_CUSTOM_PRODUCER_ID, OGS_SBI_CUSTOM_OCI,
         OGS_SBI_CUSTOM_TARGET_NF_ID, OGS_SBI_CUSTOM_ACCESS_TOKEN,
+        OGS_SBI_CUSTOM_NF_PEER_INFO,
     };
     int i;
 

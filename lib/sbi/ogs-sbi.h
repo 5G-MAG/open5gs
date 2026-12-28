@@ -171,6 +171,7 @@
 #include "sbi/context.h"
 #include "sbi/discovery.h"
 #include "sbi/restart.h"
+#include "sbi/peer-info.h"
 #include "sbi/json-body.h"
 #include "sbi/jwt.h"
 #include "sbi/oauth2.h"

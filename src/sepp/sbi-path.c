@@ -357,6 +357,8 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
         sepp_request.h.uri = newuri;
         ogs_assert(sepp_request.h.uri);
 
+        ogs_sbi_peer_info_relay_request(client, NULL, &sepp_request);
+
         /* Send the HTTP Request with New URI and HTTP Headers */
         if (scp_client) {
             rc = ogs_sbi_client_send_via_scp_or_sepp(
@@ -455,6 +457,7 @@ static int response_handler(
         ogs_sbi_response_free(response);
         return OGS_ERROR;
     }
+    ogs_sbi_peer_info_relay_response(stream, response);
     ogs_expect(true == ogs_sbi_server_send_response(stream, response));
 
     return OGS_OK;

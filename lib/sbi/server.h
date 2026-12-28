@@ -115,6 +115,8 @@ typedef struct ogs_sbi_stream_common_s {
     ogs_lnode_t             lnode;
     ogs_pool_id_t           id;
     ogs_sbi_server_t       *server;
+    const ogs_sbi_request_t *request;
+    bool                    is_relayed; /* The response is of another NF */
 } ogs_sbi_stream_common_t;
 
 ogs_pool_id_t ogs_sbi_server_next_stream_id(void);

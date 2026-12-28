@@ -431,6 +431,8 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_CUSTOM_3GPP_COMMON "Producer-Id"
 #define OGS_SBI_CUSTOM_OCI               \
     OGS_SBI_CUSTOM_3GPP_COMMON "Oci"
+#define OGS_SBI_CUSTOM_NF_PEER_INFO      \
+    OGS_SBI_CUSTOM_3GPP_COMMON "NF-Peer-Info"
 #define OGS_SBI_CUSTOM_CLIENT_CREDENTIALS   \
     OGS_SBI_CUSTOM_3GPP_COMMON "Client-Credentials"
 #define OGS_SBI_CUSTOM_NRF_URI           \
@@ -879,6 +881,7 @@ typedef struct ogs_sbi_request_s {
     /* Used in microhttpd */
     bool suspended;
     bool too_large;
+    bool is_relayed; /* The SCP or the SEPP sends it, but it is of another NF */
     struct {
         ogs_poll_t *write;
     } poll;

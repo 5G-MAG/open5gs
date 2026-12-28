@@ -329,6 +329,8 @@ static void notify(const context_subsc_t *subsc, OpenAPI_list_t *reports)
     message.http.accept = (char *)(OGS_SBI_CONTENT_JSON_TYPE "," OGS_SBI_CONTENT_PROBLEM_TYPE);
 
     request = ogs_sbi_build_request(&message);
+    if (request)
+        ogs_sbi_peer_info_set_source(request, ogs_sbi_self()->collocated_instance);
     if (!request || !smf_mbs_sbi_send(subsc->client, request, false, notified, strtoul(subsc->id, NULL, 10)))
         ogs_error("ContextStatusNotify to [%s] could not be sent", subsc->data->notify_uri);
 }

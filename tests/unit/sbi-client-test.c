@@ -55,6 +55,7 @@ static struct {
     char uri[128];
     char method[16];
     char content[32];
+    char peer_info[128];
 } server[2] = { { .port = A }, { .port = B } };
 
 /* NULL: JSON, for the servers of this test. Otherwise it is for the common handler of the NFs */
@@ -77,6 +78,7 @@ static int server_cb(ogs_sbi_request_t *request, void *data)
     snprintf(server[i].uri, sizeof(server[i].uri), "%s", request->h.uri);
     snprintf(server[i].method, sizeof(server[i].method), "%s", request->h.method);
     snprintf(server[i].content, sizeof(server[i].content), "%s", request->http.content ? request->http.content : "");
+    ogs_cpystrn(server[i].peer_info, ogs_sbi_header_find(request->http.headers, OGS_SBI_CUSTOM_NF_PEER_INFO), sizeof(server[i].peer_info));
     CHECK(ogs_hash_count(request->http.params) == 1);
     if (server[i].is_silent)
         return OGS_OK;
@@ -395,12 +397,14 @@ static void test_accept(void)
 }
 
 static int last_result, last_status;
+static char last_peer_info[256];
 
 static int client_cb(int result, ogs_sbi_response_t *response, void *data)
 {
     CHECK(last_result == -100);
     last_result = result;
     last_status = response ? response->status : 0;
+    ogs_cpystrn(last_peer_info, response ? ogs_sbi_header_get(response->http.headers, OGS_SBI_CUSTOM_NF_PEER_INFO) : "", sizeof(last_peer_info));
     if (response)
         ogs_sbi_response_free(response);
     return OGS_OK;
@@ -428,6 +432,20 @@ static void test_silent_server(void)
     server[0].is_silent = true;
     CHECK(send_and_wait(4) == OGS_TIMEUP);
     server[0].is_silent = false;
+}
+
+/* TS 29.500 V19.7.1 clause 6.13.3: the header field that tells which NFs send and receive the message */
+static void test_peer_info(void)
+{
+    char *peers = ogs_msprintf("srcinst=%s; dstinst=1cb58eca-4e84-41ed-aa10-9f892634b770", ogs_sbi_self()->nf_instance->id);    /* add_mb_smf() */
+    char *answer = ogs_msprintf("srcinst=%s; dstinst=%s", ogs_sbi_self()->nf_instance->id, ogs_sbi_self()->nf_instance->id);
+
+    server[0].status = 200;
+    CHECK(send_and_wait(4) == OGS_OK && last_status == 200);
+    CHECK(!strcmp(server[0].peer_info, peers));
+    CHECK(!strcmp(last_peer_info, answer));
+    ogs_free(peers);
+    ogs_free(answer);
 }
 
 /* The request is of the stream until the response has been sent */
@@ -506,6 +524,7 @@ int main(void)
     test_method_of_the_request();
     test_accept();
     test_silent_server();
+    test_peer_info();
     test_header_set();
     test_queue_that_fails();
 

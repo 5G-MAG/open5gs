@@ -481,6 +481,8 @@ ogs_sbi_request_t *smf_mbs_subsc_build_status_notify(const smf_mbs_subsc_t *subs
 
     request = ogs_sbi_build_request(&message);
     ogs_expect(request);
+    if (request)
+        ogs_sbi_peer_info_set_source(request, ogs_sbi_self()->collocated_instance);
 
     OpenAPI_status_notify_req_data_free(StatusNotifyReqData);
 

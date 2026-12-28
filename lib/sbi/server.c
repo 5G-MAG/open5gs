@@ -264,6 +264,7 @@ bool ogs_sbi_server_send_rspmem_persistent(
     ogs_sbi_server_t *server = ogs_sbi_server_from_stream(stream);
 
     set_originator(response);
+    ogs_sbi_peer_info_answer(stream, response);
     return server->actions->send_rspmem_persistent(stream, response);
 }
 
@@ -273,6 +274,7 @@ bool ogs_sbi_server_send_response(
     ogs_sbi_server_t *server = ogs_sbi_server_from_stream(stream);
 
     set_originator(response);
+    ogs_sbi_peer_info_answer(stream, response);
     return server->actions->send_response(stream, response);
 }
 

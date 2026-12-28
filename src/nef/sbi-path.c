@@ -77,8 +77,10 @@ static ogs_sbi_client_t *client_from_uri(const char *uri, bool is_af)
     client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
     if (!client) {
         client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
-        if (client)
+        if (client) {
             client->http_upgrade = is_af;
+            client->is_untrusted = is_af;
+        }
     }
 
     ogs_free(fqdn);

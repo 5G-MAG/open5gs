@@ -147,6 +147,7 @@ static ogs_sbi_session_t *session_add(ogs_sbi_server_t *server,
 
     sbi_sess->common.server = server;
     sbi_sess->request = request;
+    sbi_sess->common.request = request;
     sbi_sess->connection = connection;
 
     ogs_list_init(&sbi_sess->xact_list);

@@ -3732,6 +3732,8 @@ static void test_session_is_found_by_its_ssm(void)
 
 static void test_status_subscription(void)
 {
+    ogs_sbi_nf_instance_t mb_smf = { .id = (char *)"2cb58eca-4e84-41ed-aa10-9f892634b770", .nf_type = OpenAPI_nf_type_MB_SMF };
+    ogs_sbi_nf_instance_t *collocated = ogs_sbi_self()->collocated_instance;
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
     smf_mbs_sess_t *other = make_session(NULL, area_1_text);
     smf_mbs_subsc_t *subsc, *dead, *gone;
@@ -3783,12 +3785,19 @@ static void test_status_subscription(void)
     CHECK(gone != NULL && !smf_mbs_subsc_is_expired(gone));
 
     /* the StatusNotify of a delivery status event: the report, the status, the correlation id */
+    ogs_sbi_self()->collocated_instance = &mb_smf;
     request = smf_mbs_subsc_build_status_notify(subsc, mbs_sess,
             OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS, OpenAPI_broadcast_delivery_status_STARTED);
+    ogs_sbi_self()->collocated_instance = collocated;
     CHECK(request != NULL);
     if (request) {
         CHECK(request->h.method && strcmp(request->h.method, OGS_SBI_HTTP_METHOD_POST) == 0);
         CHECK(request->h.uri && strcmp(request->h.uri, "http://127.0.91.50:9000/notify") == 0);
+        {
+            const char *peer_info = ogs_sbi_header_get(request->http.headers, OGS_SBI_CUSTOM_NF_PEER_INFO);
+
+            CHECK(peer_info && strcmp(peer_info, "srcinst=2cb58eca-4e84-41ed-aa10-9f892634b770") == 0);     /* the MB-SMF */
+        }
         json = request->http.content ? cJSON_Parse(request->http.content) : NULL;
         CHECK(json != NULL);
         if (json) {

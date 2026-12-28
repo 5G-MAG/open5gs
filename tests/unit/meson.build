@@ -184,6 +184,13 @@ sbi_server_unit_exe = executable('sbi-server',
 
 test('sbi-server', sbi_server_unit_exe, is_parallel : false, suite: 'unit')
 
+sbi_peer_info_unit_exe = executable('sbi-peer-info',
+    sources : files('sbi-peer-info-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : [libsbi_dep, libapp_dep])
+
+test('sbi-peer-info', sbi_peer_info_unit_exe, is_parallel : false, suite: 'unit')
+
 sbi_discovery_unit_exe = executable('sbi-discovery',
     sources : files('sbi-discovery-test.c'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],

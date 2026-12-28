@@ -55,6 +55,7 @@ static struct {
     char form[512];
     char assertion[64], discovery_assertion[64];
     char user_agent[32];
+    char peer_info[128];            /* Of the discovery */
     int token_status;               /* What they answer */
     const char *token_body;
     int discovery_status;
@@ -67,6 +68,7 @@ static struct {
     char authorization[64];
     char via[128];
     char user_agent[32];
+    char peer_info[256];
     int status;
 } producer;
 
@@ -77,6 +79,8 @@ static void get_header(char *value, size_t size, const ogs_sbi_request_t *reques
     snprintf(value, size, "%s", header ? header : "");
 }
 #define GET_HEADER(value, request, name) get_header(value, sizeof(value), request, name)
+
+static const char *peer_info_of_answer;
 
 static void answer(ogs_sbi_stream_t *stream, int status, const char *type, const char *body, const char *name, const char *value)
 {
@@ -90,6 +94,8 @@ static void answer(ogs_sbi_stream_t *stream, int status, const char *type, const
     }
     if (name)
         ogs_sbi_header_set(response->http.headers, name, value);
+    if (peer_info_of_answer)
+        ogs_sbi_header_set(response->http.headers, OGS_SBI_CUSTOM_NF_PEER_INFO, peer_info_of_answer);
     /* Not ogs_sbi_server_send_response(), which would say that this process, the SCP, is where the error comes from */
     ogs_assert(ogs_sbi_server_from_stream(stream)->actions->send_response(stream, response));
 }
@@ -118,6 +124,7 @@ static int nrf_cb(ogs_sbi_request_t *request, void *data)
                 "\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\","
                 "\"nfServiceStatus\":\"REGISTERED\",\"ipEndPoints\":[{\"ipv4Address\":\"127.0.0.1\",\"port\":%d}]}]}]}", SMF_ID, PRODUCER_PORT);
 
+        GET_HEADER(nrf.peer_info, request, OGS_SBI_CUSTOM_NF_PEER_INFO);
         GET_HEADER(nrf.discovery_assertion, request, OGS_SBI_CUSTOM_CLIENT_CREDENTIALS);
         snprintf(nrf.other_params, sizeof(nrf.other_params), "%s|%s|%s", param_of(request, "a"),
                 param_of(request, OGS_SBI_PARAM_PREFERRED_LOCALITY), param_of(request, OGS_SBI_PARAM_LIMIT));
@@ -135,6 +142,7 @@ static int producer_cb(ogs_sbi_request_t *request, void *data)
     producer.num++;
     GET_HEADER(producer.authorization, request, OGS_SBI_AUTHORIZATION);
     GET_HEADER(producer.via, request, OGS_SBI_VIA);
+    GET_HEADER(producer.peer_info, request, OGS_SBI_CUSTOM_NF_PEER_INFO);
     GET_HEADER(producer.user_agent, request, OGS_SBI_USER_AGENT);
     if (producer.status == 401)
         answer(stream, 401, NULL, NULL, OGS_SBI_WWW_AUTHENTICATE, "Bearer realm=\"a\"");
@@ -155,6 +163,7 @@ static struct {
     char via[64];
     char token[64];
     char producer_id[64];
+    char peer_info[256];
 } received;
 
 static int consumer_cb(int status, ogs_sbi_response_t *response, void *data)
@@ -176,6 +185,7 @@ static int consumer_cb(int status, ogs_sbi_response_t *response, void *data)
             ITEM(via, ogs_sbi_header_get(response->http.headers, OGS_SBI_VIA)),
             ITEM(token, ogs_sbi_header_get(response->http.headers, OGS_SBI_CUSTOM_ACCESS_TOKEN)),
             ITEM(producer_id, ogs_sbi_header_get(response->http.headers, OGS_SBI_CUSTOM_PRODUCER_ID)),
+            ITEM(peer_info, ogs_sbi_header_get(response->http.headers, OGS_SBI_CUSTOM_NF_PEER_INFO)),
         };
         int i;
 
@@ -303,6 +313,30 @@ static void test_discovery_parameters(void)
     CHECK(!strcmp(nrf.other_params, "b,c||") && !strcmp(received.producer_id, ANOTHER_SMF_ID));
     CHECK(ask(NULL) == 200 && !strcmp(nrf.other_params, "||") && !strcmp(received.producer_id, SMF_ID));
     ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_find((char *)ANOTHER_SMF_ID));
+}
+
+#define PEER_INFO OGS_SBI_CUSTOM_NF_PEER_INFO, "srcinst=" AMF_ID "; srcscp=SCP-before.example"
+
+/* TS 29.500 V19.7.1 clause 6.13.3.2: “the SCP should forward this header and may update the destination peer info if the receiver NF is (re)selected” */
+static void test_peer_info(void)
+{
+    char *own = ogs_msprintf("srcinst=%s; srcscp=SCP-scp.example", ogs_sbi_self()->nf_instance->id), *text = NULL;
+
+    clear();
+    peer_info_of_answer = "srcinst=" SMF_ID "; srcscp=SCP-after.example; dstinst=" AMF_ID "; dstscp=SCP-scp.example";
+    CHECK(ask(PEER_INFO, NULL) == 200);
+    CHECK(!strcmp(producer.peer_info, "srcinst=" AMF_ID "; srcscp=SCP-scp.example; dstinst=" SMF_ID));
+    CHECK(!strcmp(received.peer_info, "srcinst=" SMF_ID "; srcscp=SCP-scp.example; dstinst=" AMF_ID "; dstscp=SCP-before.example"));
+    CHECK(!strcmp(nrf.peer_info, own));
+    /* The SCP does not add it for another NF */
+    peer_info_of_answer = NULL;
+    CHECK(ask(NULL) == 200 && !producer.peer_info[0] && !received.peer_info[0]);
+
+    /* An error of the SCP */
+    text = ogs_msprintf("%s; dstinst=" AMF_ID "; dstscp=SCP-before.example", own);
+    CHECK(ask(PEER_INFO, OGS_SBI_CUSTOM_DISCOVERY_COMMON "supported-features", "xyz", NULL) == 400 && !strcmp(received.peer_info, text));
+    ogs_free(text);
+    ogs_free(own);
 }
 
 static void test_errors(ogs_sbi_server_t *nrf_server, ogs_sbi_server_t *producer_server)
@@ -476,10 +510,12 @@ int main(void)
     producer_server = start_server(PRODUCER_PORT, producer_cb);
     ogs_assert(ogs_getaddrinfo(&addr, AF_INET, "127.0.0.1", SCP_PORT, 0) == OGS_OK);
     scp_client = ogs_sbi_client_add(OpenAPI_uri_scheme_http, NULL, 0, addr, NULL);
+    scp_client->is_untrusted = true;    /* The requests have only the header fields of the tests */
     ogs_freeaddrinfo(addr);
 
     test_access_token();
     test_discovery_parameters();
+    test_peer_info();
     test_errors(nrf_server, producer_server);
     test_certificate_of_the_consumer();
 

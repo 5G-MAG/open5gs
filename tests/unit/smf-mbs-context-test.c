@@ -178,6 +178,8 @@ static void test_subscription_gives_the_context(void)
 static void test_events_are_notified(void)
 {
     test_session_t session = create_session("MULTICAST", "000001", NULL);
+    ogs_sbi_nf_instance_t mb_smf = { .id = (char *)"2cb58eca-4e84-41ed-aa10-9f892634b770", .nf_type = OpenAPI_nf_type_MB_SMF };
+    ogs_sbi_nf_instance_t *collocated = ogs_sbi_self()->collocated_instance;
     char uri[128] = "";
     cJSON *json = NULL;
 
@@ -185,8 +187,11 @@ static void test_events_are_notified(void)
             OGS_SBI_HTTP_STATUS_CREATED);
     CHECK(num_of_notifications() == 0);
 
+    ogs_sbi_self()->collocated_instance = &mb_smf;
     CHECK(patch(session.uri, "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"INACTIVE\"}]") ==
             OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    ogs_sbi_self()->collocated_instance = collocated;
+    CHECK(strcmp(find_sent("POST", NOTIFY_PATH) ? find_sent("POST", NOTIFY_PATH)->peer_info : "", "srcinst=2cb58eca-4e84-41ed-aa10-9f892634b770") == 0);
     json = take_notification();
     CHECK(jstr_is(json, "notifyCorrelationId", "c-1"));
     CHECK(cJSON_GetArraySize(jpath(json, "reportList")) == 1);

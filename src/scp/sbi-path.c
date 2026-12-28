@@ -882,6 +882,7 @@ static int response_handler(
         ogs_sbi_response_free(response);
         return OGS_ERROR;
     }
+    ogs_sbi_peer_info_relay_response(stream, response);
     ogs_expect(true == ogs_sbi_server_send_response(stream, response));
 
     return OGS_OK;
@@ -1319,6 +1320,7 @@ static bool send_request(
                 OGS_SBI_CUSTOM_TARGET_APIROOT, assoc->target_apiroot);
 
     add_via(scp_request.http.headers);
+    ogs_sbi_peer_info_relay_request(client, assoc->producer_id, &scp_request);
 
     if (assoc->access_token)
         ogs_sbi_header_set(scp_request.http.headers,

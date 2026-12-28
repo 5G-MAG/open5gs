@@ -52,6 +52,7 @@ typedef struct sent_request_s {
     ogs_sbi_client_cb_f cb;
     void *data;
     bool answered;
+    char peer_info[64];
 } sent_request_t;
 
 static sent_request_t sent[256];
@@ -66,6 +67,7 @@ bool ogs_sbi_client_send_request(ogs_sbi_client_t *client, ogs_sbi_client_cb_f c
     s = &sent[num_of_sent++];
     memset(s, 0, sizeof(*s));
     ogs_cpystrn(s->method, request->h.method, sizeof(s->method));
+    ogs_cpystrn(s->peer_info, ogs_sbi_header_get(request->http.headers, OGS_SBI_CUSTOM_NF_PEER_INFO), sizeof(s->peer_info));
     if (!request->h.uri)        /* as the client does */
         request->h.uri = ogs_sbi_client_uri(client, &request->h);
     s->uri = ogs_strdup(request->h.uri);
