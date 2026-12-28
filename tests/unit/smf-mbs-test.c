@@ -3936,6 +3936,45 @@ static void test_mbs_comm_notification(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* TS 29.518 V19.8.0 table 6.6.6.2.6-1: the failureList of the 200 OK of the N2MessageTransfer is read as the one of a notification. */
+static void test_n2_message_transfer_response_takes_the_failed_nodes_out(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    ogs_sbi_response_t *response = NULL;
+    ogs_sbi_message_t parsed;
+    char text[600];
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_a_text);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_b_text);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-2", ran_b_text);
+
+    snprintf(text, sizeof(text),
+            "{\"result\":\"PARTIAL_N2_INFO_TRANSFER\",\"failureList\":[{\"ranId\":%s,\"ranFailureIndication\":\"NG_RAN_NOT_REACHABLE\"}]}",
+            ran_b_text);
+    response = ogs_sbi_response_new();
+    response->status = OGS_SBI_HTTP_STATUS_OK;
+    response->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    response->h.uri = ogs_strdup("http://127.0.0.1:7777/namf-mbs-comm/v1/n2-messages/transfer");
+    response->http.content = ogs_strdup(text);
+    response->http.content_length = strlen(text);
+    ogs_sbi_header_set(response->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    memset(&parsed, 0, sizeof(parsed));
+    CHECK(ogs_sbi_parse_response(&parsed, response) == OGS_OK);
+    CHECK(parsed.MbsN2MessageTransferRspData != NULL && parsed.MbsN2MessageTransferRspData->failure_list != NULL);
+
+    if (parsed.MbsN2MessageTransferRspData) {
+        smf_namf_handle_mbs_multicast_n2_message_transfer_response(mbs_sess, &parsed);
+        /* the node is out of the lists of both AMFs; the other stays */
+        CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 1);
+        CHECK(smf_mbs_sess_shared_node_find(mbs_sess, "amf-1", ran_a_text) != NULL);
+    }
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_response_free(response);
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 29.518 V18.14.0 cl. 5.6.2.3: the ContextUpdate "shall send a POST request targeting the individual Broadcast
  * MBS session context resource", with "N2 MBS Session Management container", "updated MBS service area, for a
  * Local broadcast MBS session; updated list of Area Session ID and related MBS service area, for a Location
@@ -25008,6 +25047,7 @@ int main(void)
     test_68fb0ceafe23_individual_delivery_follows_the_ue_to_the_new_area();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
+    test_n2_message_transfer_response_takes_the_failed_nodes_out();
     test_local_ingress_tunnel_choose();
     test_5805ff611607_ip_multicast_addressing_info_layout();
     test_77677b1106fb_fcff5261b324_tmgi_octets();

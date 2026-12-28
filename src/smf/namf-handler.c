@@ -1150,43 +1150,17 @@ void smf_namf_mt_handle_ue_reachability_info_notify(
     ogs_assert(true == ogs_sbi_server_send_response(stream, response));
 }
 
-void smf_namf_handle_mbs_multicast_n2_message_transfer_response(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
+/*
+ * Takes out of the context of the session the NG-RAN nodes where the N2 message failed (TS 23.527 V19.5.0 clause 8.4.1.2: "To
+ * enable the MB-SMF to be notified about this failure and to remove the NG RAN node ID from its MBS session context"). Returns the
+ * number of entries removed.
+ */
+static int remove_failed_ran_nodes(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *failure_list)
 {
-    ogs_assert(mbs_sess);
-    ogs_assert(recvmsg);
-
-    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK || !recvmsg->MbsN2MessageTransferRspData) {
-        ogs_error("MBS session mbsSessionRef[%s]: the AMF refused the N2MessageTransfer [%d]",
-                mbs_sess->mbs_session_ref, recvmsg->res_status);
-        return;
-    }
-
-    ogs_info("MBS session mbsSessionRef[%s]: the AMF answered the N2MessageTransfer with [%s]",
-            mbs_sess->mbs_session_ref,
-            recvmsg->MbsN2MessageTransferRspData->result == OpenAPI_n2_information_transfer_result_N2_INFO_TRANSFER_INITIATED ?
-                "N2_INFO_TRANSFER_INITIATED" : "PARTIAL_N2_INFO_TRANSFER");
-}
-
-int smf_namf_take_mbs_comm_notification(const OpenAPI_notification_t *notification)
-{
-    smf_mbs_sess_t *mbs_sess = NULL;
-    ogs_tmgi_t tmgi;
     OpenAPI_lnode_t *node = NULL;
     int removed = 0;
 
-    ogs_assert(notification);
-
-    if (!notification->mbs_session_id || !notification->mbs_session_id->tmgi)
-        return -1;
-
-    memset(&tmgi, 0, sizeof(tmgi));
-    ogs_sbi_parse_tmgi(&tmgi, notification->mbs_session_id->tmgi);
-    mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&tmgi, notification->is_area_session_id,
-            (uint16_t)notification->area_session_id);
-    if (!mbs_sess)
-        return -1;
-
-    OpenAPI_list_for_each(notification->failure_list, node) {
+    OpenAPI_list_for_each(failure_list, node) {
         OpenAPI_ran_failure_t *failure = node->data;
         char *ran_id = NULL;
         int n;
@@ -1205,6 +1179,48 @@ int smf_namf_take_mbs_comm_notification(const OpenAPI_notification_t *notificati
     }
 
     return removed;
+}
+
+void smf_namf_handle_mbs_multicast_n2_message_transfer_response(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(recvmsg);
+
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK || !recvmsg->MbsN2MessageTransferRspData) {
+        ogs_error("MBS session mbsSessionRef[%s]: the AMF refused the N2MessageTransfer [%d]",
+                mbs_sess->mbs_session_ref, recvmsg->res_status);
+        return;
+    }
+
+    ogs_info("MBS session mbsSessionRef[%s]: the AMF answered the N2MessageTransfer with [%s]",
+            mbs_sess->mbs_session_ref,
+            recvmsg->MbsN2MessageTransferRspData->result == OpenAPI_n2_information_transfer_result_N2_INFO_TRANSFER_INITIATED ?
+                "N2_INFO_TRANSFER_INITIATED" : "PARTIAL_N2_INFO_TRANSFER");
+    /*
+     * The nodes that the AMF names in the failureList of its 200 OK are taken out as those of a notification.
+     * Basis: 3GPP TS 29.518 V19.8.0, table 6.6.6.2.6-1.
+     */
+    remove_failed_ran_nodes(mbs_sess, recvmsg->MbsN2MessageTransferRspData->failure_list);
+}
+
+int smf_namf_take_mbs_comm_notification(const OpenAPI_notification_t *notification)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(notification);
+
+    if (!notification->mbs_session_id || !notification->mbs_session_id->tmgi)
+        return -1;
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_sbi_parse_tmgi(&tmgi, notification->mbs_session_id->tmgi);
+    mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&tmgi, notification->is_area_session_id,
+            (uint16_t)notification->area_session_id);
+    if (!mbs_sess)
+        return -1;
+
+    return remove_failed_ran_nodes(mbs_sess, notification->failure_list);
 }
 
 bool smf_namf_handle_mbs_comm_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
