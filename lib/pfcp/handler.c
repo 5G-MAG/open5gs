@@ -1625,6 +1625,20 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
     store_ip_multicast_addressing_info(
             pdr, message->ip_multicast_addressing_info);
 
+    /* TS 29.244 V19.6.0 table 7.5.4.2-1: “This IE shall be present if it needs to be changed” (FAR ID). The Create FAR of a new
+     * one is read after the Update PDRs. */
+    if (message->far_id.presence) {
+        ogs_pfcp_far_t *far = ogs_pfcp_far_find_or_add(sess, message->far_id.u32);
+
+        if (!far) {
+            ogs_error("ogs_pfcp_far_find_or_add() failed");
+            *cause_value = OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE;
+            *offending_ie_value = OGS_PFCP_FAR_ID_TYPE;
+            return NULL;
+        }
+        ogs_pfcp_pdr_associate_far(pdr, far);
+    }
+
     /* TS 29.244 table 7.5.4.2-1: URR IDs in the Update PDR replace the URRs of the PDR */
     if (message->urr_id[0].presence) {
         ogs_pfcp_urr_t *urr = NULL;

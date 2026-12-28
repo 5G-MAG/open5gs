@@ -668,6 +668,49 @@ static ogs_pfcp_message_t *qer_list_wire(ogs_pfcp_message_t *out, ogs_pkbuf_t **
 }
 
 /*
+ * TS 29.244 V19.6.0 table 7.5.4.2-1: “This IE shall be present if it needs to be changed” (FAR ID of the Update PDR). The PDR that
+ * got no FAR ID keeps its FAR; the one that names a FAR that the request creates after the Update PDRs gets that one.
+ */
+static void pfcp_update_pdr_far_id(abts_case *tc, void *data)
+{
+    ogs_pfcp_pdr_t *pdr = NULL;
+    ogs_pfcp_far_t *old = NULL, *got = NULL;
+    ogs_pfcp_tlv_update_pdr_t update;
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+
+    qer_indications_setup();
+    pdr = ogs_pfcp_pdr_add(&sess);
+    old = ogs_pfcp_far_add(&sess);
+    ABTS_PTR_NOTNULL(tc, pdr);
+    ABTS_PTR_NOTNULL(tc, old);
+    if (!pdr || !old)
+        return;
+    ogs_pfcp_pdr_associate_far(pdr, old);
+
+    memset(&update, 0, sizeof(update));
+    update.presence = 1;
+    update.pdr_id.presence = 1;
+    update.pdr_id.u16 = pdr->id;
+    ABTS_PTR_EQUAL(tc, pdr, ogs_pfcp_handle_update_pdr(&sess, &update, &cause, &offending));
+    ABTS_PTR_EQUAL(tc, old, pdr->far);
+
+    update.far_id.presence = 1;
+    update.far_id.u32 = 77;
+    ABTS_PTR_EQUAL(tc, pdr, ogs_pfcp_handle_update_pdr(&sess, &update, &cause, &offending));
+    got = ogs_pfcp_far_find(&sess, 77);
+    ABTS_PTR_NOTNULL(tc, got);
+    ABTS_TRUE(tc, got != old);
+    ABTS_PTR_EQUAL(tc, got, pdr->far);
+
+    update.far_id.u32 = old->id;
+    ABTS_PTR_EQUAL(tc, pdr, ogs_pfcp_handle_update_pdr(&sess, &update, &cause, &offending));
+    ABTS_PTR_EQUAL(tc, old, pdr->far);
+
+    qer_indications_teardown();
+}
+
+/*
  * A PDR is associated with a list of QERs: the QER of its own, the one that it shares with the PDRs of the other non-GBR QoS flows for the
  * Session-AMBR, and any others. The clauses set no number to the list; the session holds the QERs that the PDR can name.
  * TS 29.244 V19.6.0 clause 7.5.2.2: “When present, this IE shall contain the QER IDs to be associated to the PDR. Several IEs within the same IE type may be present to represent a list of QERs to be associated to the PDR.”
@@ -843,6 +886,7 @@ abts_suite *test_pfcp_qer(abts_suite *suite)
     abts_run_test(suite, pfcp_qer_bitrate_length, NULL);
     abts_run_test(suite, pfcp_qer_rate_allow, NULL);
     abts_run_test(suite, pfcp_pdr_several_qer_ids, NULL);
+    abts_run_test(suite, pfcp_update_pdr_far_id, NULL);
 
     return suite;
 }
