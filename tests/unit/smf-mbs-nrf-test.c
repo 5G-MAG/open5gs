@@ -19,6 +19,8 @@
 
 #include "smf-mbs-harness.h"
 #include "mbs-nrf.h"
+#include "mbs-restore.h"
+#include "mbs-tmgi.h"
 
 static const char *test_config =
     "logger:\n  level: fatal\n"
@@ -32,6 +34,7 @@ static const char *test_config =
     "  gtpu:\n    server:\n      - address: 127.0.0.4\n"
     "  session:\n    - subnet: 10.45.0.0/16\n      gateway: 10.45.0.1\n"
     "  dns:\n    - 8.8.8.8\n"
+    "  mbsContextRetryDelay: 60\n"
     "  mbsServiceArea:\n    taiList:\n"
     "      - plmn_id:\n          mcc: 001\n          mnc: 01\n        tac: \"000001\"\n"
     "      - plmn_id:\n          mcc: 001\n          mnc: 01\n        tac: \"000002\"\n"
@@ -254,6 +257,21 @@ static void test_mb_smf_is_deregistered_with_the_smf(void)
     forget_sent();
 }
 
+static void test_timers_end_with_the_smf(void)
+{
+    /* the TMGIs of the tests before are still allocated */
+    smf_tmgi_expiry_schedule();
+    CHECK(smf_tmgi_expiry_scheduled());
+    CHECK(smf_mbs_schedule_context_retry());
+    CHECK(smf_mbs_context_retry_scheduled());
+
+    CHECK(smf_self()->mbs_service_area != NULL);
+    smf_context_final();
+    CHECK(smf_self()->mbs_service_area == NULL);
+    CHECK(!smf_tmgi_expiry_scheduled());
+    CHECK(!smf_mbs_context_retry_scheduled());
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -268,10 +286,7 @@ int main(void)
     test_mb_smf_heartbeat();
     test_sessions_served_are_registered();
     test_mb_smf_is_deregistered_with_the_smf();
-
-    CHECK(smf_self()->mbs_service_area != NULL);
-    smf_context_final();
-    CHECK(smf_self()->mbs_service_area == NULL);
+    test_timers_end_with_the_smf();
 
     printf("smf-mbs-nrf: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

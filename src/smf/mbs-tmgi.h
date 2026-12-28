@@ -33,6 +33,9 @@ extern "C" {
 void smf_tmgi_expiry_schedule(void);
 bool smf_tmgi_expiry_scheduled(void);
 
+/* Gives the timer back, when the SMF ends */
+void smf_tmgi_expiry_final(void);
+
 /* The timer has passed */
 void smf_tmgi_expiry_expired(void);
 

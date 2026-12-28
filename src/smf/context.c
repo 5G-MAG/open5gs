@@ -41,6 +41,7 @@
 #include "mbs-activity.h"
 #include "mbs-subsc-context.h"
 #include "mbs-subsc-copy.h"
+#include "mbs-tmgi.h"
 #include "iptv.h"
 
 static smf_context_t self;
@@ -202,7 +203,9 @@ void smf_context_final(void)
     smf_mbs_context_copy_final();
     smf_mbs_ngran_restoration_remove_all();
     smf_mbs_sess_remove_all();
+    smf_mbs_context_retry_final();
     smf_tmgi_remove_all();
+    smf_tmgi_expiry_final();
     smf_mbs_nrf_final();
     smf_mbs_upf_final();
     smf_pdu_charging_final();

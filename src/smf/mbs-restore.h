@@ -133,6 +133,9 @@ int smf_mbs_create_pending_contexts(void);
 bool smf_mbs_schedule_context_retry(void);
 bool smf_mbs_context_retry_scheduled(void);
 
+/* Gives the timer of that wait back, when the SMF ends */
+void smf_mbs_context_retry_final(void);
+
 /* The wait is over (the event SMF_EVT_MBS_CONTEXT_RETRY). */
 void smf_mbs_context_retry_expired(void);
 

@@ -180,6 +180,13 @@ bool smf_mbs_schedule_context_retry(void)
     return true;
 }
 
+void smf_mbs_context_retry_final(void)
+{
+    if (context_retry_timer)
+        ogs_timer_delete(context_retry_timer);
+    context_retry_timer = NULL;
+}
+
 void smf_mbs_context_retry_expired(void)
 {
     smf_mbs_create_pending_contexts();
