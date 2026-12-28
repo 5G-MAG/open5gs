@@ -19,9 +19,14 @@
 
 
 #include "mbs-upf-group.h"
+#include "mbs-activity.h"
 #include "mbs-chf.h"
+#include "mbs-context-update.h"
+#include "mbs-individual.h"
 #include "mbs-n3mb.h"
 #include "mbs-sbi.h"
+#include "mbs-subsc.h"
+#include "mbs-subsc-context.h"
 #include "mbs-upf.h"
 #include "n4mb-handler.h"
 #include "nmbsmf-handler.h"
@@ -131,6 +136,8 @@ bool smf_mbs_sess_delete_upfs(smf_mbs_sess_t *mbs_sess)
 
     ogs_assert(mbs_sess);
 
+    if (mbs_sess->upf_patch_json)
+        smf_nmbsmf_mbs_session_patch_resume(mbs_sess, false);
     ogs_list_for_each(&mbs_sess->upf_list, upf) {
         /* without the UP F-SEID it cannot be deleted: the answer to the establishment goes on with the release */
         if (!upf->deleting && !smf_mbs_upf_is_pending(upf) && upf->pfcp_node && upf->upf_n4mb_seid)
@@ -148,11 +155,187 @@ void smf_mbs_upf_deleted(smf_mbs_upf_t *upf)
     ogs_assert(upf);
     mbs_sess = upf->mbs_sess;
 
+    if (!mbs_sess->release_triggered) {
+        /* the MBS session goes on with the others */
+        smf_mbs_upf_remove(upf);
+        return;
+    }
     upf->deleting = false;
     upf->upf_n4mb_seid = 0;
     /* a release that waits for the PCF deletes the N4mb sessions when the PCF has answered */
     if (!mbs_sess->pcf_pending)
         smf_nmbsmf_mbs_session_release_n4mb(mbs_sess);
+}
+
+/* === A new MBS service area === */
+
+static int num_of_live(const smf_mbs_sess_t *mbs_sess, const smf_mbs_upf_t *but, ogs_pfcp_node_t **nodes);
+static void delete_upf(smf_mbs_upf_t *upf);
+
+int smf_mbs_sess_add_upfs(smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area)
+{
+    ogs_pfcp_node_t *kept[SMF_MBS_MAX_NUM_OF_UPF], *nodes[SMF_MBS_MAX_NUM_OF_UPF];
+    smf_mbs_upf_t *upf = NULL;
+    int i, num;
+
+    ogs_assert(mbs_sess);
+
+    num = smf_mbs_select_upfs(mbs_sess, area, kept, num_of_live(mbs_sess, NULL, kept), NULL, nodes);
+    for (i = 0; i < num; i++) {
+        upf = smf_mbs_upf_add(mbs_sess);
+        smf_mbs_upf_set_node(upf, nodes[i]);
+        upf->added = true;
+        upf->usage_total_volume = mbs_sess->usage_total_volume;
+        upf->usage_downlink_volume = mbs_sess->usage_downlink_volume;
+    }
+    if (num <= 0)
+        return num;
+    ogs_list_for_each(&mbs_sess->upf_list, upf) {
+        if (!upf->added)
+            continue;
+        upf->establishing = smf_5gc_pfcp_n4mb_send_session_establishment_request(upf, 0, NULL) == OGS_OK;
+        if (!upf->establishing) {
+            smf_mbs_sess_drop_added_upfs(mbs_sess);
+            return -1;
+        }
+    }
+    return num;
+}
+
+void smf_mbs_upf_added(smf_mbs_upf_t *upf, bool accepted)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_upf_t *other = NULL;
+
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
+
+    if (mbs_sess->release_triggered) {
+        upf->deleting = false;
+        if (!mbs_sess->pcf_pending)
+            smf_nmbsmf_mbs_session_release_n4mb(mbs_sess);
+        return;
+    }
+    if (upf->deleting) {
+        /* another MB-UPF refused the MBS session, or the Update was given up */
+        delete_upf(upf);
+        return;
+    }
+    if (accepted) {
+        ogs_list_for_each(&mbs_sess->upf_list, other)
+            if (other->added && other->establishing)
+                return;
+    }
+    smf_nmbsmf_mbs_session_patch_resume(mbs_sess, accepted);
+}
+
+void smf_mbs_sess_drop_added_upfs(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_upf_t *upf = NULL, *next = NULL;
+
+    ogs_assert(mbs_sess);
+
+    ogs_list_for_each_safe(&mbs_sess->upf_list, next, upf)
+        if (upf->added && !upf->deleting)
+            delete_upf(upf);
+}
+
+/* The MB-UPF serves the MBS session no more, which goes on with the others */
+static void delete_upf(smf_mbs_upf_t *upf)
+{
+    upf->deleting = true;
+    smf_mbs_sess_set_first_upf(upf->mbs_sess);
+    if (upf->establishing)
+        return;     /* the answer has the UP F-SEID to delete it with */
+    if (!upf->upf_n4mb_seid || smf_5gc_pfcp_n4mb_send_session_deletion_request(upf) != OGS_OK)
+        smf_mbs_upf_remove(upf);
+}
+
+/* [Implementation-defined] Jaime (UPV): an MB-UPF whose TAIs of the MBS service area the others serve too leaves the MBS session,
+ * the one that serves the fewest first: no clause tells which MB-UPFs a changed area keeps. */
+static smf_mbs_upf_t *not_needed(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_upf_t *upf = NULL, *selected = NULL;
+    int fewest = 0;
+
+    ogs_list_for_each(&mbs_sess->upf_list, upf) {
+        ogs_pfcp_node_t *others[SMF_MBS_MAX_NUM_OF_UPF];
+        int num = num_of_live(mbs_sess, upf, others), n;
+
+        if (upf->deleting || !num || smf_mbs_upf_num_of_own_tais(mbs_sess, upf->pfcp_node, others, num))
+            continue;
+        n = smf_mbs_upf_num_of_own_tais(mbs_sess, upf->pfcp_node, NULL, 0);
+        if (!selected || n <= fewest) {
+            selected = upf;
+            fewest = n;
+        }
+    }
+    return selected;
+}
+
+bool smf_mbs_sess_serve_area(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_upf_t *upf = NULL, *next = NULL, *first = NULL;
+    smf_mbs_upf_t *dropped[SMF_MBS_MAX_NUM_OF_UPF];
+    bool changed = false, added = false, ingress_changed = false;
+    int num = 0, i;
+
+    ogs_assert(mbs_sess);
+
+    first = mbs_sess->upf;
+    ogs_list_for_each_safe(&mbs_sess->upf_list, next, upf) {
+        if (upf->added && !upf->deleting) {
+            upf->added = false;
+            added = true;
+            ingress_changed |= upf->ingress_tun_addr != NULL;
+        }
+    }
+    while (num < SMF_MBS_MAX_NUM_OF_UPF && (upf = not_needed(mbs_sess))) {
+        /* no AMF and no tunnel is given to it any more */
+        upf->deleting = true;
+        smf_mbs_sess_set_first_upf(mbs_sess);
+        ingress_changed |= upf->ingress_tun_addr != NULL;
+        dropped[num++] = upf;
+    }
+
+    changed = smf_mbs_sess_assign_upfs(mbs_sess, false);
+    if (first != mbs_sess->upf)
+        smf_mbs_sess_first_upf_changed(mbs_sess);
+    for (i = 0; i < num; i++) {
+        /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Connection released with UPF" */
+        smf_mbs_chf_session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_UPF_RELEASED);
+        delete_upf(dropped[i]);
+    }
+    if (ingress_changed)
+        smf_mbs_sess_report_ingress_tunnel_change(mbs_sess);
+    if (added)
+        smf_mbs_sess_discover_amfs(mbs_sess);
+    return changed;
+}
+
+/* The MB-UPFs that serve the MBS session, but for \p but */
+static int num_of_live(const smf_mbs_sess_t *mbs_sess, const smf_mbs_upf_t *but, ogs_pfcp_node_t **nodes)
+{
+    smf_mbs_upf_t *upf = NULL;
+    int num = 0;
+
+    ogs_list_for_each(&mbs_sess->upf_list, upf)
+        if (upf != but && !upf->deleting && num < SMF_MBS_MAX_NUM_OF_UPF)
+            nodes[num++] = upf->pfcp_node;
+    return num;
+}
+
+void smf_mbs_sess_first_upf_changed(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    /* TS 23.527 V19.5.0 clause 8.2.3: "the MB-SMF shall update the SMF handling the multicast MBS session, or location
+     * dependent component of the MBS session, about the new N19mb LL SSM address and C-TEID by sending an
+     * Nmbsmf_MBSSession_ContextStatusNotify request" */
+    smf_mbs_context_report(mbs_sess, SMF_MBS_CONTEXT_EVENT(MULT_TRANS_ADD_CHANGE), NULL);
+    /* those of the PDU sessions of this SMF: "the SMF shall update the UPF terminating the N19mb tunnel about the
+     * new LL SSM address and C-TEID" (the same clause) */
+    smf_mbs_individual_multicast_changed(mbs_sess);
 }
 
 /* === The AMFs and the NG-RAN nodes of each one === */
@@ -196,7 +379,7 @@ static smf_mbs_upf_t *select_for_amf(const smf_mbs_sess_t *mbs_sess, const char 
     ogs_list_for_each(&mbs_sess->upf_list, upf) {
         int n = 0;
 
-        if (upf->deleting || upf->establishing)
+        if (upf->deleting || upf->establishing || upf->added)
             continue;
         n = smf_mbs_upf_num_of_tais(mbs_sess, upf->pfcp_node, amf);
         if (n > most || (n && n == most && upf == current)) {

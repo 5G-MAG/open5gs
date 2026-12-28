@@ -161,8 +161,12 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
  * its PCC rules, and what changed is sent. Returns false when they do not fit the session, which stays as it was. */
 bool smf_nmbsmf_mbs_session_policy_apply(smf_mbs_sess_t *mbs_sess);
 
+/* Returns false too while the Update waits for the MB-UPFs that its MBS service area needs */
 bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *message, OpenAPI_list_t *patch_items, bool has_modifications);
+/* The Update that waited for more MB-UPFs (\p mbs_sess->upf_patch_json) goes on, or with \p served false ends: one of them did not
+ * take the MBS session, or it is released */
+void smf_nmbsmf_mbs_session_patch_resume(smf_mbs_sess_t *mbs_sess, bool served);
 
 /* Nmbsmf_MBSSession Service - MBS Session Update/Patch service operation */
 bool smf_nmbsmf_handle_mbs_session_patch(

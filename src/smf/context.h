@@ -1211,6 +1211,7 @@ struct smf_mbs_upf_s {
 
     bool establishing;      /* the N4mb Session Establishment Request of a new one is not answered yet */
     bool deleting;          /* nor its N4mb Session Deletion Request: it serves nothing any more */
+    bool added;             /* for the MBS service area of an Update that is not applied yet: it serves nothing so far */
     uint64_t usage_total_volume, usage_downlink_volume;     /* what it has reported, from what the session had before it */
     ogs_time_t inactivity_reported_at;      /* its last report of inactivity */
 
@@ -1322,6 +1323,12 @@ typedef struct smf_mbs_sess_s {
     uint32_t pcf_exchange_key;      /* of the exchange that does not go through the discovery, 0 for none */
     int pcf_reports;            /* the reports of failures sent since the last Update of the consumer */
     char *pcf_patch_json;       /* the Update waiting for the answer of the PCF: its patch items, as a JSON array */
+
+    /* The Update waiting for the MB-UPFs that its MBS service area needs: its patch items, as a JSON array, the consumer, and
+     * whether policies of the PCF came with it */
+    char *upf_patch_json;
+    ogs_pool_id_t upf_patch_stream_id;
+    bool upf_patch_has_policies;
 
     /* The charging session of the MBS session at the CHF (src/smf/mbs-chf.c), NULL when MBS charging does not use a CHF */
     struct smf_mbs_chf_s *chf;
@@ -1596,9 +1603,11 @@ void smf_mbs_sess_release(smf_mbs_sess_t *smf_mbs_sess);
 smf_mbs_sess_t *smf_mbs_sess_find_by_id(ogs_pool_id_t id);
 smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_ref(char *mbs_session_ref);
 
-/* The MB-UPFs of an MBS session: \p mbs_sess->upf is the first of the list. The SEID is that of the MB-SMF. */
+/* The MB-UPFs of an MBS session: \p mbs_sess->upf is the first of the list that is not being deleted. The SEID is that of the
+ * MB-SMF. */
 smf_mbs_upf_t *smf_mbs_upf_add(smf_mbs_sess_t *mbs_sess);
 void smf_mbs_upf_remove(smf_mbs_upf_t *upf);
+void smf_mbs_sess_set_first_upf(smf_mbs_sess_t *mbs_sess);
 smf_mbs_upf_t *smf_mbs_upf_find_by_seid(uint64_t seid);
 /* The PFCP node of the MB-UPF, whose address is also that of N3mb until the MB-UPF gives another one */
 void smf_mbs_upf_set_node(smf_mbs_upf_t *upf, ogs_pfcp_node_t *node);

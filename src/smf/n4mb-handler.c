@@ -157,6 +157,13 @@ bool smf_n4mb_handle_session_establishment_failure(smf_mbs_upf_t *upf, ogs_sbi_s
         restoration_of_released(upf);
         return true;
     }
+    if (upf->added) {
+        ogs_error("MBS session mbsSessionRef[%s]: no answer of the MB-UPF that its new MBS service area needs",
+                mbs_sess->mbs_session_ref);
+        upf->establishing = false;
+        smf_mbs_upf_added(upf, false);
+        return true;
+    }
 
     ogs_error("MBS session mbsSessionRef[%s]: no answer to the N4mb Session Establishment Request",
             mbs_sess->mbs_session_ref ? mbs_sess->mbs_session_ref : "");
@@ -529,7 +536,7 @@ uint8_t smf_n4mb_handle_session_modification_response(
     /* the chargeable events that waited for the usage of the Query URR close their counts (TS 32.279 V19.0.0 table
      * 5.2.1.2-2: "Close the counts and start new counts with time stamps"), whatever the answer was */
     charging_upf = smf_mbs_sess_charging_upf(mbs_sess);
-    if (!charging_upf || charging_upf == upf)
+    if (!charging_upf || charging_upf == upf || upf->deleting)
         smf_mbs_chf_reports_taken(mbs_sess);
 
     /* A Local Ingress Tunnel the MB-UPF allocated for the modification (TS 29.244 V18.10.0 tables 7.5.3.2 and 7.5.3.5)
@@ -715,16 +722,88 @@ bool smf_n4mb_take_multicast_transport_information(smf_mbs_upf_t *upf, ogs_tlv_o
     return true;
 }
 
+/* The addresses that an accepted establishment gives, with \p new_transport those of N3mb and N19mb too */
+static uint8_t take_addresses(smf_mbs_upf_t *upf, ogs_pfcp_session_establishment_response_t *rsp, bool new_transport,
+        bool *ingress_changed)
+{
+    uint8_t cause_value = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    uint16_t offending_ie_value = 0;
+    int i;
+
+    for (i = 0; i < OGS_MAX_NUM_OF_PDR; i++)
+        if (!ogs_pfcp_handle_created_pdr(&upf->mbs_sess->pfcp, &rsp->created_pdr[i], &cause_value, &offending_ie_value))
+            break;
+
+    /* the ingress tunnel is the address the request gave (the MB-UPF "shall allocate the same ... ingress tunnel
+     * address if possible"); what it returns is taken in as at the establishment */
+    if (rsp->created_traffic_endpoint.presence && rsp->created_traffic_endpoint.local_ingress_tunnel.presence) {
+        if (!_take_ingress_tunnel(upf, &rsp->created_traffic_endpoint.local_ingress_tunnel, ingress_changed))
+            cause_value = OGS_PFCP_CAUSE_INVALID_LENGTH;
+    } else {
+        for (i = 0; i < OGS_MAX_NUM_OF_PDR && rsp->created_pdr[i].presence; i++) {
+            if (rsp->created_pdr[i].local_ingress_tunnel.presence) {
+                if (!_take_ingress_tunnel(upf, &rsp->created_pdr[i].local_ingress_tunnel, ingress_changed))
+                    cause_value = OGS_PFCP_CAUSE_INVALID_LENGTH;
+                break;
+            }
+        }
+    }
+
+    /* At an alternative MB-UPF "the alternative MB-UPF will assign: a new N3mb and/or N19mb LL SSM address and
+     * C-TEID, if multicast transport is used on N3mb and/or N19mb; and/or a new N6mb and/or Nmb9 ingress tunnel
+     * address, if unicast transport is used on N6mb and/or Nmb9." (TS 23.527 V18.6.0 clause 8.2.3) */
+    if (new_transport && rsp->mbs_session_n4mb_information.presence &&
+            rsp->mbs_session_n4mb_information.multicast_transport_information.presence &&
+            !smf_n4mb_take_multicast_transport_information(upf,
+                &rsp->mbs_session_n4mb_information.multicast_transport_information))
+        cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+    return cause_value;
+}
+
+uint8_t smf_n4mb_handle_session_addition_response(
+        smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact, ogs_pfcp_session_establishment_response_t *rsp)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    uint8_t cause_value;
+
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
+    ogs_assert(xact);
+    ogs_assert(rsp);
+
+    ogs_pfcp_xact_commit(xact);
+    upf->establishing = false;
+
+    cause_value = rsp->cause.presence ? rsp->cause.u8 : OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
+    if (cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && !rsp->up_f_seid.presence)
+        cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
+    if (cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+        ogs_pfcp_f_seid_t *up_f_seid = rsp->up_f_seid.data;
+
+        upf->upf_n4mb_seid = be64toh(up_f_seid->seid);
+        cause_value = take_addresses(upf, rsp, true, NULL);
+    }
+    if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+        ogs_error("MBS session mbsSessionRef[%s]: an MB-UPF that its new MBS service area needs does not take it, cause [%d]",
+                mbs_sess->mbs_session_ref, cause_value);
+    } else if (!mbs_sess->release_triggered && !upf->deleting) {
+        /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Connection established with UPF" */
+        smf_mbs_chf_session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_UPF_ESTABLISHED);
+        if (smf_mbs_sess_drop_until_dl_tunnels(upf) || smf_mbs_sess_forwarding_stopped(mbs_sess))
+            smf_mbs_sess_send_apply_action(upf);
+    }
+    smf_mbs_upf_added(upf, cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    return cause_value;
+}
+
 uint8_t smf_n4mb_handle_session_restoration_response(
         smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_establishment_response_t *rsp)
 {
     smf_mbs_sess_t *mbs_sess = NULL;
     uint8_t cause_value = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
-    uint16_t offending_ie_value = 0;
     bool relocating = upf->relocating;
     bool ingress_changed = false;
-    int i;
 
     ogs_assert(upf);
     mbs_sess = upf->mbs_sess;
@@ -751,40 +830,8 @@ uint8_t smf_n4mb_handle_session_restoration_response(
         return cause_value;
     }
 
-    if (cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
-        ogs_pfcp_pdr_t *pdr = NULL;
-
-        for (i = 0; i < OGS_MAX_NUM_OF_PDR; i++) {
-            pdr = ogs_pfcp_handle_created_pdr(&mbs_sess->pfcp, &rsp->created_pdr[i], &cause_value,
-                    &offending_ie_value);
-            if (!pdr)
-                break;
-        }
-
-        /* the ingress tunnel is the address the request gave (the MB-UPF "shall allocate the same ... ingress tunnel
-         * address if possible"); what it returns is taken in as at the establishment */
-        if (rsp->created_traffic_endpoint.presence && rsp->created_traffic_endpoint.local_ingress_tunnel.presence) {
-            if (!_take_ingress_tunnel(upf, &rsp->created_traffic_endpoint.local_ingress_tunnel, &ingress_changed))
-                cause_value = OGS_PFCP_CAUSE_INVALID_LENGTH;
-        } else {
-            for (i = 0; i < OGS_MAX_NUM_OF_PDR && rsp->created_pdr[i].presence; i++) {
-                if (rsp->created_pdr[i].local_ingress_tunnel.presence) {
-                    if (!_take_ingress_tunnel(upf, &rsp->created_pdr[i].local_ingress_tunnel, &ingress_changed))
-                        cause_value = OGS_PFCP_CAUSE_INVALID_LENGTH;
-                    break;
-                }
-            }
-        }
-
-        /* At an alternative MB-UPF "the alternative MB-UPF will assign: a new N3mb and/or N19mb LL SSM address and
-         * C-TEID, if multicast transport is used on N3mb and/or N19mb; and/or a new N6mb and/or Nmb9 ingress tunnel
-         * address, if unicast transport is used on N6mb and/or Nmb9." (TS 23.527 V18.6.0 clause 8.2.3) */
-        if (relocating && rsp->mbs_session_n4mb_information.presence &&
-                rsp->mbs_session_n4mb_information.multicast_transport_information.presence &&
-                !smf_n4mb_take_multicast_transport_information(upf,
-                    &rsp->mbs_session_n4mb_information.multicast_transport_information))
-            cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
-    }
+    if (cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+        cause_value = take_addresses(upf, rsp, relocating, &ingress_changed);
 
     if (smf_mbs_sess_restoration_response(upf, cause_value) && cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
         /* the Create FAR holds SMF_N4MB_MAX_UNICAST_PARAMS tunnels: the others are given now, with the changes that
@@ -828,15 +875,8 @@ uint8_t smf_n4mb_handle_session_restoration_response(
              * session, or location dependent component of the MBS session, about the new N3mb LL SSM address and C-TEID" */
             if (upf->ll_ssm.dest_ip_addr.ipv4 || upf->ll_ssm.dest_ip_addr.ipv6)
                 smf_mbs_upf_tell_amfs(upf);
-            /* TS 23.527 V19.5.0 clause 8.2.3: "the MB-SMF shall update the SMF handling the multicast MBS session, or
-             * location dependent component of the MBS session, about the new N19mb LL SSM address and C-TEID by sending an
-             * Nmbsmf_MBSSession_ContextStatusNotify request" */
-            if (upf == mbs_sess->upf) {
-                smf_mbs_context_report(mbs_sess, SMF_MBS_CONTEXT_EVENT(MULT_TRANS_ADD_CHANGE), NULL);
-                /* those of the PDU sessions of this SMF: "the SMF shall update the UPF terminating the N19mb tunnel about the
-                 * new LL SSM address and C-TEID" (the same clause) */
-                smf_mbs_individual_multicast_changed(mbs_sess);
-            }
+            if (upf == mbs_sess->upf)
+                smf_mbs_sess_first_upf_changed(mbs_sess);
             /* the same clause: "the MB-SMF shall update the AF/NEF/MBSF about the new N6mb/Nmb9 ingress tunnel address" */
             if (ingress_changed)
                 smf_mbs_sess_report_ingress_tunnel_change(mbs_sess);

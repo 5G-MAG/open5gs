@@ -611,6 +611,140 @@ static void test_reports(void)
         node->up_function_features.mbsch = 0;
 }
 
+/* === Another MBS service area === */
+
+#define AF_NOTIFY "http://127.0.0.66:7777/af/events"
+#define SUBSCRIPTION ",\"mbsSessionSubsc\":{\"notifyUri\":\"" AF_NOTIFY "\",\"eventList\":[{\"eventType\":" \
+    "\"INGRESS_TUNNEL_ADD_CHANGE\"}]}"
+
+/* The ingress tunnel addresses that the AF is told of, added up as the last octets, 0 when it is told of none */
+static int ingress_told(void)
+{
+    sent_request_t *request = find_sent("POST", AF_NOTIFY);
+    cJSON *json = NULL, *item = NULL;
+    int sum = 0;
+
+    if (!request)
+        return 0;
+    json = sent_json(request);
+    cJSON_ArrayForEach(item, jpath(json, "eventList.eventReportList.0.ingressTunAddrInfo.ingressTunAddr"))
+        sum += atoi(strrchr(jpath(item, "ipv4Addr")->valuestring, '.') + 1);
+    cJSON_Delete(json);
+    answer_sent(request, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+    CHECK(!find_sent("POST", AF_NOTIFY));
+    return sum;
+}
+
+/* TS 29.571 V19.8.0 clause 5.9.4.6: “the MB-SMF needs to find other MB-UPF(s) to cover the whole MBS service area” */
+static void test_area_that_needs_another_mb_upf(void)
+{
+    create_session("BROADCAST", INGRESS SUBSCRIPTION AREA(TAI("1")));
+    amfs_found("namf-mbs-bc", SEARCH_RESULT(AMF_1 "," AMF_2));
+    amf_accepts("1", RAN("000001"), 0);
+    CHECK(num_of_pfcp_sent == 0 && !request_to_amf("POST", "2", CONTEXTS));
+
+    /* nothing is changed until the MB-UPF has answered */
+    CHECK(PATCH("/mbsServiceArea", "{\"taiList\":[" TAI("1") "," TAI("2") "," TAI("3") "]}") == 0);
+    CHECK(num_of_pfcp_sent == 1 && ESTABLISHMENT(8));
+    CHECK(!request_to_amf("POST", "1", CONTEXTS "/11/update") && !request_to_amf("POST", "2", CONTEXTS));
+    {
+        pfcp_request_t *request = ESTABLISHMENT(8);
+
+        CHECK(PATCH("/mbsServiceArea", "{\"taiList\":[" TAI("1") "]}") == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+        CHECK(num_of_pfcp_sent == 1 && !find_sent("POST", AF_NOTIFY));
+        answer.status = 0;
+        ACCEPTS(request);
+    }
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(ingress_told() == 7 + 8);
+    CHECK(request_to_amf("POST", "1", CONTEXTS "/11/update") != NULL);
+    amfs_found("namf-mbs-bc", SEARCH_RESULT(AMF_1 "," AMF_2));
+    CHECK(c_teid_of_transfer(request_to_amf("POST", "2", CONTEXTS)) == c_teid[8]);
+    amf_accepts("2", RAN("000002"), 0x12);
+    CHECK(added_teid(MODIFICATION(8)) == 0x12);
+    mb_upf_accepts_all();
+    forget_sent();
+
+    /* the first one is not needed any more */
+    CHECK(PATCH("/mbsServiceArea", "{\"taiList\":[" TAI("2") "," TAI("3") "]}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(num_of_pfcp_sent == 1 && DELETION(7) && ingress_told() == 8);
+    CHECK(request_to_amf("DELETE", "1", CONTEXTS "/11") != NULL);
+    CHECK(request_to_amf("POST", "2", CONTEXTS "/22/update") != NULL);
+    CHECK(smf_mbs_upf_find_by_seid(seid[7]) != NULL);
+    mb_upf_accepts_all();
+    CHECK(smf_mbs_upf_find_by_seid(seid[7]) == NULL && num_of_sessions() == 1);
+    PATCH("/mbsFsaIdList", "[\"0000AA\"]");
+    CHECK(num_of_pfcp_sent == 0);
+    release_session();
+}
+
+static void test_area_that_cannot_be_served(void)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    create_session("MULTICAST", SUBSCRIPTION AREA(TAI("1")));
+    mbs_sess = smf_mbs_upf_find_by_seid(seid[7])->mbs_sess;
+    CHECK(PATCH("/mbsServiceArea", "{\"taiList\":[" TAI("1") "," TAI("5") "]}") == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(num_of_pfcp_sent == 0);
+
+    /* one of the two that are needed refuses it: the other one, and the area, are left as they were */
+    answer.status = 0;
+    CHECK(PATCH("/mbsServiceArea", "{\"taiList\":[" TAI("1") "," TAI("2") "," TAI("4") "]}") == 0);
+    CHECK(num_of_pfcp_sent == 2 && ESTABLISHMENT(9));
+    {
+        int other = ESTABLISHMENT(8) ? 8 : 10;
+
+        ACCEPTS(ESTABLISHMENT(9));
+        CHECK(answer.status == 0);
+        upf_answers(ESTABLISHMENT(other), OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE);
+    }
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR && DELETION(9) && !DELETION(7));
+    CHECK(!strstr(mbs_sess->mbs_service_area_json, "000002") && !find_sent("POST", AF_NOTIFY));
+    mb_upf_accepts_all();
+    CHECK(ogs_list_count(&mbs_sess->upf_list) == 1);
+
+    /* the MBS session is released while the Update waits */
+    CHECK(PATCH("/mbsServiceArea", "{\"taiList\":[" TAI("1") "," TAI("2") "," TAI("3") "]}") == 0);
+    CHECK(num_of_pfcp_sent == 1 && ESTABLISHMENT(8));
+    {
+        pfcp_request_t *establishment = ESTABLISHMENT(8);
+
+        CHECK(receive_request("DELETE", session_uri, NULL, NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT && DELETION(7));
+        ACCEPTS(DELETION(7));
+        CHECK(num_of_sessions() == 1);
+        ACCEPTS(establishment);
+        CHECK(num_of_sessions() == 1 && DELETION(8));
+        ACCEPTS(DELETION(8));
+        CHECK(num_of_sessions() == 0);
+    }
+    forget_pfcp_sent();
+    forget_sent();
+}
+
+/* The multicast transport over N19mb is that of the first MB-UPF: the SMFs are told when it is another one */
+static void test_n19mb_of_another_first_mb_upf(void)
+{
+    char body[640];
+    cJSON *json = NULL;
+
+    create_session("MULTICAST", AREA(TAI("1")));
+    ogs_snprintf(body, sizeof(body), "{\"subscription\":{\"nfcInstanceId\":\"smf-2\",\"mbsSessionId\":{\"tmgi\":{"
+            "\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},\"notifyUri\":\"http://127.0.0.55:7777/smf\","
+            "\"eventList\":[{\"eventType\":\"MULT_TRANS_ADD_CHANGE\",\"reportingMode\":\"CONTINUOUS\"}]}}", service_id);
+    CHECK(receive_request("POST", MBS_SESSIONS "/contexts/subscriptions", body, NULL) == OGS_SBI_HTTP_STATUS_CREATED);
+
+    CHECK(PATCH("/mbsServiceArea", "{\"taiList\":[" TAI("3") "," TAI("4") "]}") == 0);
+    CHECK(ESTABLISHMENT(9) != NULL);
+    ACCEPTS(ESTABLISHMENT(9));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT && DELETION(7));
+    mb_upf_accepts_all();
+    json = sent_json(find_sent("POST", "http://127.0.0.55:7777/smf"));
+    CHECK(jstr_is(json, "reportList.0.eventType", "MULT_TRANS_ADD_CHANGE"));
+    CHECK(jnum_is(json, "reportList.0.multicastTransAddInfo.cTeid", c_teid[9]));
+    cJSON_Delete(json);
+    release_session();
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -624,6 +758,9 @@ int main(void)
     test_multicast_transport_of_each_amf();
     test_updates_of_all();
     test_reports();
+    test_area_that_needs_another_mb_upf();
+    test_area_that_cannot_be_served();
+    test_n19mb_of_another_first_mb_upf();
 
     printf("smf-mbs-upfs: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

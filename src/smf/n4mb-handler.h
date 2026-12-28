@@ -54,6 +54,11 @@ uint8_t smf_n4mb_handle_session_restoration_response(
         smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_establishment_response_t *rsp);
 
+/* The same of an MB-UPF that a new MBS service area needs (smf_mbs_sess_add_upfs()) */
+uint8_t smf_n4mb_handle_session_addition_response(
+        smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact,
+        ogs_pfcp_session_establishment_response_t *rsp);
+
 /* Whether a Local Ingress Tunnel IE of an answer is as long as its flags say and names an address (TS 29.244 V18.10.0
  * clause 8.2.209) */
 bool smf_n4mb_local_ingress_tunnel_is_valid(const ogs_tlv_octet_t *ie);

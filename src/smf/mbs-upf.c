@@ -521,6 +521,23 @@ int smf_mbs_select_upfs(const smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_ar
 
 /* === The area that each one serves === */
 
+int smf_mbs_upf_num_of_own_tais(const smf_mbs_sess_t *mbs_sess, const ogs_pfcp_node_t *node, ogs_pfcp_node_t *const *others,
+        int num)
+{
+    cover_t cover;
+    int i, n;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(node);
+
+    cover_init(&cover, mbs_sess, mbs_sess->mbs_service_area);
+    for (i = 0; i < num; i++)
+        cover_with(&cover, others[i]);
+    n = num_of_gained(&cover, node);
+    cover_free(&cover);
+    return n;
+}
+
 int smf_mbs_upf_num_of_tais(const smf_mbs_sess_t *mbs_sess, const ogs_pfcp_node_t *node, ogs_sbi_nf_instance_t *amf)
 {
     cover_t cover;

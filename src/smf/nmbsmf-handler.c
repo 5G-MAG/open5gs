@@ -31,6 +31,7 @@
 #include "mbs-security.h"
 #include "n4mb-handler.h"
 #include "mbs-pcf.h"
+#include "mbs-pcc.h"
 #include "mbs-chf.h"
 #include "mbs-update.h"
 #include "mbs-subsc.h"
@@ -1781,6 +1782,8 @@ static void activity_status_apply(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *patc
 /* What an update of the session changed goes to the CHF, the MB-UPF, the AMFs, the NG-RAN nodes and the SMFs */
 static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
 {
+    bool n2_info_changed = update->n2_info_changed;
+
     /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Session Context Update" */
     if (update->area_changed || update->service_info_changed || update->contact_pcf_ind_changed || update->n2_info_changed ||
             update->security_changed)
@@ -1807,13 +1810,16 @@ static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
             smf_mbs_sess_send_apply_actions(mbs_sess);
     }
 
+    if (update->area_changed)
+        n2_info_changed |= smf_mbs_sess_serve_area(mbs_sess);
+
     /* TS 23.247 V19.3.0 cl. 7.3.3 step 2: for a broadcast MBS session "The MB-SMF sends Namf_MBSBroadcast_
      * ContextUpdate Request (TMGI, N2 SM information (...), [updated MBS service area]) to the AMFs." The updated
      * area is sent when the area changed; the N2 information says whether it changed. */
     if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0) {
         if (update->area_changed)
-            smf_mbs_sess_area_changed(mbs_sess, update->n2_info_changed);
-        else if (update->n2_info_changed)
+            smf_mbs_sess_area_changed(mbs_sess, n2_info_changed);
+        else if (n2_info_changed)
             smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, false, true);
     }
 
@@ -1865,6 +1871,72 @@ bool smf_nmbsmf_mbs_session_policy_apply(smf_mbs_sess_t *mbs_sess)
     return true;
 }
 
+/* The MB-UPFs that the MBS service area of the Update needs besides those of the MBS session are asked first: with the answer of
+ * the last one the Update goes on, and nothing of it is applied before (\p mbs_sess->upf_patch_json holds it). */
+static smf_mbs_update_result_e patch_add_upfs(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, OpenAPI_list_t *patch_items,
+        const char **detail)
+{
+    smf_mbs_update_t check;
+    smf_mbs_update_result_e result = smf_mbs_sess_update_check(mbs_sess, patch_items, &check, detail, true);
+    int added;
+
+    if (check.serv_info_json)
+        ogs_free(check.serv_info_json);
+    if (result != SMF_MBS_UPDATE_OK || !check.area_in_request)
+        return result;
+
+    added = smf_mbs_sess_add_upfs(mbs_sess, check.area);
+    if (check.area)
+        ogs_mbs_service_area_free(check.area);
+    if (added < 0) {
+        *detail = "No associated MB-UPFs serve the MBS service area";
+        return SMF_MBS_UPDATE_INSUFFICIENT_RESOURCES;
+    }
+    if (added) {
+        mbs_sess->upf_patch_json = smf_mbs_patch_items_to_json(patch_items);
+        mbs_sess->upf_patch_stream_id = ogs_sbi_id_from_stream(stream);
+        mbs_sess->upf_patch_has_policies = false;
+    }
+    return SMF_MBS_UPDATE_OK;
+}
+
+void smf_nmbsmf_mbs_session_patch_resume(smf_mbs_sess_t *mbs_sess, bool served)
+{
+    ogs_sbi_stream_t *stream = NULL;
+    OpenAPI_list_t *patch_items = NULL;
+    bool applied = false;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(mbs_sess->upf_patch_json);
+
+    patch_items = smf_mbs_patch_items_from_json(mbs_sess->upf_patch_json);
+    ogs_free(mbs_sess->upf_patch_json);
+    mbs_sess->upf_patch_json = NULL;
+    if (mbs_sess->upf_patch_stream_id >= OGS_MIN_POOL_ID && mbs_sess->upf_patch_stream_id <= OGS_MAX_POOL_ID)
+        stream = ogs_sbi_stream_find_by_id(mbs_sess->upf_patch_stream_id);
+
+    if (!stream)
+        ogs_error("MBS session mbsSessionRef[%s]: the MBS Session Update request is no longer there",
+                mbs_sess->mbs_session_ref);
+    else if (served)
+        applied = smf_nmbsmf_mbs_session_patch_apply(mbs_sess, stream, NULL, patch_items, true);
+    else if (mbs_sess->release_triggered)
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, NULL, "Not Found",
+                "Requested MBS Session Update failed, the MBS session is being released",
+                NMBSMF_MBSESSION_UNKNOWN_MBS_SESSION);
+    else
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL, "Internal Server Error",
+                "Requested MBS Session Update failed, an MB-UPF of the new MBS service area does not take the MBS session",
+                NMBSMF_MBSSESSION_SYSTEM_FAILURE);
+    if (!applied)
+        smf_mbs_sess_drop_added_upfs(mbs_sess);
+    if (mbs_sess->upf_patch_has_policies)
+        smf_mbs_pcc_confirm(mbs_sess, applied);
+    mbs_sess->upf_patch_has_policies = false;
+    smf_mbs_patch_items_free(patch_items);
+    smf_mbs_pcf_report_failures(mbs_sess);
+}
+
 bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *message, OpenAPI_list_t *patch_items, bool has_modifications)
 {
@@ -1883,6 +1955,10 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
      * (INVALID_MSG_FORMAT, INSUFFICIENT_RESOURCES). */
     memset(&update, 0, sizeof(update));
     if (has_modifications)
+        update_result = patch_add_upfs(mbs_sess, stream, patch_items, &update_detail);
+    if (update_result == SMF_MBS_UPDATE_OK && mbs_sess->upf_patch_json)
+        return false;       /* it goes on when they have answered */
+    if (has_modifications && update_result == SMF_MBS_UPDATE_OK)
         update_result = smf_mbs_sess_update(mbs_sess, patch_items, &update, &update_detail);
     if (patch_update_refused(stream, message, update_result, update_detail))
         return false;
@@ -2068,6 +2144,8 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
 
         memset(&check, 0, sizeof(check));
         check_result = smf_mbs_sess_update_check(mbs_sess, message->PatchItemList, &check, &check_detail, true);
+        if (check.area)
+            ogs_mbs_service_area_free(check.area);
         if (patch_update_refused(stream, message, check_result, check_detail))
             return false;
         sent = smf_mbs_pcf_update_send(mbs_sess, stream, message->PatchItemList, check.serv_info_json);

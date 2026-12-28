@@ -5616,6 +5616,9 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
     if (smf_mbs_sess->mbs_security_context)
         OpenAPI_mbs_security_context_free(smf_mbs_sess->mbs_security_context);
 
+    if (smf_mbs_sess->upf_patch_json)
+        ogs_free(smf_mbs_sess->upf_patch_json);
+
     while (smf_mbs_sess->upf)
         smf_mbs_upf_remove(smf_mbs_sess->upf);
 
@@ -6084,7 +6087,7 @@ OpenAPI_list_t *smf_mbs_sess_build_ingress_tun_addr_list(const smf_mbs_sess_t *m
     ogs_assert(mbs_sess);
 
     ogs_list_for_each(&mbs_sess->upf_list, upf) {
-        ogs_sockaddr_t *addr = upf->ingress_tun_addr;
+        ogs_sockaddr_t *addr = upf->deleting || upf->added ? NULL : upf->ingress_tun_addr;
         char buf[OGS_ADDRSTRLEN];
 
         if (!addr || upf->deleting)
@@ -6130,8 +6133,23 @@ smf_mbs_upf_t *smf_mbs_upf_add(smf_mbs_sess_t *mbs_sess)
     upf->apply_action = OGS_PFCP_APPLY_ACTION_FSSM;
 
     ogs_list_add(&mbs_sess->upf_list, upf);
-    mbs_sess->upf = ogs_list_first(&mbs_sess->upf_list);
+    smf_mbs_sess_set_first_upf(mbs_sess);
     return upf;
+}
+
+void smf_mbs_sess_set_first_upf(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_upf_t *upf = NULL;
+
+    ogs_assert(mbs_sess);
+
+    mbs_sess->upf = ogs_list_first(&mbs_sess->upf_list);
+    ogs_list_for_each(&mbs_sess->upf_list, upf) {
+        if (!upf->deleting) {
+            mbs_sess->upf = upf;
+            break;
+        }
+    }
 }
 
 void smf_mbs_upf_remove(smf_mbs_upf_t *upf)
@@ -6146,7 +6164,7 @@ void smf_mbs_upf_remove(smf_mbs_upf_t *upf)
     ogs_assert(mbs_sess);
 
     ogs_list_remove(&mbs_sess->upf_list, upf);
-    mbs_sess->upf = ogs_list_first(&mbs_sess->upf_list);
+    smf_mbs_sess_set_first_upf(mbs_sess);
     ogs_list_for_each(&mbs_sess->amf_list, amf)
         if (amf->upf == upf)
             amf->upf = mbs_sess->upf;

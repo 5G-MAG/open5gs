@@ -53,6 +53,18 @@ bool smf_mbs_sess_delete_upfs(smf_mbs_sess_t *mbs_sess);
 /* The MB-UPF has answered the N4mb Session Deletion Request, or does not answer it */
 void smf_mbs_upf_deleted(smf_mbs_upf_t *upf);
 
+/* Another MBS service area. smf_mbs_sess_add_upfs() asks the MB-UPFs that \p area needs besides those that serve the MBS session,
+ * and returns how many they are, -1 when it cannot be served. smf_mbs_upf_added() takes the answer of each one, which does not
+ * give it anything to serve: smf_nmbsmf_mbs_session_patch_resume() goes on after the last one or the first refusal. */
+int smf_mbs_sess_add_upfs(smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area);
+void smf_mbs_upf_added(smf_mbs_upf_t *upf, bool accepted);
+void smf_mbs_sess_drop_added_upfs(smf_mbs_sess_t *mbs_sess);
+/* The MBS session has another MBS service area: the MB-UPFs added for it serve, and those that it does not need leave. Returns
+ * whether an AMF has another MB-UPF. An AMF of a broadcast MBS session is not told of it. */
+bool smf_mbs_sess_serve_area(smf_mbs_sess_t *mbs_sess);
+/* The N19mb transport of the MBS session is another one: the SMFs are told */
+void smf_mbs_sess_first_upf_changed(smf_mbs_sess_t *mbs_sess);
+
 /* The MB-UPF that serves the NG-RAN nodes of an AMF, the first one when \p amf_instance_id is NULL or not known */
 smf_mbs_upf_t *smf_mbs_sess_upf_of_amf(const smf_mbs_sess_t *mbs_sess, const char *amf_instance_id);
 /* The MB-UPF that serves an NG-RAN node of a multicast MBS session */

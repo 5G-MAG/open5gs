@@ -339,6 +339,9 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
                 if (mbs_upf->restoring || mbs_upf->relocating)    /* no consumer waits for these answers */
                     smf_n4mb_handle_session_restoration_response(mbs_upf, xact,
                         &message->pfcp_session_establishment_response);
+                else if (mbs_upf->added)
+                    smf_n4mb_handle_session_addition_response(mbs_upf, xact,
+                        &message->pfcp_session_establishment_response);
                 else
                     smf_n4mb_handle_session_establishment_response(mbs_upf, xact,
                         &message->pfcp_session_establishment_response);

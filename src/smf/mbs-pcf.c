@@ -21,6 +21,7 @@
 #include "mbs-pcc.h"
 #include "mbs-chf.h"
 #include "mbs-sbi.h"
+#include "mbs-update.h"
 #include "nmbsmf-handler.h"
 #include "sbi-path.h"
 #include "event.h"
@@ -604,28 +605,21 @@ bool smf_mbs_pcf_update_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
         const char *serv_info_json)
 {
     OpenAPI_lnode_t *node;
-    cJSON *array = cJSON_CreateArray();
     bool service_info = false;
 
     ogs_assert(mbs_sess);
     ogs_assert(stream);
-    ogs_assert(array);
 
     OpenAPI_list_for_each(patch_items, node) {
         OpenAPI_patch_item_t *item = node->data;
-        cJSON *json = OpenAPI_patch_item_convertToJSON(item);
 
-        ogs_assert(json);
-        cJSON_AddItemToArray(array, json);
         if (is_modified_path(item->path, "/mbsServInfo"))
             service_info = true;
     }
     mbs_sess->pcf_reports = 0;
     if (mbs_sess->pcf_patch_json)
         ogs_free(mbs_sess->pcf_patch_json);
-    mbs_sess->pcf_patch_json = cJSON_PrintUnformatted(array);
-    ogs_assert(mbs_sess->pcf_patch_json);
-    cJSON_Delete(array);
+    mbs_sess->pcf_patch_json = smf_mbs_patch_items_to_json(patch_items);
 
     if (!pcf_send(mbs_sess, SMF_MBS_PCF_OP_UPDATE, stream, smf_npcf_mbspolicycontrol_build_update,
                 service_info ? (void *)serv_info_json : NULL)) {
@@ -642,36 +636,13 @@ bool smf_mbs_pcf_update_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
 static OpenAPI_list_t *take_patch_items(smf_mbs_sess_t *mbs_sess)
 {
     OpenAPI_list_t *items = NULL;
-    cJSON *array, *entry;
 
     if (!mbs_sess->pcf_patch_json)
         return NULL;
-    array = cJSON_Parse(mbs_sess->pcf_patch_json);
+    items = smf_mbs_patch_items_from_json(mbs_sess->pcf_patch_json);
     ogs_free(mbs_sess->pcf_patch_json);
     mbs_sess->pcf_patch_json = NULL;
-    if (!array)
-        return NULL;
-
-    items = OpenAPI_list_create();
-    cJSON_ArrayForEach(entry, array) {
-        OpenAPI_patch_item_t *item = OpenAPI_patch_item_parseFromJSON(entry);
-
-        if (item)
-            OpenAPI_list_add(items, item);
-    }
-    cJSON_Delete(array);
     return items;
-}
-
-static void free_patch_items(OpenAPI_list_t *items)
-{
-    OpenAPI_lnode_t *node;
-
-    if (!items)
-        return;
-    OpenAPI_list_for_each(items, node)
-        OpenAPI_patch_item_free(node->data);
-    OpenAPI_list_free(items);
 }
 
 /* The decision of the PCF, without an Update of the consumer */
@@ -698,7 +669,7 @@ static void update_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
         if (stream)
             smf_mbs_pcf_send_error(stream, &answer, "Requested MBS Session Update failed, the PCF refused the MBS policy",
                     recvmsg->AcceptableMbsServInfo);
-        free_patch_items(items);
+        smf_mbs_patch_items_free(items);
         return;
     }
     if (answer.outcome == SMF_MBS_PCF_OUTCOME_ALLOW)
@@ -715,7 +686,7 @@ static void update_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
             decision_apply(mbs_sess, recvmsg->MbsPolicyData->mbs_policies);
         ogs_error("MBS session mbsSessionRef[%s]: the MBS Session Update request is no longer there",
                 mbs_sess->mbs_session_ref);
-        free_patch_items(items);
+        smf_mbs_patch_items_free(items);
         return;
     }
     if (mbs_sess->release_triggered) {
@@ -724,7 +695,7 @@ static void update_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, NULL, "Not Found",
                 "Requested MBS Session Update failed, the MBS session is being released",
                 NMBSMF_MBSESSION_UNKNOWN_MBS_SESSION);
-        free_patch_items(items);
+        smf_mbs_patch_items_free(items);
         return;
     }
     if (!items) {
@@ -736,9 +707,11 @@ static void update_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
     if (has_policies)
         smf_mbs_pcc_take(mbs_sess, recvmsg->MbsPolicyData->mbs_policies);
     applied = smf_nmbsmf_mbs_session_patch_apply(mbs_sess, stream, NULL, items, true);
-    if (has_policies)
+    if (has_policies && mbs_sess->upf_patch_json)
+        mbs_sess->upf_patch_has_policies = true;
+    else if (has_policies)
         smf_mbs_pcc_confirm(mbs_sess, applied);
-    free_patch_items(items);
+    smf_mbs_patch_items_free(items);
     smf_mbs_pcf_report_failures(mbs_sess);
 }
 
@@ -753,7 +726,7 @@ void smf_mbs_pcf_report_failures(smf_mbs_sess_t *mbs_sess)
     ogs_assert(mbs_sess);
 
     if (!mbs_sess->pcf_policy_id || mbs_sess->pcf_pending || mbs_sess->release_triggered || mbs_sess->pcf_closing ||
-            !smf_mbs_pcc_has_failures(mbs_sess))
+            mbs_sess->upf_patch_json || !smf_mbs_pcc_has_failures(mbs_sess))
         return;
     if (mbs_sess->pcf_reports >= MAX_REPORTS_IN_A_ROW) {
         ogs_warn("MBS session mbsSessionRef[%s]: the MBS policy decision of the PCF keeps failing, it is not reported again",

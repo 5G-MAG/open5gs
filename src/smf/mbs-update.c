@@ -659,6 +659,14 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
         update->service_info_changed = !same_json;
         update->serv_info_json = serv_info_json;
         serv_info_json = NULL;
+        if (update->area_in_request) {
+            if (area && smf_mbs_service_area_reduce(area, &reduced)) {
+                ogs_mbs_service_area_free(area);
+                area = reduced;
+            }
+            update->area = area;
+            area = NULL;
+        }
         goto done;
     }
 
@@ -770,4 +778,50 @@ done:
         memset(update, 0, sizeof(*update));
 
     return result;
+}
+
+char *smf_mbs_patch_items_to_json(OpenAPI_list_t *patch_items)
+{
+    OpenAPI_lnode_t *node = NULL;
+    cJSON *array = cJSON_CreateArray();
+    char *json = NULL;
+
+    ogs_assert(array);
+    OpenAPI_list_for_each(patch_items, node) {
+        cJSON *item = OpenAPI_patch_item_convertToJSON(node->data);
+
+        ogs_assert(item);
+        cJSON_AddItemToArray(array, item);
+    }
+    json = cJSON_PrintUnformatted(array);
+    ogs_assert(json);
+    cJSON_Delete(array);
+    return json;
+}
+
+OpenAPI_list_t *smf_mbs_patch_items_from_json(const char *json)
+{
+    OpenAPI_list_t *patch_items = OpenAPI_list_create();
+    cJSON *array = cJSON_Parse(json), *entry = NULL;
+
+    ogs_assert(patch_items);
+    cJSON_ArrayForEach(entry, array) {
+        OpenAPI_patch_item_t *item = OpenAPI_patch_item_parseFromJSON(entry);
+
+        if (item)
+            OpenAPI_list_add(patch_items, item);
+    }
+    cJSON_Delete(array);
+    return patch_items;
+}
+
+void smf_mbs_patch_items_free(OpenAPI_list_t *patch_items)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!patch_items)
+        return;
+    OpenAPI_list_for_each(patch_items, node)
+        OpenAPI_patch_item_free(node->data);
+    OpenAPI_list_free(patch_items);
 }

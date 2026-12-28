@@ -46,6 +46,7 @@ typedef struct smf_mbs_update_s {
     bool area_reduced;          /* the area of the request was reduced to the coverage of this MB-SMF */
     bool service_info_changed;
     char *serv_info_json;       /* smf_mbs_sess_update_check() only: the service information the request leaves, to be freed */
+    ogs_mbs_service_area_t *area;   /* the same: the area it leaves, NULL for none, set when area_in_request is */
     bool fsa_changed;
     bool contact_pcf_ind_changed;
     smf_mbs_flow_change_t flow_change;
@@ -85,9 +86,14 @@ smf_mbs_update_result_e smf_mbs_sess_update(smf_mbs_sess_t *mbs_sess, OpenAPI_li
         smf_mbs_update_t *update, const char **detail);
 
 /* As smf_mbs_sess_update(); with \p check_only nothing is applied (neither the session nor the user plane rules), and
- * of \p update only service_info_changed and serv_info_json are set. */
+ * of \p update only area_in_request, area, service_info_changed and serv_info_json are set. */
 smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *patch_items,
         smf_mbs_update_t *update, const char **detail, bool check_only);
+
+/* The patch items of an Update that waits for another NF, as text. The list that is read has to be freed. */
+char *smf_mbs_patch_items_to_json(OpenAPI_list_t *patch_items);
+OpenAPI_list_t *smf_mbs_patch_items_from_json(const char *json);
+void smf_mbs_patch_items_free(OpenAPI_list_t *patch_items);
 
 /* The MBS service area of the OpenAPI model as the session holds it. Returns false when a PLMN is malformed. */
 bool smf_mbs_service_area_from_openapi(OpenAPI_mbs_service_area_t *api_area, ogs_mbs_service_area_t **out);
