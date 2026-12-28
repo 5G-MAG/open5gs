@@ -613,6 +613,10 @@ ogs_sbi_request_t *smf_mbs_subsc_build_status_notify(const smf_mbs_subsc_t *subs
     message.h.uri = subsc->notify_uri;
     message.StatusNotifyReqData = StatusNotifyReqData;
     message.http.accept = (char *) (OGS_SBI_CONTENT_JSON_TYPE "," OGS_SBI_CONTENT_PROBLEM_TYPE);
+    /* Why: the callback is marked as one, with the name of the notify operation as its type (Annex B of TS 29.500 lists no value for
+     * the Nmbsmf services), so that the SCP or the SEPP on its way, and the consumer, know what the POST is.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.1. */
+    message.http.custom.callback = (char *)OGS_SBI_CALLBACK_NMBSMF_MBSSESSION_STATUS_NOTIFY;
 
     request = ogs_sbi_build_request(&message);
     ogs_expect(request);

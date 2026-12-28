@@ -3889,6 +3889,37 @@ static void test_status_subscription(void)
     CHECK(ogs_list_count(&smf_self()->smf_mbs_subsc_list) == before);
 }
 
+/*
+ * Case e298181fc24a: the StatusNotify that the MB-SMF sends to the subscriber of an MBS session carries the 3gpp-Sbi-Callback header,
+ * with the name of the notify operation as the type of the callback (Annex B of TS 29.500 has no value for the Nmbsmf services), and
+ * no other callback header. The subscriber's own request (a subscription) is not a callback.
+ * TS 29.500 V19.7.1 clause 5.2.3.2.1: “This header should also be included in the HTTP POST message of any event notification request for direct communications.”
+ * TS 29.500 V19.7.1 clause 5.2.3.2.3: “The value for the notification type is a string used identifying a particular type of callback (e.g. a notification, typically the name of the notify service operation).”
+ */
+static void test_e298181fc24a_the_status_notify_is_marked_as_a_callback(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_mbs_subsc_t *subsc;
+    ogs_sbi_request_t *request;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    subsc = smf_mbs_subsc_add(mbs_sess, SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS),
+            "http://127.0.91.50:9000/notify", "corr-1", NULL, NULL);
+    CHECK(subsc != NULL);
+    if (subsc) {
+        request = smf_mbs_subsc_build_status_notify(subsc, mbs_sess,
+                OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS, OpenAPI_broadcast_delivery_status_STARTED);
+        CHECK(request != NULL);
+        if (request) {
+            CHECK_STR("Nmbsmf_MBSSession_StatusNotify", ogs_sbi_header_get(request->http.headers, "3gpp-Sbi-Callback"));
+            CHECK(ogs_sbi_header_get(request->http.headers, "3gpp-Sbi-Target-Nf-Id") == NULL);
+            ogs_sbi_request_free(request);
+        }
+    }
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* The container of an NG-RAN: MBS Session Setup or Modification Response Transfer with a shared unicast tunnel
  * (TS 38.413 V18.8.0 clause 9.3.5.5, "MBS Session TNL Information NG-RAN | O"), or without; and the Failure
  * Transfer (clause 9.3.5.6, "Cause | M"). */
@@ -14061,6 +14092,7 @@ int main(void)
     test_representation_leaves_out_write_only_attributes();
     test_update_reduced_area();
     test_amf_entries();
+    test_e298181fc24a_the_status_notify_is_marked_as_a_callback();
     test_status_subscription();
     test_tmgi_expiry_releases_its_sessions();
     test_amf_answer();

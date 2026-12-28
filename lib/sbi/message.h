@@ -591,6 +591,8 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     "N5g-ddnmf_Discovery_MatchInformation"
 #define OGS_SBI_CALLBACK_NAMF_COMMUNICATION_ONN1N2TRANSFERFAILURE \
     "Namf_Communication_onN1N2TransferFailure"
+#define OGS_SBI_CALLBACK_NMBSMF_MBSSESSION_STATUS_NOTIFY \
+    "Nmbsmf_MBSSession_StatusNotify"
 
 typedef struct ogs_sbi_header_s {
     char *method;
