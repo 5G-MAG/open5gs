@@ -36,6 +36,7 @@ typedef enum smf_mbs_pcf_op_e {
     SMF_MBS_PCF_OP_UPDATE,
     SMF_MBS_PCF_OP_DELETE,
     SMF_MBS_PCF_OP_REPORT,          /* an Update of the MB-SMF, which reports failures of the MBS policy decision */
+    SMF_MBS_PCF_OP_READ,            /* the GET of the policy, after an Update without answer */
 } smf_mbs_pcf_op_e;
 
 typedef enum smf_mbs_pcf_outcome_e {
@@ -105,10 +106,11 @@ bool smf_mbs_pcf_redirect(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_sbi_requ
 void smf_mbs_pcf_timeout(ogs_pool_id_t mbs_sess_id, int serial);
 
 /* Reports to the PCF what of its MBS policy decision could not be installed or enforced, when there is something and no other
- * request to the PCF is under way (its end calls this again). The answer may bring another decision. */
+ * request to the PCF is under way (its end calls this again). The answer may bring another decision. Before, the policy is
+ * read when the MB-UPFs could not be told of the last decision. */
 void smf_mbs_pcf_report_failures(smf_mbs_sess_t *mbs_sess);
 
-/* Stops waiting for the answer to a report: the session is released */
+/* Stops waiting for the answer to a report or to the read of the policy: the session is released */
 void smf_mbs_pcf_report_abandon(smf_mbs_sess_t *mbs_sess);
 
 /* TS 29.537 V19.4.0 table 6.1.8-1: feature 1 "AreaSessPolicy", feature 2 "5MBS2" */

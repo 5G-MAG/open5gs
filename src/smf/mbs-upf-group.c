@@ -24,6 +24,7 @@
 #include "mbs-context-update.h"
 #include "mbs-individual.h"
 #include "mbs-n3mb.h"
+#include "mbs-pcf.h"
 #include "mbs-restore.h"
 #include "mbs-sbi.h"
 #include "mbs-subsc.h"
@@ -235,6 +236,7 @@ void smf_mbs_upf_added(smf_mbs_upf_t *upf, bool accepted)
         /* it takes a part of the area of one that failed */
         if (accepted) {
             smf_mbs_sess_serve_area(mbs_sess, true);
+            smf_mbs_pcf_report_failures(mbs_sess);
         } else {
             delete_upf(upf);
             smf_mbs_sess_release_lost(mbs_sess);

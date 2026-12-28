@@ -3970,7 +3970,7 @@ static int parse_json(ogs_sbi_message_t *message,
 
         case OpenAPI_service_name_npcf_mbspolicycontrol:
             /* TS 29.537 clause 6.1.3: POST /mbs-policies (Create), POST /mbs-policies/{mbsPolicyId}/update (Update),
-             * DELETE /mbs-policies/{mbsPolicyId}. A body of an error response is a problem details, parsed above. */
+             * GET and DELETE /mbs-policies/{mbsPolicyId}. A body of an error response is a problem details, parsed above. */
             SWITCH(message->h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_MBS_POLICIES)
                 /* The PCF reads the requests as JSON: a body that is not a valid one is answered with a cause of clause 6.1.7.3 */
@@ -3984,7 +3984,7 @@ static int parse_json(ogs_sbi_message_t *message,
                             ogs_error("JSON parse error");
                         }
                     }
-                } else if (message->h.resource.component[2] &&
+                } else if (!message->h.resource.component[2] ||
                         !strcmp(message->h.resource.component[2],
                             OGS_SBI_RESOURCE_NAME_UPDATE)) {
                     if (message->res_status ==

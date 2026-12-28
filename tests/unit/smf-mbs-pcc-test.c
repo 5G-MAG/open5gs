@@ -21,6 +21,7 @@
 #include "mbs-pcf.h"
 #include "ngap-build.h"
 #include "mbs-pcc.h"
+#include "mbs-restore.h"
 
 static const char *test_config =
     "logger:\n  level: fatal\n"
@@ -125,6 +126,8 @@ static void release_session(void)
     forget_sent();
 }
 
+#define UPDATE_5QI(value) "[{\"op\":\"replace\",\"path\":\"/mbsServInfo/mbsMediaComps/1/mbsQoSReq/5qi\",\"value\":" value "}]"
+
 /* The Update of the consumer, of its service information, that waits for the PCF; it answers \p decision */
 static void update_session(const char *decision)
 {
@@ -141,6 +144,26 @@ static void update_session(const char *decision)
         cJSON_Delete(json);
         answer_sent(request, OGS_SBI_HTTP_STATUS_OK, NULL, decision);
     }
+}
+
+/* The Update of the consumer that the PCF does not answer, and the read of the policy that follows */
+static sent_request_t *update_without_answer(void)
+{
+    sent_request_t *request = NULL;
+
+    CHECK(receive_request("PATCH", session_uri(), UPDATE_5QI("8"), OGS_SBI_CONTENT_PATCH_TYPE) == 0);
+    request = find_sent("POST", POLICIES "/42/update");
+    CHECK(request != NULL);
+    ogs_assert(request);
+    smf_mbs_pcf_timeout(the_session()->id, the_session()->pcf_serial);
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT);
+    time_out_sent(request);
+    CHECK(the_session()->pcf_pending == SMF_MBS_PCF_OP_READ);
+    request_to_pcf();
+    request = find_sent("GET", POLICIES "/42");
+    CHECK(request != NULL);
+    ogs_assert(request);
+    return request;
 }
 
 static ogs_pfcp_session_modification_request_t *modification(void)
@@ -623,7 +646,6 @@ static void test_charging_data(void)
 static void test_another_pcf_serves_the_session(void)
 {
 #define PCF(n) "http://127.0.0.1" n ":7777"
-#define UPDATE_5QI(value) "[{\"op\":\"replace\",\"path\":\"/mbsServInfo/mbsMediaComps/1/mbsQoSReq/5qi\",\"value\":" value "}]"
 #define NO_DECISION "{" CONTEXT "}"
     static const char *create = "{\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"tmgiAllocReq\":true,"
         "\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":7}}}}}}";
@@ -677,6 +699,81 @@ static void test_another_pcf_serves_the_session(void)
         answer_sent(request, OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT, i % 2 ? PCF("5") : PCF("6"), NULL);
     CHECK(i < 10 && answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR && !the_session());
     forget_sent();
+}
+
+/* TS 29.537 V19.4.0 clause 6.1.3.3.3.1: the MB-SMF does not know what the PCF made of the Update */
+static void test_the_policy_is_read_after_an_update_without_answer(void)
+{
+    ogs_pfcp_session_modification_request_t *mod = NULL;
+    smf_mbs_qos_flow_t *flow = NULL;
+
+    create_session(TWO_RULES);
+    session_established();
+
+    /* the policy is the one that the session has */
+    answer_sent(update_without_answer(), OGS_SBI_HTTP_STATUS_OK, NULL, TWO_RULES);
+    CHECK(num_of_pfcp_sent == 0 && !the_session()->pcf_pending && !find_sent("POST", POLICIES "/42/update"));
+
+    /* the PCF took the Update: another bit rate, and only a rule */
+    answer_sent(update_without_answer(), OGS_SBI_HTTP_STATUS_OK, NULL,
+            DECISION("\"mbsPccRules\":{" RULE("r1", "10", "5001", "video") "},\"mbsQosDecs\":{" VIDEO("4 Mbps") "}"));
+    mod = modification();
+    CHECK(mod && mod->remove_pdr[0].presence && !mod->remove_pdr[1].presence && !mod->create_pdr[0].presence);
+    CHECK(mod && mod->update_qer[0].presence && mbr_of(&mod->update_qer[0].maximum_bitrate) == 4000000);
+    CHECK(ogs_list_count(&the_session()->mbs_qos_flow_list) == 1);
+    flow = ogs_list_first(&the_session()->mbs_qos_flow_list);
+    CHECK(flow && flow->five_qi == 2 && flow->gfbr == 4000000);
+    mb_upf_accept_all();
+
+    /* the read fails, or nobody answers it either: what there is stays, and it is not read again */
+    answer_sent(update_without_answer(), OGS_SBI_HTTP_STATUS_NOT_FOUND, NULL,
+            "{\"status\":404,\"cause\":\"MBS_POLICY_ASSOCIATION_NOT_FOUND\"}");
+    CHECK(num_of_pfcp_sent == 0 && !the_session()->pcf_pending);
+    forget_sent();
+    update_without_answer();
+    smf_mbs_pcf_timeout(the_session()->id, the_session()->pcf_serial);
+    CHECK(num_of_pfcp_sent == 0 && !the_session()->pcf_pending);
+
+    /* an Update, or the release, does not wait for the read */
+    forget_sent();
+    update_without_answer();
+    update_session("{" CONTEXT "}");
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    /* it is read after the Update */
+    CHECK(the_session()->pcf_pending == SMF_MBS_PCF_OP_READ && find_sent("GET", POLICIES "/42"));
+    forget_sent();
+    update_without_answer();
+    release_session();
+}
+
+/* An MB-UPF that is being restored has the QoS flows of its Establishment Request */
+static void test_the_policy_is_applied_when_the_mb_upf_is_back(void)
+{
+    sent_request_t *request = NULL;
+    ogs_pfcp_session_modification_request_t *mod = NULL;
+    static const char *const policy = DECISION("\"mbsPccRules\":{" RULE("r1", "10", "5001", "video") "},"
+            "\"mbsQosDecs\":{" VIDEO("4 Mbps") "}");
+
+    create_session(TWO_RULES);
+    session_established();
+    request = update_without_answer();
+    CHECK(smf_mbs_sess_restore_n4mb(the_session()->upf) == OGS_OK && num_of_pfcp_sent == 1);
+    answer_sent(request, OGS_SBI_HTTP_STATUS_OK, NULL, policy);
+    CHECK(num_of_pfcp_sent == 1 && !the_session()->pcf_pending && ogs_list_count(&the_session()->mbs_qos_flow_list) == 2);
+    forget_sent();
+
+    mb_upf_accept_all();
+    CHECK(num_of_pfcp_sent == 0 && the_session()->pcf_pending == SMF_MBS_PCF_OP_READ);
+    request_to_pcf();
+    request = find_sent("GET", POLICIES "/42");
+    CHECK(request != NULL);
+    ogs_assert(request);
+    answer_sent(request, OGS_SBI_HTTP_STATUS_OK, NULL, policy);
+    mod = modification();
+    CHECK(mod && mod->remove_pdr[0].presence && mod->update_qer[0].presence);
+    CHECK(ogs_list_count(&the_session()->mbs_qos_flow_list) == 1 && !the_session()->pcf_pending);
+    mb_upf_accept_all();
+    release_session();
 }
 
 /* TS 29.513 V19.7.0 clause 8.6.1: “In addition, PCF information may also be locally configured in the MB-SMF.” */
@@ -752,6 +849,8 @@ int main(void)
     test_a_session_ambr_of_several_flows();
     test_charging_data();
     test_another_pcf_serves_the_session();
+    test_the_policy_is_read_after_an_update_without_answer();
+    test_the_policy_is_applied_when_the_mb_upf_is_back();
     test_the_pcf_of_the_configuration();
     test_nothing_is_left_of_a_session();
 

@@ -877,6 +877,7 @@ uint8_t smf_n4mb_handle_session_restoration_response(
             if (ingress_changed)
                 smf_mbs_sess_report_ingress_tunnel_change(mbs_sess);
         }
+        smf_mbs_pcf_report_failures(mbs_sess);
     }
 
     return cause_value;

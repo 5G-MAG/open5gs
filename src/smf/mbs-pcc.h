@@ -34,6 +34,10 @@ extern "C" {
  * before is kept too. */
 void smf_mbs_pcc_take(smf_mbs_sess_t *mbs_sess, const OpenAPI_mbs_policy_decision_t *decision);
 
+/* The same with the whole decision that the PCF has now. Returns false, and there is nothing to confirm, when it is the one
+ * that the session has. */
+bool smf_mbs_pcc_take_whole(smf_mbs_sess_t *mbs_sess, const OpenAPI_mbs_policy_decision_t *decision);
+
 /* Whether the decision taken could be applied to the session: if not, the session goes back to the decision before, and
  * the rules that changed are reported as failed */
 void smf_mbs_pcc_confirm(smf_mbs_sess_t *mbs_sess, bool applied);

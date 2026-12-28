@@ -579,22 +579,81 @@ static void check_rating_groups(smf_mbs_pcc_t *pcc)
     }
 }
 
+static cJSON *decision_to_json(smf_mbs_sess_t *mbs_sess, const OpenAPI_mbs_policy_decision_t *decision);
+static void take_json(smf_mbs_sess_t *mbs_sess, cJSON *json);
+static cJSON *difference(const cJSON *old, const cJSON *new);
+
 void smf_mbs_pcc_take(smf_mbs_sess_t *mbs_sess, const OpenAPI_mbs_policy_decision_t *update)
 {
-    smf_mbs_pcc_t *pcc = NULL, *old = NULL;
-    OpenAPI_mbs_policy_decision_t *decision = NULL;
     cJSON *json = NULL;
 
     ogs_assert(mbs_sess);
     ogs_assert(update);
 
-    old = mbs_sess->pcc;
-    json = OpenAPI_mbs_policy_decision_convertToJSON((OpenAPI_mbs_policy_decision_t *)update);
-    if (!json) {
+    json = decision_to_json(mbs_sess, update);
+    if (json)
+        take_json(mbs_sess, json);
+}
+
+bool smf_mbs_pcc_take_whole(smf_mbs_sess_t *mbs_sess, const OpenAPI_mbs_policy_decision_t *decision)
+{
+    cJSON *json = NULL, *none = NULL, *update = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(decision);
+
+    json = decision_to_json(mbs_sess, decision);
+    if (!json)
+        return false;
+    none = cJSON_CreateObject();
+    ogs_assert(none);
+    update = difference(mbs_sess->pcc ? mbs_sess->pcc->decision : none, json);
+    cJSON_Delete(none);
+    cJSON_Delete(json);
+    if (!update->child) {
+        cJSON_Delete(update);
+        return false;
+    }
+    take_json(mbs_sess, update);
+    return true;
+}
+
+static cJSON *decision_to_json(smf_mbs_sess_t *mbs_sess, const OpenAPI_mbs_policy_decision_t *decision)
+{
+    cJSON *json = OpenAPI_mbs_policy_decision_convertToJSON((OpenAPI_mbs_policy_decision_t *)decision);
+
+    if (!json)
         ogs_error("MBS session mbsSessionRef[%s]: the MBS policy decision of the PCF cannot be read",
                 mbs_sess->mbs_session_ref);
-        return;
+    return json;
+}
+
+/* The update that makes \p new of \p old: what is not in \p new is a null */
+static cJSON *difference(const cJSON *old, const cJSON *new)
+{
+    cJSON *update = cJSON_CreateObject();
+    const cJSON *member = NULL;
+
+    ogs_assert(update);
+    cJSON_ArrayForEach(member, old)
+        if (!cJSON_GetObjectItemCaseSensitive(new, member->string))
+            cJSON_AddNullToObject(update, member->string);
+    cJSON_ArrayForEach(member, new) {
+        const cJSON *before = cJSON_GetObjectItemCaseSensitive(old, member->string);
+
+        if (before && cJSON_Compare(before, member, true))
+            continue;
+        cJSON_AddItemToObject(update, member->string, cJSON_IsObject(before) && cJSON_IsObject(member) ?
+                difference(before, member) : cJSON_Duplicate(member, true));
     }
+    return update;
+}
+
+/* Takes \p json, a decision with what changes */
+static void take_json(smf_mbs_sess_t *mbs_sess, cJSON *json)
+{
+    smf_mbs_pcc_t *pcc = NULL, *old = mbs_sess->pcc;
+    OpenAPI_mbs_policy_decision_t *decision = NULL;
 
     pcc = ogs_calloc(1, sizeof(*pcc));
     ogs_assert(pcc);

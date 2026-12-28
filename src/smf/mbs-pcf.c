@@ -23,6 +23,7 @@
 #include "mbs-chf.h"
 #include "mbs-sbi.h"
 #include "mbs-update.h"
+#include "mbs-upf-group.h"
 #include "nmbsmf-handler.h"
 #include "sbi-path.h"
 #include "event.h"
@@ -266,6 +267,23 @@ ogs_sbi_request_t *smf_npcf_mbspolicycontrol_build_delete(smf_mbs_sess_t *mbs_se
     return request;
 }
 
+static ogs_sbi_request_t *build_read(smf_mbs_sess_t *mbs_sess, void *data)
+{
+    ogs_sbi_message_t message;
+
+    ogs_assert(mbs_sess->pcf_policy_id);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_GET;
+    message.h.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_npcf_mbspolicycontrol);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_MBS_POLICIES;
+    message.h.resource.component[1] = mbs_sess->pcf_policy_id;
+    message.http.accept = (char *)(OGS_SBI_CONTENT_JSON_TYPE "," OGS_SBI_CONTENT_PROBLEM_TYPE);
+
+    return ogs_sbi_build_request(&message);
+}
+
 /* The PCF of the configuration */
 
 static char *configured_pcf;
@@ -325,6 +343,7 @@ void smf_mbs_pcf_sess_clear(smf_mbs_sess_t *mbs_sess)
         mbs_sess->pcf_patch_json = NULL;
     }
     mbs_sess->pcf_pending = SMF_MBS_PCF_OP_NONE;
+    mbs_sess->pcf_read_due = false;
     smf_mbs_pcc_clear(mbs_sess);
 }
 
@@ -678,6 +697,10 @@ bool smf_mbs_pcf_update_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
         if (is_modified_path(item->path, "/mbsServInfo"))
             service_info = true;
     }
+    if (mbs_sess->pcf_pending == SMF_MBS_PCF_OP_READ) {
+        pcf_exchange_end(mbs_sess);
+        mbs_sess->pcf_read_due = true;
+    }
     mbs_sess->pcf_reports = 0;
     if (mbs_sess->pcf_patch_json)
         ogs_free(mbs_sess->pcf_patch_json);
@@ -707,9 +730,21 @@ static OpenAPI_list_t *take_patch_items(smf_mbs_sess_t *mbs_sess)
     return items;
 }
 
+/* An MB-UPF that has not answered to the establishment of its N4mb session cannot be told of other QoS flows: the policy is read
+ * when it has, and applied then */
+static bool must_wait_for_upfs(smf_mbs_sess_t *mbs_sess)
+{
+    if (!smf_mbs_sess_upfs_are_pending(mbs_sess))
+        return false;
+    mbs_sess->pcf_read_due = true;
+    return true;
+}
+
 /* The decision of the PCF, without an Update of the consumer */
 static void decision_apply(smf_mbs_sess_t *mbs_sess, const OpenAPI_mbs_policy_decision_t *decision)
 {
+    if (must_wait_for_upfs(mbs_sess))
+        return;
     smf_mbs_pcc_take(mbs_sess, decision);
     smf_mbs_pcc_confirm(mbs_sess, smf_nmbsmf_mbs_session_policy_apply(mbs_sess));
 }
@@ -732,6 +767,7 @@ static void update_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
             smf_mbs_pcf_send_error(stream, &answer, "Requested MBS Session Update failed, the PCF refused the MBS policy",
                     recvmsg->AcceptableMbsServInfo);
         smf_mbs_patch_items_free(items);
+        smf_mbs_pcf_report_failures(mbs_sess);
         return;
     }
     if (answer.outcome == SMF_MBS_PCF_OUTCOME_ALLOW)
@@ -749,6 +785,7 @@ static void update_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
         ogs_error("MBS session mbsSessionRef[%s]: the MBS Session Update request is no longer there",
                 mbs_sess->mbs_session_ref);
         smf_mbs_patch_items_free(items);
+        smf_mbs_pcf_report_failures(mbs_sess);
         return;
     }
     if (mbs_sess->release_triggered) {
@@ -783,12 +820,20 @@ static void update_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
  * reports follow one another without an Update of the consumer. */
 #define MAX_REPORTS_IN_A_ROW 3
 
+static void read_policy(smf_mbs_sess_t *mbs_sess);
+
 void smf_mbs_pcf_report_failures(smf_mbs_sess_t *mbs_sess)
 {
     ogs_assert(mbs_sess);
 
     if (!mbs_sess->pcf_policy_id || mbs_sess->pcf_pending || mbs_sess->release_triggered || mbs_sess->pcf_closing ||
-            mbs_sess->upf_patch_json || !smf_mbs_pcc_has_failures(mbs_sess))
+            mbs_sess->upf_patch_json)
+        return;
+    if (mbs_sess->pcf_read_due && !smf_mbs_sess_upfs_are_pending(mbs_sess)) {
+        read_policy(mbs_sess);
+        return;
+    }
+    if (!smf_mbs_pcc_has_failures(mbs_sess))
         return;
     if (mbs_sess->pcf_reports >= MAX_REPORTS_IN_A_ROW) {
         ogs_warn("MBS session mbsSessionRef[%s]: the MBS policy decision of the PCF keeps failing, it is not reported again",
@@ -803,7 +848,7 @@ void smf_mbs_pcf_report_abandon(smf_mbs_sess_t *mbs_sess)
 {
     ogs_assert(mbs_sess);
 
-    if (mbs_sess->pcf_pending == SMF_MBS_PCF_OP_REPORT)
+    if (mbs_sess->pcf_pending == SMF_MBS_PCF_OP_REPORT || mbs_sess->pcf_pending == SMF_MBS_PCF_OP_READ)
         pcf_exchange_end(mbs_sess);
 }
 
@@ -820,6 +865,39 @@ static void report_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
      * Decision, if any" */
     if (recvmsg->MbsPolicyData && recvmsg->MbsPolicyData->mbs_policies)
         decision_apply(mbs_sess, recvmsg->MbsPolicyData->mbs_policies);
+    smf_mbs_pcf_report_failures(mbs_sess);
+}
+
+/* The read of the policy */
+
+/*
+ * [Implementation-defined] Jaime (UPV): TS 29.537 V19.4.0 clause 6.1.3.3.3.1 defines the GET of an Individual MBS Policy
+ * and no clause says when to use it. An Update or a report without answer may have changed the policy at the PCF: it is
+ * read once, and what is different is applied. An Update of the consumer meanwhile goes first. A Create without answer
+ * cannot be read, because the URI of the policy comes in the Location of its answer.
+ */
+static void read_policy(smf_mbs_sess_t *mbs_sess)
+{
+    mbs_sess->pcf_read_due = false;
+    if (mbs_sess->pcf_policy_id && !mbs_sess->release_triggered && !mbs_sess->pcf_closing)
+        pcf_send(mbs_sess, SMF_MBS_PCF_OP_READ, NULL, build_read, NULL);
+}
+
+static void read_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
+{
+    pcf_exchange_end(mbs_sess);
+
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK || !recvmsg->MbsPolicyData) {
+        ogs_error("MBS session mbsSessionRef[%s]: the PCF answered %d [%s] to the read of the MBS policy",
+                mbs_sess->mbs_session_ref, recvmsg->res_status, problem_cause(recvmsg) ? problem_cause(recvmsg) : "");
+        return;
+    }
+    if (must_wait_for_upfs(mbs_sess))
+        return;
+    if (recvmsg->MbsPolicyData->mbs_policies && smf_mbs_pcc_take_whole(mbs_sess, recvmsg->MbsPolicyData->mbs_policies)) {
+        ogs_info("MBS session mbsSessionRef[%s]: the MBS policy of the PCF is another one", mbs_sess->mbs_session_ref);
+        smf_mbs_pcc_confirm(mbs_sess, smf_nmbsmf_mbs_session_policy_apply(mbs_sess));
+    }
     smf_mbs_pcf_report_failures(mbs_sess);
 }
 
@@ -905,6 +983,9 @@ void smf_mbs_pcf_handle_response(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_s
     case SMF_MBS_PCF_OP_REPORT:
         report_answered(mbs_sess, recvmsg);
         break;
+    case SMF_MBS_PCF_OP_READ:
+        read_answered(mbs_sess, recvmsg);
+        break;
     default:
         ogs_error("MBS session mbsSessionRef[%s]: unknown exchange with the PCF", mbs_sess->mbs_session_ref);
         pcf_exchange_end(mbs_sess);
@@ -940,6 +1021,10 @@ void smf_mbs_pcf_timeout(ogs_pool_id_t mbs_sess_id, int serial)
         if (stream)
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL, "Cannot receive SBI message",
                     "Requested MBS Session Update failed, the PCF did not answer", NULL);
+        read_policy(mbs_sess);
+        break;
+    case SMF_MBS_PCF_OP_REPORT:
+        read_policy(mbs_sess);
         break;
     case SMF_MBS_PCF_OP_DELETE:
         deleted_continue(mbs_sess, stream);
