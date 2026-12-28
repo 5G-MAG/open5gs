@@ -345,6 +345,84 @@ static void test_rules_leave_with_the_session(void)
     CHECK(ogs_list_count(&sess->pfcp.pdr_list) == before + 6);
 }
 
+/*
+ * Case 2ece36a9c461: the IGMP and MLD messages of the members of a 5G VN group are for the UPF to terminate, so that it identifies the
+ * Source Specific Multicast requests and the PIM signalling goes towards the PDU session of the source.
+ * TS 23.501 V19.9.0 clause 5.8.2.13.3.1: “PIM signalling is generally exchanged over N6 but may be sent towards the PDU Session supporting the source address of multicast traffic identified by IGMP / MLD signalling for Source Specific Multicast.”
+ * TS 23.501 V19.9.0 clause 5.8.2.13.3.1: “IGMP /MLD signalling does not relate with STB or 5G-RG: Clauses 4.6.6 and 7.7.1 of TS 23.316 [84], apply to UE members of a 5G VN group instead of 5G-RG and”
+ * TS 23.501 V19.9.0 clause 5.8.2.13.3.1: “Clauses 7.7.1.1.2 and 7.7.1.1.4 of TS 23.316 [84] are not applicable to 5G VN groups: members of the 5G VN groups may receive any multicast traffic associated with the (DNN, S-NSSAI) of the 5G VN group.”
+ * TS 29.244 V19.6.0 clause 5.25: “an associated FAR containing the Apply Action IE with the IPMA (IP Multicast Accept) or the IPMD (IP Multicast Deny) flag set in order to request the UPF to accept or deny the UE requests to join the corresponding IP multicast group(s);”
+ * Each IP version of a member has an UL PDR of the IGMP (an SDF filter on the IP protocol 2) or the MLD messages (the pre-defined PDR of MLD)
+ * with a FAR of IP Multicast Accept, no group of its own (any group: no Multicast Access Control for a 5G VN group), and a precedence
+ * before the PDR that sends the multicast traffic of the group to the internal interface. A UPF without the IPTV feature is given none.
+ */
+static void test_2ece36a9c461_the_igmp_and_mld_messages_of_a_member_are_for_the_upf_to_terminate(void)
+{
+    smf_bearer_t *qos_flow = NULL;
+    smf_sess_t *sess = make_session("vn", true, &qos_flow);
+    ogs_pfcp_message_t *message = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    int before = ogs_list_count(&sess->pfcp.pdr_list);
+
+    upf_node.up_function_features.iptv = 1;
+    upf_node.up_function_features.adpdp = 1;
+    CHECK(smf_vn_provision(sess, qos_flow));
+    CHECK(ogs_list_count(&sess->pfcp.pdr_list) == before + 8);
+
+    message = build_request(sess, &pkbuf);
+    CHECK(message != NULL);
+    if (message) {
+        ogs_pfcp_session_establishment_request_t *req = &message->pfcp_session_establishment_request;
+        const ogs_pfcp_tlv_create_pdr_t *ul[10];
+        int n_ul = pdrs_at(req, OGS_PFCP_INTERFACE_ACCESS, NULL, ul, 10), i, accept = 0, igmp = 0, mld = 0;
+        uint32_t group_precedence = 0;
+
+        for (i = 0; i < n_ul; i++) {
+            const ogs_pfcp_tlv_create_far_t *far = ul[i]->far_id.presence ? far_of(req, ul[i]->far_id.u32) : NULL;
+
+            if (far && far->forwarding_parameters.destination_interface.presence &&
+                    far->forwarding_parameters.destination_interface.u8 == OGS_PFCP_DST_INTERFACE_5G_VN_INTERNAL)
+                group_precedence = ul[i]->precedence.u32;
+        }
+        CHECK(group_precedence == SMF_VN_PDR_PRECEDENCE);
+        for (i = 0; i < n_ul; i++) {
+            const ogs_pfcp_tlv_create_far_t *far = ul[i]->far_id.presence ? far_of(req, ul[i]->far_id.u32) : NULL;
+
+            if (!far || !(far->apply_action.u16 & OGS_PFCP_APPLY_ACTION_IPMA))
+                continue;
+            accept++;
+            CHECK(ul[i]->precedence.presence && ul[i]->precedence.u32 < group_precedence);
+            CHECK(ul[i]->pdi.local_f_teid.presence);
+            CHECK(!ul[i]->pdi.ip_multicast_addressing_info[0].presence && !ul[i]->ip_multicast_addressing_info[0].presence);
+            if (has_text(ul[i], "permit out 2 from any to any"))
+                igmp++;
+            if (ul[i]->activate_predefined_rules[0].presence && ul[i]->activate_predefined_rules[0].len == 3 &&
+                    !memcmp(ul[i]->activate_predefined_rules[0].data, "mld", 3))
+                mld++;
+        }
+        CHECK(accept == 2 && igmp == 1 && mld == 1);
+        ogs_pfcp_message_free(message);
+    }
+    if (pkbuf)
+        ogs_pkbuf_free(pkbuf);
+
+    /* the rules leave with the member */
+    smf_vn_remove(sess);
+    CHECK(ogs_list_count(&sess->pfcp.pdr_list) == before);
+
+    /* a UPF without the IPTV feature has the rules of the group only, and one without ADPDP has the IGMP rule only */
+    upf_node.up_function_features.iptv = 0;
+    CHECK(smf_vn_provision(sess, qos_flow));
+    CHECK(ogs_list_count(&sess->pfcp.pdr_list) == before + 6);
+    smf_vn_remove(sess);
+    upf_node.up_function_features.iptv = 1;
+    upf_node.up_function_features.adpdp = 0;
+    CHECK(smf_vn_provision(sess, qos_flow));
+    CHECK(ogs_list_count(&sess->pfcp.pdr_list) == before + 7);
+    smf_vn_remove(sess);
+    CHECK(ogs_list_count(&sess->pfcp.pdr_list) == before);
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -356,6 +434,7 @@ int main(void)
     test_a_session_of_another_dnn_has_no_rules();
     test_no_rules_without_the_gcom_feature();
     test_rules_leave_with_the_session();
+    test_2ece36a9c461_the_igmp_and_mld_messages_of_a_member_are_for_the_upf_to_terminate();
 
     printf("smf-vn-group: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

@@ -220,6 +220,51 @@ static void flow_add_group_subnets(smf_sess_t *sess, ogs_pfcp_pdr_t *pdr, int fa
 }
 
 /*
+ * The IGMP and MLD messages of the member are for the UPF to terminate, so that it knows which IP multicast groups the members join,
+ * with the source of a Source Specific Multicast request, and exchanges the PIM signalling that follows from it: an UL PDR of a precedence
+ * before that of the PDR of the group, with a FAR that has IP Multicast Accept and no group of its own, because the Multicast Access Control
+ * does not apply to a 5G VN group (a member may receive any multicast traffic of its DNN and S-NSSAI). The rules are those of the IPTV
+ * service for the IGMP and the MLD messages (an SDF filter on the IP protocol 2, the pre-defined PDR of MLD) and are given to a UPF that
+ * has the IPTV feature.
+ * Basis: 3GPP TS 23.501 V19.9.0, clause 5.8.2.13.3.1; 3GPP TS 29.244 V19.6.0, clause 5.25.
+ */
+static void provision_membership(smf_sess_t *sess, smf_bearer_t *qos_flow, int family)
+{
+    smf_vn_sess_t *vn = &sess->vn;
+    ogs_pfcp_pdr_t *pdr = NULL;
+    smf_iptv_config_t *cfg = smf_iptv_config();
+    /* the pre-defined PDR of MLD is smf.iptv.mld_predefined_pdr, "mld" when the section is not there */
+    const char *mld = cfg->mld_predefined_pdr ? cfg->mld_predefined_pdr : "mld";
+
+    if (!sess->pfcp_node->up_function_features.iptv)
+        return;
+    if (family == AF_INET6 && !sess->pfcp_node->up_function_features.adpdp) {
+        ogs_warn("[%s] The UPF has no ADPDP feature: no pre-defined PDR for the MLD messages of the member of the 5G VN group",
+                sess->session.name);
+        return;
+    }
+
+    if (!vn->control_far) {
+        vn->control_far = ogs_pfcp_far_add(&sess->pfcp);
+        ogs_assert(vn->control_far);
+        vn->control_far->apn = ogs_strdup(sess->session.name);
+        ogs_assert(vn->control_far->apn);
+        /* the FAR of an IP multicast control rule has no destination */
+        vn->control_far->dst_if = OGS_PFCP_INTERFACE_UNKNOWN;
+        vn->control_far->apply_action = OGS_PFCP_APPLY_ACTION_IPMA;
+    }
+
+    pdr = add_pdr(sess, qos_flow, OGS_PFCP_INTERFACE_ACCESS, sess->session.name, vn->control_far, true);
+    if (!pdr)
+        return;
+    pdr->precedence = SMF_VN_PDR_PRECEDENCE - 1;
+    if (family == AF_INET)
+        flow_add(sess, pdr, "permit out 2 from any to any");
+    else
+        ogs_pfcp_pdr_activate_predefined_rules(pdr, mld);
+}
+
+/*
  * For one IP version of the session: the UL PDR that sends the traffic of the group to the internal interface, and the DL PDRs at the
  * internal interface, one for the unicast traffic to this UE and one for the multicast and the broadcast traffic.
  */
@@ -229,6 +274,8 @@ static void provision_family(smf_sess_t *sess, smf_bearer_t *qos_flow, int famil
     ogs_pfcp_pdr_t *ul = NULL, *dl = NULL, *dl_group = NULL;
     ogs_pfcp_ue_ip_t *ue_ip = family == AF_INET ? sess->ipv4 : sess->ipv6;
     char buf[INET6_ADDRSTRLEN];
+
+    provision_membership(sess, qos_flow, family);
 
     ul = add_pdr(sess, qos_flow, OGS_PFCP_INTERFACE_ACCESS, sess->session.name, vn->far, true);
     if (!ul)
@@ -319,6 +366,8 @@ void smf_vn_remove(smf_sess_t *sess)
         ogs_pfcp_pdr_remove(vn->pdr[i]);
     if (vn->far)
         ogs_pfcp_far_remove(vn->far);
+    if (vn->control_far)
+        ogs_pfcp_far_remove(vn->control_far);
     for (i = 0; i < vn->num_of_flow; i++)
         ogs_free(vn->flow[i]);
 

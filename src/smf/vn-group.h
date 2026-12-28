@@ -18,7 +18,7 @@ struct smf_sess_s;
 struct smf_bearer_s;
 
 #define SMF_VN_MAX_GROUP        16
-#define SMF_VN_MAX_PDR          6   /* three for each IP version: UL to the internal interface, DL unicast, DL broadcast and multicast */
+#define SMF_VN_MAX_PDR          8   /* three for each IP version: UL to the internal interface, DL unicast, DL broadcast and multicast; and a UL PDR for the IGMP and the MLD messages */
 #define SMF_VN_MAX_FLOW_TEXT    (SMF_VN_MAX_PDR * OGS_MAX_NUM_OF_FLOW_IN_PDR)
 #define SMF_VN_PDR_PRECEDENCE   20  /* after the PDRs of the IPTV service (10), before those of the QoS flows */
 
@@ -46,6 +46,7 @@ typedef struct smf_vn_sess_s {
     ogs_pfcp_pdr_t          *pdr[SMF_VN_MAX_PDR];
     int                     num_of_pdr;
     ogs_pfcp_far_t          *far;
+    ogs_pfcp_far_t          *control_far;   /* IP Multicast Accept, for the PDRs of the IGMP and the MLD messages of the member */
 
     char                    *flow[SMF_VN_MAX_FLOW_TEXT];
     int                     num_of_flow;
