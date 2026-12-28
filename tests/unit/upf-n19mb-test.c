@@ -810,6 +810,54 @@ static void test_n6_does_not_match(void)
     delete(sess);
 }
 
+/* The PDR of the MBS session gets the FAR \p far_id, that drops and comes with the request, or goes with it */
+static void change_far(upf_sess_t *sess, uint32_t far_id, bool create)
+{
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
+    ogs_pfcp_session_modification_request_t *req = &message->pfcp_session_modification_request;
+
+    req->update_pdr[0].presence = 1;
+    req->update_pdr[0].pdr_id.presence = 1;
+    req->update_pdr[0].pdr_id.u16 = MBS_PDR_ID;
+    req->update_pdr[0].far_id.presence = 1;
+    req->update_pdr[0].far_id.u32 = far_id;
+    if (create) {
+        req->create_far[0].presence = 1;
+        req->create_far[0].far_id.presence = 1;
+        req->create_far[0].far_id.u32 = far_id;
+        req->create_far[0].apply_action.presence = 1;
+        req->create_far[0].apply_action.u16 = OGS_PFCP_APPLY_ACTION_DROP;
+    } else {
+        req->remove_far[0].presence = 1;
+        req->remove_far[0].far_id.presence = 1;
+        req->remove_far[0].far_id.u32 = 2;
+    }
+    send_to_upf(sess, message, OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE);
+    CHECK(response && !error_cause);
+}
+
+/* TS 29.244 V19.6.0 clause 5.34.3.2: “the UPF receiving MBS Session data from N19mb, in which case the PDR shall be associated with
+ * a FAR set to drop packets”, “the DL PDR(s) of the MBS QoS flows with the FAR provisioned with the N3 DL F-TEID to forward
+ * packets” */
+static void test_reception_without_delivery(void)
+{
+    mbs_request_t mbs = { .ref = ref_of(0x111111, -1), .choose = true, .mbs_qfi = 9, .associated_qfi = 3 };
+    upf_sess_t *sess = establish(1, "127.0.0.2", &mbs);
+    uint32_t teid = answered(0).n19mb_dl_tunnel.teid;
+    ogs_gtp2_header_desc_t desc;
+    int payload;
+
+    change_far(sess, 2, true);
+    CHECK(!answered(0).ref.presence);       /* the N19mb DL tunnel goes on */
+    send_mbs_data(UPF_ADDR, teid, 9, 1);
+    CHECK(nothing_received());
+    change_far(sess, 1, false);
+    send_mbs_data(UPF_ADDR, teid, 9, 2);
+    CHECK(gnb_received(gnb1, &desc, &payload) && is_mbs_data(&desc, payload, 0x1001, 3, 2));
+    CHECK(ogs_list_count(&sess->pfcp.far_list) == 1);
+    delete(sess);
+}
+
 /* The packet that the UPF makes with \p pdr of one with a PDU Session Container of QFI 9 and MBS QFI SN 7: its header */
 static ogs_gtp2_header_desc_t header_made(ogs_pfcp_pdr_t *pdr, uint8_t pdu_type)
 {
@@ -837,7 +885,7 @@ static ogs_gtp2_header_desc_t header_made(ogs_pfcp_pdr_t *pdr, uint8_t pdu_type)
 }
 
 /* Clause 8.2.64: the PDU Session Container that is not requested to be deleted is forwarded (NOTE 1 and NOTE 8 of table 8.2.64-1),
- * and “6/1”, “PDU Session Container” deletes it (table 8.2.64-2) */
+ * and bit 1 of octet 6 deletes it (table 8.2.64-2) */
 static void test_extension_header_deletion(void)
 {
     const uint8_t ul = OGS_GTP2_EXTENSION_HEADER_PDU_TYPE_UL_PDU_SESSION_INFORMATION;
@@ -902,8 +950,8 @@ static void test_extension_header_deletion(void)
     delete(sess);
 }
 
-/* NOTE 7 of table 8.2.64-1: “If the UP function receives an unknown value, it shall reject the request message with the cause
- * set to "Mandatory IE incorrect" together with the Offending IE set to the IE type of Outer Header Removal IE.” */
+/* TS 29.244 V19.6.0 table 8.2.64-1: “If the UP function receives an unknown value, it shall reject the request message with the cause
+ * set to "Mandatory IE incorrect" together with the Offending IE set to the IE type of Outer Header Removal IE.” (NOTE 7) */
 static void test_unknown_outer_header_removal(void)
 {
     static uint8_t values[] = { 6, 8, 9, 255 };
@@ -965,6 +1013,7 @@ int main(void)
     test_buffering_and_volume();
     test_volume_of_a_removed_urr();
     test_n6_does_not_match();
+    test_reception_without_delivery();
     test_extension_header_deletion();
     test_unknown_outer_header_removal();
 
