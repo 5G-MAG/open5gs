@@ -1241,6 +1241,8 @@ int amf_namf_comm_handle_ue_context_transfer_request(
         UeContext.drx_parameter = drx_parameter;
     }
 
+    UeContext.mbsr_operation_allowed = amf_ue->mbsr.subscription;
+
     /* TODO ueRadioCapability */
 
     response = ogs_sbi_build_response(&sendmsg, status);
@@ -1400,6 +1402,14 @@ int amf_namf_comm_handle_ue_context_transfer_response(
     amf_evts_transferred_list_free(amf_ue->transferred_event_subscription_list);
     amf_ue->transferred_event_subscription_list = UeContext->event_subscription_list;
     UeContext->event_subscription_list = NULL;
+
+    /* until the UDM gives the subscription data */
+    if (UeContext->mbsr_operation_allowed) {
+        if (amf_ue->mbsr.subscription)
+            OpenAPI_mbsr_operation_allowed_free(amf_ue->mbsr.subscription);
+        amf_ue->mbsr.subscription = UeContext->mbsr_operation_allowed;
+        UeContext->mbsr_operation_allowed = NULL;
+    }
 
     /* TODO ueRadioCapability */
 

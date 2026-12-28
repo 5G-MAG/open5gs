@@ -16,6 +16,7 @@
 #include "namf-handler.h"
 #include "ngap-handler.h"
 #include "gmm-handler.h"
+#include "mbsr.h"
 #include "metrics.h"
 
 static int checks, failures;
@@ -1215,6 +1216,39 @@ static void test_transferred_context_has_the_drx_and_the_groups(amf_gnb_t *gnb)
     remove_ue(amf_ue);
 }
 
+/* TS 29.518 V19.8.0 table 6.1.6.2.25-1: “Indicates whether the subscriber is allowed for MBSR operation as specified in clause 5.35A.4 of TS 23.501 [2], optionally, with corresponding location and time period.” */
+static void test_transferred_context_has_the_mbsr_operation(amf_gnb_t *gnb)
+{
+    static const char mbsr[] = "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocation\":[" TAI(TAC_2) "]}}";
+    amf_ue_t *amf_ue = add_ue(gnb, 1, SUPI_1, 1, 0x100);
+    cJSON *json = cJSON_Parse(mbsr), *context_json = NULL;
+    char *context = NULL;
+    ogs_5gs_tai_t tai;
+
+    amf_ue->mbsr.subscription = OpenAPI_mbsr_operation_allowed_parseFromJSON(json);
+    context = leave(amf_ue);
+    context_json = cJSON_Parse(context);
+    CHECK(cJSON_Compare(json, cJSON_GetObjectItem(
+                    cJSON_GetObjectItem(context_json, "ueContext"), "mbsrOperationAllowed"), true));
+    cJSON_Delete(context_json);
+    cJSON_Delete(json);
+    remove_ue(amf_ue);
+
+    amf_ue = arrive(gnb, 2, context, 1, NULL);
+    tai = amf_ue->nr_tai;
+    CHECK(!amf_mbsr_allowed(amf_ue->mbsr.subscription, &tai, ogs_time_now(), NULL));
+    tai.tac.v = 2;
+    CHECK(amf_mbsr_allowed(amf_ue->mbsr.subscription, &tai, ogs_time_now(), NULL));
+    remove_ue(amf_ue);
+
+    /* one without it does not have it */
+    amf_ue = add_ue(gnb, 1, SUPI_1, 1, 0x100);
+    context = leave(amf_ue);
+    CHECK(!strstr(context, "mbsrOperationAllowed"));
+    cJSON_free(context);
+    remove_ue(amf_ue);
+}
+
 /* TS 29.518 V19.8.0 clause 5.2.2.2.1.1: the subscription to a group is created with its first UE only, and each UE has its
  * own reports left */
 static void test_subscription_of_a_group_goes_to_the_new_amf(amf_gnb_t *gnb)
@@ -1292,6 +1326,7 @@ int main(void)
     test_old_amf_goes_on_without_the_transfer(gnb);
     test_subscription_of_a_group_goes_to_the_new_amf(gnb);
     test_transferred_context_has_the_drx_and_the_groups(gnb);
+    test_transferred_context_has_the_mbsr_operation(gnb);
 
     next_location_request(gnb);
     cJSON_Delete(answer);
