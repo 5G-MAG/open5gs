@@ -906,20 +906,6 @@ int smf_mbs_sess_restore_n4mb(smf_mbs_upf_t *upf)
     return OGS_OK;
 }
 
-/* Another MB-UPF that serves what this one serves of the area and the others of the MBS session do not */
-static ogs_pfcp_node_t *alternative_upf(const smf_mbs_upf_t *upf)
-{
-    ogs_pfcp_node_t *kept[SMF_MBS_MAX_NUM_OF_UPF], *added[SMF_MBS_MAX_NUM_OF_UPF];
-    smf_mbs_upf_t *other = NULL;
-    int num = 0;
-
-    ogs_list_for_each(&upf->mbs_sess->upf_list, other)
-        if (other != upf && !other->deleting)
-            kept[num++] = other->pfcp_node;
-    return smf_mbs_select_upfs(upf->mbs_sess, upf->mbs_sess->mbs_service_area, kept, num, upf->pfcp_node, added) == 1 ?
-        added[0] : NULL;
-}
-
 bool smf_mbs_sess_restoration_response(smf_mbs_upf_t *upf, uint8_t cause)
 {
     smf_mbs_sess_t *mbs_sess = NULL;
@@ -941,11 +927,14 @@ bool smf_mbs_sess_restoration_response(smf_mbs_upf_t *upf, uint8_t cause)
     /* TS 23.527 V19.5.0 clause 8.2.2: with this cause "The MB-SMF may then proceed as specified for the restoration procedure
      * for MB-UPF failure without restart, but possibly using the same or a different MB-UPF." */
     if (cause == OGS_PFCP_CAUSE_RESTORATION_FAILURE_RESOURCE_NOT_AVAILABLE && !relocating) {
-        ogs_pfcp_node_t *alternative = alternative_upf(upf);
+        int rv;
 
         ogs_warn("MBS Session mbsSessionRef[%s]: the MB-UPF cannot restore it, the requested resource is not available",
                 mbs_sess->mbs_session_ref);
-        if (smf_mbs_sess_relocate_n4mb(upf, alternative ? alternative : upf->pfcp_node) == OGS_OK)
+        rv = smf_mbs_upf_replace(upf);
+        if (rv == OGS_RETRY)
+            rv = smf_mbs_sess_relocate_n4mb(upf, upf->pfcp_node);
+        if (rv == OGS_OK)
             return false;
     } else
         ogs_error("MBS Session mbsSessionRef[%s]: restoration at the MB-UPF refused, cause [%d]",
@@ -984,8 +973,7 @@ int smf_mbs_sess_relocate_n4mb(smf_mbs_upf_t *upf, ogs_pfcp_node_t *alternative)
 int smf_mbs_node_failed(ogs_pfcp_node_t *failed)
 {
     smf_mbs_sess_t *mbs_sess = NULL, *next = NULL;
-    ogs_pfcp_node_t *alternative = NULL;
-    int sent = 0;
+    int rv, sent = 0;
 
     ogs_assert(failed);
 
@@ -994,16 +982,16 @@ int smf_mbs_node_failed(ogs_pfcp_node_t *failed)
 
         /* without a UP F-SEID the Create or the restoration of the session is under way: it ends with the answer to its
          * N4mb Session Establishment Request, or for want of one */
-        if (!upf || mbs_sess->release_triggered || !upf->upf_n4mb_seid)
+        if (!upf || mbs_sess->release_triggered || !upf->upf_n4mb_seid || upf->added)
             continue;
 
-        alternative = alternative_upf(upf);
-        if (!alternative) {
+        rv = smf_mbs_upf_replace(upf);
+        if (rv == OGS_RETRY) {
             ogs_warn("MBS Session mbsSessionRef[%s]: its MB-UPF failed and there is no alternative MB-UPF",
                     mbs_sess->mbs_session_ref);
             continue;
         }
-        if (smf_mbs_sess_relocate_n4mb(upf, alternative) == OGS_OK)
+        if (rv == OGS_OK)
             sent++;
         else
             smf_mbs_sess_release_lost(mbs_sess);

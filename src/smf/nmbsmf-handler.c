@@ -1811,7 +1811,7 @@ static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
     }
 
     if (update->area_changed)
-        n2_info_changed |= smf_mbs_sess_serve_area(mbs_sess);
+        n2_info_changed |= smf_mbs_sess_serve_area(mbs_sess, false);
 
     /* TS 23.247 V19.3.0 cl. 7.3.3 step 2: for a broadcast MBS session "The MB-SMF sends Namf_MBSBroadcast_
      * ContextUpdate Request (TMGI, N2 SM information (...), [updated MBS service area]) to the AMFs." The updated

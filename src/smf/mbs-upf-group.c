@@ -24,6 +24,7 @@
 #include "mbs-context-update.h"
 #include "mbs-individual.h"
 #include "mbs-n3mb.h"
+#include "mbs-restore.h"
 #include "mbs-sbi.h"
 #include "mbs-subsc.h"
 #include "mbs-subsc-context.h"
@@ -170,7 +171,10 @@ void smf_mbs_upf_deleted(smf_mbs_upf_t *upf)
 /* === A new MBS service area === */
 
 static int num_of_live(const smf_mbs_sess_t *mbs_sess, const smf_mbs_upf_t *but, ogs_pfcp_node_t **nodes);
+static smf_mbs_upf_t *add_upf(smf_mbs_sess_t *mbs_sess, ogs_pfcp_node_t *node);
 static void delete_upf(smf_mbs_upf_t *upf);
+static bool upfs_changed(smf_mbs_sess_t *mbs_sess, const smf_mbs_upf_t *first, smf_mbs_upf_t *const *dropped, int num_of_dropped,
+        bool added, bool ingress_changed, bool tell_broadcast);
 
 int smf_mbs_sess_add_upfs(smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area)
 {
@@ -182,24 +186,29 @@ int smf_mbs_sess_add_upfs(smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t
 
     num = smf_mbs_select_upfs(mbs_sess, area, kept, num_of_live(mbs_sess, NULL, kept), NULL, nodes);
     for (i = 0; i < num; i++) {
-        upf = smf_mbs_upf_add(mbs_sess);
-        smf_mbs_upf_set_node(upf, nodes[i]);
-        upf->added = true;
-        upf->usage_total_volume = mbs_sess->usage_total_volume;
-        upf->usage_downlink_volume = mbs_sess->usage_downlink_volume;
-    }
-    if (num <= 0)
-        return num;
-    ogs_list_for_each(&mbs_sess->upf_list, upf) {
-        if (!upf->added)
-            continue;
-        upf->establishing = smf_5gc_pfcp_n4mb_send_session_establishment_request(upf, 0, NULL) == OGS_OK;
-        if (!upf->establishing) {
+        upf = add_upf(mbs_sess, nodes[i]);
+        if (!upf) {
             smf_mbs_sess_drop_added_upfs(mbs_sess);
             return -1;
         }
     }
     return num;
+}
+
+static smf_mbs_upf_t *add_upf(smf_mbs_sess_t *mbs_sess, ogs_pfcp_node_t *node)
+{
+    smf_mbs_upf_t *upf = smf_mbs_upf_add(mbs_sess);
+
+    smf_mbs_upf_set_node(upf, node);
+    upf->added = true;
+    upf->usage_total_volume = mbs_sess->usage_total_volume;
+    upf->usage_downlink_volume = mbs_sess->usage_downlink_volume;
+    if (smf_5gc_pfcp_n4mb_send_session_establishment_request(upf, 0, NULL) != OGS_OK) {
+        smf_mbs_upf_remove(upf);
+        return NULL;
+    }
+    upf->establishing = true;
+    return upf;
 }
 
 void smf_mbs_upf_added(smf_mbs_upf_t *upf, bool accepted)
@@ -219,6 +228,16 @@ void smf_mbs_upf_added(smf_mbs_upf_t *upf, bool accepted)
     if (upf->deleting) {
         /* another MB-UPF refused the MBS session, or the Update was given up */
         delete_upf(upf);
+        return;
+    }
+    if (!mbs_sess->upf_patch_json) {
+        /* it takes a part of the area of one that failed */
+        if (accepted) {
+            smf_mbs_sess_serve_area(mbs_sess, true);
+        } else {
+            delete_upf(upf);
+            smf_mbs_sess_release_lost(mbs_sess);
+        }
         return;
     }
     if (accepted) {
@@ -273,18 +292,18 @@ static smf_mbs_upf_t *not_needed(smf_mbs_sess_t *mbs_sess)
     return selected;
 }
 
-bool smf_mbs_sess_serve_area(smf_mbs_sess_t *mbs_sess)
+bool smf_mbs_sess_serve_area(smf_mbs_sess_t *mbs_sess, bool tell_broadcast)
 {
     smf_mbs_upf_t *upf = NULL, *next = NULL, *first = NULL;
     smf_mbs_upf_t *dropped[SMF_MBS_MAX_NUM_OF_UPF];
-    bool changed = false, added = false, ingress_changed = false;
-    int num = 0, i;
+    bool added = false, ingress_changed = false;
+    int num = 0;
 
     ogs_assert(mbs_sess);
 
     first = mbs_sess->upf;
     ogs_list_for_each_safe(&mbs_sess->upf_list, next, upf) {
-        if (upf->added && !upf->deleting) {
+        if (upf->added && !upf->establishing && !upf->deleting) {
             upf->added = false;
             added = true;
             ingress_changed |= upf->ingress_tun_addr != NULL;
@@ -297,11 +316,52 @@ bool smf_mbs_sess_serve_area(smf_mbs_sess_t *mbs_sess)
         ingress_changed |= upf->ingress_tun_addr != NULL;
         dropped[num++] = upf;
     }
+    return upfs_changed(mbs_sess, first, dropped, num, added, ingress_changed, tell_broadcast);
+}
 
-    changed = smf_mbs_sess_assign_upfs(mbs_sess, false);
+int smf_mbs_upf_replace(smf_mbs_upf_t *upf)
+{
+    ogs_pfcp_node_t *others[SMF_MBS_MAX_NUM_OF_UPF], *nodes[SMF_MBS_MAX_NUM_OF_UPF];
+    smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_upf_t *first = NULL;
+    int i, num;
+
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
+
+    num = smf_mbs_select_upfs(mbs_sess, mbs_sess->mbs_service_area, others, num_of_live(mbs_sess, upf, others), upf->pfcp_node,
+            nodes);
+    if (num < 0)
+        return OGS_RETRY;
+    if (!num) {
+        /* the others serve all of the area: nothing is asked of the one that failed */
+        ogs_info("MBS Session mbsSessionRef[%s]: its other MB-UPFs serve it without the one that failed", mbs_sess->mbs_session_ref);
+        first = mbs_sess->upf;
+        upf->restoring = upf->relocating = false;
+        upf->upf_n4mb_seid = 0;
+        upf->deleting = true;
+        smf_mbs_sess_set_first_upf(mbs_sess);
+        upfs_changed(mbs_sess, first, &upf, 1, false, upf->ingress_tun_addr != NULL, true);
+        return OGS_OK;
+    }
+    if (smf_mbs_sess_relocate_n4mb(upf, nodes[0]) != OGS_OK)
+        return OGS_ERROR;
+    for (i = 1; i < num; i++)
+        if (!add_upf(mbs_sess, nodes[i]))
+            return OGS_ERROR;
+    return OGS_OK;
+}
+
+/* The MBS session has more MB-UPFs, or goes on without the \p dropped ones. Returns whether an AMF has another one. */
+static bool upfs_changed(smf_mbs_sess_t *mbs_sess, const smf_mbs_upf_t *first, smf_mbs_upf_t *const *dropped, int num_of_dropped,
+        bool added, bool ingress_changed, bool tell_broadcast)
+{
+    bool changed = smf_mbs_sess_assign_upfs(mbs_sess, tell_broadcast);
+    int i;
+
     if (first != mbs_sess->upf)
         smf_mbs_sess_first_upf_changed(mbs_sess);
-    for (i = 0; i < num; i++) {
+    for (i = 0; i < num_of_dropped; i++) {
         /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Connection released with UPF" */
         smf_mbs_chf_session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_UPF_RELEASED);
         delete_upf(dropped[i]);

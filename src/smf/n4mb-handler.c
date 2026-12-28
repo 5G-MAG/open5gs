@@ -873,6 +873,7 @@ uint8_t smf_n4mb_handle_session_restoration_response(
         if (relocating) {
             /* TS 23.527 V19.5.0 clause 8.2.3: "the MB-SMF shall update the AMFs handling the multicast or broadcast MBS
              * session, or location dependent component of the MBS session, about the new N3mb LL SSM address and C-TEID" */
+            smf_mbs_sess_assign_upfs(mbs_sess, true);
             if (upf->ll_ssm.dest_ip_addr.ipv4 || upf->ll_ssm.dest_ip_addr.ipv6)
                 smf_mbs_upf_tell_amfs(upf);
             if (upf == mbs_sess->upf)

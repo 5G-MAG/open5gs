@@ -59,9 +59,12 @@ void smf_mbs_upf_deleted(smf_mbs_upf_t *upf);
 int smf_mbs_sess_add_upfs(smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area);
 void smf_mbs_upf_added(smf_mbs_upf_t *upf, bool accepted);
 void smf_mbs_sess_drop_added_upfs(smf_mbs_sess_t *mbs_sess);
-/* The MBS session has another MBS service area: the MB-UPFs added for it serve, and those that it does not need leave. Returns
- * whether an AMF has another MB-UPF. An AMF of a broadcast MBS session is not told of it. */
-bool smf_mbs_sess_serve_area(smf_mbs_sess_t *mbs_sess);
+/* The MB-UPFs that were added serve the MBS session, and those that its MBS service area does not need leave it. Returns whether
+ * an AMF has another MB-UPF; with \p tell_broadcast false the caller sends the ContextUpdate of it. */
+bool smf_mbs_sess_serve_area(smf_mbs_sess_t *mbs_sess, bool tell_broadcast);
+/* The MB-UPF failed: its TAIs go to the others of the MBS session, or to one or several more. Returns OGS_RETRY when none can
+ * serve them, OGS_ERROR when the request to one could not be sent. */
+int smf_mbs_upf_replace(smf_mbs_upf_t *upf);
 /* The N19mb transport of the MBS session is another one: the SMFs are told */
 void smf_mbs_sess_first_upf_changed(smf_mbs_sess_t *mbs_sess);
 

@@ -20,6 +20,7 @@
 
 #include "smf-mbs-harness.h"
 #include "ogs-ngap.h"
+#include "mbs-restore.h"
 #include "mbs-upf-group.h"
 
 /* An MBS session that several of them serve together, by TS 29.571 V19.8.0 clause 5.9.4.6: “the MB-SMF needs to find other
@@ -745,6 +746,144 @@ static void test_n19mb_of_another_first_mb_upf(void)
     release_session();
 }
 
+/* === Restoration === */
+
+static ogs_pfcp_node_t *node_of(int upf)
+{
+    ogs_pfcp_node_t *node = NULL;
+
+    ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node)
+        if ((int)(be32toh(node->config_addr->sin.sin_addr.s_addr) & 0xff) == upf)
+            return node;
+    return NULL;
+}
+
+/* The MB-UPF is asked to give again the multicast transport that it gave, and does not choose another one */
+static bool asks_for_what_it_had(const pfcp_request_t *r)
+{
+    ogs_pfcp_mbsn4mbreq_flags_t flags;
+
+    if (!r)
+        return false;
+    flags.value = *(uint8_t *)r->message->pfcp_session_establishment_request.mbs_session_n4mb_control_information
+            .mbsn4mbreq_flags.data;
+    return flags.restoration_indication && !flags.provide_lower_layer_ssm;
+}
+
+/* TS 23.527 V19.5.0 clause 8.2.2: the MBS session is restored at the MB-UPF that restarted, and the other one goes on */
+static void test_restart_of_one(void)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    uint32_t was;
+
+    create_session("BROADCAST", AREA(TAI("1") "," TAI("2") "," TAI("3")));
+    mbs_sess = smf_mbs_upf_find_by_seid(seid[8])->mbs_sess;
+    amfs_found("namf-mbs-bc", SEARCH_RESULT(AMF_1 "," AMF_2));
+    amf_accepts("1", RAN("000001"), 0x11);
+    amf_accepts("2", RAN("000002"), 0x12);
+    mb_upf_accepts_all();
+    was = c_teid[8];
+
+    CHECK(smf_mbs_sess_restore_n4mb(smf_mbs_upf_find_by_seid(seid[8])) == OGS_OK);
+    CHECK(num_of_pfcp_sent == 1 && asks_for_what_it_had(ESTABLISHMENT(8)));
+    /* the other one is told of its tunnels meanwhile, and no Update is taken */
+    CHECK(PATCH("/mbsServiceArea", "{\"taiList\":[" TAI("1") "]}") == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    mb_upf_accepts_all();
+    CHECK(smf_mbs_sess_upfs_are_ready(mbs_sess) && was != 0);
+    CHECK(!request_to_amf("POST", "1", CONTEXTS "/11/update"));
+    release_session();
+}
+
+/* TS 23.527 V19.5.0 clause 8.2.3: another MB-UPF takes the TAIs of the one that failed, and only its AMFs are told */
+static void test_failure_with_an_alternative(void)
+{
+    smf_mbs_upf_t *upf = NULL;
+
+    create_session("BROADCAST", AREA(TAI("1") "," TAI("3") "," TAI("4")));
+    amfs_found("namf-mbs-bc", SEARCH_RESULT(AMF_1 "," AMF_2));
+    amf_accepts("1", RAN("000001"), 0x11);
+    amf_accepts("2", RAN("000002"), 0x12);
+    mb_upf_accepts_all();
+    forget_sent();
+    upf = smf_mbs_upf_find_by_seid(seid[9]);
+    ogs_assert(upf);
+
+    /* nothing else serves TAC 4 */
+    CHECK(smf_mbs_node_failed(node_of(9)) == 0 && num_of_pfcp_sent == 0 && !upf->relocating);
+    release_session();
+
+    create_session("BROADCAST", AREA(TAI("1") "," TAI("3")));
+    amfs_found("namf-mbs-bc", SEARCH_RESULT(AMF_1 "," AMF_2));
+    amf_accepts("1", RAN("000001"), 0x11);
+    amf_accepts("2", RAN("000002"), 0x12);
+    mb_upf_accepts_all();
+    forget_sent();
+    {
+        int from = smf_mbs_sess_upf_of_node(smf_mbs_upf_find_by_seid(seid[7])->mbs_sess, node_of(8)) ? 8 : 9, to = 17 - from;
+
+        CHECK(smf_mbs_node_failed(node_of(from)) == 1);
+        CHECK(num_of_pfcp_sent == 1 && ESTABLISHMENT(to) && !asks_for_what_it_had(ESTABLISHMENT(to)));
+        mb_upf_accepts_all();
+        CHECK(c_teid_of_transfer(request_to_amf("POST", "2", CONTEXTS "/22/update")) == c_teid[to]);
+        CHECK(!request_to_amf("POST", "1", CONTEXTS "/11/update"));
+    }
+    release_session();
+}
+
+/* No MB-UPF serves by itself what the one that failed served */
+static void test_failure_that_needs_two(void)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    create_session("MULTICAST", INGRESS SUBSCRIPTION AREA(TAI("2") "," TAI("3")));
+    CHECK(seid[8] && smf_mbs_upf_find_by_seid(seid[8]));
+    mbs_sess = smf_mbs_upf_find_by_seid(seid[8])->mbs_sess;
+    CHECK(distribution_setup(AMF_ID("2"), RAN("000002"), 0x12) == 0);
+    mb_upf_accepts_all();
+    forget_sent();
+
+    CHECK(smf_mbs_node_failed(node_of(8)) == 1);
+    CHECK(num_of_pfcp_sent == 2 && ESTABLISHMENT(9) && ESTABLISHMENT(10) && smf_mbs_sess_upf_of_node(mbs_sess, node_of(9)) &&
+            smf_mbs_sess_upf_of_node(mbs_sess, node_of(10)) && !smf_mbs_sess_upf_of_node(mbs_sess, node_of(8)));
+    mb_upf_accepts_all();
+    CHECK(smf_mbs_sess_upfs_are_ready(mbs_sess) && ogs_list_count(&mbs_sess->upf_list) == 2);
+    CHECK(find_sent("POST", AF_NOTIFY) != NULL);
+    /* the AMF is told of the one that serves it */
+    CHECK(c_teid_of_update(request_to_amf("POST", "2", TRANSFER)) ==
+            smf_mbs_sess_upf_of_amf(mbs_sess, AMF_ID("2"))->c_teid);
+    forget_sent();
+
+    /* the one that fails serves a part that the others serve too */
+    CHECK(PATCH("/mbsServiceArea", "{\"taiList\":[" TAI("2") "," TAI("3") "," TAI("4") "]}") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    mb_upf_accepts_all();
+    CHECK(PATCH("/mbsServiceArea", "{\"taiList\":[" TAI("2") "," TAI("3") "]}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    mb_upf_accepts_all();
+    CHECK(ogs_list_count(&mbs_sess->upf_list) == 2);
+    release_session();
+}
+
+/* The two refuse: the MBS session cannot be served any more */
+static void test_failure_that_is_not_restored(void)
+{
+    create_session("MULTICAST", AREA(TAI("2") "," TAI("3")));
+    CHECK(smf_mbs_node_failed(node_of(8)) == 1 && num_of_pfcp_sent == 2);
+    {
+        bool nine_first = pfcp_sent[0].node == node_of(9);
+        pfcp_request_t *relocation = &pfcp_sent[0], *addition = &pfcp_sent[1];
+
+        CHECK(nine_first || relocation->node == node_of(10));
+        ACCEPTS(relocation);
+        CHECK(num_of_sessions() == 1);
+        upf_answers(addition, OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE);
+        CHECK(DELETION(upf_of(relocation)) && !DELETION(upf_of(addition)));
+        ACCEPTS(DELETION(upf_of(relocation)));
+    }
+    CHECK(num_of_sessions() == 0);
+    forget_pfcp_sent();
+    forget_sent();
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -761,6 +900,10 @@ int main(void)
     test_area_that_needs_another_mb_upf();
     test_area_that_cannot_be_served();
     test_n19mb_of_another_first_mb_upf();
+    test_restart_of_one();
+    test_failure_with_an_alternative();
+    test_failure_that_needs_two();
+    test_failure_that_is_not_restored();
 
     printf("smf-mbs-upfs: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
