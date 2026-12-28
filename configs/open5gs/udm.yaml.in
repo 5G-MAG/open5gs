@@ -205,10 +205,13 @@ udm:
 ################################################################################
 #  o The NFs of the lowest priority value are chosen first, and the ones with
 #    the same priority in proportion to their capacity
+#  o The NFs of the same locality as this one are preferred to the others; the
+#    name is free, and none is the default
 #  sbi:
 #    nf_instance:
 #      priority: 0    # 0(default) to 65535
 #      capacity: 100  # 0 to 65535, 100(default)
+#      locality: north
 #
 ################################################################################
 # HTTPS scheme with TLS

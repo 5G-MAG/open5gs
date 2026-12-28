@@ -663,6 +663,8 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
             }
         }
         ogs_sbi_discovery_option_set_mbs_params(discovery_option, request->http.params, NULL);
+        ogs_sbi_discovery_option_set_more_params(
+                discovery_option, request->http.params, NULL);
         if (discovery_option->hnrf_uri) {
             ogs_sbi_header_set(request->http.params,
                     OGS_SBI_PARAM_HNRF_URI, discovery_option->hnrf_uri);
@@ -1241,6 +1243,9 @@ int ogs_sbi_parse_request(
                 discovery_option_presence = true;
             }
         } else if (ogs_sbi_discovery_option_parse_mbs_param(discovery_option,
+                    ogs_hash_this_key(hi), ogs_hash_this_val(hi),
+                    &mbs_param_is_valid) ||
+                ogs_sbi_discovery_option_parse_more_param(discovery_option,
                     ogs_hash_this_key(hi), ogs_hash_this_val(hi),
                     &mbs_param_is_valid)) {
             if (!mbs_param_is_valid) {
@@ -4790,6 +4795,7 @@ void ogs_sbi_discovery_option_free(
     if (discovery_option->tai_nid)
         ogs_free(discovery_option->tai_nid);
     ogs_sbi_discovery_option_free_mbs(discovery_option);
+    ogs_sbi_discovery_option_free_more(discovery_option);
 
     ogs_free(discovery_option);
 }

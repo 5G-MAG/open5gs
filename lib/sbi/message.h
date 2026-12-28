@@ -247,6 +247,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_NNRF_DISC_SERVICE_MAP 6
 #define OGS_SBI_NNRF_DISC_QUERY_UPF_PFCP 13
 #define OGS_SBI_NNRF_DISC_QUERY_MBS 16
+#define OGS_SBI_NNRF_DISC_COLLOCATED_NF_SELECTION 20
 #define OGS_SBI_NNRF_DISC_QUERY_TAI_LIST 49
 
 #define OGS_SBI_NPCF_AM_POLICY_CONTROL_SLICE_SUPPORT 1
@@ -481,6 +482,15 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_TAI_LIST                      "tai-list"
 #define OGS_SBI_PARAM_MBSMF_SERVING_AREA            "mbsmf-serving-area"
 #define OGS_SBI_PARAM_REQUIRED_PFCP_FEATURES        "required-pfcp-features"
+#define OGS_SBI_PARAM_SUPPORTED_FEATURES            "supported-features"
+#define OGS_SBI_PARAM_AMF_REGION_ID                 "amf-region-id"
+#define OGS_SBI_PARAM_AMF_SET_ID                    "amf-set-id"
+#define OGS_SBI_PARAM_PREFERRED_TAI                 "preferred-tai"
+#define OGS_SBI_PARAM_PREFERRED_LOCALITY            "preferred-locality"
+#define OGS_SBI_PARAM_PREFERRED_NF_INSTANCES        "preferred-nf-instances"
+#define OGS_SBI_PARAM_PREFERRED_COLLOCATED_NF_TYPES \
+    "preferred-collocated-nf-types"
+#define OGS_SBI_PARAM_PREFERRED_FEATURES            "preferred-features"
 
 #define OGS_SBI_PARAM_FIELDS_GPSIS                       "gpsis"
 #define OGS_SBI_PARAM_FIELDS_SUBSCRIBED_UE_AMBR          "subscribedUeAmbr"
@@ -614,6 +624,25 @@ typedef struct ogs_sbi_discovery_option_s {
     OpenAPI_list_t *tai_list;               /* OpenAPI_tai_t */
     char *mbsmf_serving_area;
     char *required_pfcp_features;
+
+    /* Of the only service of service_names */
+    char *supported_features;
+    char *amf_region_id;
+    char *amf_set_id;
+
+    /* What is preferred, if any NF that matches the rest has it */
+    struct ogs_sbi_discovery_option_s *preferred_tai;   /* only its tai */
+    char *preferred_locality;
+    OpenAPI_list_t *preferred_nf_instances;         /* char * */
+    OpenAPI_list_t *preferred_collocated_nf_types;  /* char * */
+    cJSON *preferred_features;  /* SupportedFeatures of each service name */
+
+    /*
+     * Only in the SCP: the parameters that it does not know, for the NRF, and
+     * then the NF instances that this returned, that are the ones to choose
+     */
+    ogs_hash_t *other_params;
+    OpenAPI_list_t *returned_nf_instances;          /* char * */
 
     uint64_t requester_features;
 } ogs_sbi_discovery_option_t;

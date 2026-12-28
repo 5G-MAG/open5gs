@@ -1062,6 +1062,15 @@ bool nrf_nnrf_handle_nf_profile_retrieval(
     return true;
 }
 
+static int find_candidates(
+        ogs_sbi_candidate_t *candidates, const ogs_sbi_message_t *recvmsg);
+static void lower_priority_of_other_localities(
+        OpenAPI_search_result_t *SearchResult,
+        const ogs_sbi_discovery_option_t *discovery_option);
+static OpenAPI_preferred_search_t *preferred_search(
+        const OpenAPI_search_result_t *SearchResult,
+        const ogs_sbi_discovery_option_t *discovery_option);
+
 bool nrf_nnrf_handle_nf_discover(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -1073,8 +1082,9 @@ bool nrf_nnrf_handle_nf_discover(
     OpenAPI_search_result_t *SearchResult = NULL;
     OpenAPI_nf_profile_t *NFProfile = NULL;
     OpenAPI_lnode_t *node = NULL;
+    ogs_sbi_candidate_t *candidates = NULL;
     uint64_t features = 0;
-    int i;
+    int i, num, num_of_returned;
 
     ogs_assert(stream);
     ogs_assert(recvmsg);
@@ -1222,6 +1232,7 @@ bool nrf_nnrf_handle_nf_discover(
     OGS_SBI_FEATURES_SET(features, OGS_SBI_NNRF_DISC_SERVICE_MAP);
     OGS_SBI_FEATURES_SET(features, OGS_SBI_NNRF_DISC_QUERY_UPF_PFCP);
     OGS_SBI_FEATURES_SET(features, OGS_SBI_NNRF_DISC_QUERY_MBS);
+    OGS_SBI_FEATURES_SET(features, OGS_SBI_NNRF_DISC_COLLOCATED_NF_SELECTION);
     OGS_SBI_FEATURES_SET(features, OGS_SBI_NNRF_DISC_QUERY_TAI_LIST);
     SearchResult->nrf_supported_features = ogs_uint64_to_string(features);
     ogs_assert(SearchResult->nrf_supported_features);
@@ -1229,36 +1240,19 @@ bool nrf_nnrf_handle_nf_discover(
     SearchResult->nf_instances = OpenAPI_list_create();
     ogs_assert(SearchResult->nf_instances);
 
-    i = 0;
-    ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
-        if (NF_INSTANCE_EXCLUDED_FROM_DISCOVERY(nf_instance))
-            continue;
+    num = ogs_list_count(&ogs_sbi_self()->nf_instance_list);
+    candidates = ogs_calloc(num + 1, sizeof(*candidates));
+    ogs_assert(candidates);
+    num = find_candidates(candidates, recvmsg);
+    num_of_returned = num;
+    if (recvmsg->param.limit > 0 && num > recvmsg->param.limit) {
+        num_of_returned = recvmsg->param.limit;
+        SearchResult->is_num_nf_inst_complete = true;
+        SearchResult->num_nf_inst_complete = num;
+    }
 
-        /*
-         * TS 29.510 V19.8.0 table 6.1.6.3.7-1: “An NF instance cannot be
-         * discovered by other NFs if the NF status is set to "SUSPENDED" or
-         * "UNDISCOVERABLE".”
-         */
-        if (nf_instance->nf_status == OpenAPI_nf_status_SUSPENDED ||
-            nf_instance->nf_status == OpenAPI_nf_status_UNDISCOVERABLE)
-            continue;
-
-        if (nf_instance->nf_type != recvmsg->param.target_nf_type)
-            continue;
-
-        if (ogs_sbi_nf_instance_is_allowed_nf_type(
-                nf_instance, recvmsg->param.requester_nf_type) == false)
-            continue;
-
-        if (discovery_option &&
-            ogs_sbi_discovery_option_is_matched(
-                nf_instance,
-                recvmsg->param.requester_nf_type,
-                discovery_option) == false)
-            continue;
-
-        if (recvmsg->param.limit && i >= recvmsg->param.limit)
-            break;
+    for (i = 0; i < num_of_returned; i++) {
+        nf_instance = candidates[i].item;
 
         ogs_info("[%s:%d] NF-Discovered [NF-Type:%s,NF-Status:%s,"
                 "IPv4:%d,IPv6:%d,FQDN:%s]", nf_instance->id, i,
@@ -1280,11 +1274,14 @@ bool nrf_nnrf_handle_nf_discover(
         }
 
         OpenAPI_list_add(SearchResult->nf_instances, NFProfile);
-
-        i++;
     }
 
-    if (recvmsg->param.limit) SearchResult->num_nf_inst_complete = i;
+    if (discovery_option) {
+        lower_priority_of_other_localities(SearchResult, discovery_option);
+        SearchResult->preferred_search =
+            preferred_search(SearchResult, discovery_option);
+    }
+    ogs_free(candidates);
 
     memset(&sendmsg, 0, sizeof(sendmsg));
 
@@ -1512,9 +1509,244 @@ cleanup:
         ogs_free(sendmsg.http.cache_control);
 
     ogs_free(SearchResult->nrf_supported_features);
+    OpenAPI_preferred_search_free(SearchResult->preferred_search);
     ogs_free(SearchResult);
 
     return true;
+}
+
+/*
+ * The NF instances that match the query, less those without something
+ * preferred that others have; first those to choose first
+ */
+static bool goes_before(const ogs_sbi_candidate_t *a,
+        const ogs_sbi_candidate_t *b,
+        const ogs_sbi_discovery_option_t *discovery_option);
+
+static int find_matching(
+        ogs_sbi_candidate_t *candidates, const ogs_sbi_message_t *recvmsg);
+
+static int find_candidates(
+        ogs_sbi_candidate_t *candidates, const ogs_sbi_message_t *recvmsg)
+{
+    ogs_sbi_discovery_option_t *discovery_option =
+        recvmsg->param.discovery_option;
+    int i, j, num = find_matching(candidates, recvmsg);
+
+    if (discovery_option)
+        num = ogs_sbi_candidate_prefer(candidates, num, discovery_option,
+                OGS_SBI_PREFERENCE_LOCALITY - 1);
+
+    for (i = 1; i < num; i++) {
+        ogs_sbi_candidate_t candidate = candidates[i];
+
+        for (j = i; j && goes_before(
+                    &candidate, &candidates[j - 1], discovery_option); j--)
+            candidates[j] = candidates[j - 1];
+        candidates[j] = candidate;
+    }
+    return num;
+}
+
+static int find_matching(
+        ogs_sbi_candidate_t *candidates, const ogs_sbi_message_t *recvmsg)
+{
+    ogs_sbi_discovery_option_t *discovery_option =
+        recvmsg->param.discovery_option;
+    ogs_sbi_nf_instance_t *nf_instance = NULL;
+    int num = 0;
+
+    ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
+        if (NF_INSTANCE_EXCLUDED_FROM_DISCOVERY(nf_instance))
+            continue;
+
+        /*
+         * TS 29.510 V19.8.0 table 6.1.6.3.7-1: “An NF instance cannot be
+         * discovered by other NFs if the NF status is set to "SUSPENDED" or
+         * "UNDISCOVERABLE".”
+         */
+        if (nf_instance->nf_status == OpenAPI_nf_status_SUSPENDED ||
+            nf_instance->nf_status == OpenAPI_nf_status_UNDISCOVERABLE)
+            continue;
+
+        if (nf_instance->nf_type != recvmsg->param.target_nf_type)
+            continue;
+
+        if (ogs_sbi_nf_instance_is_allowed_nf_type(
+                nf_instance, recvmsg->param.requester_nf_type) == false)
+            continue;
+
+        if (discovery_option &&
+            ogs_sbi_discovery_option_is_matched(
+                nf_instance,
+                recvmsg->param.requester_nf_type,
+                discovery_option) == false)
+            continue;
+
+        ogs_sbi_candidate_from_nf_instance(
+                &candidates[num++], nf_instance, discovery_option);
+    }
+    return num;
+}
+
+static bool goes_before(const ogs_sbi_candidate_t *a,
+        const ogs_sbi_candidate_t *b,
+        const ogs_sbi_discovery_option_t *discovery_option)
+{
+    bool is_near[2] = { false, false };
+
+    if (discovery_option) {
+        is_near[0] = ogs_sbi_preference_is_matched(
+                a->item, discovery_option, OGS_SBI_PREFERENCE_LOCALITY);
+        is_near[1] = ogs_sbi_preference_is_matched(
+                b->item, discovery_option, OGS_SBI_PREFERENCE_LOCALITY);
+    }
+    if (is_near[0] != is_near[1])
+        return is_near[0];
+    if (a->priority != b->priority)
+        return a->priority < b->priority;
+    return a->info_priority < b->info_priority;
+}
+
+/*
+ * TS 29.510 V19.8.0 table 6.2.3.2.3.1-1: “The NRF should set a lower priority
+ * for any additional NFs on the response not matching the preferred target NF
+ * location than those matching the preferred target NF location.”
+ */
+static bool is_returned_with(const OpenAPI_nf_profile_t *NFProfile,
+        const ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_preference_e preference);
+static int add_to_priority(OpenAPI_nf_profile_t *NFProfile, int offset);
+
+static void lower_priority_of_other_localities(
+        OpenAPI_search_result_t *SearchResult,
+        const ogs_sbi_discovery_option_t *discovery_option)
+{
+    OpenAPI_lnode_t *node = NULL;
+    int priority, last = -1;
+
+    if (!ogs_sbi_preference_is_present(
+                discovery_option, OGS_SBI_PREFERENCE_LOCALITY))
+        return;
+
+    OpenAPI_list_for_each(SearchResult->nf_instances, node)
+        if (is_returned_with(node->data,
+                    discovery_option, OGS_SBI_PREFERENCE_LOCALITY)) {
+            priority = add_to_priority(node->data, 0);
+            last = ogs_max(last, priority);
+        }
+
+    SearchResult->is_altered_priority_ind = true;
+    OpenAPI_list_for_each(SearchResult->nf_instances, node) {
+        if (last < 0 || is_returned_with(node->data,
+                    discovery_option, OGS_SBI_PREFERENCE_LOCALITY))
+            continue;
+        add_to_priority(node->data, last + 1);
+        SearchResult->altered_priority_ind = true;
+    }
+}
+
+static bool is_returned_with(const OpenAPI_nf_profile_t *NFProfile,
+        const ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_preference_e preference)
+{
+    ogs_sbi_nf_instance_t *nf_instance =
+        ogs_sbi_nf_instance_find(NFProfile->nf_instance_id);
+
+    return nf_instance && ogs_sbi_preference_is_matched(
+            nf_instance, discovery_option, preference);
+}
+
+/* Returns the highest value, that is, the lowest priority, that remains */
+static int add_to_service_priority(OpenAPI_nf_service_t *NFService, int offset);
+
+static int add_to_priority(OpenAPI_nf_profile_t *NFProfile, int offset)
+{
+    OpenAPI_lnode_t *node = NULL;
+    int highest, priority;
+
+    NFProfile->priority = ogs_min(NFProfile->priority + offset, UINT16_MAX);
+    highest = NFProfile->priority;
+    OpenAPI_list_for_each(NFProfile->nf_services, node) {
+        priority = add_to_service_priority(node->data, offset);
+        highest = ogs_max(highest, priority);
+    }
+    OpenAPI_list_for_each(NFProfile->nf_service_list, node) {
+        OpenAPI_map_t *map = node->data;
+
+        priority = add_to_service_priority(map->value, offset);
+        highest = ogs_max(highest, priority);
+    }
+    return highest;
+}
+
+static int add_to_service_priority(OpenAPI_nf_service_t *NFService, int offset)
+{
+    NFService->priority = ogs_min(NFService->priority + offset, UINT16_MAX);
+    return NFService->priority;
+}
+
+/*
+ * TS 29.510 V19.8.0 table 6.2.6.2.2-1: “This IE shall be present to indicate
+ * whether all the returned NFProfiles match the preferred query parameters, if
+ * the discovery request contains any of the query parameter defined in the
+ * PreferredSearch data type.”
+ */
+static OpenAPI_preferred_search_t *preferred_search(
+        const OpenAPI_search_result_t *SearchResult,
+        const ogs_sbi_discovery_option_t *discovery_option)
+{
+    OpenAPI_preferred_search_t *PreferredSearch = NULL;
+    int num[OGS_SBI_NUM_OF_PREFERENCE];
+    int all = SearchResult->nf_instances->count;
+    ogs_sbi_preference_e preference;
+    OpenAPI_lnode_t *node = NULL;
+
+    PreferredSearch = ogs_calloc(1, sizeof(*PreferredSearch));
+    ogs_assert(PreferredSearch);
+
+    for (preference = 0; preference < OGS_SBI_NUM_OF_PREFERENCE; preference++) {
+        num[preference] = 0;
+        OpenAPI_list_for_each(SearchResult->nf_instances, node)
+            if (is_returned_with(node->data, discovery_option, preference))
+                num[preference]++;
+    }
+
+    if (discovery_option->preferred_tai) {
+        PreferredSearch->is_preferred_tai_match_ind = true;
+        PreferredSearch->preferred_tai_match_ind =
+            num[OGS_SBI_PREFERENCE_TAI] == all;
+    }
+    if (discovery_option->preferred_locality) {
+        PreferredSearch->is_preferred_locality_match_ind = true;
+        PreferredSearch->preferred_locality_match_ind =
+            num[OGS_SBI_PREFERENCE_LOCALITY] > 0;
+        PreferredSearch->is_other_locality_ind = true;
+        PreferredSearch->other_locality_ind =
+            num[OGS_SBI_PREFERENCE_LOCALITY] < all;
+    }
+    if (discovery_option->preferred_collocated_nf_types) {
+        PreferredSearch->is_preferred_collocated_nf_type_ind = true;
+        PreferredSearch->preferred_collocated_nf_type_ind =
+            num[OGS_SBI_PREFERENCE_COLLOCATED_NF_TYPES] == all;
+    }
+    if (discovery_option->preferred_features) {
+        PreferredSearch->is_preferred_features_match_ind = true;
+        PreferredSearch->preferred_features_match_ind =
+            num[OGS_SBI_PREFERENCE_FEATURES] > 0;
+        PreferredSearch->is_no_preferred_features_ind = true;
+        PreferredSearch->no_preferred_features_ind =
+            num[OGS_SBI_PREFERENCE_FEATURES] < all;
+    }
+
+    if (!PreferredSearch->is_preferred_tai_match_ind &&
+        !PreferredSearch->is_preferred_locality_match_ind &&
+        !PreferredSearch->is_preferred_collocated_nf_type_ind &&
+        !PreferredSearch->is_preferred_features_match_ind) {
+        ogs_free(PreferredSearch);
+        return NULL;
+    }
+    return PreferredSearch;
 }
 
 static int discover_handler(

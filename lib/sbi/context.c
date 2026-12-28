@@ -711,6 +711,8 @@ static int parse_nf_instance_config(ogs_yaml_iter_t *parent)
             number = &self.nf_profile.priority;
         else if (!strcmp(key, "capacity"))
             number = &self.nf_profile.capacity;
+        else if (!strcmp(key, "locality"))
+            self.nf_profile.locality = v;
         else
             ogs_warn("unknown key `%s`", key);
 
@@ -1514,6 +1516,10 @@ void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance)
         ogs_free(nf_instance->fqdn);
     nf_instance->fqdn = NULL;
 
+    if (nf_instance->locality)
+        ogs_free(nf_instance->locality);
+    nf_instance->locality = NULL;
+
     for (i = 0; i < nf_instance->num_of_ipv4; i++) {
         if (nf_instance->ipv4[i])
             ogs_freeaddrinfo(nf_instance->ipv4[i]);
@@ -1635,6 +1641,9 @@ static ogs_sbi_nf_instance_t *select_nf_instance(
             ogs_sbi_candidate_from_nf_instance(
                     &candidates[num++], nf_instance, discovery_option);
 
+    if (discovery_option)
+        num = ogs_sbi_candidate_prefer(
+                candidates, num, discovery_option, OGS_SBI_PREFERENCE_LOCALITY);
     nf_instance = ogs_sbi_candidate_select(candidates, num, ogs_random32());
     ogs_free(candidates);
     return nf_instance;
@@ -2182,6 +2191,10 @@ void ogs_sbi_nf_instance_build_default(ogs_sbi_nf_instance_t *nf_instance)
 
     nf_instance->priority = ogs_sbi_self()->nf_profile.priority;
     nf_instance->capacity = ogs_sbi_self()->nf_profile.capacity;
+    if (ogs_sbi_self()->nf_profile.locality) {
+        nf_instance->locality = ogs_strdup(ogs_sbi_self()->nf_profile.locality);
+        ogs_assert(nf_instance->locality);
+    }
 
     hostname = NULL;
     for (server = ogs_sbi_server_first();
@@ -2580,6 +2593,22 @@ bool ogs_sbi_discovery_option_is_matched(
         if (!nssai_allowed)
             return false;
     }
+
+    if (discovery_option->returned_nf_instances) {
+        OpenAPI_lnode_t *node = NULL;
+
+        OpenAPI_list_for_each(discovery_option->returned_nf_instances, node)
+            if (!strcmp(node->data, nf_instance->id))
+                break;
+        if (!node)
+            return false;
+    }
+
+    if (!ogs_sbi_discovery_option_features_are_matched(
+                nf_instance, discovery_option) ||
+        !ogs_sbi_discovery_option_amf_set_is_matched(
+                nf_instance, discovery_option))
+        return false;
 
     if (nf_instance->nf_type == OpenAPI_nf_type_AMF &&
             !ogs_sbi_discovery_option_amf_tais_are_matched(nf_instance, discovery_option))
@@ -3006,6 +3035,11 @@ ogs_sbi_xact_t *ogs_sbi_xact_add(
         ogs_sbi_discovery_option_add_service_names(
                 discovery_option, service_name);
     }
+    /* TS 29.510 V19.8.0 clause 6.2.3.2.3.1, NOTE 25 of the table */
+    if (!discovery_option->preferred_locality &&
+        ogs_sbi_self()->nf_profile.locality)
+        ogs_sbi_discovery_option_set_preferred_locality(
+                discovery_option, ogs_sbi_self()->nf_profile.locality);
     xact->discovery_option = discovery_option;
 
     xact->t_response = ogs_timer_add(

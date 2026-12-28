@@ -85,6 +85,8 @@ void ogs_sbi_discovery_option_add_tai(
 /* Those present are set in \p hash: the query parameters of a request, or with a \p prefix its HTTP headers */
 void ogs_sbi_discovery_option_set_mbs_params(
         const ogs_sbi_discovery_option_t *discovery_option, ogs_hash_t *hash, const char *prefix);
+/* One of them, with the value \p v, which it takes */
+void ogs_sbi_discovery_option_set_param(ogs_hash_t *hash, const char *prefix, const char *name, char *v);
 /* Returns false when \p name is none of them */
 bool ogs_sbi_discovery_option_parse_mbs_param(
         ogs_sbi_discovery_option_t *discovery_option, const char *name, char *v, bool *is_valid);

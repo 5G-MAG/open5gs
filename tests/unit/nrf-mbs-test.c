@@ -476,6 +476,96 @@ static int nrf_context_setup(void)
     return ogs_sbi_context_parse_config("nrf", NULL, "scp");
 }
 
+/* The NF instances returned, by the last digit of their identifiers, in their order */
+static const char *found(OpenAPI_nf_type_e target, const char *query)
+{
+    static char ids[16];
+    OpenAPI_lnode_t *node = NULL;
+    size_t num = 0;
+
+    memset(ids, 0, sizeof(ids));
+    discover(target, query);
+    if (last_result)
+        OpenAPI_list_for_each(last_result->nf_instances, node) {
+            OpenAPI_nf_profile_t *profile = node->data;
+
+            ids[num++] = profile->nf_instance_id[strlen(profile->nf_instance_id) - 1];
+        }
+    return ids;
+}
+
+static OpenAPI_nf_profile_t *returned(int i)
+{
+    return OpenAPI_list_find(last_result->nf_instances, i)->data;
+}
+
+static void test_preferences(void)
+{
+#define ID(digit) "44444444-4444-4444-8444-44444444444" digit
+#define SERVICE(attributes) "\"nfServices\":[{\"serviceInstanceId\":\"1\",\"serviceName\":\"nmbsmf-mbssession\",\"scheme\":\"http\"," \
+    "\"nfServiceStatus\":\"REGISTERED\",\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}]" attributes "}]"
+#define LIST(tac) "\"mbSmfInfoList\":{\"1\":{\"taiList\":[" TAI(tac) "]}}"
+    ogs_sbi_nf_instance_t *nfs[] = {
+        register_nf(ID("1"), "MB_SMF", "\"priority\":3,\"locality\":\"south\"," LIST("000001") "," SERVICE(",\"priority\":3")),
+        register_nf(ID("2"), "MB_SMF", "\"priority\":7,\"locality\":\"north\"," LIST("000002") "," SERVICE(",\"priority\":9,\"supportedFeatures\":\"2\"")),
+        register_nf(ID("3"), "MB_SMF", "\"priority\":2,\"locality\":\"east\"," LIST("000003") "," SERVICE(",\"priority\":2")
+                ",\"collocatedNfInstances\":[{\"nfInstanceId\":\"" ID("9") "\",\"nfType\":\"SMF\"}]"),
+    };
+    OpenAPI_preferred_search_t *search = NULL;
+    int i;
+
+    /* Without any, by priority, and nothing is said about them */
+    CHECK(!strcmp(found(OpenAPI_nf_type_MB_SMF, "{}"), "312"));
+    CHECK(last_result->preferred_search == NULL && !last_result->is_altered_priority_ind && !last_result->is_num_nf_inst_complete);
+    CHECK(OGS_SBI_FEATURES_IS_SET(ogs_uint64_from_string_hexadecimal(last_result->nrf_supported_features), OGS_SBI_NNRF_DISC_COLLOCATED_NF_SELECTION));
+
+    CHECK(!strcmp(found(OpenAPI_nf_type_MB_SMF, "{\"limit\":2}"), "31"));
+    CHECK(last_result->is_num_nf_inst_complete && last_result->num_nf_inst_complete == 3);
+    CHECK(!strcmp(found(OpenAPI_nf_type_MB_SMF, "{\"limit\":3}"), "312") && !last_result->is_num_nf_inst_complete);
+
+    /* The others are returned with a lower priority than those of the locality */
+    CHECK(!strcmp(found(OpenAPI_nf_type_MB_SMF, "{\"preferred-locality\":\"north\"}"), "231"));
+    CHECK(last_result->is_altered_priority_ind && last_result->altered_priority_ind);
+    CHECK(returned(0)->locality && !strcmp(returned(0)->locality, "north") && returned(0)->priority == 7);
+    CHECK(returned(1)->priority == 12 && returned(2)->priority == 13);
+    CHECK(((OpenAPI_nf_service_t *)returned(1)->nf_services->first->data)->priority == 12);
+    search = last_result->preferred_search;
+    CHECK(search && search->preferred_locality_match_ind && search->is_other_locality_ind && search->other_locality_ind);
+    CHECK(search && !search->is_preferred_tai_match_ind && !search->is_preferred_features_match_ind);
+    CHECK(!strcmp(found(OpenAPI_nf_type_MB_SMF, "{\"preferred-locality\":\"west\"}"), "312"));
+    CHECK(last_result->is_altered_priority_ind && !last_result->altered_priority_ind && returned(0)->priority == 2);
+    search = last_result->preferred_search;
+    CHECK(search && search->is_preferred_locality_match_ind && !search->preferred_locality_match_ind && search->other_locality_ind);
+    CHECK(!strcmp(found(OpenAPI_nf_type_MB_SMF, "{\"preferred-locality\":\"north\",\"limit\":1}"), "2"));
+    CHECK(last_result->preferred_search && !last_result->preferred_search->other_locality_ind && !last_result->altered_priority_ind);
+
+    CHECK(!strcmp(found(OpenAPI_nf_type_MB_SMF, "{\"preferred-tai\":" TAI("000001") "}"), "1"));
+    CHECK(last_result->preferred_search && last_result->preferred_search->preferred_tai_match_ind);
+    CHECK(!strcmp(found(OpenAPI_nf_type_MB_SMF, "{\"preferred-tai\":" TAI("000009") "}"), "312"));
+    search = last_result->preferred_search;
+    CHECK(search && search->is_preferred_tai_match_ind && !search->preferred_tai_match_ind);
+
+    CHECK(!strcmp(found(OpenAPI_nf_type_MB_SMF, "{\"preferred-features\":{\"nmbsmf-mbssession\":\"2\"}}"), "2"));
+    search = last_result->preferred_search;
+    CHECK(search && search->preferred_features_match_ind && search->is_no_preferred_features_ind && !search->no_preferred_features_ind);
+    CHECK(!strcmp(found(OpenAPI_nf_type_MB_SMF, "{\"service-names\":\"nmbsmf-mbssession\",\"supported-features\":\"2\"}"), "2"));
+    CHECK(!strcmp(found(OpenAPI_nf_type_MB_SMF, "{\"service-names\":\"nmbsmf-mbssession\",\"supported-features\":\"4\"}"), ""));
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"supported-features\":\"x\"}") == -1);
+
+    CHECK(!strcmp(found(OpenAPI_nf_type_MB_SMF, "{\"preferred-collocated-nf-types\":\"SMF\"}"), "3"));
+    CHECK(last_result->preferred_search && last_result->preferred_search->preferred_collocated_nf_type_ind);
+    CHECK(!strcmp(found(OpenAPI_nf_type_MB_SMF, "{\"preferred-nf-instances\":\"" ID("2") "," ID("8") "\"}"), "2"));
+    CHECK(last_result->preferred_search == NULL);
+    /* The other parameters are before what is preferred */
+    CHECK(!strcmp(found(OpenAPI_nf_type_MB_SMF, "{\"preferred-nf-instances\":\"" ID("2") "\",\"tai-list\":[" TAI("000001") "]}"), "1"));
+
+    for (i = 0; i < OGS_ARRAY_SIZE(nfs); i++)
+        ogs_sbi_nf_instance_remove(nfs[i]);
+#undef ID
+#undef SERVICE
+#undef LIST
+}
+
 int main(void)
 {
     if (nrf_context_setup() != OGS_OK) {
@@ -491,6 +581,7 @@ int main(void)
     test_mb_upf_is_discovered_by_area_and_features();
     test_amf_is_discovered_by_a_list_of_tais();
     test_parameters_are_sent_and_read();
+    test_preferences();
 
     printf("nrf-mbs: %d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;

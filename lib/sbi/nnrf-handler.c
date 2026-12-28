@@ -110,6 +110,8 @@ bool ogs_nnrf_nfm_handle_nf_profile(
 
     if (NFProfile->fqdn)
         nf_instance->fqdn = ogs_strdup(NFProfile->fqdn);
+    if (NFProfile->locality)
+        nf_instance->locality = ogs_strdup(NFProfile->locality);
 
     nf_instance->priority = NFProfile->is_priority ?
         NFProfile->priority : OGS_SBI_DEFAULT_PRIORITY;

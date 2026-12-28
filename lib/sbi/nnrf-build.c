@@ -191,6 +191,8 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
 
     if (nf_instance->fqdn)
         NFProfile->fqdn = ogs_strdup(nf_instance->fqdn);
+    if (nf_instance->locality)
+        NFProfile->locality = ogs_strdup(nf_instance->locality);
 
     NFProfile->is_priority = true;
     NFProfile->priority = nf_instance->priority;
@@ -489,6 +491,8 @@ void ogs_nnrf_nfm_free_nf_profile(OpenAPI_nf_profile_t *NFProfile)
 
     if (NFProfile->fqdn)
         ogs_free(NFProfile->fqdn);
+    if (NFProfile->locality)
+        ogs_free(NFProfile->locality);
 
     if (NFProfile->collocated_nf_instances) {
         OpenAPI_list_for_each(NFProfile->collocated_nf_instances, node)

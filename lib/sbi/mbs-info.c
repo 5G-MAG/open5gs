@@ -482,7 +482,6 @@ void ogs_sbi_discovery_option_add_tai(
 static char *build_json_array(OpenAPI_list_t *list, cJSON *(*convert)(void *item));
 static cJSON *convert_mbs_session_id(void *item);
 static cJSON *convert_tai(void *item);
-static void set_param(ogs_hash_t *hash, const char *prefix, const char *name, char *v);
 
 void ogs_sbi_discovery_option_set_mbs_params(
         const ogs_sbi_discovery_option_t *discovery_option, ogs_hash_t *hash, const char *prefix)
@@ -491,17 +490,19 @@ void ogs_sbi_discovery_option_set_mbs_params(
     ogs_assert(hash);
 
     if (discovery_option->mbs_session_id_list)
-        set_param(hash, prefix, OGS_SBI_PARAM_MBS_SESSION_ID_LIST,
+        ogs_sbi_discovery_option_set_param(hash, prefix, OGS_SBI_PARAM_MBS_SESSION_ID_LIST,
                 build_json_array(discovery_option->mbs_session_id_list, convert_mbs_session_id));
     if (discovery_option->area_session_id_presence)
-        set_param(hash, prefix, OGS_SBI_PARAM_AREA_SESSION_ID,
+        ogs_sbi_discovery_option_set_param(hash, prefix, OGS_SBI_PARAM_AREA_SESSION_ID,
                 ogs_msprintf("%d", discovery_option->area_session_id));
     if (discovery_option->tai_list)
-        set_param(hash, prefix, OGS_SBI_PARAM_TAI_LIST, build_json_array(discovery_option->tai_list, convert_tai));
+        ogs_sbi_discovery_option_set_param(hash, prefix, OGS_SBI_PARAM_TAI_LIST,
+                build_json_array(discovery_option->tai_list, convert_tai));
     if (discovery_option->mbsmf_serving_area)
-        set_param(hash, prefix, OGS_SBI_PARAM_MBSMF_SERVING_AREA, ogs_strdup(discovery_option->mbsmf_serving_area));
+        ogs_sbi_discovery_option_set_param(hash, prefix, OGS_SBI_PARAM_MBSMF_SERVING_AREA,
+                ogs_strdup(discovery_option->mbsmf_serving_area));
     if (discovery_option->required_pfcp_features)
-        set_param(hash, prefix, OGS_SBI_PARAM_REQUIRED_PFCP_FEATURES,
+        ogs_sbi_discovery_option_set_param(hash, prefix, OGS_SBI_PARAM_REQUIRED_PFCP_FEATURES,
                 ogs_strdup(discovery_option->required_pfcp_features));
 }
 
@@ -530,7 +531,7 @@ static cJSON *convert_tai(void *item)
 }
 
 /* The value of an HTTP header is encoded here, that of a query parameter by the client. Takes \p v. */
-static void set_param(ogs_hash_t *hash, const char *prefix, const char *name, char *v)
+void ogs_sbi_discovery_option_set_param(ogs_hash_t *hash, const char *prefix, const char *name, char *v)
 {
     char *key = ogs_msprintf("%s%s", prefix ? prefix : "", name);
 

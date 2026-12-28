@@ -253,8 +253,232 @@ static void test_registered_profile(void)
     ogs_assert(profile && profile->nf_services && profile->nf_services->count == 1);
     service = profile->nf_services->first->data;
     CHECK(profile->is_priority && profile->priority == 12 && profile->is_capacity && profile->capacity == 65535);
+    CHECK(profile->locality && !strcmp(profile->locality, "north"));
     CHECK(service->is_priority && service->priority == 12 && service->is_capacity && service->capacity == 65535);
     ogs_nnrf_nfm_free_nf_profile(profile);
+}
+
+/* === Query parameters === */
+
+/* The parameters of a request that has these ones, given as in the URI; NULL if they are not valid */
+static ogs_sbi_discovery_option_t *parse(const char *name, const char *value)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    char *v = ogs_strdup(value);
+    bool is_valid = false;
+
+    CHECK(ogs_sbi_discovery_option_parse_more_param(option, name, v, &is_valid));
+    ogs_free(v);
+    if (is_valid)
+        return option;
+    ogs_sbi_discovery_option_free(option);
+    return NULL;
+}
+
+static bool is_valid(const char *name, const char *value)
+{
+    ogs_sbi_discovery_option_t *option = parse(name, value);
+
+    if (!option)
+        return false;
+    ogs_sbi_discovery_option_free(option);
+    return true;
+}
+
+#define TAI(tac) "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"" tac "\"}"
+
+static void test_query_parameters(void)
+{
+    static const struct { const char *name, *value; } params[] = {
+        { "supported-features", "1a" }, { "amf-region-id", "02" }, { "amf-set-id", "3fF" }, { "preferred-tai", TAI("000001") },
+        { "preferred-locality", "north & east" }, { "preferred-nf-instances", ID_A "," ID_B },
+        { "preferred-collocated-nf-types", "SMF,UPF" }, { "preferred-features", "{\"nmbsmf-mbssession\":\"2\"}" },
+    };
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new(), *read = NULL;
+    ogs_hash_index_t *hi = NULL;
+    int i, headers;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(params); i++) {
+        bool valid = false;
+
+        CHECK(ogs_sbi_discovery_option_parse_more_param(option, params[i].name, (char *)params[i].value, &valid) && valid);
+    }
+    for (headers = 0; headers < 2; headers++) {
+        const char *prefix = headers ? OGS_SBI_CUSTOM_DISCOVERY_COMMON : NULL;
+        ogs_hash_t *hash = ogs_hash_make(), *again = ogs_hash_make();
+
+        ogs_sbi_discovery_option_set_more_params(option, hash, prefix);
+        CHECK(ogs_hash_count(hash) == OGS_ARRAY_SIZE(params));
+        read = ogs_sbi_discovery_option_new();
+        for (hi = ogs_hash_first(hash); hi; hi = ogs_hash_next(hi)) {
+            bool valid = false;
+
+            CHECK(ogs_sbi_discovery_option_parse_more_param(read,
+                        (char *)ogs_hash_this_key(hi) + (prefix ? strlen(prefix) : 0), ogs_hash_this_val(hi), &valid) && valid);
+        }
+        ogs_sbi_discovery_option_set_more_params(read, again, NULL);
+        for (i = 0; i < OGS_ARRAY_SIZE(params); i++) {
+            char *v = ogs_sbi_header_get(again, params[i].name);
+
+            CHECK(v && !strcmp(v, params[i].value));
+        }
+        ogs_sbi_discovery_option_free(read);
+        ogs_sbi_http_hash_free(hash);
+        ogs_sbi_http_hash_free(again);
+    }
+    ogs_sbi_discovery_option_free(option);
+
+    CHECK(!is_valid("supported-features", "xyz") && is_valid("supported-features", "00f"));
+    CHECK(!is_valid("amf-region-id", "1") && !is_valid("amf-region-id", "123") && !is_valid("amf-region-id", "g1"));
+    CHECK(!is_valid("amf-set-id", "400") && !is_valid("amf-set-id", "01") && is_valid("amf-set-id", "001"));
+    CHECK(!is_valid("preferred-tai", "1") && !is_valid("preferred-nf-instances", "") && !is_valid("preferred-collocated-nf-types", ","));
+    CHECK(!is_valid("preferred-features", "{}") && !is_valid("preferred-features", "{\"nmbsmf-tmgi\":2}") &&
+            !is_valid("preferred-features", "{\"nmbsmf-tmgi\":\"x\"}") && !is_valid("preferred-features", "[\"2\"]"));
+}
+
+static ogs_sbi_request_t *build_request(void *context, void *data)
+{
+    ogs_sbi_message_t message;
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_GET;
+    message.h.service.name = (char *)"nmbsmf-mbssession";
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)"mbs-sessions";
+    return ogs_sbi_build_request(&message);
+}
+
+/* They are sent to the NRF, or to the SCP that does the discovery */
+static void test_parameters_of_a_discovery(void)
+{
+    static ogs_sbi_object_t object;
+    ogs_sbi_nf_instance_t *scp = ogs_sbi_nf_instance_add();
+    ogs_sbi_client_t *next_hop = ogs_sbi_client_from_uri("http://127.0.0.1:7872");
+    ogs_sbi_discovery_option_t *option = parse("supported-features", "3");
+    ogs_sbi_request_t *request = ogs_nnrf_disc_build_discover(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, option);
+    ogs_sbi_xact_t *xact = NULL;
+    const char *value = NULL;
+
+    ogs_assert(request && next_hop);
+    value = ogs_sbi_header_get(request->http.params, "supported-features");
+    CHECK(value && !strcmp(value, "3"));
+    ogs_sbi_request_free(request);
+
+    ogs_sbi_nf_instance_set_type(scp, OpenAPI_nf_type_SCP);
+    OGS_SBI_SETUP_CLIENT(scp, next_hop);
+    ogs_sbi_self()->scp_instance = scp;
+
+    /* The locality of the configuration is the one that is preferred */
+    xact = ogs_sbi_xact_add(0, &object, OpenAPI_service_name_nmbsmf_mbssession, option, build_request, NULL, NULL);
+    ogs_assert(xact);
+    CHECK(option->preferred_locality && !strcmp(option->preferred_locality, "north"));
+    CHECK(ogs_sbi_discover_and_send(xact) == OGS_OK);
+    value = ogs_sbi_header_get(xact->request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_COMMON "supported-features");
+    CHECK(value && !strcmp(value, "3"));
+    value = ogs_sbi_header_get(xact->request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_COMMON "preferred-locality");
+    CHECK(value && !strcmp(value, "north"));
+    ogs_sbi_xact_remove(xact);
+
+    option = parse("preferred-locality", "south");
+    xact = ogs_sbi_xact_add(0, &object, OpenAPI_service_name_nmbsmf_mbssession, option, build_request, NULL, NULL);
+    ogs_assert(xact);
+    CHECK(!strcmp(option->preferred_locality, "south"));
+    ogs_sbi_xact_remove(xact);
+
+    ogs_sbi_client_stop_all();
+    ogs_sbi_self()->scp_instance = NULL;
+    ogs_sbi_nf_instance_remove(scp);
+}
+
+static bool is_matched(ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_discovery_option_t *option)
+{
+    return ogs_sbi_discovery_option_is_matched(nf_instance, OpenAPI_nf_type_SMF, option);
+}
+
+static void test_required_features(void)
+{
+    ogs_sbi_nf_instance_t *a = nf(ID_A, "MB_SMF", SERVICES(SERVICE("a", ",\"supportedFeatures\":\"100A\"")));
+    ogs_sbi_nf_instance_t *b = nf(ID_B, "MB_SMF", SERVICES(SERVICE("b", "")));
+    static const struct { const char *features; bool a, b; } cases[] = {
+        { "2", true, false }, { "0000008", true, false }, { "a", true, false }, { "1002", true, false }, { "0", true, true },
+        { "1", false, false }, { "3", false, false }, { "21000", false, false }, { "", true, true },
+    };
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        ogs_sbi_discovery_option_t *option = parse("supported-features", cases[i].features);
+
+        /* Without the name of one service only, it is ignored */
+        CHECK(is_matched(a, option) && is_matched(b, option));
+        ogs_sbi_discovery_option_add_service_names(option, OpenAPI_service_name_nmbsmf_mbssession);
+        CHECK(is_matched(a, option) == cases[i].a && is_matched(b, option) == cases[i].b);
+        ogs_sbi_discovery_option_add_service_names(option, OpenAPI_service_name_nmbsmf_tmgi);
+        CHECK(is_matched(a, option) && is_matched(b, option));
+        ogs_sbi_discovery_option_free(option);
+    }
+    forget_all();
+}
+
+static void test_amf_set(void)
+{
+    ogs_sbi_nf_instance_t *amf = nf(ID_A, "AMF", "\"amfInfo\":{\"amfRegionId\":\"02\",\"amfSetId\":\"3fa\",\"guamiList\":["
+            "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"amfId\":\"02fe80\"}]}");
+    static const struct { const char *name, *value; bool matched; } cases[] = {
+        { "amf-region-id", "02", true }, { "amf-region-id", "03", false }, { "amf-set-id", "3FA", true }, { "amf-set-id", "3fb", false },
+    };
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        ogs_sbi_discovery_option_t *option = parse(cases[i].name, cases[i].value);
+
+        CHECK(is_matched(amf, option) == cases[i].matched);
+        ogs_sbi_discovery_option_free(option);
+    }
+    forget_all();
+}
+
+/* Those with what is preferred are the ones to choose, and all of them if none has it */
+static void test_preferences(void)
+{
+    ogs_sbi_nf_instance_t *a = nf(ID_A, "MB_SMF", "\"priority\":1," SERVICES(SERVICE("a", AT("127.0.0.21"))));
+    ogs_sbi_nf_instance_t *b = nf(ID_B, "MB_SMF", "\"priority\":2,\"locality\":\"north\","
+            "\"collocatedNfInstances\":[{\"nfInstanceId\":\"" ID_C "\",\"nfType\":\"SMF\"}],"
+            "\"mbSmfInfoList\":{\"1\":{\"taiList\":[" TAI("000001") "]}},"
+            SERVICES(SERVICE("b", AT("127.0.0.22") ",\"supportedFeatures\":\"2\"")));
+    static const struct { const char *name, *value; bool b; } cases[] = {
+        { "preferred-nf-instances", ID_C "," ID_B, true }, { "preferred-nf-instances", ID_C, false },
+        { "preferred-locality", "north", true }, { "preferred-locality", "nort", false },
+        { "preferred-features", "{\"nmbsmf-mbssession\":\"2\"}", true }, { "preferred-features", "{\"nmbsmf-mbssession\":\"4\"}", false },
+        { "preferred-features", "{\"nmbsmf-mbssession\":\"2\",\"nmbsmf-tmgi\":\"1\"}", false },
+        { "preferred-collocated-nf-types", "SMF", true }, { "preferred-collocated-nf-types", "SMF,UPF", false },
+        { "preferred-collocated-nf-types", "UNKNOWN", false },
+    };
+    ogs_sbi_discovery_option_t *option = NULL;
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        option = parse(cases[i].name, cases[i].value);
+        CHECK(selected(cases[i].b ? b : a, OpenAPI_nf_type_MB_SMF, option) == SELECTIONS);
+        ogs_sbi_discovery_option_free(option);
+    }
+
+    /* The first one can be selected for any TAI */
+    nf(ID_A, "MB_SMF", "\"priority\":1,\"mbSmfInfoList\":{\"1\":{\"taiList\":[" TAI("000002") "]}}," SERVICES(SERVICE("a", AT("127.0.0.21"))));
+    option = parse("preferred-tai", TAI("000001"));
+    CHECK(selected(b, OpenAPI_nf_type_MB_SMF, option) == SELECTIONS);
+    /* The NF instance is before the TAI, and the TAI before the locality */
+    {
+        bool valid;
+
+        ogs_sbi_discovery_option_set_preferred_locality(option, "north");
+        nf(ID_C, "MB_SMF", "\"priority\":1,\"locality\":\"north\",\"mbSmfInfoList\":{\"1\":{\"taiList\":[" TAI("000002") "]}},"
+                SERVICES(SERVICE("c", AT("127.0.0.23"))));
+        CHECK(selected(b, OpenAPI_nf_type_MB_SMF, option) == SELECTIONS);
+        CHECK(ogs_sbi_discovery_option_parse_more_param(option, "preferred-nf-instances", (char *)ID_A, &valid));
+        CHECK(selected(ogs_sbi_nf_instance_find((char *)ID_A), OpenAPI_nf_type_MB_SMF, option) == SELECTIONS);
+    }
+    ogs_sbi_discovery_option_free(option);
+    forget_all();
 }
 
 int main(void)
@@ -266,7 +490,7 @@ int main(void)
     ogs_assert(fp);
     fprintf(fp, "logger:\n  level: fatal\nnef:\n  sbi:\n    server:\n      - address: 127.0.0.1\n        port: 7871\n"
             "    client:\n      nrf:\n        - uri: http://127.0.0.10:7777\n"
-            "    nf_instance:\n      priority: 12\n      capacity: 65535\n");
+            "    nf_instance:\n      priority: 12\n      capacity: 65535\n      locality: north\n");
     fclose(fp);
     ogs_assert(ogs_app_initialize(NULL, NULL, argv) == OGS_OK);
     unlink(file);
@@ -280,6 +504,11 @@ int main(void)
     test_service_instances();
     test_addresses();
     test_registered_profile();
+    test_query_parameters();
+    test_parameters_of_a_discovery();
+    test_required_features();
+    test_amf_set();
+    test_preferences();
 
     ogs_sbi_context_final();
     ogs_app_terminate();
