@@ -548,6 +548,44 @@ static void test_ue_ip_address_that_the_upf_chooses(void)
     release(1);
 }
 
+/* TS 29.244 V19.6.0 clause 5.6.2: “The SEID uniquely identifies a PFCP session at an IP address of a PFCP entity.” Two SMFs may give
+ * the same one. */
+static void test_same_seid_of_two_smfs(void)
+{
+    ogs_pfcp_f_seid_t f_seid;
+    upf_sess_t *sess[3];
+    uint64_t up_seid;
+    int n;
+
+    associate(1, NULL, 0);
+    associate(2, NULL, 0);
+    sess[1] = establish(1, 77);
+    sess[2] = establish(2, 77);
+    CHECK(sess[1] && sess[2] && sess[1] != sess[2]);
+    CHECK(ogs_list_count(&upf_self()->sess_list) == 2);
+    if (!sess[1] || !sess[2])
+        return;
+
+    memset(&f_seid, 0, sizeof(f_seid));
+    f_seid.ipv4 = 1;
+    f_seid.seid = 77;
+    for (n = 1; n <= 2; n++) {
+        f_seid.addr = addr_of(n);
+        CHECK(upf_sess_find_by_smf_n4_f_seid(&f_seid) == sess[n] && sess[n]->pfcp_node == node_of(n));
+        report_downlink_data(sess[n], NULL);
+        CHECK(smf[n].num == 1 && smf[3 - n].num == 0 && smf[n].message->h.seid == 77);
+        answer_report(n, n, sess[n]->upf_n4_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0, 0);
+    }
+
+    /* the end of one leaves the other */
+    up_seid = sess[2]->upf_n4_seid;
+    CHECK(release(1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(upf_sess_find_by_smf_n4_f_seid(&f_seid) == sess[2]);
+    CHECK(modify(2, up_seid, false, 0, 0) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && smf[2].message->h.seid == 77);
+    release(2);
+    CHECK(ogs_list_count(&upf_self()->sess_list) == 0);
+}
+
 /* TS 29.244 V19.6.0 clause 5.22.3: “any PFCP sessions that were still served by this SMF shall be maintained by the SMF set and the
  * UPF if there is at least one PFCP association remaining established between the UPF and another SMF of the SMF set” */
 static void test_release_in_a_set(void)
@@ -735,6 +773,7 @@ int main(void)
 
     test_update_and_release_of_an_association();
     test_ue_ip_address_that_the_upf_chooses();
+    test_same_seid_of_two_smfs();
     test_release_in_a_set();
     test_failure_in_a_set();
     test_answers_to_a_report();

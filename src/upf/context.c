@@ -92,8 +92,6 @@ void upf_context_init(void)
 
     self.upf_n4_seid_hash = ogs_hash_make();
     ogs_assert(self.upf_n4_seid_hash);
-    self.smf_n4_seid_hash = ogs_hash_make();
-    ogs_assert(self.smf_n4_seid_hash);
     self.smf_n4_f_seid_hash = ogs_hash_make();
     ogs_assert(self.smf_n4_f_seid_hash);
     self.ipv4_hash = ogs_hash_make();
@@ -133,8 +131,6 @@ void upf_context_final(void)
 
     ogs_assert(self.upf_n4_seid_hash);
     ogs_hash_destroy(self.upf_n4_seid_hash);
-    ogs_assert(self.smf_n4_seid_hash);
-    ogs_hash_destroy(self.smf_n4_seid_hash);
     ogs_assert(self.smf_n4_f_seid_hash);
     ogs_hash_destroy(self.smf_n4_f_seid_hash);
     ogs_assert(self.ipv4_hash);
@@ -590,8 +586,6 @@ upf_sess_t *upf_sess_add(ogs_pfcp_f_seid_t *cp_f_seid)
 
     ogs_hash_set(self.smf_n4_f_seid_hash, &sess->smf_n4_f_seid,
             sizeof(sess->smf_n4_f_seid), sess);
-    ogs_hash_set(self.smf_n4_seid_hash, &sess->smf_n4_f_seid.seid,
-            sizeof(sess->smf_n4_f_seid.seid), sess);
 
     ogs_list_add(&self.sess_list, sess);
     upf_metrics_inst_global_inc(UPF_METR_GLOB_GAUGE_UPF_SESSIONNBR);
@@ -617,8 +611,6 @@ int upf_sess_remove(upf_sess_t *sess)
     ogs_hash_set(self.upf_n4_seid_hash, &sess->upf_n4_seid,
             sizeof(sess->upf_n4_seid), NULL);
 
-    ogs_hash_set(self.smf_n4_seid_hash, &sess->smf_n4_f_seid.seid,
-            sizeof(sess->smf_n4_f_seid.seid), NULL);
     ogs_hash_set(self.smf_n4_f_seid_hash, &sess->smf_n4_f_seid,
             sizeof(sess->smf_n4_f_seid), NULL);
 
@@ -662,14 +654,10 @@ static void set_smf_f_seid(void *sess, uint64_t *seid, ogs_ip_t *ip, void *key, 
 {
     ogs_pfcp_f_seid_t copy = *f_seid;
 
-    /* another SMF may have given the same SEID */
-    if (ogs_hash_get(self.smf_n4_seid_hash, seid, sizeof(*seid)) == sess)
-        ogs_hash_set(self.smf_n4_seid_hash, seid, sizeof(*seid), NULL);
     ogs_hash_set(self.smf_n4_f_seid_hash, key, len, NULL);
     *seid = f_seid->seid;
     ogs_assert(OGS_OK == ogs_pfcp_f_seid_to_ip(&copy, ip));
     ogs_hash_set(self.smf_n4_f_seid_hash, key, len, sess);
-    ogs_hash_set(self.smf_n4_seid_hash, seid, sizeof(*seid), sess);
 }
 
 void upf_sess_set_smf_n4_f_seid(upf_sess_t *sess, const ogs_pfcp_f_seid_t *f_seid)
@@ -686,11 +674,6 @@ void upf_mbs_sess_set_smf_n4mb_f_seid(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_f
     ogs_assert(f_seid);
     set_smf_f_seid(mbs_sess, &mbs_sess->smf_n4mb_f_seid.seid, &mbs_sess->smf_n4mb_f_seid.ip, &mbs_sess->smf_n4mb_f_seid,
             sizeof(mbs_sess->smf_n4mb_f_seid), f_seid);
-}
-
-upf_sess_t *upf_sess_find_by_smf_n4_seid(uint64_t seid)
-{
-    return ogs_hash_get(self.smf_n4_seid_hash, &seid, sizeof(seid));
 }
 
 upf_sess_t *upf_sess_find_by_smf_n4_f_seid(ogs_pfcp_f_seid_t *f_seid)
@@ -1423,8 +1406,6 @@ static upf_mbs_sess_t *upf_mbs_sess_add(ogs_pfcp_f_seid_t *cp_f_seid)
 
     ogs_hash_set(self.smf_n4_f_seid_hash, &upf_mbs_sess->smf_n4mb_f_seid,
             sizeof(upf_mbs_sess->smf_n4mb_f_seid), upf_mbs_sess);
-    ogs_hash_set(self.smf_n4_seid_hash, &upf_mbs_sess->smf_n4mb_f_seid.seid,
-            sizeof(upf_mbs_sess->smf_n4mb_f_seid.seid), upf_mbs_sess);
 
     ogs_list_add(&self.upf_mbs_sess_list, upf_mbs_sess);
 
@@ -1513,8 +1494,6 @@ void upf_mbs_sess_remove(upf_mbs_sess_t *upf_mbs_sess)
     ogs_hash_set(self.upf_n4_seid_hash, &upf_mbs_sess->upf_n4mb_seid,
             sizeof(upf_mbs_sess->upf_n4mb_seid), NULL);
 
-    ogs_hash_set(self.smf_n4_seid_hash, &upf_mbs_sess->smf_n4mb_f_seid.seid,
-            sizeof(upf_mbs_sess->smf_n4mb_f_seid.seid), NULL);
     ogs_hash_set(self.smf_n4_f_seid_hash, &upf_mbs_sess->smf_n4mb_f_seid,
             sizeof(upf_mbs_sess->smf_n4mb_f_seid), NULL);
 
