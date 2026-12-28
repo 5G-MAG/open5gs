@@ -1268,7 +1268,8 @@ static char *nef_uri_of(ogs_sbi_stream_t *stream, const char *res_id, bool subsc
 }
 
 /*
- * The MB-SMF is selected for the feature REDCAP when the request carries it: the NR RedCap UE information is for it to take.
+ * The MB-SMF is selected for the features that the request carries: MOCNS when it has the Associated Session ID, REDCAP when it has the
+ * NR RedCap UE information, each for the MB-SMF to take and pass on.
  * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.8.
  */
 ogs_sbi_discovery_option_t *nef_session_discovery_option(const char *body)
@@ -1276,15 +1277,17 @@ ogs_sbi_discovery_option_t *nef_session_discovery_option(const char *body)
     ogs_sbi_discovery_option_t *option = NULL;
     cJSON *doc = body ? cJSON_Parse(body) : NULL;
     cJSON *features = doc ? cJSON_GetObjectItemCaseSensitive(doc, "supportedFeatures") : NULL;
+    uint64_t selected = 0;
 
-    if (cJSON_IsString(features) && features->valuestring &&
-            (ogs_uint64_from_string_hexadecimal(features->valuestring) & MBSMF_FEAT_REDCAP)) {
+    if (cJSON_IsString(features) && features->valuestring)
+        selected = ogs_uint64_from_string_hexadecimal(features->valuestring) & (MBSMF_FEAT_MOCNS | MBSMF_FEAT_REDCAP);
+    if (selected) {
         option = ogs_sbi_discovery_option_new();
         ogs_assert(option);
         /* as the discovery of a request without an option has it */
         OGS_SBI_FEATURES_SET(option->requester_features, OGS_SBI_NNRF_DISC_SERVICE_MAP);
         ogs_sbi_discovery_option_add_service_names(option, OpenAPI_service_name_nmbsmf_mbssession);
-        option->supported_features = MBSMF_FEAT_REDCAP;
+        option->supported_features = selected;
     }
     cJSON_Delete(doc);
 
