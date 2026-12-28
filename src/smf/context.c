@@ -32,6 +32,7 @@
 #include "mbs-security.h"
 #include "mbs-upf-nrf.h"
 #include "mbs-restore.h"
+#include "mbs-tmgi.h"
 #include "mbs-retained.h"
 #include "mbs-charging.h"
 #include "mbs-chf.h"
@@ -216,7 +217,9 @@ void smf_context_final(void)
     smf_mbs_ngran_restoration_remove_all();
     smf_mbs_sess_remove_all();
     smf_mbs_retained_final();
+    smf_mbs_context_retry_final();
     smf_tmgi_remove_all();
+    smf_tmgi_expiry_final();
     smf_iptv_config_final();
     smf_vn_config_final();
     ogs_mbs_service_area_free(self.mbs_service_area);

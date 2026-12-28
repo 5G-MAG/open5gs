@@ -42,6 +42,13 @@ bool smf_tmgi_expiry_scheduled(void)
     return expiry_timer && expiry_timer->running;
 }
 
+void smf_tmgi_expiry_final(void)
+{
+    if (expiry_timer)
+        ogs_timer_delete(expiry_timer);
+    expiry_timer = NULL;
+}
+
 static void start_timer(bool retry)
 {
     ogs_time_t now = ogs_time_now();

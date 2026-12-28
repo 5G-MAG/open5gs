@@ -14,6 +14,8 @@
 #include "context.h"
 #include "sbi-path.h"
 #include "mbs-nrf.h"
+#include "mbs-restore.h"
+#include "mbs-tmgi.h"
 
 static int checks, failures;
 
@@ -68,6 +70,7 @@ static const char *test_config =
     "      gateway: 10.45.0.1\n"
     "  dns:\n"
     "    - 8.8.8.8\n"
+    "  mbsContextRetryDelay: 60\n"
     "  info:\n"
     "    - s_nssai:\n"
     "        - sst: 1\n"
@@ -1920,10 +1923,24 @@ int main(void)
     /* smf.serving is read by the app library, and is not an unknown key of the SMF */
     CHECK(unknown_keys == 0);
 
-    /* the MBS service area of the configuration is freed with the context */
+    /* the MBS service area of the configuration is freed with the context, and the timers of the TMGIs and of the broadcast contexts
+     * are given back */
     smf_self()->mbs_service_area = ogs_calloc(1, sizeof(*smf_self()->mbs_service_area));
+    {
+        ogs_tmgi_t *tmgi = ogs_calloc(1, sizeof(*tmgi));
+
+        tmgi->mbs_service_id = ogs_strdup("000001");
+        tmgi->expiration_time = smf_tmgi_gen_expiration_time(3600);
+        ogs_list_add(&smf_self()->tmgi_list, tmgi);
+    }
+    smf_tmgi_expiry_schedule();
+    CHECK(smf_tmgi_expiry_scheduled());
+    CHECK(smf_mbs_schedule_context_retry());
+    CHECK(smf_mbs_context_retry_scheduled());
     smf_context_final();
     CHECK(smf_self()->mbs_service_area == NULL);
+    CHECK(!smf_tmgi_expiry_scheduled());
+    CHECK(!smf_mbs_context_retry_scheduled());
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
