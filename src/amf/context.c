@@ -24,6 +24,7 @@
 #include "namf-build.h"
 #include "sbi-path.h"
 #include "mbsr.h"
+#include "backup-guami.h"
 
 static amf_context_t self;
 
@@ -1133,6 +1134,9 @@ int amf_context_parse_config(void)
                         } else
                             ogs_warn("unknown key `%s`", ngap_key);
                     }
+                } else if (!strcmp(amf_key, "backup_guami")) {
+                    rv = amf_backup_guami_parse_config(&amf_iter);
+                    if (rv != OGS_OK) return rv;
                 } else if (!strcmp(amf_key, "guami")) {
                     ogs_yaml_iter_t guami_array, guami_iter;
                     ogs_yaml_iter_recurse(&amf_iter, &guami_array);
@@ -1874,6 +1878,9 @@ int amf_context_nf_info(void)
         nf_info = ogs_sbi_nf_info_add(
                 &nf_instance->nf_info_list, OpenAPI_nf_type_AMF);
         ogs_assert(nf_info);
+
+        if (next_new_i == 0)
+            amf_backup_guami_to_amf_info(&nf_info->amf);
 
         nf_info->amf.amf_set_id =
                 ogs_amf_set_id(&self.served_guami[next_new_i].amf_id);
