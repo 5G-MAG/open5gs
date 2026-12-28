@@ -1857,6 +1857,10 @@ bool smf_context_have_matching_mbs_session_id(smf_mbs_sess_t *mbs_session);
 
 /* Whether \p area names no TAI and no cell */
 bool smf_mbs_service_area_is_empty(const ogs_mbs_service_area_t *area);
+/* Whether \p area concerns an NG-RAN node that supports MBS in the \p num tracking areas \p tais: a TAI of the area, or the TAI of
+ * a cell it names, is one of them. An area that is an NR NTN intended service area only is not told apart by the MB-SMF
+ * (TS 29.571 clause 5.9.4.4: it is transferred transparently), so it concerns every node. */
+bool smf_mbs_service_area_concerns_tais(const ogs_mbs_service_area_t *area, const ogs_5gs_tai_t *tais, int num);
 /* A copy of the MB-SMF service area (smf.yaml mbsServiceArea.taiList), NULL when none is configured */
 ogs_mbs_service_area_t *smf_mbs_own_service_area(void);
 bool smf_mbs_service_area_reduce(

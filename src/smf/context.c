@@ -5744,6 +5744,36 @@ bool smf_mbs_service_area_covers(const ogs_mbs_service_area_t *area, const ogs_5
     return false;
 }
 
+static bool tai_is_one_of(const ogs_plmn_id_t *plmn_id, char *tac, const ogs_5gs_tai_t *tais, int num)
+{
+    int i;
+
+    if (!tac)
+        return false;
+    for (i = 0; i < num; i++)
+        if (memcmp(plmn_id, &tais[i].plmn_id, OGS_PLMN_ID_LEN) == 0 && ogs_uint24_from_string_hexadecimal(tac).v == tais[i].tac.v)
+            return true;
+    return false;
+}
+
+bool smf_mbs_service_area_concerns_tais(const ogs_mbs_service_area_t *area, const ogs_5gs_tai_t *tais, int num)
+{
+    ogs_tai_t *area_tai = NULL;
+    ogs_ncgi_tai_t *ncgi_tai = NULL;
+
+    if (!area)
+        return false;
+    if (area->tai_list)
+        ogs_list_for_each(area->tai_list, area_tai)
+            if (tai_is_one_of(&area_tai->plmn_id, area_tai->tac, tais, num))
+                return true;
+    if (area->ncgi_tai_list)
+        ogs_list_for_each(area->ncgi_tai_list, ncgi_tai)
+            if (tai_is_one_of(&ncgi_tai->tai.plmn_id, ncgi_tai->tai.tac, tais, num))
+                return true;
+    return area->intended_area_list && !ogs_list_empty(area->intended_area_list);
+}
+
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const ogs_5gs_tai_t *tai,
         const ogs_nr_cgi_t *cgi)
 {

@@ -2372,7 +2372,8 @@ smf_mbs_sess_t *smf_nmbsmf_find_context_session(OpenAPI_mbs_session_id_t *id, bo
  * for the MB-UPF are recorded in \p changes. Returns false, with the HTTP status and detail, when the container is not
  * usable; *unicast tells that the request gave a tunnel (the answer then has no multicast tunnel). */
 static bool context_update_take_shared_ngu(smf_mbs_sess_t *mbs_sess, const OpenAPI_nmbsmf_context_update_req_data_t *request,
-        ogs_sbi_message_t *message, smf_mbs_tunnel_changes_t *changes, bool *unicast, int *status, const char **detail)
+        ogs_sbi_message_t *message, smf_mbs_tunnel_changes_t *changes, bool *unicast, smf_mbs_node_tais_t *node_tais,
+        int *status, const char **detail)
 {
     smf_mbs_shared_node_t *node = NULL, *next = NULL;
     ogs_pkbuf_t *container = NULL;
@@ -2383,6 +2384,7 @@ static bool context_update_take_shared_ngu(smf_mbs_sess_t *mbs_sess, const OpenA
     char *ran_id = NULL;
 
     *unicast = false;
+    node_tais->num = 0;
     memset(&addr, 0, sizeof(addr));
 
     /* The NG-RAN nodes of an AMF that leaves the context no longer use their tunnels.
@@ -2406,6 +2408,13 @@ static bool context_update_take_shared_ngu(smf_mbs_sess_t *mbs_sess, const OpenA
     if (!container)
         return true;
     if (!smf_mbs_n3mb_parse_distribution_request_transfer(container, release, &has_tunnel, &addr, &teid)) {
+        *status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        *detail = "Requested ContextUpdate failed, the N2 MBS Session Management Container cannot be decoded";
+        return false;
+    }
+    /* The tracking areas in which the node supports MBS decide which service areas the answer names.
+     * Basis: 3GPP TS 38.413 V19.4.0, clause 8.18.1.2. */
+    if (!release && !smf_mbs_n3mb_parse_distribution_tai_list(container, node_tais)) {
         *status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
         *detail = "Requested ContextUpdate failed, the N2 MBS Session Management Container cannot be decoded";
         return false;
@@ -2567,6 +2576,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     OpenAPI_ref_to_binary_data_t *ngap_data = NULL;
     OpenAPI_nmbsmf_n2_mbs_sm_info_t *n2_mbs_sm_info = NULL;
     smf_mbs_tunnel_changes_t tunnel_changes;
+    smf_mbs_node_tais_t node_tais;
     smf_mbs_leg_t *leg = NULL;
     uint32_t c_teid = 0;
     bool unicast = false;
@@ -2575,6 +2585,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     ogs_assert(message);
 
     memset(&tunnel_changes, 0, sizeof(tunnel_changes));
+    node_tais.num = 0;
     ContextUpdateReqData = message->NmbsmfContextUpdateReqData;
     if (!ContextUpdateReqData) {
         ogs_error("ContextUpdate: No ContextUpdateReqData");
@@ -2626,7 +2637,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     if (ContextUpdateReqData->requested_action != OpenAPI_context_update_action_NULL || ContextUpdateReqData->dl_tunnel_info)
         return context_update_of_smf(stream, message, mbs_sess, ContextUpdateReqData);
 
-    if (!context_update_take_shared_ngu(mbs_sess, ContextUpdateReqData, message, &tunnel_changes, &unicast,
+    if (!context_update_take_shared_ngu(mbs_sess, ContextUpdateReqData, message, &tunnel_changes, &unicast, &node_tais,
                 &error_status, &error_detail)) {
         ogs_warn("ContextUpdate: %s", error_detail);
         ogs_sbi_server_send_error(stream, error_status, message, "Bad Request", error_detail,
@@ -2690,7 +2701,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     // its own NGAP DISTRIBUTION SETUP RESPONSE, see ngap_build_distribution_setup_response_transfer()'s
     // own comments for what it contains and what it deliberately omits.
     sendmsg.part[sendmsg.num_of_part].pkbuf =
-            ngap_build_distribution_setup_response_transfer(mbs_sess, unicast);
+            ngap_build_distribution_setup_response_transfer_for_tais(mbs_sess, unicast, node_tais.tai, node_tais.num);
     if (leg)
         smf_mbs_sess_leg_leave(mbs_sess);
     if (!sendmsg.part[sendmsg.num_of_part].pkbuf) {

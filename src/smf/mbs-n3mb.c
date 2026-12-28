@@ -181,6 +181,40 @@ bool smf_mbs_n3mb_parse_distribution_request_transfer(ogs_pkbuf_t *pkbuf, bool r
     return ok;
 }
 
+bool smf_mbs_n3mb_parse_distribution_tai_list(ogs_pkbuf_t *pkbuf, smf_mbs_node_tais_t *tais)
+{
+    NGAP_MBS_DistributionSetupRequestTransfer_t transfer;
+    NGAP_ProtocolExtensionContainer_14713P213_t *extensions;
+    int i, k;
+
+    ogs_assert(pkbuf);
+    ogs_assert(tais);
+
+    tais->num = 0;
+    memset(&transfer, 0, sizeof(transfer));
+    if (ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, &transfer, sizeof(transfer), pkbuf) != OGS_OK) {
+        ogs_error("MBS Distribution Setup Request Transfer: cannot decode");
+        return false;
+    }
+
+    extensions = (NGAP_ProtocolExtensionContainer_14713P213_t *)transfer.iE_Extensions;
+    for (i = 0; extensions && i < extensions->list.count; i++) {
+        NGAP_MBS_DistributionSetupRequestTransfer_ExtIEs_t *ie = extensions->list.array[i];
+        NGAP_TAIMBSSupportList_t *list;
+
+        if (!ie || ie->id != NGAP_ProtocolIE_ID_id_TAIMBSSupportList || ie->extensionValue.present !=
+                NGAP_MBS_DistributionSetupRequestTransfer_ExtIEs__extensionValue_PR_TAIMBSSupportList)
+            continue;
+        list = ie->extensionValue.choice.TAIMBSSupportList;
+        for (k = 0; list && k < list->list.count && tais->num < SMF_MBS_MAX_NODE_TAIS; k++)
+            if (list->list.array[k] && list->list.array[k]->tAI)
+                ogs_ngap_ASN_to_5gs_tai(list->list.array[k]->tAI, &tais->tai[tais->num++]);
+    }
+
+    ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, &transfer);
+    return true;
+}
+
 bool smf_mbs_n3mb_parse_failure_transfer(ogs_pkbuf_t *pkbuf, int *group, long *value)
 {
     NGAP_MBSSessionSetupOrModFailureTransfer_t transfer;

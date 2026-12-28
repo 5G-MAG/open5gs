@@ -2118,7 +2118,8 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
 
 /* The MBS Service Area of the Distribution Setup Response of a part of a location dependent session: the Area Session ID and the
  * MBS service area of every part of the session with its TMGI, a part that is being released left out. NULL when no part has an area. */
-static NGAP_MBS_ServiceArea_t *distribution_setup_response_service_area(smf_mbs_sess_t *mbs_sess)
+static NGAP_MBS_ServiceArea_t *distribution_setup_response_service_area(
+        smf_mbs_sess_t *mbs_sess, const ogs_5gs_tai_t *node_tais, int num_node_tais)
 {
     NGAP_MBS_ServiceArea_t *area;
     NGAP_MBS_ServiceAreaInformationList_t *list;
@@ -2132,6 +2133,9 @@ static NGAP_MBS_ServiceArea_t *distribution_setup_response_service_area(smf_mbs_
 
         if (!part->location_dependent || part->release_triggered || !part->mbs_service_area ||
                 smf_mbs_service_area_is_empty(part->mbs_service_area) || !smf_mbs_sess_has_tmgi(part, mbs_sess->tmgi))
+            continue;
+        /* the node told the tracking areas in which it supports MBS: the areas that do not concern it are left out */
+        if (num_node_tais > 0 && !smf_mbs_service_area_concerns_tais(part->mbs_service_area, node_tais, num_node_tais))
             continue;
         item = CALLOC(1, sizeof(*item));
         info = CALLOC(1, sizeof(*info));
@@ -2155,6 +2159,12 @@ static NGAP_MBS_ServiceArea_t *distribution_setup_response_service_area(smf_mbs_
 }
 
 ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs_sess, bool unicast_tunnel)
+{
+    return ngap_build_distribution_setup_response_transfer_for_tais(mbs_sess, unicast_tunnel, NULL, 0);
+}
+
+ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer_for_tais(
+        smf_mbs_sess_t *mbs_sess, bool unicast_tunnel, const ogs_5gs_tai_t *node_tais, int num_node_tais)
 {
     /*
     maxnoofMBSQoSFlows - Maximum no. of QoS Flows allowed within one MBS session. Value is 64.
@@ -2260,10 +2270,12 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
         message.mBSSessionStatus = NGAP_MBSSessionStatus_deactivated;
     }
 
-    /* The NG-RAN gets the areas of every part of a location dependent session, one of the two ways that the clause allows.
+    /* The NG-RAN gets the areas of every part of a location dependent session, or, when it gave the tracking areas in which it
+     * supports MBS, those that concern it: the two ways that the clause allows. Why: the TAI MBS Support List is how the MB-SMF
+     * knows which areas concern the node.
      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.4.2.1. */
     if (mbs_sess->location_dependent)
-        message.mBS_ServiceArea = distribution_setup_response_service_area(mbs_sess);
+        message.mBS_ServiceArea = distribution_setup_response_service_area(mbs_sess, node_tais, num_node_tais);
 
     return ogs_asn_encode(
             &asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &message);

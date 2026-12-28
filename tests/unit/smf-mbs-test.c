@@ -3183,6 +3183,198 @@ static void test_a0bc91b02cfd_the_distribution_setup_response_gives_the_areas_of
     smf_mbs_sess_release(part[1]);
 }
 
+/*
+ * Case 8709cf60f862: an NG-RAN node gives the tracking areas in which it supports MBS in the MBS Distribution Setup Request
+ * Transfer, and the MB-SMF names, in the MBS Distribution Setup Response Transfer, the service areas that concern the node.
+ * TS 38.413 V19.4.0 clause 8.18.1.2: “If the TAI MBS Support List IE is included in the MBS Distribution Setup Request Transfer IE in the DISTRIBUTION SETUP REQUEST message, the MB-SMF shall, if supported, use the included information as specified in TS 23.247 [44].”
+ */
+
+static void make_tmgi_for_test(ogs_tmgi_t *tmgi, const char *service_id);
+
+/* The MBS Distribution Setup Request Transfer of a node (no tunnel: multicast transport) with the TAI MBS Support List of the
+ * tracking areas \p tacs of PLMN 001 01; no list when \p num is 0 */
+static ogs_pkbuf_t *encode_distribution_request_with_tais(const uint32_t *tacs, int num)
+{
+    NGAP_MBS_DistributionSetupRequestTransfer_t transfer;
+    ogs_tmgi_t tmgi;
+    int i;
+
+    make_tmgi_for_test(&tmgi, "C0DE02");
+    memset(&transfer, 0, sizeof(transfer));
+    transfer.mBS_SessionID = CALLOC(1, sizeof(*transfer.mBS_SessionID));
+    ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &transfer.mBS_SessionID->tMGI);
+    if (num > 0) {
+        NGAP_ProtocolExtensionContainer_14713P213_t *container = CALLOC(1, sizeof(*container));
+        NGAP_MBS_DistributionSetupRequestTransfer_ExtIEs_t *ie = CALLOC(1, sizeof(*ie));
+        NGAP_TAIMBSSupportList_t *list = CALLOC(1, sizeof(*list));
+
+        for (i = 0; i < num; i++) {
+            NGAP_TAIMBSSupportItem_t *item = CALLOC(1, sizeof(*item));
+            ogs_5gs_tai_t tai;
+
+            memset(&tai, 0, sizeof(tai));
+            ogs_plmn_id_build(&tai.plmn_id, 1, 1, 2);
+            tai.tac.v = tacs[i];
+            item->tAI = CALLOC(1, sizeof(*item->tAI));
+            ogs_ngap_5gs_tai_to_ASN(&tai, item->tAI);
+            ASN_SEQUENCE_ADD(&list->list, item);
+        }
+        ie->id = NGAP_ProtocolIE_ID_id_TAIMBSSupportList;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->extensionValue.present = NGAP_MBS_DistributionSetupRequestTransfer_ExtIEs__extensionValue_PR_TAIMBSSupportList;
+        ie->extensionValue.choice.TAIMBSSupportList = list;
+        ASN_SEQUENCE_ADD(&container->list, ie);
+        transfer.iE_Extensions = (struct NGAP_ProtocolExtensionContainer *)container;
+    }
+    return ogs_asn_encode(&asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, &transfer);
+}
+
+static struct {
+    char *content;          /* of the answer, binary parts included */
+    size_t length;
+    int status;
+} tl_answer;
+
+static bool tl_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    if (tl_answer.content)
+        ogs_free(tl_answer.content);
+    tl_answer.status = response->status;
+    tl_answer.length = response->http.content_length;
+    tl_answer.content = response->http.content ? ogs_memdup(response->http.content, response->http.content_length) : NULL;
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+/* The ContextUpdate of the AMF for the part \p area_session_id of the session, with the container of the node; the number of
+ * areas that the MBS Distribution Setup Response Transfer of the answer names (-1 when the answer has none) */
+static int tl_areas_in_the_answer(smf_mbs_sess_t *mbs_sess, uint16_t area_session_id, ogs_pkbuf_t *container)
+{
+    OpenAPI_nmbsmf_context_update_req_data_t *request = OpenAPI_nmbsmf_context_update_req_data_create(
+            ogs_strdup("5d0a9a2a-8a8d-41ed-8a30-1b5f2b7a3b11"),
+            OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL, NULL), true, area_session_id,
+            OpenAPI_context_update_action_NULL, NULL,
+            OpenAPI_nmbsmf_n2_mbs_sm_info_create(OpenAPI_ngap_ie_type_MBS_DIS_SETUP_REQ,
+                OpenAPI_ref_to_binary_data_create(ogs_strdup(OGS_SBI_CONTENT_NGAP_SM_ID))), NULL, false, 0);
+    ogs_sbi_message_t message;
+    ogs_sbi_server_t server;
+    ogs_sbi_server_actions_t actions;
+    struct { ogs_sbi_stream_common_t common; } stream;
+    NGAP_MBS_DistributionSetupResponseTransfer_t decoded;
+    const char *type, *start;
+    ogs_pkbuf_t *answer;
+    int areas = -1;
+
+    memset(&message, 0, sizeof(message));
+    message.h.service.name = (char *)"nmbsmf-mbssession";
+    message.h.api.version = (char *)"v1";
+    message.h.resource.component[0] = (char *)"mbs-sessions";
+    message.h.resource.component[1] = (char *)"contexts";
+    message.NmbsmfContextUpdateReqData = request;
+    message.part[0].content_id = (char *)OGS_SBI_CONTENT_NGAP_SM_ID;
+    message.part[0].content_type = (char *)OGS_SBI_CONTENT_NGAP_TYPE;
+    message.part[0].pkbuf = container;
+    message.num_of_part = 1;
+
+    memset(&server, 0, sizeof(server));
+    memset(&actions, 0, sizeof(actions));
+    actions.send_response = tl_send_response;
+    server.actions = &actions;
+    memset(&stream, 0, sizeof(stream));
+    stream.common.server = &server;
+    memset(&tl_answer, 0, sizeof(tl_answer));
+
+    CHECK(smf_nmbsmf_handle_mbs_session_context_update((ogs_sbi_stream_t *)&stream, &message));
+    OpenAPI_nmbsmf_context_update_req_data_free(request);
+    CHECK(tl_answer.status == OGS_SBI_HTTP_STATUS_OK && tl_answer.content);
+    if (!tl_answer.content)
+        return -1;
+
+    /* the octets of the N2 part of the multipart answer */
+    type = memmem(tl_answer.content, tl_answer.length, OGS_SBI_CONTENT_NGAP_TYPE, strlen(OGS_SBI_CONTENT_NGAP_TYPE));
+    start = type ? memmem(type, tl_answer.length - (type - tl_answer.content), "\r\n\r\n", 4) : NULL;
+    CHECK(start != NULL);
+    if (start) {
+        size_t size = tl_answer.length - ((start + 4) - tl_answer.content);
+
+        answer = ogs_pkbuf_alloc(NULL, size);
+        ogs_pkbuf_put_data(answer, start + 4, size);
+        memset(&decoded, 0, sizeof(decoded));
+        CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &decoded, sizeof(decoded), answer) ==
+                OGS_OK);
+        if (decoded.mBS_ServiceArea && decoded.mBS_ServiceArea->present == NGAP_MBS_ServiceArea_PR_locationdependent)
+            areas = decoded.mBS_ServiceArea->choice.locationdependent->list.count;
+        else
+            areas = -1;
+        ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &decoded);
+        ogs_pkbuf_free(answer);
+    }
+    return areas;
+}
+
+static void test_8709cf60f862_the_tai_mbs_support_list_names_the_areas_that_concern_the_node(void)
+{
+    static ogs_tmgi_t tmgi;
+    const uint32_t only_2[] = { 2 }, both[] = { 1, 2 }, other[] = { 9 };
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2];
+    cJSON *json = cJSON_Parse(serv_info_2_text);
+    OpenAPI_mbs_service_info_t *info = OpenAPI_mbs_service_info_parseFromJSON(json);
+    smf_mbs_node_tais_t tais;
+    smf_mbs_qos_flow_t *flow;
+    ogs_pkbuf_t *container;
+    int i;
+
+    cJSON_Delete(json);
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)"C0DE02";
+    ogs_plmn_id_build(&tmgi.plmn_id, 1, 1, 2);
+    part[0] = create_session(&tmgi, false, true, "1", NULL, &result);
+    part[1] = create_session(&tmgi, false, true, "2", NULL, &result);
+    CHECK(part[0] && part[1]);
+    if (!part[0] || !part[1]) {
+        OpenAPI_mbs_service_info_free(info);
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        ogs_free(part[i]->service_type);
+        part[i]->service_type = ogs_strdup("MULTICAST");
+        smf_mbs_qos_flows_from_service_info(info, &part[i]->mbs_qos_flow_list);
+        ogs_list_for_each(&part[i]->mbs_qos_flow_list, flow)
+            flow->qfi = 1;
+        part[i]->ll_ssm.src_ip_addr.ipv4 = 1;
+        part[i]->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+        part[i]->ll_ssm.src_ip_addr.addr = htobe32(0x0a000001);
+        part[i]->ll_ssm.dest_ip_addr.ipv4 = 1;
+        part[i]->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+        part[i]->ll_ssm.dest_ip_addr.addr = htobe32(0xe8000001 + i);
+    }
+    OpenAPI_mbs_service_info_free(info);
+
+    /* the list is read from the request: the tracking areas of the node, or none when the request has no list */
+    container = encode_distribution_request_with_tais(both, 2);
+    CHECK(container && smf_mbs_n3mb_parse_distribution_tai_list(container, &tais));
+    CHECK(tais.num == 2 && tais.tai[0].tac.v == 1 && tais.tai[1].tac.v == 2);
+    if (container)
+        ogs_pkbuf_free(container);
+    container = encode_distribution_request_with_tais(NULL, 0);
+    CHECK(container && smf_mbs_n3mb_parse_distribution_tai_list(container, &tais) && tais.num == 0);
+    if (container)
+        ogs_pkbuf_free(container);
+
+    /* a node that supports MBS in TAC 2 only is told the area of TAC 2; in both, both areas; in neither, none; with no list all */
+    CHECK(tl_areas_in_the_answer(part[0], part[0]->area_session_id, encode_distribution_request_with_tais(only_2, 1)) == 1);
+    CHECK(tl_areas_in_the_answer(part[0], part[0]->area_session_id, encode_distribution_request_with_tais(both, 2)) == 2);
+    CHECK(tl_areas_in_the_answer(part[0], part[0]->area_session_id, encode_distribution_request_with_tais(other, 1)) == -1);
+    CHECK(tl_areas_in_the_answer(part[0], part[0]->area_session_id, encode_distribution_request_with_tais(NULL, 0)) == 2);
+    if (tl_answer.content)
+        ogs_free(tl_answer.content);
+    memset(&tl_answer, 0, sizeof(tl_answer));
+
+    smf_mbs_sess_release(part[0]);
+    smf_mbs_sess_release(part[1]);
+}
+
 /* TS 29.532 V19.3.0 clause 6.2.6.2.6, cTeid (Uint32): "When present, it shall contain the Common TEID allocated by the
  * MB-UPF."; TS 29.571 V19.8.0 clause 5.2.2, Uint32: "Integer where the allowed values correspond to the value range of an
  * unsigned 32-bit integer". The largest C-TEID is written and read as it is. */
@@ -23087,6 +23279,7 @@ int main(void)
     test_shared_delivery_of_a_multicast_session();
     test_context_update_takes_the_part_of_its_area_session_id();
     test_a0bc91b02cfd_the_distribution_setup_response_gives_the_areas_of_the_session();
+    test_8709cf60f862_the_tai_mbs_support_list_names_the_areas_that_concern_the_node();
     test_context_update_answer_keeps_a_c_teid_of_32_bits();
     test_multicast_n2_message_transfer();
     test_multicast_qos_update_transfer();

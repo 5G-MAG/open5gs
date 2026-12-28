@@ -61,6 +61,10 @@ ogs_pkbuf_t *ngap_build_broadcast_transport_failure_transfer(const ogs_tmgi_t *t
 /* The MBS Distribution Setup Response Transfer of a multicast MBS session; with \p unicast_tunnel (the NG-RAN node gave its own
  * Shared NG-U Unicast TNL Information) it has no Shared NG-U Multicast TNL Information. */
 ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs_sess, bool unicast_tunnel);
+/* The same for an NG-RAN node that gave the TAI MBS Support List of \p num tracking areas: of a location dependent session it is given
+ * the areas that concern it, not all of them. With \p num 0 the node gave no list and every area is given. */
+ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer_for_tais(
+        smf_mbs_sess_t *mbs_sess, bool unicast_tunnel, const ogs_5gs_tai_t *tais, int num);
 
 /* Multicast Session Activation Request Transfer and Multicast Session Deactivation Request Transfer, TS 38.413 V19.4.0
  * clauses 9.3.5.11 and 9.3.5.12: "MBS Session ID | M" and nothing else */
