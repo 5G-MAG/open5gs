@@ -28,7 +28,7 @@
 
 #define CONFIG_TAI(tac) "        - plmn_id:\n            mcc: 001\n            mnc: 01\n          tac: \"" tac "\"\n"
 
-/* .7: TAC 1; .8: TAC 2 and 3; .9: TAC 3 and 4; .10: TAC 2 */
+/* .7: TAC 1; .8: TAC 2 and 3; .9: TAC 3 and 4; .10: TAC 2; .11 is not an MB-UPF */
 static const char *test_config =
     "logger:\n  level: fatal\n"
     "global:\n  max:\n    ue: 16\n    mbs:\n      mbs_sessions: 8\n"
@@ -36,7 +36,7 @@ static const char *test_config =
     "  sbi:\n    server:\n      - address: 127.0.0.4\n        port: 7777\n"
     "    client:\n      nrf:\n        - uri: http://127.0.0.10:7777\n"
     "  pfcp:\n    server:\n      - address: 127.0.0.4\n    client:\n      upf:\n        - address: 127.0.0.7\n"
-    "        - address: 127.0.0.8\n        - address: 127.0.0.9\n        - address: 127.0.0.10\n"
+    "        - address: 127.0.0.8\n        - address: 127.0.0.9\n        - address: 127.0.0.10\n        - address: 127.0.0.11\n"
     "  gtpc:\n    server:\n      - address: 127.0.0.4\n"
     "  gtpu:\n    server:\n      - address: 127.0.0.4\n"
     "  session:\n    - subnet: 10.45.0.0/16\n      gateway: 10.45.0.1\n"
@@ -188,6 +188,15 @@ static void release_session(void)
     mb_upf_accepts_all();
     CHECK(smf_mbs_sess_find_by_mbs_session_ref(strrchr(session_uri, '/') + 1) == NULL);
     forget_sent();
+}
+
+static bool is_refused(const char *cause)
+{
+    cJSON *json = answer_json();
+    bool refused = answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR && jstr_is(json, "cause", cause);
+
+    cJSON_Delete(json);
+    return refused;
 }
 
 static int num_of_sessions(void)
@@ -1052,6 +1061,27 @@ static void test_failure_that_is_not_restored(void)
     forget_sent();
 }
 
+/* TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected due to the unavailability of the NF service, and the requester may trigger an immediate re-selection of an alternative NF service based on this information.” */
+static void test_no_mb_upf_in_service(void)
+{
+    int upf;
+
+    /* those that are left do not serve the area */
+    node_of(7)->sm.state = (ogs_fsm_handler_t)smf_pfcp_state_will_associate;
+    request_session("MULTICAST", AREA(TAI("1")));
+    CHECK(is_refused("INSUFFICIENT_RESOURCES"));
+
+    for (upf = 8; upf <= 10; upf++)
+        node_of(upf)->sm.state = (ogs_fsm_handler_t)smf_pfcp_state_will_associate;
+    request_session("MULTICAST", AREA(TAI("2")));
+    CHECK(is_refused("NF_SERVICE_FAILOVER"));
+    for (upf = 7; upf <= 10; upf++)
+        node_of(upf)->sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
+    CHECK(num_of_pfcp_sent == 0 && num_of_sessions() == 0);
+    create_session("MULTICAST", AREA(TAI("1")));
+    release_session();
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -1077,6 +1107,7 @@ int main(void)
     test_failure_with_an_alternative();
     test_failure_that_needs_two();
     test_failure_that_is_not_restored();
+    test_no_mb_upf_in_service();
 
     printf("smf-mbs-upfs: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

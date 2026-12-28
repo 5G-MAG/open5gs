@@ -2735,7 +2735,7 @@ static void test_create_without_an_mbupf_is_refused(void)
     ogs_pfcp_self()->pfcp_node = NULL;
     check_create_is_refused("{\"mbsSession\":{\"tmgiAllocReq\":true,\"serviceType\":\"BROADCAST\",\"snssai\":{\"sst\":1},"
             "\"mbsServiceArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}]}}}",
-            OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "INSUFFICIENT_RESOURCES");
+            OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "NF_SERVICE_FAILOVER");
     ogs_pfcp_self()->pfcp_peer_list = peers;
     ogs_pfcp_self()->pfcp_node = node;
 }

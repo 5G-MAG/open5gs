@@ -42,6 +42,7 @@
 #include "namf-handler.h"
 #include "mbs-individual.h"
 #include "mbs-location.h"
+#include "mbs-upf.h"
 #include "mbs-upf-group.h"
 #include "mbs-redirect.h"
 
@@ -1493,17 +1494,21 @@ bool smf_nmbsmf_handle_mbs_session_create(
      *********************************************************************/
 
     if (!smf_mbs_sess_create_mbs_data_forwarding(mbs_sess)) {
-        /* The request is valid but this MB-SMF has no MB-UPF, or it provisions at most OGS_MAX_NUM_OF_QER QoS flows
-         * per MBS session over N4mb (one QER each, in a PFCP message that holds that many). TS 29.500 V19.7.1 table
-         * 5.2.7.2-1, row INSUFFICIENT_RESOURCES, "500 Internal Server Error": "The request is rejected due to
-         * insufficient resources." */
+        /* [Implementation-defined] Jaime (UPV): no clause tells when the service of the MB-SMF is out. It is when none of its associated
+         * MB-UPFs can get MBS sessions, not when they do not serve the MBS service area or have no room: NF_SERVICE_FAILOVER,
+         * TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected due to the unavailability of the NF service, and the requester may trigger an immediate re-selection of an alternative NF service based on this information.” */
+        bool out_of_service = !mbs_sess->upf->pfcp_node && !smf_mbs_upf_any_in_service();
+
+        /* The request is valid but no MB-UPF serves it, or this MB-SMF provisions at most SMF_MBS_MAX_FLOWS QoS flows
+         * per MBS session over N4mb (one QER each, in a PFCP message that holds that many): INSUFFICIENT_RESOURCES,
+         * TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected due to insufficient resources.” */
         ogs_error("MBS Session Create: %s", mbs_sess->upf->pfcp_node ?
                 "more MBS QoS flows than can be provisioned over N4mb" : "no MB-UPF to serve the MBS session");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
-            message, "Insufficient resources", mbs_sess->upf->pfcp_node ?
+            message, out_of_service ? "Service unavailable" : "Insufficient resources", mbs_sess->upf->pfcp_node ?
             "MBS Session Create failed, too many MBS QoS flows for this MB-SMF" :
             "MBS Session Create failed, no MB-UPF to serve the MBS session",
-            NMBSMF_MBSSESSION_INSUFFICIENT_RESOURCES);
+            out_of_service ? "NF_SERVICE_FAILOVER" : NMBSMF_MBSSESSION_INSUFFICIENT_RESOURCES);
         smf_mbs_sess_release(mbs_sess);
         rv = OGS_ERROR;
         goto cleanup;

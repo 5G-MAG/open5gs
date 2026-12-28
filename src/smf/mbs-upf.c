@@ -406,6 +406,27 @@ static bool peer_has_dnn(const ogs_pfcp_node_t *node, const smf_mbs_sess_t *mbs_
     return false;
 }
 
+static bool is_in_service(const ogs_pfcp_node_t *node, const ogs_sbi_nf_instance_t *nf_instance)
+{
+    if (!OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated))
+        return false;
+    /* TS 29.510 V19.8.0 clause 6.1.6.3.7: “An NF instance cannot be discovered by other NFs if the NF status is set to "SUSPENDED"
+     * or "UNDISCOVERABLE".” (NOTE 1). The selectionConditions of "CANARY_RELEASE" are not supported. */
+    if (nf_instance && nf_instance->nf_status != OpenAPI_nf_status_REGISTERED)
+        return false;
+    return configured(node) || nf_instance || (ogs_list_empty(&mb_upf_list) && !smf_mbs_upf_nrf_enabled());
+}
+
+bool smf_mbs_upf_any_in_service(void)
+{
+    ogs_pfcp_node_t *node = NULL;
+
+    ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node)
+        if (is_in_service(node, smf_mbs_upf_nrf_find(node)))
+            return true;
+    return false;
+}
+
 /* [Implementation-defined] Jaime (UPV): TS 23.247 V19.3.0 clause 7.1.3 names the service area and leaves the other criteria open.
  * With `smf.mbUpf` only its MB-UPFs are used, and only those that serve the S-NSSAI and the DNN of the MBS session. One that
  * serves the whole MBS service area is preferred, and without it the fewest that serve it together, each time the one that
@@ -421,11 +442,7 @@ static int64_t suitability(const ogs_pfcp_node_t *node, const smf_mbs_sess_t *mb
     uint32_t priority = 0;
     int preference;
 
-    if (!OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated))
-        return -1;
-    /* TS 29.510 V19.8.0 clause 6.1.6.3.7: “An NF instance cannot be discovered by other NFs if the NF status is set to "SUSPENDED"
-     * or "UNDISCOVERABLE".” (NOTE 1). The selectionConditions of "CANARY_RELEASE" are not supported. */
-    if (nf_instance && nf_instance->nf_status != OpenAPI_nf_status_REGISTERED)
+    if (!is_in_service(node, nf_instance))
         return -1;
     if (mb_upf) {
         if (!serves_s_nssai(mb_upf, mbs_sess) || !serves_dnn(mb_upf, mbs_sess))
@@ -433,8 +450,6 @@ static int64_t suitability(const ogs_pfcp_node_t *node, const smf_mbs_sess_t *mb
     } else if (nf_instance) {
         if (!smf_mbs_upf_nrf_serves(nf_instance, mbs_sess, NULL, &priority))
             return -1;
-    } else if (!ogs_list_empty(&mb_upf_list) || smf_mbs_upf_nrf_enabled()) {
-        return -1;
     }
     preference = (peer_has_dnn(node, mbs_sess) ? 2 : 0) +
         (smf_mbs_charging_enabled(NULL, NULL) && node->up_function_features.mbsch ? 1 : 0);

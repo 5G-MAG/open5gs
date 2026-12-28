@@ -44,6 +44,9 @@ bool smf_mbs_parse_tai_list(ogs_yaml_iter_t *iter, const char *name, ogs_mbs_ser
 int smf_mbs_select_upfs(const smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area,
         ogs_pfcp_node_t *const *kept, int num_of_kept, const ogs_pfcp_node_t *failed, ogs_pfcp_node_t **added);
 
+/* Whether some associated MB-UPF can get MBS sessions, whatever it serves */
+bool smf_mbs_upf_any_in_service(void);
+
 /* How many TAIs of the area of the MBS session the MB-UPF serves and the \p num of \p others do not */
 int smf_mbs_upf_num_of_own_tais(const smf_mbs_sess_t *mbs_sess, const ogs_pfcp_node_t *node, ogs_pfcp_node_t *const *others,
         int num);
