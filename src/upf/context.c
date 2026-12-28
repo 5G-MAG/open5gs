@@ -771,6 +771,54 @@ upf_sess_t *upf_sess_add_by_message(ogs_pfcp_message_t *message)
     return sess;
 }
 
+uint8_t upf_sess_choose_ue_ip(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr)
+{
+    ogs_pfcp_ue_ip_addr_t chosen;
+    uint8_t any[OGS_IPV6_LEN] = { 0 }, cause_value = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    bool ipv4 = false, ipv6 = false;
+
+    ogs_assert(sess);
+    ogs_assert(pdr);
+
+    ipv4 = pdr->ue_ip_addr.chv4;
+    ipv6 = pdr->ue_ip_addr.chv6;
+    /* without the IP6PL feature, and prefix delegation is not supported */
+    if (pdr->ue_ip_addr.ipv4 || pdr->ue_ip_addr.ipv6 || pdr->ue_ip_addr.ipv6d || pdr->ue_ip_addr.ip6pl) {
+        ogs_error("The UE IP Address to choose has an address or an IPv6 prefix length");
+        return OGS_PFCP_CAUSE_SERVICE_NOT_SUPPORTED;
+    }
+
+    if (ipv4 && !sess->ipv4) {
+        sess->ipv4 = ogs_pfcp_ue_ip_alloc(&cause_value, AF_INET, pdr->dnn, any);
+        if (!sess->ipv4)
+            return cause_value;
+        ogs_hash_set(self.ipv4_hash, sess->ipv4->addr, OGS_IPV4_LEN, sess);
+    }
+    if (ipv6 && !sess->ipv6) {
+        sess->ipv6 = ogs_pfcp_ue_ip_alloc(&cause_value, AF_INET6, pdr->dnn, any);
+        if (!sess->ipv6)
+            return cause_value;
+        ogs_hash_set(self.ipv6_hash, sess->ipv6->addr, OGS_IPV6_DEFAULT_PREFIX_LEN >> 3, sess);
+    }
+
+    memset(&chosen, 0, sizeof(chosen));
+    chosen.sd = pdr->ue_ip_addr.sd;
+    chosen.ipv4 = ipv4;
+    chosen.ipv6 = ipv6;
+    if (ipv4 && ipv6) {
+        chosen.both.addr = sess->ipv4->addr[0];
+        memcpy(chosen.both.addr6, sess->ipv6->addr, OGS_IPV6_LEN);
+    } else if (ipv4) {
+        chosen.addr = sess->ipv4->addr[0];
+    } else {
+        memcpy(chosen.addr6, sess->ipv6->addr, OGS_IPV6_LEN);
+    }
+    pdr->ue_ip_addr = chosen;
+    pdr->ue_ip_addr_len = 1 + (ipv4 ? OGS_IPV4_LEN : 0) + (ipv6 ? OGS_IPV6_LEN : 0);
+    pdr->ue_ip_addr_chosen = true;
+    return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+}
+
 uint8_t upf_sess_set_ue_ip(upf_sess_t *sess,
         uint8_t session_type, ogs_pfcp_pdr_t *pdr)
 {

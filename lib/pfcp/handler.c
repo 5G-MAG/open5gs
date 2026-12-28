@@ -875,6 +875,7 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
 
     memset(&pdr->ue_ip_addr, 0, sizeof(pdr->ue_ip_addr));
     pdr->ue_ip_addr_len = 0;
+    pdr->ue_ip_addr_chosen = false;
 
     if (message->pdi.ue_ip_address.presence) {
         pdr->ue_ip_addr_len =

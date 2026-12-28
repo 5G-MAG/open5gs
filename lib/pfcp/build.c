@@ -558,6 +558,16 @@ bool ogs_pfcp_build_created_pdr(
         pdr_presence = true;
     }
 
+    /* TS 29.244 V19.6.0 table 7.5.3.2-1: “If the UP function allocates the UE IP address/prefix, this IE shall be present and
+     * shall contain the UE IP address/ prefix assigned by the UP function.” */
+    if (pdr->ue_ip_addr_chosen) {
+        message->ue_ip_address.presence = 1;
+        message->ue_ip_address.data = &pdr->ue_ip_addr;
+        message->ue_ip_address.len = pdr->ue_ip_addr_len;
+
+        pdr_presence = true;
+    }
+
     if (pdr_presence == true) {
         message->presence = 1;
         message->pdr_id.presence = 1;

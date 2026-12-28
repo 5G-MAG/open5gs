@@ -218,7 +218,13 @@ void upf_n4_handle_session_establishment_request(
         ogs_assert(pdr);
 
         /* Setup UE IP address */
-        if (pdr->ue_ip_addr_len) {
+        if (pdr->ue_ip_addr_len && (pdr->ue_ip_addr.chv4 || pdr->ue_ip_addr.chv6)) {
+            cause_value = upf_sess_choose_ue_ip(sess, pdr);
+            if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+                offending_ie_value = OGS_PFCP_UE_IP_ADDRESS_TYPE;
+                goto cleanup;
+            }
+        } else if (pdr->ue_ip_addr_len) {
             if (req->pdn_type.presence == 1) {
                 cause_value = upf_sess_set_ue_ip(sess, req->pdn_type.u8, pdr);
                 if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
@@ -529,6 +535,14 @@ void upf_n4_handle_session_modification_request(
     for (i = 0; i < num_of_created_pdr; i++) {
         pdr = created_pdr[i];
         ogs_assert(pdr);
+
+        if (pdr->ue_ip_addr_len && (pdr->ue_ip_addr.chv4 || pdr->ue_ip_addr.chv6)) {
+            cause_value = upf_sess_choose_ue_ip(sess, pdr);
+            if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+                offending_ie_value = OGS_PFCP_UE_IP_ADDRESS_TYPE;
+                goto cleanup;
+            }
+        }
 
         /* Setup UPF-N3-TEID & QFI Hash */
         if (pdr->f_teid_len) {

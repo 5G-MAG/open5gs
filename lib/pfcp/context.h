@@ -184,6 +184,7 @@ typedef struct ogs_pfcp_pdr_s {
 
     ogs_pfcp_ue_ip_addr_t   ue_ip_addr;
     int                     ue_ip_addr_len;
+    bool                    ue_ip_addr_chosen;  /* by the UP function */
 
     char                    **ipv4_framed_routes;
     char                    **ipv6_framed_routes;

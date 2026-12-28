@@ -372,6 +372,14 @@ upf_n19mb_unit_exe = executable('upf-n19mb',
 
 test('upf-n19mb', upf_n19mb_unit_exe, is_parallel : false, suite: 'unit')
 
+upf_smf_set_unit_exe = executable('upf-smf-set',
+    sources : files('upf-smf-set-test.c'),
+    include_directories : include_directories('../../src/upf'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libupf_dep)
+
+test('upf-smf-set', upf_smf_set_unit_exe, is_parallel : false, suite: 'unit')
+
 upf_group_router_unit_exe = executable('upf-group-router',
     sources : files('upf-group-router-test.c'),
     include_directories : include_directories('../../src/upf'),
