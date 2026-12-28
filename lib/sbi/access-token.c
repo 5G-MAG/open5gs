@@ -89,6 +89,7 @@ void ogs_sbi_access_token_final(void)
 /* === Requests with an access token === */
 
 static access_t *access_find_or_add(ogs_sbi_nf_instance_t *consumer, OpenAPI_nf_type_e target_type, const char *target_id, const char *scope);
+static bool add_resource_scope(pending_t *pending);
 static bool has_token(access_t *access);
 static bool send_pending(pending_t *pending);
 static bool ask_token(access_t *access);
@@ -151,6 +152,8 @@ bool ogs_sbi_access_token_send_request(
     pending->access = access_find_or_add(
             consumer, ogs_sbi_service_name_to_nf_type(service), target ? target->id : NULL,
             OpenAPI_service_name_ToString(service));
+    if (ogs_sbi_oauth2_config()->resource_scopes)
+        add_resource_scope(pending);
 
     if (pending->delegated) {
         /*
@@ -172,6 +175,22 @@ bool ogs_sbi_access_token_send_request(
         pending_free(pending);
         return false;
     }
+    return true;
+}
+
+/* False if the request does not have one, or it is already in the token */
+static bool add_resource_scope(pending_t *pending)
+{
+    access_t *access = pending->access;
+    const char *resource_scope = ogs_sbi_resource_scope(pending->request->h.method, pending->request->h.uri);
+    char *scope = NULL;
+
+    if (!resource_scope || ogs_sbi_resource_scope_is_granted(access->scope, resource_scope))
+        return false;
+    scope = ogs_msprintf("%s %s", access->scope, resource_scope);
+    ogs_assert(scope);
+    pending->access = access_find_or_add(access->consumer, access->target_type, access->target_id, scope);
+    ogs_free(scope);
     return true;
 }
 
@@ -277,6 +296,19 @@ static bool send_pending(pending_t *pending)
 
 static void keep_token_of_scp(access_t *access, const ogs_sbi_response_t *response);
 
+/* Now, or when the NRF gives the token */
+static bool send_with_token(pending_t *pending)
+{
+    access_t *access = pending->access;
+
+    if (has_token(access))
+        return send_pending(pending);
+    if (!access->asking && !ask_token(access))
+        return false;
+    ogs_list_add(&access->waiting, pending);
+    return true;
+}
+
 static int response_cb(int status, ogs_sbi_response_t *response, void *data)
 {
     pending_t *pending = data;
@@ -298,6 +330,19 @@ static int response_cb(int status, ogs_sbi_response_t *response, void *data)
         return OGS_OK;
     }
 
+    /* Another producer can take a token with only the name of the service */
+    if (response->status == OGS_SBI_HTTP_STATUS_FORBIDDEN && !pending->repeated &&
+            strstr(ogs_sbi_header_find(response->http.headers, OGS_SBI_WWW_AUTHENTICATE), "insufficient_scope") && add_resource_scope(pending)) {
+        pending->repeated = true;
+        if (pending->delegated)
+            ogs_sbi_header_replace(pending->request->http.headers, OGS_SBI_CUSTOM_ACCESS_SCOPE, pending->access->scope);
+        if (pending->delegated ? send_pending(pending) : send_with_token(pending))
+            ogs_sbi_response_free(response);
+        else
+            finish(pending, status, response);
+        return OGS_OK;
+    }
+
     /* The token is not good for this, unless there is another one already */
     if (pending->token && access->token && !strcmp(pending->token, access->token)) {
         ogs_free(access->token);
@@ -309,13 +354,7 @@ static int response_cb(int status, ogs_sbi_response_t *response, void *data)
      */
     if (response->status == OGS_SBI_HTTP_STATUS_UNAUTHORIZED && !pending->repeated && (pending->token || !pending->delegated)) {
         pending->repeated = true;
-        if (pending->delegated || has_token(access)) {
-            if (send_pending(pending)) {
-                ogs_sbi_response_free(response);
-                return OGS_OK;
-            }
-        } else if (access->asking || ask_token(access)) {
-            ogs_list_add(&access->waiting, pending);
+        if (pending->delegated ? send_pending(pending) : send_with_token(pending)) {
             ogs_sbi_response_free(response);
             return OGS_OK;
         }

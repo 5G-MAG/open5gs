@@ -39,6 +39,7 @@ libsbi_sources = files('''
     discovery.c
     restart.c
     peer-info.c
+    resource-scope.c
     access-token.c
     iptv.c
 

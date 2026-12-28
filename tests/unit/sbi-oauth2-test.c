@@ -253,6 +253,84 @@ static void test_producer(void)
     ogs_freeaddrinfo(addr);
 }
 
+/*
+ * TS 29.500 V19.7.1 clause 6.7.3: “those two scopes, together, grant access to those operations on resources that require a specific
+ * authorization.”
+ */
+static void test_resource_scopes(void)
+{
+    static const struct { const char *method, *uri, *scopes; } cases[] = {
+        { "POST", "/nmbsmf-mbssession/v1/mbs-sessions", "nmbsmf-mbssession:mbs-sessions" },
+        { "PATCH", "http://127.0.0.1/nmbsmf-mbssession/v1/mbs-sessions/subscriptions/1?a=contexts", "nmbsmf-mbssession:mbs-sessions" },
+        { "POST", "/nmbsmf-mbssession/v1/mbs-sessions/contexts/update", "nmbsmf-mbssession:mbs-contexts" },
+        { "GET", "/nudm-sdm/v2/imsi-1/5mbs-data?a=b", "nudm-sdm:5mbs-data:read" },
+        { "GET", "/nudm-sdm/v2/imsi-1/5mbs-data2", NULL }, { "GET", "/nudm-sdm/v2/imsi-1/am-data", NULL },
+        { "GET", "/nudr-dr/v2/subscription-data/imsi-1/5mbs-data", "nudr-dr:subscription-data" },
+        { "GET", "/nudr-dr/v2/policy-data/mbs-session-pol-data/1", "nudr-dr:policy-data nudr-dr:policy-data:mbs-session-pol-data:read" },
+        { "POST", "/nmbsmf-tmgi/v1/tmgi", NULL }, { "POST", "/none/v1/mbs-sessions", NULL },
+    };
+    static const char service[] = CLAIMS(NRF_ID, "\"SMF\"", "nmbsmf-mbssession", "");
+    static const char both[] = CLAIMS(NRF_ID, "\"SMF\"", "nmbsmf-mbssession nmbsmf-mbssession:mbs-sessions", "");
+    const char *path = cases[0].uri;
+    cJSON *profile = cJSON_Parse("{\"nfServices\":[{\"serviceName\":\"nmbsmf-mbssession\"},{\"serviceName\":\"nmbsmf-tmgi\"}],"
+            "\"nfServiceList\":{\"1\":{\"serviceName\":\"nudr-dr\"}}}");
+    ogs_sockaddr_t *addr = NULL;
+    char *text = NULL;
+    int i;
+
+    ogs_assert(ogs_getaddrinfo(&addr, AF_INET, "127.0.0.1", 7777, 0) == OGS_OK);
+    fake_server.node.addr = addr;
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        const char *scopes = ogs_sbi_resource_scope(cases[i].method, cases[i].uri);
+
+        CHECK(scopes == cases[i].scopes || (scopes && cases[i].scopes && !strcmp(scopes, cases[i].scopes)));
+    }
+    CHECK(ogs_sbi_resource_scope_is_granted("a b c", "c a") && !ogs_sbi_resource_scope_is_granted("a b", "a c"));
+
+    CHECK(accepted_at(path, nrf_key, service, 60));
+    ogs_sbi_oauth2_config()->resource_scopes = true;
+    CHECK(!accepted_at(path, nrf_key, service, 60));
+    CHECK(answer.status == 403 && strstr(answer.challenge,
+                "error=\"insufficient_scope\", scope=\"nmbsmf-mbssession nmbsmf-mbssession:mbs-sessions\""));
+    CHECK(accepted_at(path, nrf_key, both, 60));
+    CHECK(!accepted_at("/nmbsmf-mbssession/v1/mbs-sessions/contexts/update", nrf_key, both, 60));
+    CHECK(!accepted_at(path, nrf_key, CLAIMS(NRF_ID, "\"SMF\"", "nmbsmf-mbssession:mbs-sessions", ""), 60) &&
+            strstr(answer.challenge, "scope=\"nmbsmf-mbssession\""));
+    CHECK(accepted_at(SM_CONTEXTS, nrf_key, CLAIMS(NRF_ID, "\"SMF\"", "nsmf-pdusession", ""), 60));
+
+    /* What the NRF needs to grant them */
+    ogs_sbi_resource_scope_set_allowed(profile);
+    text = cJSON_PrintUnformatted(profile);
+    CHECK(!strcmp(text, "{\"nfServices\":[{\"serviceName\":\"nmbsmf-mbssession\",\"allowedOperationsPerNfType\":{"
+                "\"SMF\":[\"nmbsmf-mbssession:mbs-contexts\"],\"AMF\":[\"nmbsmf-mbssession:mbs-contexts\"],"
+                "\"NEF\":[\"nmbsmf-mbssession:mbs-sessions\"],\"MBSF\":[\"nmbsmf-mbssession:mbs-sessions\"],"
+                "\"AF\":[\"nmbsmf-mbssession:mbs-sessions\"]}},{\"serviceName\":\"nmbsmf-tmgi\"}],\"nfServiceList\":{\"1\":{"
+                "\"serviceName\":\"nudr-dr\",\"allowedOperationsPerNfType\":{\"UDM\":[\"nudr-dr:subscription-data\"],"
+                "\"PCF\":[\"nudr-dr:policy-data\",\"nudr-dr:policy-data:mbs-session-pol-data:read\"]}}}}"));
+    cJSON_free(text);
+    cJSON_Delete(profile);
+    {
+        ogs_sbi_nf_instance_t *udr = ogs_sbi_nf_instance_add();
+        ogs_sbi_request_t *request = NULL;
+
+        ogs_sbi_nf_instance_set_id(udr, (char *)OTHER_ID);
+        ogs_sbi_nf_instance_set_type(udr, OpenAPI_nf_type_UDR);
+        ogs_sbi_nf_instance_set_status(udr, OpenAPI_nf_status_REGISTERED);
+        ogs_sbi_nf_service_add_version(ogs_sbi_nf_service_add(udr, (char *)"1", OpenAPI_service_name_nudr_dr, OpenAPI_uri_scheme_http),
+                OGS_SBI_API_V2, OGS_SBI_API_V2_0_0, NULL);
+        request = ogs_nnrf_nfm_build_register_of(udr);
+        CHECK(request && strstr(request->http.content, "\"UDM\":[\"nudr-dr:subscription-data\"]") &&
+                strlen(request->http.content) == request->http.content_length);
+        ogs_sbi_request_free(request);
+        ogs_sbi_oauth2_config()->resource_scopes = false;
+        request = ogs_nnrf_nfm_build_register_of(udr);
+        CHECK(request && !strstr(request->http.content, "allowedOperations"));
+        ogs_sbi_request_free(request);
+        ogs_sbi_nf_instance_remove(udr);
+    }
+    ogs_freeaddrinfo(addr);
+}
+
 /* === Consumer === */
 
 static struct {
@@ -260,11 +338,13 @@ static struct {
     char body[512];
     int status;                 /* What it answers if it is not 200 */
     int expires_in;
+    const char *claims;         /* NULL: for the services of the SMF */
 } nrf;
 
 static struct {
     int num_of_request;
     int reject;                 /* How many of the next requests are rejected with a 401 */
+    bool is_scope_insufficient; /* The rejected ones, with a 403 */
     char authorization[2][1024];/* The ones of the last two requests */
     char uri[256];
 } producer;
@@ -290,7 +370,7 @@ static int nrf_cb(ogs_sbi_request_t *request, void *data)
     if (nrf.status) {
         cJSON_AddStringToObject(body, "error", "unauthorized_client");
     } else {
-        claims = cJSON_Parse(CLAIMS(NRF_ID, "\"SMF\"", "nsmf-pdusession", ""));
+        claims = cJSON_Parse(nrf.claims ? nrf.claims : CLAIMS(NRF_ID, "\"SMF\"", "nsmf-pdusession", ""));
         cJSON_AddNumberToObject(claims, "exp", ogs_sbi_jwt_now() + 60);
         cJSON_AddNumberToObject(claims, "number", nrf.num_of_request);
         token = ogs_sbi_jwt_sign(nrf_key, NULL, claims);
@@ -344,8 +424,9 @@ static void answer_events(void)
         response->status = 200;
         if (producer.reject) {
             producer.reject--;
-            response->status = 401;
-            ogs_sbi_header_set(response->http.headers, OGS_SBI_WWW_AUTHENTICATE, "Bearer realm=\"a\", error=\"invalid_token\"");
+            response->status = producer.is_scope_insufficient ? 403 : 401;
+            ogs_sbi_header_set(response->http.headers, OGS_SBI_WWW_AUTHENTICATE, producer.is_scope_insufficient ?
+                    "Bearer realm=\"a\", error=\"insufficient_scope\", scope=\"a\"" : "Bearer realm=\"a\", error=\"invalid_token\"");
         }
         ogs_assert(ogs_sbi_server_send_response(stream, response));
         ogs_event_free(e);
@@ -494,6 +575,33 @@ static void test_consumer(void)
     }
     ogs_sbi_oauth2_config()->by_nf_instance = false;
 
+    /* The scope of the resource, when the producer says that it needs it, or from the start; but not for a service that has none */
+#define MBS_SESSIONS "/nmbsmf-mbssession/v1/mbs-sessions"
+    clear();
+    nrf.claims = CLAIMS(NRF_ID, "\"SMF\"", "nmbsmf-mbssession nmbsmf-mbssession:mbs-sessions", "");
+    producer.reject = 1;
+    producer.is_scope_insufficient = true;
+    ask(MBS_SESSIONS, NULL);
+    run(1);
+    CHECK(received.num == 1 && received.status == 200 && nrf.num_of_request == 2 && producer.num_of_request == 2);
+    CHECK(strstr(nrf.body, "&scope=nmbsmf-mbssession%20nmbsmf-mbssession%3Ambs-sessions") != NULL);
+    producer.reject = 10;
+    ask(MBS_SESSIONS, NULL);
+    run(2);
+    CHECK(received.num == 2 && received.status == 403 && nrf.num_of_request == 2 && producer.num_of_request == 4);
+    producer.reject = 0;
+    ogs_sbi_oauth2_config()->resource_scopes = true;
+    ask(MBS_SESSIONS, NULL);
+    run(3);
+    CHECK(received.num == 3 && received.status == 200 && nrf.num_of_request == 3 && producer.num_of_request == 5);
+    ogs_sbi_oauth2_config()->resource_scopes = false;
+    clear();
+    producer.reject = 10;
+    producer.is_scope_insufficient = true;
+    ask(SM_CONTEXTS, NULL);
+    run(1);
+    CHECK(received.num == 1 && received.status == 403 && producer.num_of_request == 1);
+
     /* What waits for a token when the NF stops is answered */
     clear();
     nrf.expires_in = 1;
@@ -511,6 +619,7 @@ int main(void)
     test_init();
 
     test_producer();
+    test_resource_scopes();
     test_consumer();
 
     ogs_sbi_server_stop_all();

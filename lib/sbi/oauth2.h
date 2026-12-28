@@ -39,6 +39,7 @@ extern "C" {
 typedef struct ogs_sbi_oauth2_config_s {
     bool enabled;
     bool required;              /* Reject the requests that have no access token */
+    bool resource_scopes;       /* Ask for the scopes of the resources, as a producer and as a consumer */
     bool by_nf_instance;        /* Ask for tokens for one NF instance and not for an NF type */
 
     /* The NF Instance IDs of the NRFs whose tokens are valid; in the NRF, its own */

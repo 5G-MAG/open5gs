@@ -73,6 +73,8 @@ int ogs_sbi_oauth2_parse_config(ogs_yaml_iter_t *parent)
             config.enabled = ogs_yaml_iter_bool(&iter);
         } else if (!strcmp(key, "required")) {
             config.required = ogs_yaml_iter_bool(&iter);
+        } else if (!strcmp(key, "resource_scopes")) {
+            config.resource_scopes = ogs_yaml_iter_bool(&iter);
         } else if (!strcmp(key, "issuer")) {
             num_of_issuer = ogs_sbi_oauth2_yaml_strings(&iter, issuer, OGS_SBI_OAUTH2_MAX_NUM_OF_KEY);
         } else if (!strcmp(key, "nrf_key")) {
@@ -333,6 +335,7 @@ typedef struct reject_s {
     const char *cause;
     const char *param;      /* The claim that is wrong */
     const char *reason;
+    const char *resource_scope; /* The one that the token does not have */
 } reject_t;
 
 static bool verify_token(const char *token, const ogs_sbi_request_t *request, const char *service, reject_t *reject);
@@ -438,7 +441,7 @@ static bool verify_token(const char *token, const ogs_sbi_request_t *request, co
 {
     ogs_sbi_jwt_t jwt;
     const cJSON *claims, *aud, *snssais, *plmn;
-    const char *iss, *sub, *scope;
+    const char *iss, *sub, *scope, *resource_scope = ogs_sbi_resource_scope(request->h.method, request->h.uri);
     int64_t exp = 0, nbf = 0;
     bool rc = false;
 
@@ -495,13 +498,21 @@ static bool verify_token(const char *token, const ogs_sbi_request_t *request, co
     } else if (ogs_sbi_json_get(claims, "producerNfSetId")) {
         mismatch(reject, "producerNfSetId");
     } else if (!ogs_sbi_oauth2_has_scope(scope, service)) {
-        /*
-         * [Not implemented] Jaime (UPV): the scopes of a resource or an operation, additional to the one of the service. TS 29.500 V19.7.1 clause 6.7.3
-         * leaves to the producer whether it asks for them, and the NFs do not.
-         */
         reject->status = OGS_SBI_HTTP_STATUS_FORBIDDEN;
         reject->error = "insufficient_scope";
         reject->reason = "The access token is not for this service";
+    } else if (config.resource_scopes && resource_scope && !ogs_sbi_resource_scope_is_granted(scope, resource_scope)) {
+        /*
+         * TS 29.500 V19.7.1 clause 6.7.3: “both, the service name of the NF Service, and a string that uniquely represents the type of operation
+         * (e.g. create/modify/read), the resource and the service; those two scopes, together, grant access to those operations on resources that
+         * require a specific authorization.”
+         * [Not implemented] Jaime (UPV): the APIs that are not of MBS have scopes of this kind too, and they are not asked for: TS 29.500 leaves it to
+         * the producer.
+         */
+        reject->status = OGS_SBI_HTTP_STATUS_FORBIDDEN;
+        reject->error = "insufficient_scope";
+        reject->reason = "The access token is not for this resource";
+        reject->resource_scope = resource_scope;
     } else
         rc = true;
 
@@ -682,7 +693,8 @@ static void send_reject(ogs_sbi_stream_t *stream, const char *service, const cha
         if (reject->error)
             challenge = ogs_mstrcatf(challenge, ", error=\"%s\"", reject->error);
         if (reject->error && !strcmp(reject->error, "insufficient_scope"))
-            challenge = ogs_mstrcatf(challenge, ", scope=\"%s\"", service);
+            challenge = ogs_mstrcatf(challenge, ", scope=\"%s%s%s\"", service, reject->resource_scope ? " " : "",
+                    reject->resource_scope ? reject->resource_scope : "");
         ogs_assert(challenge);
         ogs_sbi_header_set(response->http.headers, OGS_SBI_WWW_AUTHENTICATE, challenge);
         ogs_free(challenge);

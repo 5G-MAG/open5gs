@@ -152,6 +152,7 @@ amf:
 #      nrf_key: @sysconfdir@/open5gs/tls/nrf-token.pub  # its public key or certificate, or a list
 #      required: true  # default; false to accept also the requests without a token
 #      audience: nf_type  # nf_type(default) | nf_instance: tokens for one NF instance
+#      resource_scopes: false  # default; true to ask also for the scopes of the resources of the MBS APIs
 #
 #  o Send client credentials assertions (TS 33.501 V19.7.0 clause 13.3.8), and verify the
 #    ones of the consumers. The certificates have the NF Instance ID in their

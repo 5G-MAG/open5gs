@@ -19,6 +19,7 @@
 
 #include "ogs-sbi.h"
 
+static void add_resource_scopes(ogs_sbi_request_t *request);
 static OpenAPI_nf_service_t *build_nf_service(
         ogs_sbi_nf_service_t *nf_service);
 static void free_nf_service(OpenAPI_nf_service_t *NFService);
@@ -93,6 +94,9 @@ ogs_sbi_request_t *ogs_nnrf_nfm_build_register_of(
 
     request = ogs_sbi_build_request(&message);
     ogs_expect(request);
+    if (request && ogs_sbi_oauth2_config()->enabled &&
+        ogs_sbi_oauth2_config()->resource_scopes)
+        add_resource_scopes(request);
 
 end:
 
@@ -100,6 +104,23 @@ end:
         ogs_nnrf_nfm_free_nf_profile(NFProfile);
 
     return request;
+}
+
+/* The generated model does not write a map of arrays */
+static void add_resource_scopes(ogs_sbi_request_t *request)
+{
+    cJSON *profile = cJSON_Parse(request->http.content);
+    char *text = NULL;
+
+    ogs_assert(profile);
+    ogs_sbi_resource_scope_set_allowed(profile);
+    text = cJSON_PrintUnformatted(profile);
+    ogs_assert(text);
+    ogs_free(request->http.content);
+    request->http.content = ogs_strdup(text);
+    request->http.content_length = strlen(text);
+    cJSON_free(text);
+    cJSON_Delete(profile);
 }
 
 OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
