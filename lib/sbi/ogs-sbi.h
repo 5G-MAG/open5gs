@@ -173,6 +173,7 @@
 #include "sbi/restart.h"
 #include "sbi/peer-info.h"
 #include "sbi/resource-scope.h"
+#include "sbi/availability.h"
 #include "sbi/json-body.h"
 #include "sbi/jwt.h"
 #include "sbi/oauth2.h"

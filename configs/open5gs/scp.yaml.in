@@ -167,6 +167,17 @@ scp:
 #      locality: north
 #
 ################################################################################
+# Requests that this instance does not take, none without this section
+################################################################################
+#  o redirect: to another SCP, the requests whose producer this one cannot
+#    discover or reach (TS 29.500 V19.7.1 clause 6.10.9.1, SCP_REDIRECTION)
+#  sbi:
+#    availability:
+#      redirect:
+#        uri: http://127.0.0.24:7777  # the apiRoot of the other SCP
+#        permanent: false  # default, 307; true for 308
+#
+################################################################################
 # HTTPS scheme with TLS
 ################################################################################
 #  o Set as default if not individually set

@@ -273,6 +273,7 @@ bool ogs_sbi_server_send_response(
 {
     ogs_sbi_server_t *server = ogs_sbi_server_from_stream(stream);
 
+    ogs_sbi_availability_redirect(stream, response);
     set_originator(response);
     ogs_sbi_peer_info_answer(stream, response);
     return server->actions->send_response(stream, response);

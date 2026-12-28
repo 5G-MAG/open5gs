@@ -229,6 +229,11 @@ int ogs_sbi_server_handler(ogs_sbi_request_t *request, void *data)
             return OGS_OK;
     }
 
+    stream = ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
+    ogs_assert(stream);
+    if (!ogs_sbi_availability_admit(request, stream))
+        return OGS_OK;
+
     if (!is_supported_method(request) || !is_acceptable(request)) {
         int status = is_supported_method(request) ?
             OGS_SBI_HTTP_STATUS_NOT_ACCEPTABLE :
