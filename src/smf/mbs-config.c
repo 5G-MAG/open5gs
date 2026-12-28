@@ -26,3 +26,11 @@ bool smf_mbs_config_bool(const char *value, bool *on)
     *on = strcmp(value, "true") == 0;
     return true;
 }
+
+bool smf_mbs_config_is_api_root(const char *value)
+{
+    const char *authority = !value ? NULL : !strncmp(value, "http://", 7) ? value + 7 :
+        !strncmp(value, "https://", 8) ? value + 8 : NULL;
+
+    return authority && *authority && !strpbrk(authority, "/?# ");
+}

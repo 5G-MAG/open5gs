@@ -33,11 +33,16 @@ extern "C" {
 bool smf_mbs_nrf_parse_config(ogs_yaml_iter_t *iter);
 void smf_mbs_nrf_final(void);
 
+/* A range of MBS Service IDs, start and end, of the key \p name. Returns false, and logs why, when it is not valid. */
+bool smf_mbs_nrf_parse_tmgi_range(ogs_yaml_iter_t *iter, const char *name, uint32_t *first, uint32_t *last);
+
 /* The first and the last MBS Service ID that the MB-SMF allocates */
 void smf_mbs_nrf_tmgi_range(uint32_t *first, uint32_t *last);
 
 /* Whether \p tmgi is of the PLMN and of the `tmgiRange` of this MB-SMF; false without a range */
 bool smf_mbs_nrf_tmgi_is_of_own_range(const ogs_tmgi_t *tmgi);
+/* Whether \p tmgi is of the PLMN of this MB-SMF and of the range */
+bool smf_mbs_nrf_tmgi_is_of_range(const ogs_tmgi_t *tmgi, uint32_t first, uint32_t last);
 
 /* The first slice of `smf.mbsInfo`, NULL when it has none */
 const ogs_s_nssai_t *smf_mbs_nrf_first_s_nssai(void);

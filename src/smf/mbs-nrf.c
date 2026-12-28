@@ -35,7 +35,6 @@ static struct {
 
 /* === Configuration ================================================================================================ */
 
-static bool parse_tmgi_range(ogs_yaml_iter_t *iter);
 static bool parse_s_nssai_list(ogs_yaml_iter_t *iter);
 
 bool smf_mbs_nrf_parse_config(ogs_yaml_iter_t *iter)
@@ -49,8 +48,9 @@ bool smf_mbs_nrf_parse_config(ogs_yaml_iter_t *iter)
         ogs_assert(key);
         ogs_yaml_iter_recurse(iter, &value);
         if (!strcmp(key, "tmgiRange")) {
-            if (!parse_tmgi_range(&value))
+            if (!smf_mbs_nrf_parse_tmgi_range(&value, "smf.mbsInfo.tmgiRange", &config.tmgi_first, &config.tmgi_last))
                 return false;
+            config.has_tmgi_range = true;
         } else if (!strcmp(key, "s_nssai")) {
             if (!parse_s_nssai_list(&value))
                 return false;
@@ -72,7 +72,7 @@ static bool parse_mbs_service_id(const char *value, uint32_t *id)
     return true;
 }
 
-static bool parse_tmgi_range(ogs_yaml_iter_t *iter)
+bool smf_mbs_nrf_parse_tmgi_range(ogs_yaml_iter_t *iter, const char *name, uint32_t *first, uint32_t *last)
 {
     const char *start = NULL, *end = NULL;
 
@@ -85,15 +85,13 @@ static bool parse_tmgi_range(ogs_yaml_iter_t *iter)
         else if (!strcmp(key, "end"))
             end = ogs_yaml_iter_value(iter);
         else
-            ogs_warn("unknown key `smf.mbsInfo.tmgiRange.%s`", key);
+            ogs_warn("unknown key `%s.%s`", name, key);
     }
-    if (!parse_mbs_service_id(start, &config.tmgi_first) || !parse_mbs_service_id(end, &config.tmgi_last) ||
-            config.tmgi_first > config.tmgi_last) {
-        ogs_error("`smf.mbsInfo.tmgiRange` [%s, %s] is not a range of MBS Service IDs of 6 hexadecimal digits",
+    if (!parse_mbs_service_id(start, first) || !parse_mbs_service_id(end, last) || *first > *last) {
+        ogs_error("`%s` [%s, %s] is not a range of MBS Service IDs of 6 hexadecimal digits", name,
                 start ? start : "", end ? end : "");
         return false;
     }
-    config.has_tmgi_range = true;
     return true;
 }
 
@@ -186,14 +184,19 @@ void smf_mbs_nrf_tmgi_range(uint32_t *first, uint32_t *last)
 
 bool smf_mbs_nrf_tmgi_is_of_own_range(const ogs_tmgi_t *tmgi)
 {
+    return config.has_tmgi_range && smf_mbs_nrf_tmgi_is_of_range(tmgi, config.tmgi_first, config.tmgi_last);
+}
+
+bool smf_mbs_nrf_tmgi_is_of_range(const ogs_tmgi_t *tmgi, uint32_t first, uint32_t last)
+{
     ogs_plmn_id_t plmn_id;
     uint32_t id = 0;
 
     ogs_assert(tmgi);
 
-    return config.has_tmgi_range && smf_tmgi_own_plmn(&plmn_id) &&
+    return smf_tmgi_own_plmn(&plmn_id) &&
         !memcmp(&plmn_id, &tmgi->plmn_id, OGS_PLMN_ID_LEN) &&
-        parse_mbs_service_id(tmgi->mbs_service_id, &id) && id >= config.tmgi_first && id <= config.tmgi_last;
+        parse_mbs_service_id(tmgi->mbs_service_id, &id) && id >= first && id <= last;
 }
 
 const ogs_s_nssai_t *smf_mbs_nrf_first_s_nssai(void)

@@ -32,6 +32,9 @@ extern "C" {
 /* true or false */
 bool smf_mbs_config_bool(const char *value, bool *on);
 
+/* Whether it is an apiRoot without a path of its own: http(s)://authority */
+bool smf_mbs_config_is_api_root(const char *value);
+
 #ifdef __cplusplus
 }
 #endif

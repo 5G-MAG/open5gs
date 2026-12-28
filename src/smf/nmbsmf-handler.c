@@ -43,6 +43,7 @@
 #include "mbs-individual.h"
 #include "mbs-location.h"
 #include "mbs-upf-group.h"
+#include "mbs-redirect.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -50,10 +51,6 @@ static bool smf_nmbsmf_parse_geographic_area(ogs_sbi_stream_t *stream, ogs_sbi_m
                                             OpenAPI_geographic_area_t *api_geog_area);
 static bool smf_nmbsmf_parse_civic_address(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_civic_address_t *civic_addr,
                                             OpenAPI_civic_address_t *api_civic_addr);
-
-/* [Not implemented] Jaime (UPV): the 307 and 308 responses of TS 29.532 V19.3.0 clauses 6.1.10 and 6.2.10, that send the
- * consumer to another instance of the MB-SMF or of its set. This MB-SMF is one instance without a set, so that nobody else
- * has its sessions; those of an SCP and of the other MB-SMFs are followed (mbs-sbi.c). */
 
 /* Nmbsmf_TMGI Service API */
 
@@ -126,6 +123,10 @@ bool smf_nmbsmf_handle_tmgi_allocate(
 
             // TS 29.532 V19.3.0 cl. 6.1.3.2.3.1: "UNKNOWN_TMGI, if the TMGI to be refreshed is expired or not found in the MB-SMF."
             if (!tmgi_found || smf_tmgi_is_expired(tmgi_found)) {
+                if (smf_mbs_redirect_tmgis(stream, message, TmgiAllocate->tmgi_list)) {
+                    rv = OGS_ERROR;
+                    goto cleanup;
+                }
                 ogs_error("TMGI Allocate: refresh error, TMGI not present or expired");
                 // TMGI not found, send error (404 + UNKNOWN_TMGI)
                 ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
@@ -335,6 +336,8 @@ bool smf_nmbsmf_handle_tmgi_deallocate(
         tmgi_found = smf_tmgi_find_by_tmgi(&tmgi_received);
 
         if (!tmgi_found) {
+            if (smf_mbs_redirect_tmgis(stream, message, tmgi_list))
+                return false;
             ogs_error("TMGI Deallocate: deallocate error, TMGI not present");
             // TMGI not found, send error (404 + UNKNOWN_TMGI)
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
@@ -1170,6 +1173,10 @@ bool smf_nmbsmf_handle_mbs_session_create(
 
             // Error checking, TMGI not found
             if (!tmgi) {
+                if (smf_mbs_redirect_session_id(stream, message, CreateReqData->mbs_session->mbs_session_id)) {
+                    rv = OGS_ERROR;
+                    goto cleanup;
+                }
                 // TMGI not found, send error (404 + UNKNOWN_TMGI)
                 ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
                     message, "Unknown TMGI", "Requested MBS Session Create failed, TMGI provided expired or cannot be found",
@@ -2711,6 +2718,9 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
 
     mbs_sess = context_update_session(ContextUpdateReqData, &status, &cause, &detail);
     if (!mbs_sess) {
+        if (status == OGS_SBI_HTTP_STATUS_NOT_FOUND &&
+                smf_mbs_redirect_session_id(stream, message, ContextUpdateReqData->mbs_session_id))
+            return false;
         ogs_warn("ContextUpdate: %s", detail);
         ogs_sbi_server_send_error(stream, status, message,
                 status == OGS_SBI_HTTP_STATUS_BAD_REQUEST ? "Bad Request" : "Not Found", detail, cause);

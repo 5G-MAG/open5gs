@@ -61,6 +61,16 @@ smf:
 #      - sst: 1
 #        dnn:
 #          - internet
+#  # The other MB-SMFs of the MB-SMF set (TS 29.532 clauses 6.1.10 and 6.2.10). A request about an MBS session or a TMGI
+#  # that this MB-SMF does not have is redirected (307) to the one whose tmgiRange has the TMGI; the ranges, and that of
+#  # mbsInfo, have no TMGI in common. uri is its apiRoot. When mbsRedirect is absent, those requests get a 404. For the
+#  # MB-SMF that took over all that this one had, use sbi.availability.redirect.
+#  mbsRedirect:
+#    - uri: http://127.0.0.24:7777
+#      nfInstanceId: 5b1e3c7a-0a4f-41ef-8a5e-2f7f3f4f5a10
+#      tmgiRange:
+#        start: "100000"
+#        end: "1fffff"
 #  # MBS policy control (TS 23.247 clause 7.1.1.3, "Deployment of dynamic PCC is optional."): with enabled, the MB-SMF
 #  # creates, updates and deletes an MBS Policy Association at a PCF discovered through the NRF
 #  # (Npcf_MBSPolicyControl, TS 29.537). Off when absent. failureAction is what the MB-SMF does with an MBS session

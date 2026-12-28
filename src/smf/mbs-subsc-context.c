@@ -19,6 +19,7 @@
 
 #include "mbs-subsc-context.h"
 #include "mbs-activity.h"
+#include "mbs-redirect.h"
 #include "mbs-sbi.h"
 #include "mbs-update.h"
 #include "nmbsmf-handler.h"
@@ -573,6 +574,8 @@ static void handle_subscribe(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
     if (mbs_sess)
         mbs_sess = find_part_in_service(mbs_sess, NULL);
     if (!mbs_sess) {
+        if (smf_mbs_redirect_session_id(stream, message, data->mbs_session_id))
+            return;
         send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message, "Not Found",
                 "the multicast MBS session is not known", NMBSMF_MBSESSION_UNKNOWN_MBS_SESSION);
         return;

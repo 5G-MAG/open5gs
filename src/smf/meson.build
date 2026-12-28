@@ -87,6 +87,7 @@ libsmf_sources = files('''
     mbs-shared-amf.h
     mbs-config.h
     mbs-nrf.h
+    mbs-redirect.h
     mbs-n3mb.h
     mbs-restore.h
     mbs-tmgi.h
@@ -165,6 +166,7 @@ libsmf_sources = files('''
     mbs-shared-amf.c
     mbs-config.c
     mbs-nrf.c
+    mbs-redirect.c
     mbs-n3mb.c
     mbs-restore.c
     mbs-tmgi.c

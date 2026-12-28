@@ -244,8 +244,16 @@ static struct {
     int status;
     char *location;
     char *body;
+    char target_nf_id[64];  /* 3gpp-Sbi-Target-Nf-Id, "" without it */
     ogs_pkbuf_t *n1, *n2;
 } answer;
+
+static inline void take_header(char *to, size_t size, ogs_sbi_response_t *response, const char *name)
+{
+    const char *value = ogs_sbi_header_find(response->http.headers, name);
+
+    ogs_cpystrn(to, value ? value : "", size);
+}
 
 static inline bool test_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
 {
@@ -272,6 +280,7 @@ static inline bool test_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response
         location = ogs_sbi_header_get(response->http.headers, "location");
     if (location)
         answer.location = ogs_strdup(location);
+    take_header(answer.target_nf_id, sizeof(answer.target_nf_id), response, OGS_SBI_CUSTOM_TARGET_NF_ID);
     if (response->http.content)
         answer.body = ogs_memdup(response->http.content, response->http.content_length + 1);
 
@@ -620,6 +629,24 @@ static inline int smf_test_setup(const char *config)
     test_server_actions.xact_attach = test_xact_attach;
     test_server.actions = &test_server_actions;
     return OGS_OK;
+}
+
+/* What a function makes of the YAML of its key */
+static inline bool parses(bool (*parse)(ogs_yaml_iter_t *iter), const char *yaml)
+{
+    yaml_parser_t parser;
+    yaml_document_t document;
+    ogs_yaml_iter_t iter;
+    bool parsed;
+
+    ogs_assert(yaml_parser_initialize(&parser));
+    yaml_parser_set_input_string(&parser, (const unsigned char *)yaml, strlen(yaml));
+    ogs_assert(yaml_parser_load(&parser, &document));
+    ogs_yaml_iter_init(&iter, &document);
+    parsed = parse(&iter);
+    yaml_document_delete(&document);
+    yaml_parser_delete(&parser);
+    return parsed;
 }
 
 #endif /* SMF_MBS_HARNESS_H */

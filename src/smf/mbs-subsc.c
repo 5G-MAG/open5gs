@@ -19,6 +19,7 @@
 
 #include "context.h"
 #include "mbs-subsc.h"
+#include "mbs-redirect.h"
 #include "mbs-update.h"
 #include "nmbsmf-handler.h"
 #include "sbi-path.h"
@@ -190,6 +191,8 @@ bool smf_nmbsmf_handle_status_subscribe(ogs_sbi_stream_t *stream, ogs_sbi_messag
 
     mbs_sess = find_session(request, &cause, &detail);
     if (!mbs_sess) {
+        if (smf_mbs_redirect_session_id(stream, message, request->mbs_session_id))
+            return false;
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message, "Not Found", detail, cause);
         return false;
     }
