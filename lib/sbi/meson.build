@@ -36,6 +36,7 @@ libsbi_sources = files('''
     cca.c
     redirect.c
     overload.c
+    discovery.c
     access-token.c
     iptv.c
 

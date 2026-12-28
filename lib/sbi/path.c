@@ -294,7 +294,7 @@ static bool is_refused_by_instance(const ogs_sbi_response_t *response)
  * always be preferred to throttling”. It is possible for the request that
  * chooses the NF instance: the ones that follow are for what it has there.
  * [Implementation-defined] Jaime (UPV): the NF instances that match are asked
- * in the order of the list, each one once, until one takes the request.
+ * by their priority and capacity, each one once, until one takes the request.
  */
 static bool divert(ogs_sbi_xact_t *xact, const ogs_sbi_response_t *response)
 {
@@ -303,21 +303,26 @@ static bool divert(ogs_sbi_xact_t *xact, const ogs_sbi_response_t *response)
     ogs_sbi_request_t *request = xact->request;
     OpenAPI_nf_type_e nf_type =
         ogs_sbi_service_name_to_nf_type(xact->service_name);
+    const char *id = NULL;
 
     if (!xact->selected_nf_instance_id || !request->h.service.name ||
         !is_refused_by_instance(response))
         return false;
 
-    nf_instance = ogs_sbi_nf_instance_find(xact->selected_nf_instance_id);
-    while (nf_instance && !client) {
-        nf_instance = ogs_sbi_nf_instance_find_next(nf_instance,
+    if (!xact->refused_by)
+        xact->refused_by = OpenAPI_list_create();
+    ogs_assert(xact->refused_by);
+    id = xact->selected_nf_instance_id;
+    while (!client) {
+        OpenAPI_list_add(xact->refused_by, ogs_strdup(id));
+        nf_instance = ogs_sbi_nf_instance_find_other(xact->refused_by,
                 nf_type, xact->requester_nf_type, xact->discovery_option);
-        if (nf_instance)
-            client = ogs_sbi_client_find_by_service_name(nf_instance,
-                    request->h.service.name, request->h.api.version);
+        if (!nf_instance)
+            return false;
+        id = nf_instance->id;
+        client = ogs_sbi_client_find_by_service_name(nf_instance,
+                request->h.service.name, request->h.api.version);
     }
-    if (!client)
-        return false;
 
     ogs_warn("[%s] %s: status %d, now to [%s]", request->h.method,
             request->h.uri, response->status, nf_instance->id);

@@ -224,7 +224,7 @@ static bool is_held_back(int status, const char *retry_after, const char *via)
     return true;
 }
 
-static ogs_sbi_nf_instance_t *add_mb_smf(const char *id, const char *uri)
+static ogs_sbi_nf_instance_t *add_mb_smf(const char *id, const char *uri, int priority)
 {
     ogs_sbi_nf_instance_t *nf_instance = ogs_sbi_nf_instance_add();
     ogs_sbi_nf_service_t *nf_service = NULL;
@@ -235,6 +235,7 @@ static ogs_sbi_nf_instance_t *add_mb_smf(const char *id, const char *uri)
     nf_service = ogs_sbi_nf_service_add(nf_instance, (char *)id, OpenAPI_service_name_nmbsmf_mbssession, OpenAPI_uri_scheme_http);
     ogs_sbi_nf_service_add_version(nf_service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
     nf_service->client = ogs_sbi_client_from_uri(uri);
+    nf_instance->priority = nf_service->priority = priority;
     return nf_instance;
 }
 
@@ -252,10 +253,10 @@ static void test_overload(void)
     CHECK(!is_held_back(503, "20", "2.0 SCP-scp.example"));
 
     /* Another NF instance is preferred, if there is one */
-    a = add_mb_smf("1cb58eca-4e84-41ed-aa10-9f892634b770", ROOT_A);
+    a = add_mb_smf("1cb58eca-4e84-41ed-aa10-9f892634b770", ROOT_A, 1);
     CHECK(is_held_back(503, "20", NULL));
     CHECK(ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, NULL) == a);
-    b = add_mb_smf("2cb58eca-4e84-41ed-aa10-9f892634b770", ROOT_B);
+    b = add_mb_smf("2cb58eca-4e84-41ed-aa10-9f892634b770", ROOT_B, 2);
     CHECK(ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, NULL) == b);
     client->overloaded_until = 0;
     CHECK(ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, NULL) == a);

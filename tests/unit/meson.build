@@ -177,6 +177,13 @@ sbi_client_unit_exe = executable('sbi-client',
 
 test('sbi-client', sbi_client_unit_exe, is_parallel : false, suite: 'unit')
 
+sbi_discovery_unit_exe = executable('sbi-discovery',
+    sources : files('sbi-discovery-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : [libsbi_dep, libapp_dep])
+
+test('sbi-discovery', sbi_discovery_unit_exe, is_parallel : false, suite: 'unit')
+
 scp_sbi_unit_exe = executable('scp-sbi',
     sources : files('scp-sbi-test.c'),
     include_directories : include_directories('../../src/scp'),

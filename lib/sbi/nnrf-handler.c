@@ -111,10 +111,10 @@ bool ogs_nnrf_nfm_handle_nf_profile(
     if (NFProfile->fqdn)
         nf_instance->fqdn = ogs_strdup(NFProfile->fqdn);
 
-    if (NFProfile->is_priority == true)
-        nf_instance->priority = NFProfile->priority;
-    if (NFProfile->is_capacity == true)
-        nf_instance->capacity = NFProfile->capacity;
+    nf_instance->priority = NFProfile->is_priority ?
+        NFProfile->priority : OGS_SBI_DEFAULT_PRIORITY;
+    nf_instance->capacity = NFProfile->is_capacity ?
+        NFProfile->capacity : OGS_SBI_DEFAULT_CAPACITY;
     if (NFProfile->is_load == true)
         nf_instance->load = NFProfile->load;
 
@@ -482,10 +482,12 @@ static void handle_nf_service(
         }
     }
 
-    if (NFService->is_priority == true)
-        nf_service->priority = NFService->priority;
-    if (NFService->is_capacity == true)
-        nf_service->capacity = NFService->capacity;
+    /* Those of the NFProfile are for the services that have none */
+    ogs_assert(nf_service->nf_instance);
+    nf_service->priority = NFService->is_priority ?
+        NFService->priority : nf_service->nf_instance->priority;
+    nf_service->capacity = NFService->is_capacity ?
+        NFService->capacity : nf_service->nf_instance->capacity;
     if (NFService->is_load == true)
         nf_service->load = NFService->load;
 
@@ -524,6 +526,9 @@ static bool handle_smf_info(
         ogs_error("Failed to add SMF nfInfo");
         return false;
     }
+
+    nf_info->smf.is_priority = SmfInfo->is_priority;
+    nf_info->smf.priority = SmfInfo->priority;
 
     sNssaiSmfInfoList = SmfInfo->s_nssai_smf_info_list;
     OpenAPI_list_for_each(sNssaiSmfInfoList, node) {

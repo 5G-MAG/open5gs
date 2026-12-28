@@ -126,6 +126,16 @@ udr:
 #      required: false  # default; true to reject the requests without one
 #
 ################################################################################
+# What the NRF tells of this NF (TS 29.510 V19.8.0 clause 6.1.6.2.2)
+################################################################################
+#  o The NFs of the lowest priority value are chosen first, and the ones with
+#    the same priority in proportion to their capacity
+#  sbi:
+#    nf_instance:
+#      priority: 0    # 0(default) to 65535
+#      capacity: 100  # 0 to 65535, 100(default)
+#
+################################################################################
 # HTTPS scheme with TLS
 ################################################################################
 #  o Set as default if not individually set

@@ -90,6 +90,12 @@ typedef struct ogs_sbi_context_s {
 
     const char *local_if;
 
+    /* What the NF registers of itself in the NRF */
+    struct {
+        int priority;
+        int capacity;
+    } nf_profile;
+
     ogs_list_t server_list;
     ogs_list_t client_list;
 
@@ -206,6 +212,8 @@ typedef struct ogs_sbi_nf_instance_s {
     int priority;
     int capacity;
     int load;
+
+    uint32_t lot;       /* Random, for what is chosen once for the NF */
 
     ogs_list_t nf_service_list;
     ogs_list_t nf_info_list;
@@ -369,6 +377,8 @@ typedef struct ogs_sbi_xact_s {
     /* The NF instance that was chosen for this request, which another one can
      * take; NULL if it was chosen before */
     char *selected_nf_instance_id;
+    /* Those that have refused it (char *) */
+    OpenAPI_list_t *refused_by;
 
     int num_of_redirections;
     /* The NF gets the 307 and 308 responses, which are not followed */
@@ -459,6 +469,9 @@ typedef struct ogs_sbi_subscription_data_s {
 } ogs_sbi_subscription_data_t;
 
 typedef struct ogs_sbi_smf_info_s {
+    bool is_priority;
+    int priority;
+
     int num_of_slice;
     struct {
         ogs_s_nssai_t s_nssai;
@@ -576,9 +589,9 @@ void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance);
 void ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_t *nf_instance);
 void ogs_sbi_nf_instance_remove_all(void);
 ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find(char *id);
-/* The next one that matches after nf_instance and is not overloaded */
-ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_next(
-        const ogs_sbi_nf_instance_t *nf_instance,
+/* One that matches, is not overloaded and has not refused the request */
+ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_other(
+        const OpenAPI_list_t *refused_by,
         OpenAPI_nf_type_e target_nf_type,
         OpenAPI_nf_type_e requester_nf_type,
         ogs_sbi_discovery_option_t *discovery_option);
@@ -621,6 +634,8 @@ bool ogs_sbi_check_amf_info_guami(
         ogs_sbi_amf_info_t *amf_info, ogs_guami_t *guami);
 bool ogs_sbi_check_smf_info_slice(
         ogs_sbi_smf_info_t *smf_info, ogs_s_nssai_t *s_nssai, char *dnn);
+bool ogs_sbi_smf_info_is_matched(ogs_sbi_smf_info_t *smf_info,
+        const ogs_sbi_discovery_option_t *discovery_option);
 bool ogs_sbi_check_smf_info_tai(
         ogs_sbi_smf_info_t *smf_info, ogs_5gs_tai_t *tai);
 

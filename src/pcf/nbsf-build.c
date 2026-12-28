@@ -35,8 +35,6 @@ ogs_sbi_request_t *pcf_nbsf_management_build_register(
     ogs_sbi_nf_instance_t *nf_instance = NULL;
     ogs_sbi_nf_service_t *nf_service = NULL;
 
-    OpenAPI_nf_type_e requester_nf_type = OpenAPI_nf_type_NULL;
-
     int i;
 
     ogs_assert(sess);
@@ -69,11 +67,7 @@ ogs_sbi_request_t *pcf_nbsf_management_build_register(
     }
     PcfBinding.dnn = sess->dnn;
 
-    requester_nf_type = NF_INSTANCE_TYPE(ogs_sbi_self()->nf_instance);
-    ogs_assert(requester_nf_type);
-    nf_instance = ogs_sbi_nf_instance_find_by_service(
-                    OpenAPI_service_name_npcf_policyauthorization,
-                    requester_nf_type);
+    nf_instance = ogs_sbi_self()->nf_instance;
     ogs_assert(nf_instance);
 
     nf_service = ogs_sbi_nf_service_find_by_name(

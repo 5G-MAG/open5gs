@@ -23,6 +23,9 @@ int __ogs_sbi_domain;
 static ogs_sbi_context_t self;
 static int context_initialized = 0;
 
+static int parse_nf_instance_config(ogs_yaml_iter_t *parent);
+static bool parse_uint16(const char *v, int *number);
+
 static OGS_POOL(nf_instance_pool, ogs_sbi_nf_instance_t);
 static OGS_POOL(nf_service_pool, ogs_sbi_nf_service_t);
 static OGS_POOL(xact_pool, ogs_sbi_xact_t);
@@ -60,6 +63,9 @@ void ogs_sbi_context_init(OpenAPI_nf_type_e nf_type)
     ogs_pool_init(&subscription_data_pool, ogs_app()->pool.subscription);
 
     ogs_pool_init(&nf_info_pool, ogs_app()->pool.nf * OGS_MAX_NUM_OF_NF_INFO);
+
+    self.nf_profile.priority = OGS_SBI_DEFAULT_PRIORITY;
+    self.nf_profile.capacity = OGS_SBI_DEFAULT_CAPACITY;
 
     /* Add SELF NF-Instance */
     self.nf_instance = ogs_sbi_nf_instance_add();
@@ -409,6 +415,12 @@ int ogs_sbi_context_parse_config(
                                         "config() failed");
                                 return rv;
                             }
+                        } else if (!strcmp(sbi_key, "nf_instance")) {
+                            rv = parse_nf_instance_config(&sbi_iter);
+                            if (rv != OGS_OK) {
+                                ogs_error("parse_nf_instance_config() failed");
+                                return rv;
+                            }
                         } else if (!strcmp(sbi_key, "oauth2")) {
                             rv = ogs_sbi_oauth2_parse_config(&sbi_iter);
                             if (rv != OGS_OK) {
@@ -681,6 +693,48 @@ int ogs_sbi_context_parse_config(
     if (rv != OGS_OK) return rv;
 
     return OGS_OK;
+}
+
+/* sbi.nf_instance: what the NRF gives to the ones that choose an NF */
+static int parse_nf_instance_config(ogs_yaml_iter_t *parent)
+{
+    ogs_yaml_iter_t iter;
+
+    ogs_yaml_iter_recurse(parent, &iter);
+    while (ogs_yaml_iter_next(&iter)) {
+        const char *key = ogs_yaml_iter_key(&iter);
+        const char *v = ogs_yaml_iter_value(&iter);
+        int *number = NULL;
+
+        ogs_assert(key);
+        if (!strcmp(key, "priority"))
+            number = &self.nf_profile.priority;
+        else if (!strcmp(key, "capacity"))
+            number = &self.nf_profile.capacity;
+        else
+            ogs_warn("unknown key `%s`", key);
+
+        if (number && !parse_uint16(v, number)) {
+            ogs_error("Invalid sbi.nf_instance.%s `%s`: 0 to 65535",
+                    key, v ? v : "");
+            return OGS_ERROR;
+        }
+    }
+    return OGS_OK;
+}
+
+static bool parse_uint16(const char *v, int *number)
+{
+    char *end = NULL;
+    long value;
+
+    if (!v || !isdigit((unsigned char)*v))
+        return false;
+    value = strtol(v, &end, 10);
+    if (*end || value > UINT16_MAX)
+        return false;
+    *number = value;
+    return true;
 }
 
 int ogs_sbi_context_parse_hnet_config(ogs_yaml_iter_t *root_iter)
@@ -1363,6 +1417,7 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_add(void)
     nf_instance->priority = OGS_SBI_DEFAULT_PRIORITY;
     nf_instance->capacity = OGS_SBI_DEFAULT_CAPACITY;
     nf_instance->load = OGS_SBI_DEFAULT_LOAD;
+    nf_instance->lot = ogs_random32();
 
     ogs_list_add(&ogs_sbi_self()->nf_instance_list, nf_instance);
 
@@ -1552,6 +1607,38 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find(char *id)
 
 static bool is_overloaded(const ogs_sbi_nf_instance_t *nf_instance,
         const ogs_sbi_discovery_option_t *discovery_option);
+static bool is_refused_by(const OpenAPI_list_t *refused_by, const char *id);
+
+/* One of the NF instances that match, among those that are overloaded or not */
+static ogs_sbi_nf_instance_t *select_nf_instance(
+        OpenAPI_nf_type_e target_nf_type,
+        OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option,
+        const OpenAPI_list_t *refused_by, bool overloaded)
+{
+    ogs_sbi_nf_instance_t *nf_instance = NULL;
+    ogs_sbi_candidate_t *candidates = NULL;
+    int num = ogs_list_count(&ogs_sbi_self()->nf_instance_list);
+
+    if (!num)
+        return NULL;
+    candidates = ogs_calloc(num, sizeof(*candidates));
+    ogs_assert(candidates);
+
+    num = 0;
+    ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance)
+        if (ogs_sbi_discovery_param_is_matched(
+                    nf_instance, target_nf_type, requester_nf_type,
+                    discovery_option) &&
+            is_overloaded(nf_instance, discovery_option) == overloaded &&
+            !is_refused_by(refused_by, nf_instance->id))
+            ogs_sbi_candidate_from_nf_instance(
+                    &candidates[num++], nf_instance, discovery_option);
+
+    nf_instance = ogs_sbi_candidate_select(candidates, num, ogs_random32());
+    ogs_free(candidates);
+    return nf_instance;
+}
 
 /*
  * TS 29.500 V19.7.1 clause 5.2.8: “A client should always prefer to retry
@@ -1562,42 +1649,37 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_by_discovery_param(
         OpenAPI_nf_type_e requester_nf_type,
         ogs_sbi_discovery_option_t *discovery_option)
 {
-    ogs_sbi_nf_instance_t *nf_instance = NULL, *overloaded = NULL;
+    ogs_sbi_nf_instance_t *nf_instance = NULL;
 
     ogs_assert(target_nf_type);
     ogs_assert(requester_nf_type);
 
-    ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
-        if (ogs_sbi_discovery_param_is_matched(
-                    nf_instance, target_nf_type, requester_nf_type,
-                    discovery_option) == false)
-            continue;
-
-        if (!is_overloaded(nf_instance, discovery_option))
-            return nf_instance;
-        if (!overloaded)
-            overloaded = nf_instance;
-    }
-
-    return overloaded;
+    nf_instance = select_nf_instance(target_nf_type, requester_nf_type,
+            discovery_option, NULL, false);
+    if (!nf_instance)
+        nf_instance = select_nf_instance(target_nf_type, requester_nf_type,
+                discovery_option, NULL, true);
+    return nf_instance;
 }
 
-ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_next(
-        const ogs_sbi_nf_instance_t *nf_instance,
+ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_other(
+        const OpenAPI_list_t *refused_by,
         OpenAPI_nf_type_e target_nf_type,
         OpenAPI_nf_type_e requester_nf_type,
         ogs_sbi_discovery_option_t *discovery_option)
 {
-    ogs_sbi_nf_instance_t *next =
-        ogs_list_next((ogs_sbi_nf_instance_t *)nf_instance);
+    return select_nf_instance(target_nf_type, requester_nf_type,
+            discovery_option, refused_by, false);
+}
 
-    for (; next; next = ogs_list_next(next))
-        if (ogs_sbi_discovery_param_is_matched(
-                    next, target_nf_type, requester_nf_type,
-                    discovery_option) &&
-            !is_overloaded(next, discovery_option))
-            break;
-    return next;
+static bool is_refused_by(const OpenAPI_list_t *refused_by, const char *id)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    OpenAPI_list_for_each(refused_by, node)
+        if (id && !strcmp(node->data, id))
+            return true;
+    return false;
 }
 
 /* One of the services that are looked for is, or any if there are none */
@@ -2066,6 +2148,29 @@ bool ogs_sbi_check_smf_info_tai(
     return false;
 }
 
+/* Whether the smfInfo has what the query asks for: a slice with its DNN, a TAI */
+bool ogs_sbi_smf_info_is_matched(ogs_sbi_smf_info_t *smf_info,
+        const ogs_sbi_discovery_option_t *discovery_option)
+{
+    int i;
+
+    ogs_assert(smf_info);
+    ogs_assert(discovery_option);
+
+    if (discovery_option->num_of_snssais && discovery_option->dnn) {
+        for (i = 0; i < discovery_option->num_of_snssais; i++)
+            if (ogs_sbi_check_smf_info_slice(smf_info,
+                        (ogs_s_nssai_t *)&discovery_option->snssais[i],
+                        discovery_option->dnn))
+                break;
+        if (i == discovery_option->num_of_snssais)
+            return false;
+    }
+
+    return !discovery_option->tai_presence || ogs_sbi_check_smf_info_tai(
+            smf_info, (ogs_5gs_tai_t *)&discovery_option->tai);
+}
+
 void ogs_sbi_nf_instance_build_default(ogs_sbi_nf_instance_t *nf_instance)
 {
     ogs_sbi_server_t *server = NULL;
@@ -2074,6 +2179,9 @@ void ogs_sbi_nf_instance_build_default(ogs_sbi_nf_instance_t *nf_instance)
     ogs_assert(nf_instance);
 
     ogs_sbi_nf_instance_set_status(nf_instance, OpenAPI_nf_status_REGISTERED);
+
+    nf_instance->priority = ogs_sbi_self()->nf_profile.priority;
+    nf_instance->capacity = ogs_sbi_self()->nf_profile.capacity;
 
     hostname = NULL;
     for (server = ogs_sbi_server_first();
@@ -2153,6 +2261,8 @@ ogs_sbi_nf_service_t *ogs_sbi_nf_service_build_default(
                 (unsigned long long)ogs_app()->pool.nf_service);
         return NULL;
     }
+    nf_service->priority = nf_instance->priority;
+    nf_service->capacity = nf_instance->capacity;
 
     hostname = NULL;
     for (server = ogs_sbi_server_first();
@@ -2351,8 +2461,6 @@ bool ogs_sbi_discovery_option_is_matched(
     ogs_sbi_nf_info_t *nf_info = NULL;
     bool smf_info_checked = false;
     bool smf_match_found = false;
-    bool need_smf_slice = false;   /* requires both S-NSSAI and DNN */
-    bool need_smf_tai = false;     /* TAI filter present */
     bool need_smf_any = false;     /* any SMF-specific filter */
     int i;
 
@@ -2421,12 +2529,10 @@ bool ogs_sbi_discovery_option_is_matched(
 
     /* Determine which SMF filters are requested */
     if (nf_instance->nf_type == OpenAPI_nf_type_SMF) {
-        need_smf_slice = (discovery_option->num_of_snssais &&
-                          discovery_option->dnn) ? true : false;
-        need_smf_tai = discovery_option->tai_presence ? true : false;
-
         /* If more SMF filters are added later, OR them here */
-        need_smf_any = (need_smf_slice || need_smf_tai) ? true : false;
+        need_smf_any = (discovery_option->num_of_snssais &&
+                        discovery_option->dnn) ||
+            discovery_option->tai_presence;
     }
 
     /* --------------------------------------------------------------
@@ -2454,29 +2560,8 @@ bool ogs_sbi_discovery_option_is_matched(
             /* Skip expensive checks if no SMF filter is requested */
             smf_info_checked = true;
 
-            /* Slice (S-NSSAI + DNN) filter */
-            if (need_smf_slice) {
-                bool slice_ok = false;
-                for (i = 0; i < discovery_option->num_of_snssais; i++) {
-                    if (ogs_sbi_check_smf_info_slice(
-                            &nf_info->smf,
-                            &discovery_option->snssais[i],
-                            discovery_option->dnn)) {
-                        slice_ok = true;
-                        break;
-                    }
-                }
-                if (slice_ok == false)
-                    continue; /* this smfInfo does not match slice */
-            }
-
-            /* TAI filter (applied after slice if present) */
-            if (need_smf_tai) {
-                if (ogs_sbi_check_smf_info_tai(
-                        &nf_info->smf,
-                        &discovery_option->tai) == false)
-                    continue; /* this smfInfo does not match TAI */
-            }
+            if (!ogs_sbi_smf_info_is_matched(&nf_info->smf, discovery_option))
+                continue;
 
             /* If we reached here, all requested filters passed */
             smf_match_found = true;
@@ -2765,7 +2850,6 @@ ogs_sbi_client_t *ogs_sbi_client_find_by_service_name(
 {
     ogs_sbi_nf_service_t *nf_service = NULL;
     OpenAPI_service_name_e service_name = OpenAPI_service_name_NULL;
-    int i;
 
     ogs_assert(nf_instance);
     ogs_assert(name);
@@ -2777,18 +2861,8 @@ ogs_sbi_client_t *ogs_sbi_client_find_by_service_name(
         return NULL;
     }
 
-    ogs_list_for_each(&nf_instance->nf_service_list, nf_service) {
-        ogs_assert(nf_service->name);
-        if (nf_service->name == service_name) {
-            for (i = 0; i < nf_service->num_of_version; i++) {
-                if (strcmp(nf_service->version[i].in_uri, version) == 0) {
-                    return nf_service->client;
-                }
-            }
-        }
-    }
-
-    return NULL;
+    nf_service = ogs_sbi_nf_service_select(nf_instance, service_name, version);
+    return nf_service ? nf_service->client : NULL;
 }
 
 ogs_sbi_client_t *ogs_sbi_client_find_by_service(
@@ -2800,12 +2874,8 @@ ogs_sbi_client_t *ogs_sbi_client_find_by_service(
     ogs_assert(nf_instance);
     ogs_assert(service_name);
 
-    ogs_list_for_each(&nf_instance->nf_service_list, nf_service) {
-        if (nf_service->name == service_name)
-            return nf_service->client;
-    }
-
-    return NULL;
+    nf_service = ogs_sbi_nf_service_select(nf_instance, service_name, NULL);
+    return nf_service ? nf_service->client : NULL;
 }
 
 void ogs_sbi_object_free(ogs_sbi_object_t *sbi_object)
@@ -2961,6 +3031,13 @@ void ogs_sbi_xact_remove(ogs_sbi_xact_t *xact)
         ogs_free(xact->target_apiroot);
     if (xact->selected_nf_instance_id)
         ogs_free(xact->selected_nf_instance_id);
+    if (xact->refused_by) {
+        OpenAPI_lnode_t *node = NULL;
+
+        OpenAPI_list_for_each(xact->refused_by, node)
+            ogs_free(node->data);
+        OpenAPI_list_free(xact->refused_by);
+    }
 
     /*
      * Detach from the originating stream's xact_list, if attached.

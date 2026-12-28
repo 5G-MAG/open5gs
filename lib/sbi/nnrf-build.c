@@ -848,6 +848,9 @@ static OpenAPI_smf_info_t *build_smf_info(ogs_sbi_nf_info_t *nf_info)
         return NULL;
     }
 
+    SmfInfo->is_priority = nf_info->smf.is_priority;
+    SmfInfo->priority = nf_info->smf.priority;
+
     sNssaiSmfInfoList = OpenAPI_list_create();
     if (!sNssaiSmfInfoList) {
         ogs_error("No sNssaiSmfInfoList");
