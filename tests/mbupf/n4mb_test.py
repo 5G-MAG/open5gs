@@ -1169,6 +1169,60 @@ def t_U13_4_maximum_bitrate_is_enforced_on_the_mbs_data():
     assert seen['1 kbps'] == 2, 'with 1 kbps %d of 6 packets passed' % seen['1 kbps']
 
 
+@test
+def t_bd2f9f35ad1f_the_mb_upf_forwards_the_mbs_data_at_uhd_rates():
+    # Case bd2f9f35ad1f. UHD video of 4K and 8K takes 25 to 100 Mbit/s: the MB-UPF forwards the data of a session with a Maximum
+    # Bitrate of 120 Mbit/s on N3mb at 100 Mbit/s for two seconds without losing a packet of it.
+    # TS 22.261 V19.15.0 clause 6.13.2: “The 5G system shall be able to support broadcast/multicast of UHD streaming video (e.g. 4K/8K UHD).”
+    payload = b'uhd-data' + bytes(992)
+    slice_seconds, per_slice, slices = 0.01, 125, 200           # 12500 packets of 1000 octets a second, two seconds
+    r = U.establish(replace_ie(mc_request(0xd0f1, b'\x02' + V4G, None), T_CREATE_QER, mbr_qer(120000)))
+    s = accepted(r, 'QER of 120 Mbit/s')
+    lst = N3mbListener(mc_group_of(r))
+    lst.sock.settimeout(0.3)
+    try:
+        lst.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 * 1024 * 1024)
+    except OSError:
+        pass
+    received, stop = [0], threading.Event()
+
+    def reader():
+        while not stop.is_set():
+            try:
+                data = lst.sock.recv(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            if b'uhd-data' in data:
+                received[0] += 1
+
+    t = threading.Thread(target=reader)
+    t.start()
+    sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sk.bind(('10.46.0.1', 0))
+        sent = 0
+        begin = time.perf_counter()
+        for i in range(slices):
+            for _ in range(per_slice):
+                sk.sendto(payload, ('232.1.1.1', 5000))
+                sent += 1
+            delay = begin + (i + 1) * slice_seconds - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+        elapsed = time.perf_counter() - begin
+        time.sleep(1.0)
+    finally:
+        stop.set()
+        t.join()
+        sk.close()
+        lst.close()
+        U.delete(s)
+    assert elapsed < 2.6, 'the test sent %d packets in %.2f s: too slow to send 100 Mbit/s' % (sent, elapsed)
+    assert received[0] >= sent * 0.99, '%d of %d packets sent at 100 Mbit/s were forwarded on N3mb' % (received[0], sent)
+
+
 def gtpu_parse(p):
     """The GTP-U header (TS 29.281 cl. 5.1) and the extension headers of a G-PDU, and the T-PDU."""
     flags, mtype, length, teid = p[0], p[1], struct.unpack('>H', p[2:4])[0], struct.unpack('>I', p[4:8])[0]

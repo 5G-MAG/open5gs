@@ -2725,6 +2725,46 @@ static void test_flow_sdf_filters(void)
     }
 }
 
+/*
+ * Case bd2f9f35ad1f: the MB-SMF takes the bit rates of UHD streaming video (4K about 25 to 50 Mbit/s, 8K about 80 to 100 Mbit/s, and
+ * more for the whole session), gives the GBR QoS Flow Information to the NG-RAN node and the Maximum Bitrate and Guaranteed Bitrate to the
+ * MB-UPF in the QER, with no loss to a limit of the QoS validation or of the encoding.
+ * TS 22.261 V19.15.0 clause 6.13.2: “The 5G system shall be able to support broadcast/multicast of UHD streaming video (e.g. 4K/8K UHD).”
+ */
+static void test_bd2f9f35ad1f_the_bit_rates_of_uhd_video_reach_the_ng_ran_and_the_mb_upf(void)
+{
+    static const char *const uhd =
+        "{\"mbsSessionAmbr\":\"2 Gbps\",\"mbsMediaComps\":{"
+        "\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":4,\"guarBitRate\":\"50 Mbps\",\"maxBitRate\":\"60 Mbps\"}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":4,\"guarBitRate\":\"100 Mbps\",\"maxBitRate\":\"120 Mbps\"}},"
+        "\"3\":{\"mbsMedCompNum\":3,\"mbsQoSReq\":{\"5qi\":9,\"maxBitRate\":\"1.5 Gbps\"}}}}";
+    smf_mbs_sess_t *mbs_sess = NULL;
+    const char *detail = NULL;
+    uint64_t mfbr = 0, gfbr = 0, mfbr_ul = 1, gfbr_ul = 1, mbr = 0, gbr = 0;
+    int multicast;
+
+    CHECK(service_info_is_valid(uhd, &detail));
+    mbs_sess = make_session(uhd, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    for (multicast = 0; multicast <= 1; multicast++) {
+        /* the 4K flow and the 8K flow: the GBR QoS Flow Information of the N2 QoS profile has the rates as they are */
+        CHECK(gbr_of_flow(mbs_sess, multicast, 1, &mfbr, &gfbr, &mfbr_ul, &gfbr_ul));
+        CHECK(mfbr == 60000000 && gfbr == 50000000);
+        CHECK(gbr_of_flow(mbs_sess, multicast, 2, &mfbr, &gfbr, &mfbr_ul, &gfbr_ul));
+        CHECK(mfbr == 120000000 && gfbr == 100000000);
+    }
+    /* the Maximum Bitrate and the Guaranteed Bitrate of the QERs of the MB-UPF */
+    CHECK(create_qer_bit_rates(mbs_sess, 1, &mbr, &gbr) && mbr == 60000000 && gbr == 50000000);
+    CHECK(create_qer_bit_rates(mbs_sess, 2, &mbr, &gbr) && mbr == 120000000 && gbr == 100000000);
+    /* the non-GBR flow has the Session-AMBR as its Maximum Bitrate */
+    CHECK(create_qer_bit_rates(mbs_sess, 3, &mbr, &gbr) && mbr == 2000000000ULL && gbr == 0);
+    smf_mbs_sess_release(mbs_sess);
+}
+
 static void test_update_reduced_area(void)
 {
     ogs_mbs_service_area_t *saved = smf_self()->mbs_service_area;
@@ -14133,6 +14173,7 @@ int main(void)
     test_create_with_an_mbs_session_id_without_tmgi_nor_ssm_is_refused();
     test_7ba40fb27217_note_1_one_of_the_session_id_and_the_tmgi_request_is_there_and_both_only_for_a_ssm();
     test_9c52423ca8db_the_mb_smf_holds_800_groups();
+    test_bd2f9f35ad1f_the_bit_rates_of_uhd_video_reach_the_ng_ran_and_the_mb_upf();
     test_status_subscription_to_a_location_dependent_session_names_its_area();
     test_mbs_session_found_by_its_ssm();
     test_service_info_validity();
