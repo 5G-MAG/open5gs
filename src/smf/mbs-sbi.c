@@ -200,3 +200,8 @@ void smf_mbs_sbi_handle_answer(smf_event_t *e)
     }
     transaction_free(t);
 }
+
+bool smf_mbs_sbi_is_inbound_server_error(int status)
+{
+    return status == OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS || status / 100 == 5;
+}

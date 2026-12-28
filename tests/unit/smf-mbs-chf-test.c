@@ -326,6 +326,33 @@ static void test_retransmission_to_another_chf(void)
     forget_sent();
 }
 
+/* TS 29.500 V19.7.1 clause 6.4.2.1: “the former NF Service Producer shall reject the service request from the NF Service Consumer with a 502 Bad Gateway HTTP error response including the "problemDetails" with the "cause" attribute set to "INBOUND_SERVER_ERROR".” */
+static void test_the_chf_is_overloaded(void)
+{
+    static const struct {
+        int chf, consumer;
+        const char *cause;
+    } answers[] = {
+        { 503, 502, "INBOUND_SERVER_ERROR" }, { 429, 502, "INBOUND_SERVER_ERROR" }, { 500, 502, "INBOUND_SERVER_ERROR" },
+        { 400, 500, "SYSTEM_FAILURE" },
+    };
+    int i;
+
+    CHECK(smf_mbs_chf_configure("local", "http://127.0.0.20:7790", "7", "TERMINATE"));
+    for (i = 0; i < OGS_ARRAY_SIZE(answers); i++) {
+        sent_request_t *request = create_session("MULTICAST", "", "\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}");
+        cJSON *json = NULL;
+
+        ogs_assert(request);
+        answer_sent(request, answers[i].chf, NULL, NULL);
+        json = answer_json();
+        CHECK(answer.status == answers[i].consumer && jstr_is(json, "cause", answers[i].cause));
+        CHECK(ogs_list_empty(&smf_self()->smf_mbs_sess_list) && num_of_pfcp_sent == 0);
+        cJSON_Delete(json);
+        forget_sent();
+    }
+}
+
 int main(void)
 {
     ogs_pfcp_node_t *node = NULL;
@@ -342,6 +369,7 @@ int main(void)
     test_nodes_that_serve_the_session();
     test_information_of_the_usage();
     test_retransmission_to_another_chf();
+    test_the_chf_is_overloaded();
 
     printf("smf-mbs-chf: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

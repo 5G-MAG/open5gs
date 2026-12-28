@@ -87,9 +87,15 @@ void smf_mbs_pcf_classify(smf_mbs_pcf_op_e op, int pcf_status, const char *pcf_c
         }
     }
 
-    /* no clause maps the other answers (a 404 of the association, a 5xx, a redirect): TS 29.500 V18.10.0 table
-     * 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error": "The request is rejected due to generic error
-     * condition in the NF." */
+    if (smf_mbs_sbi_is_inbound_server_error(pcf_status)) {
+        answer->status = OGS_SBI_HTTP_STATUS_BAD_GATEWAY;
+        answer->cause = SMF_MBS_INBOUND_SERVER_ERROR;
+        answer->title = "Bad Gateway";
+        return;
+    }
+
+    /* no clause maps the other answers (a 404 of the association, a redirect): SYSTEM_FAILURE is for them.
+     * TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected due to generic error condition in the NF.” */
     answer->status = OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR;
     answer->cause = NMBSMF_MBSSESSION_SYSTEM_FAILURE;
     answer->title = "Internal Server Error";

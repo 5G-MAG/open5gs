@@ -7002,10 +7002,16 @@ static void test_mbs_pcf_classify(void)
 
     /* what no clause maps */
     check_answer(u, 404, "MBS_POLICY_ASSOCIATION_NOT_FOUND", rej, rjt, 500, "SYSTEM_FAILURE");
-    check_answer(c, 500, NULL, rej, rjt, 500, "SYSTEM_FAILURE");
     check_answer(c, 400, "SOMETHING_ELSE", rej, rjt, 500, "SYSTEM_FAILURE");
     check_answer(c, 403, NULL, all, rjt, 500, "SYSTEM_FAILURE");
     check_answer(c, 308, NULL, rej, rjt, 500, "SYSTEM_FAILURE");
+
+    /* TS 29.500 V19.7.1 clause 6.4.2.1 (503 and 429) and table 5.2.7.2-1 (5xx) */
+    check_answer(c, 500, NULL, rej, rjt, 502, "INBOUND_SERVER_ERROR");
+    check_answer(u, 503, "NF_CONGESTION", all, rjt, 502, "INBOUND_SERVER_ERROR");
+    check_answer(c, 429, "NF_CONGESTION_RISK", rej, rjt, 502, "INBOUND_SERVER_ERROR");
+    check_answer(u, 504, "TARGET_NF_NOT_REACHABLE", rej, rjt, 502, "INBOUND_SERVER_ERROR");
+    check_answer(c, 428, NULL, rej, rjt, 500, "SYSTEM_FAILURE");
 }
 
 /* TS 29.537 cl. 5.2.2.2.2 step 1: mbsSessionId, mbsServInfo "if available", suppFeat and areaSessPolId for an MBS session

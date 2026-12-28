@@ -46,6 +46,13 @@ bool smf_mbs_sbi_redirect(ogs_sbi_request_t *request, const ogs_sbi_response_t *
 bool smf_mbs_sbi_discover(OpenAPI_nf_type_e nf_type, ogs_sbi_discovery_option_t *option, smf_mbs_sbi_answer_f answered,
         uint32_t key);
 
+/* Whether a request of a consumer fails with 502 INBOUND_SERVER_ERROR because another NF answered \p status:
+ * TS 29.500 V19.7.1 clause 6.4.2.1: “the former NF Service Producer shall reject the service request from the NF Service Consumer with a 502 Bad Gateway HTTP error response including the "problemDetails" with the "cause" attribute set to "INBOUND_SERVER_ERROR".”
+ * for 503 and 429, and
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected due to the receipt of an 5xx error from an inbound server” */
+bool smf_mbs_sbi_is_inbound_server_error(int status);
+#define SMF_MBS_INBOUND_SERVER_ERROR "INBOUND_SERVER_ERROR"
+
 /* SMF_EVT_MBS_SBI_ANSWER */
 void smf_mbs_sbi_handle_answer(smf_event_t *e);
 

@@ -21,6 +21,7 @@
 #include "mbs-chf-info.h"
 #include "mbs-pcc.h"
 #include "mbs-charging.h"
+#include "mbs-sbi.h"
 #include "pfcp-path.h"
 #include "nmbsmf-handler.h"
 #include "sbi-path.h"
@@ -690,13 +691,12 @@ static void create_failed(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, in
     ogs_error("MBS session mbsSessionRef[%s]: no charging session could be opened at the CHF (%s): the MBS session is "
             "not started", mbs_sess->mbs_session_ref, detail);
     if (stream)
-        /* TS 29.500 V19.7.1 table 5.2.7.2-1: "TARGET_NF_NOT_REACHABLE | 504 Gateway Timeout | The request is not served as
-         * the target NF is not reachable." for a CHF that gave no answer, "SYSTEM_FAILURE | 500 Internal Server Error | The
-         * request is rejected due to generic error condition in the NF." for an answer that refuses (no clause of TS 32.279
-         * or TS 29.532 names an error of the Nmbsmf_MBSSession Create for a charging failure) */
+        /* TS 29.500 V19.7.1 table 5.2.7.2-1: 504 TARGET_NF_NOT_REACHABLE for a CHF that gave no answer, 502
+         * INBOUND_SERVER_ERROR for one that answers 5xx or 429, and 500 SYSTEM_FAILURE for an answer that refuses (no clause
+         * of TS 32.279 or TS 29.532 names an error of the Nmbsmf_MBSSession Create for a charging failure) */
         ogs_sbi_server_send_error(stream, status, NULL, status == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT ?
-                "Cannot reach the CHF" : "Internal Server Error", "MBS Session Create failed, the charging of the MBS "
-                "session was not accepted", cause);
+                "Cannot reach the CHF" : status == OGS_SBI_HTTP_STATUS_BAD_GATEWAY ? "Bad Gateway" : "Internal Server Error",
+                "MBS Session Create failed, the charging of the MBS session was not accepted", cause);
     smf_nmbsmf_mbs_session_close(mbs_sess);
 }
 
@@ -879,7 +879,10 @@ static void create_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
         return;
     }
 
-    create_failed(mbs_sess, stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "SYSTEM_FAILURE", "error answer");
+    if (smf_mbs_sbi_is_inbound_server_error(recvmsg->res_status))
+        create_failed(mbs_sess, stream, OGS_SBI_HTTP_STATUS_BAD_GATEWAY, SMF_MBS_INBOUND_SERVER_ERROR, "error answer");
+    else
+        create_failed(mbs_sess, stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "SYSTEM_FAILURE", "error answer");
 }
 
 static void update_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
