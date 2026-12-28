@@ -430,6 +430,35 @@ smf:
 #      locality: north
 #
 ################################################################################
+# Requests that this instance does not take, none without this section
+################################################################################
+#  o out_of_service: true to answer all the requests with a 500 NF_FAILOVER, or
+#    a list of services for a 500 NF_SERVICE_FAILOVER, so that the consumer
+#    chooses another instance
+#  o requests_per_second: the ones of each consumer; the others are answered
+#    with a 429, but the DELETEs and the ones with a priority over the default
+#  o pending_requests: the ones of all the consumers that are not answered yet;
+#    over it, the others are answered with a 503, with the same exceptions
+#  o limited_services: the services that both limits are for, all without it;
+#    the ones of the example are those of the MB-SMF
+#  o redirect: to another instance, the requests for what this one does not have
+#    (TS 29.500 V19.7.1 clause 6.10.9). For the TMGIs that another MB-SMF of the
+#    set allocated, see smf.mbsRedirect
+#  sbi:
+#    availability:
+#      out_of_service: false
+#      requests_per_second: 200  # 1 to 100000
+#      pending_requests: 50  # 1 to 10000
+#      limited_services:
+#        - nmbsmf-tmgi
+#        - nmbsmf-mbssession
+#      retry_after: 5  # seconds, 1 to 3600, of both; not sent if absent
+#      redirect:
+#        uri: http://127.0.0.24:7777  # the apiRoot of the other SMF
+#        nf_instance_id: 5b1e3c7a-0a4f-41ef-8a5e-2f7f3f4f5a10  # optional
+#        permanent: false  # default, 307; true for 308
+#
+################################################################################
 # HTTPS scheme with TLS
 ################################################################################
 #  o Set as default if not individually set

@@ -29,7 +29,7 @@ extern "C" {
 #endif
 
 /*
- * The requests that this instance does not take, by the "availability" section of "sbi": it is out of service, the consumer sends too many, or
+ * The requests that this instance does not take, by the "availability" section of "sbi": it is out of service, there are too many, or
  * another instance has what they are for. Without the section, nothing changes.
  */
 

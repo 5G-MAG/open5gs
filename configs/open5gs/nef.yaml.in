@@ -146,13 +146,16 @@ nef:
 #    chooses another instance
 #  o requests_per_second: the ones of each consumer; the others are answered
 #    with a 429, but the DELETEs and the ones with a priority over the default
+#  o pending_requests: the ones of all the consumers that are not answered yet;
+#    over it, the others are answered with a 503, with the same exceptions
 #  o redirect: to another instance, the requests for what this one does not have
 #    (TS 29.500 V19.7.1 clause 6.10.9)
 #  sbi:
 #    availability:
 #      out_of_service: false
 #      requests_per_second: 100  # 1 to 100000
-#      retry_after: 5  # seconds, 1 to 3600, of the 429; not sent if absent
+#      pending_requests: 500  # 1 to 10000
+#      retry_after: 5  # seconds, 1 to 3600, of both; not sent if absent
 #      redirect:
 #        uri: http://127.0.0.24:7777  # the apiRoot of the other NEF
 #        northbound_uri: http://127.0.0.25:7777  # the same for the AFs, optional
