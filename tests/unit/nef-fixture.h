@@ -50,6 +50,7 @@ typedef struct sent_s {
     size_t content_length;
     cJSON *json;
     char *routing_binding;
+    char *challenge;            /* WWW-Authenticate */
     char *target;               /* the NF instance that must receive a request */
     cJSON *factors;             /* the other parameters to discover it */
     bool is_http1;              /* a request that does not start with HTTP/2 */
@@ -70,6 +71,8 @@ ogs_pool_id_t give_request(const char *method, const char *uri, const char *cont
 ogs_pool_id_t af_sends(const char *method, const char *path, const char *content);
 /* The header Accept of its requests, if it is not NULL */
 extern const char *af_accept;
+/* Its Authorization */
+extern const char *af_authorization;
 /* The response sent in the stream, NULL if there is none yet */
 sent_t *response_of(ogs_pool_id_t stream_id);
 

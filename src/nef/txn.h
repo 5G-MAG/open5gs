@@ -81,6 +81,7 @@ struct nef_txn_s {
     const nef_route_t *route;
     char *variable;             /* of the path */
     char *af_id;                /* the same, in the APIs that have it there */
+    char *client_id;            /* the AF of the access token, if it needs one */
     cJSON *body;
     bool has_features;          /* suppFeat in the request */
     uint64_t features;          /* that both sides support */

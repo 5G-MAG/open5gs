@@ -18,6 +18,7 @@
  */
 
 #include "northbound.h"
+#include "af-token.h"
 #include "group-msg.h"
 #include "mbs-session.h"
 #include "mbsf.h"
@@ -66,6 +67,7 @@ static const char *header_of(ogs_hash_t *headers, const char *name);
 static bool accepts_json(ogs_hash_t *headers);
 static bool read_body(nef_txn_t *txn, ogs_sbi_request_t *request);
 static bool af_is_authorized(const nef_txn_t *txn, const char *af_id);
+static bool is_visible(const nef_txn_t *txn, const nef_resource_t *resource);
 
 bool nef_northbound_handles(const char *uri)
 {
@@ -135,6 +137,9 @@ void nef_northbound_handle_request(
         return;
     }
 
+    if (!nef_af_token_authorize(txn, request, api, server_of(stream_id)))
+        return;
+
     for (route = api->routes; route->method; route++) {
         if (same_path ? strcmp(route->path, same_path->path) != 0 :
                 !path_matches(route->path,
@@ -161,6 +166,11 @@ void nef_northbound_handle_request(
         if (resource ? af_id && strcmp(resource->af_id, af_id) != 0 :
                 !route->recover) {
             nef_resource_not_found(txn, route->type);
+            return;
+        }
+        if (resource && !is_visible(txn, resource)) {
+            nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_FORBIDDEN, NULL,
+                    "The resource is of another AF");
             return;
         }
         if (resource) {
@@ -327,6 +337,14 @@ static bool read_body(nef_txn_t *txn, ogs_sbi_request_t *request)
         }
     }
 
+    if (txn->client_id && af_id && strcmp(af_id, txn->client_id) != 0) {
+        nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_FORBIDDEN, NULL,
+                "The access token is of another AF");
+        return false;
+    }
+    if (!af_id)
+        af_id = txn->client_id;
+
     if (txn->api->service_name && !af_is_authorized(txn, af_id)) {
         nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_FORBIDDEN, NULL,
                 "The AF is not authorized to use the API");
@@ -369,6 +387,14 @@ static bool af_is_authorized(const nef_txn_t *txn, const char *af_id)
     }
 
     return false;
+}
+
+/* An AF with an access token only has its resources */
+static bool is_visible(const nef_txn_t *txn, const nef_resource_t *resource)
+{
+    const char *owner = resource->af_id ? resource->af_id : resource->client_id;
+
+    return !txn->client_id || !owner || !strcmp(owner, txn->client_id);
 }
 
 /* === Registration ========================================================= */
@@ -484,7 +510,7 @@ void nef_respond_collection(nef_txn_t *txn, nef_resource_type_e type)
     ogs_assert(collection);
     for (resource = nef_resource_first(type); resource;
             resource = nef_resource_next(resource))
-        if (resource->body)
+        if (resource->body && is_visible(txn, resource))
             cJSON_AddItemToArray(
                     collection, cJSON_Duplicate(resource->body, true));
 

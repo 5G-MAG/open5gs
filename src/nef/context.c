@@ -18,6 +18,7 @@
  */
 
 #include "context.h"
+#include "af-token.h"
 #include "area.h"
 #include "mbs-tmgi.h"
 #include "resource.h"
@@ -68,6 +69,7 @@ void nef_context_final(void)
 
     cJSON_Delete(self.af_list);
     cJSON_Delete(self.area_list);
+    nef_af_token_final();
 
     context_initialized = 0;
 }
@@ -76,6 +78,7 @@ int nef_context_parse_config(void)
 {
     yaml_document_t *document = NULL;
     ogs_yaml_iter_t root_iter;
+    bool has_oauth2 = false;
     int idx = 0;
 
     document = ogs_app()->document;
@@ -119,6 +122,11 @@ int nef_context_parse_config(void)
                                     OGS_SBI_INTERFACE_NAME_NORTHBOUND) !=
                                     OGS_OK)
                                 return OGS_ERROR;
+                        } else if (!strcmp(northbound_key, "oauth2")) {
+                            if (nef_af_token_parse_config(
+                                        &northbound_iter) != OGS_OK)
+                                return OGS_ERROR;
+                            has_oauth2 = true;
                         } else
                             ogs_warn("unknown key `%s`", northbound_key);
                     }
@@ -167,6 +175,21 @@ int nef_context_parse_config(void)
                     ogs_warn("unknown key `%s`", nef_key);
             }
         }
+    }
+
+    if (has_oauth2) {
+        ogs_sbi_server_t *server = NULL;
+
+        ogs_list_for_each(&ogs_sbi_self()->server_list, server)
+            if (server->interface)
+                break;
+        if (!server) {
+            ogs_error("nef.northbound.oauth2 needs nef.northbound.server");
+            return OGS_ERROR;
+        }
+        if (server->scheme != OpenAPI_uri_scheme_https)
+            ogs_warn("The AFs send their access tokens without TLS: "
+                    "whoever reads one can use it");
     }
 
     return OGS_OK;

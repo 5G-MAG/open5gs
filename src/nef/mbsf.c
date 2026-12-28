@@ -214,6 +214,8 @@ static void created(nef_txn_t *txn, nef_answer_t *answer)
     negotiate(txn, answer->json);
     resource->has_features = txn->has_features;
     resource->features = txn->features;
+    if (txn->client_id)
+        resource->client_id = ogs_strdup(txn->client_id);
     set_body(txn, resource, answer->json, txn->body);
 
     id = strrchr(answer->location, '/');

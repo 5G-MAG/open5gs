@@ -26,6 +26,7 @@ libnef_sources = files('''
     txn.c
     resource.c
     northbound.c
+    af-token.c
     notify.c
     area.c
     intended-area.c

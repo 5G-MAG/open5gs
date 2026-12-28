@@ -89,6 +89,7 @@ void nef_txn_remove(nef_txn_t *txn)
 
     ogs_free(txn->variable);
     ogs_free(txn->af_id);
+    ogs_free(txn->client_id);
     cJSON_Delete(txn->body);
     cJSON_Delete(txn->state);
     cJSON_Delete(txn->error);

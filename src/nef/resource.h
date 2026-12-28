@@ -48,6 +48,7 @@ struct nef_resource_s {
     nef_resource_type_e type;
     char *ref;              /* its identity in the URI */
     char *af_id;            /* NULL if the API does not tell it */
+    char *client_id;        /* the AF of the access token that created it */
 
     cJSON *body;            /* what the AF reads */
     bool has_features;

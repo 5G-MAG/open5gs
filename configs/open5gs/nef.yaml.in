@@ -235,6 +235,18 @@ nef:
 #      - address: 127.0.0.22
 #        port: 7777
 #
+#  o Accept in that server only the AFs with an access token of an authorization
+#    server (OAuth 2.0, "Client Credentials" grant: TS 29.522 clause 6, which
+#    requires it without CAPIF). The token is a JWT signed with ES256, ES384 or
+#    RS256; its `client_id`, or its `sub` without it, is the "afId" of the AF.
+#    `issuer` and `key`, the public key or the certificate, can be lists
+#    (default: no token is needed)
+#  northbound:
+#    oauth2:
+#      issuer: https://auth.example.org
+#      key: @sysconfdir@/open5gs/tls/af-token.pub
+#      audience: https://nef.example.org
+#
 #  o Offer only some of the APIs (default: all of them), with their names of
 #    3GPP TS 29.510
 #  service_name:

@@ -98,6 +98,8 @@ nef_resource_t *nef_resource_add_with_ref(
     resource = nef_resource_add_free(type, ref);
     if (!resource) return NULL;
 
+    if (txn->client_id)
+        resource->client_id = ogs_strdup(txn->client_id);
     resource->has_features = txn->has_features;
     resource->features = txn->features;
     resource->is_locked = true;
@@ -127,6 +129,7 @@ static void free_resource(nef_resource_t *resource)
 {
     ogs_free(resource->ref);
     ogs_free(resource->af_id);
+    ogs_free(resource->client_id);
     cJSON_Delete(resource->body);
     cJSON_Delete(resource->upstream);
     ogs_pool_id_free(&nef_resource_pool, resource);

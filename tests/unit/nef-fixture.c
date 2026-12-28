@@ -37,6 +37,7 @@ static sent_t responses[MAX_SENT];
 static sent_t requests[MAX_SENT], notifications[MAX_SENT];
 static int num_of_request, num_of_notification;
 const char *af_accept;
+const char *af_authorization;
 static ogs_sbi_client_cb_f notification_cb[MAX_SENT];
 static void *notification_data[MAX_SENT];
 
@@ -79,6 +80,7 @@ static void keep(sent_t *sent, ogs_sbi_http_message_t *http)
     sent->user_agent = header_dup(http->headers, OGS_SBI_USER_AGENT);
     sent->content_type = header_dup(http->headers, OGS_SBI_CONTENT_TYPE);
     sent->location = header_dup(http->headers, OGS_SBI_LOCATION);
+    sent->challenge = header_dup(http->headers, "WWW-Authenticate");
     sent->routing_binding = header_dup(http->headers, "3gpp-Sbi-Routing-Binding");
     if (http->content) {
         sent->content = malloc(http->content_length + 1);
@@ -525,6 +527,8 @@ static ogs_pool_id_t give(ogs_sbi_server_t *server, const char *method, const ch
                 server->interface ? OGS_SBI_CONTENT_TYPE : "content-type", content_type);
     if (server->interface && af_accept)
         ogs_sbi_header_set(request->http.headers, "accept", af_accept);
+    if (af_authorization)
+        ogs_sbi_header_set(request->http.headers, "authorization", af_authorization);
     if (content) {
         char *copy = quoted(content);
 
