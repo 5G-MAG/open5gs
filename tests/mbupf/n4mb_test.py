@@ -2523,45 +2523,47 @@ def t_update_qer_that_is_not_valid_changes_nothing():
 @test
 def t_session_without_room_for_another_rule_answers_cause_75():
     """TS 29.244 cl. 8.2.1 (Cause), "No resources available": "This cause shall be returned to indicate a temporary
-    unavailability of resources to process the received request." A session holds a fixed number of QERs (8) and PDRs
+    unavailability of resources to process the received request." A session holds a fixed number of QERs (16) and PDRs
     (32): one more is refused, the daemon does not stop."""
-    # modification: flows 2 to 8 fit (QER 1 exists), the ninth QER does not
+    # modification: flows 2 to 16 fit (QER 1 exists), QER 17 does not
     r = U.establish(smf_session(0xf4a1))
     s = accepted(r, 'session of the MB-SMF')
     try:
-        for n in range(2, 9):
+        for n in range(2, 17):
             m = modify(s, *flow_rules(n, n, precedence=100 + n))
             assert m and cause(m) == CAUSE_ACCEPTED, 'flow %d: %s/%s' % (n, cause(m) if m else None, offending(m) if m else None)
-        m = modify(s, *flow_rules(9, 9, precedence=109))
-        assert U.alive(), 'the daemon stopped for the ninth QER'
+        m = modify(s, *flow_rules(17, 17, precedence=117))
+        assert U.alive(), 'the daemon stopped for QER 17'
         assert m is not None and cause(m) == CAUSE_NO_RESOURCES, \
-            'ninth QER: cause %s offending %s' % (cause(m) if m else None, offending(m) if m else None)
+            'QER 17: cause %s offending %s' % (cause(m) if m else None, offending(m) if m else None)
         assert tunnel_packet_qfi(r, 5000) == 1, 'a refused request changed the session'
         # the room is given back with the flow
-        m = modify(s, *removal(8))
+        m = modify(s, *removal(16))
         assert m and cause(m) == CAUSE_ACCEPTED
-        m = modify(s, *flow_rules(9, 9, precedence=109))
+        m = modify(s, *flow_rules(17, 17, precedence=117))
         assert m and cause(m) == CAUSE_ACCEPTED, '%s/%s' % (cause(m) if m else None, offending(m) if m else None)
-        m = modify(s, *removal(9))
+        m = modify(s, *removal(17))
         assert m and cause(m) == CAUSE_ACCEPTED
-        # PDRs that share one FAR and QER: 32 fit with the seven of the flows, the 33rd does not
-        for n in range(10, 41):
+        # PDRs that share one FAR and QER: 32 fit with the fifteen of the flows, the 33rd does not
+        for n in range(18, 49):
             m = modify(s, pdr(pdr_id=n, precedence=1000 + n, pdi_extra=(ie(T_TE_ID, b'\x01'),)))
             if cause(m) != CAUSE_ACCEPTED:
                 break
         else:
-            n = 41
+            n = 49
         assert U.alive(), 'the daemon stopped for the 33rd PDR'
         assert m is not None and cause(m) == CAUSE_NO_RESOURCES, 'PDR %d: cause %s' % (n, cause(m) if m else None)
         assert n == 35, 'the first PDR refused is %d' % n
     finally:
         U.delete(s)
-    # establishment: nine PDRs with nine QERs (the ninth Create QER does not fit in the message either)
-    pdrs = [pdr(pdr_id=n, precedence=10 * n, far_id=1, qer_id=n) for n in range(1, 10)]
-    r = U.establish([node_id(), fseid(0xf4a2)] + pdrs + [far()] + [qer(qer_id=n, qfi=n) for n in range(1, 10)] +
+    # establishment: seventeen PDRs with seventeen QERs (the last Create QER does not fit in the message either)
+    pdrs = [pdr(pdr_id=n, precedence=10 * n, far_id=1, qer_id=n) for n in range(1, 18)]
+    r = U.establish([node_id(), fseid(0xf4a2)] + pdrs + [far()] + [qer(qer_id=n, qfi=n) for n in range(1, 18)] +
                     [ie(T_CREATE_TE, [ie(T_TE_ID, b'\x01'), lit_choose()]), n4mb_ctrl()])
-    assert U.alive(), 'the daemon stopped for nine QERs in an establishment'
-    assert r is not None and cause(r) != CAUSE_ACCEPTED, 'nine QERs: cause %s' % (cause(r) if r else None)
+    assert U.alive(), 'the daemon stopped for seventeen QERs in an establishment'
+    assert r is not None and cause(r) != CAUSE_ACCEPTED, 'seventeen QERs: cause %s' % (cause(r) if r else None)
+
+
 def seen_by_qfi(r, ports, payload):
     """Sends a packet to each of the ports into the session's ingress tunnel; how many of each QFI came out."""
     lit = created_te(r)[T_LIT]

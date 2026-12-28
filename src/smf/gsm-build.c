@@ -21,6 +21,9 @@
 #include "mbs-nas.h"
 #include "mbs-assoc.h"
 
+/* The QoS flow descriptions of a message, one for each QFI */
+#define MAX_NUM_OF_QOS_FLOW_DESCRIPTION OGS_MAX_QOS_FLOW_ID
+
 static ogs_pkbuf_t *build_modification_command_mbs(
         smf_sess_t *sess, uint8_t pti, uint8_t *buffer, uint16_t length, ogs_list_t *mbs_nas_session_info_list);
 static int add_mbs_qos_flow_descriptions(smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list,
@@ -96,7 +99,7 @@ ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess, ogs_li
 
     ogs_nas_qos_rule_t qos_rule[OGS_NAS_MAX_NUM_OF_QOS_RULE];
     ogs_nas_qos_flow_description_t
-        qos_flow_description[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+        qos_flow_description[MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
 
     uint8_t *epco_buf = NULL;
     int16_t epco_len;
@@ -404,7 +407,7 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_with_mbs(
 
     ogs_nas_qos_rule_t qos_rule[OGS_NAS_MAX_NUM_OF_QOS_RULE];
     ogs_nas_qos_flow_description_t
-        qos_flow_description[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+        qos_flow_description[MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
 
     OpenAPI_qos_flow_add_modify_request_item_t *qosFlowAddModRequestItem = NULL;
     OpenAPI_qos_flow_release_request_item_t *qosFlowRelRequestItem = NULL;
@@ -758,7 +761,7 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_flows(
 static ogs_pkbuf_t *build_modification_command_mbs(
         smf_sess_t *sess, uint8_t pti, uint8_t *buffer, uint16_t length, ogs_list_t *mbs_nas_session_info_list)
 {
-    ogs_nas_qos_flow_description_t qos_flow_description[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+    ogs_nas_qos_flow_description_t qos_flow_description[MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
     ogs_nas_qos_flow_descriptions_t *authorized_qos_flow_descriptions = NULL;
     ogs_pkbuf_t *pkbuf = NULL;
     int num = 0;
@@ -832,7 +835,7 @@ static int add_mbs_qos_flow_descriptions(smf_sess_t *sess, ogs_list_t *mbs_nas_s
 
             if (flow->in_ue != flow->removing && !flow->changed_in_ue)
                 continue;
-            ogs_assert(num < OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION);
+            ogs_assert(num < MAX_NUM_OF_QOS_FLOW_DESCRIPTION);
             num++;
             description->identifier = flow->qfi;
             if (flow->removing) {

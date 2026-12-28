@@ -535,12 +535,14 @@ static void requested(smf_sess_t *sess, uint8_t operation, const char *service_i
 
 /* === What the UE and the NG-RAN are told ============================== */
 
+#define MAX_FLOWS 16
+
 typedef struct qfi_set_s {
     int num;
-    uint8_t qfi[8];         /* of the PDU session */
-    uint8_t mbs_qfi[8];     /* of the MBS session, in the mapping */
-    long five_qi[8];
-    uint64_t gfbr[8], mfbr[8];
+    uint8_t qfi[MAX_FLOWS];         /* of the PDU session */
+    uint8_t mbs_qfi[MAX_FLOWS];     /* of the MBS session, in the mapping */
+    long five_qi[MAX_FLOWS];
+    uint64_t gfbr[MAX_FLOWS], mfbr[MAX_FLOWS];
 } qfi_set_t;
 
 typedef struct n2_content_s {
@@ -692,6 +694,23 @@ typedef struct n1_content_s {
     bool qos_rules;
 } n1_content_t;
 
+/* TS 24.501 figures 9.11.4.12.2 and 9.11.4.12.4 */
+static int num_of_descriptions(const ogs_nas_qos_flow_descriptions_t *descriptions)
+{
+    const uint8_t *octet = descriptions->buffer;
+    int at = 0, num = 0;
+
+    while (at + 3 <= descriptions->length) {
+        int parameters = octet[at + 2] & 0x3f;
+
+        for (at += 3; parameters && at + 2 <= descriptions->length; parameters--)
+            at += 2 + octet[at + 1];
+        num++;
+    }
+    CHECK(at == descriptions->length);
+    return num;
+}
+
 static void take_n1(n1_content_t *content, ogs_nas_5gs_message_t *nas,
         ogs_nas_received_mbs_container_t *container, ogs_nas_qos_flow_descriptions_t *descriptions)
 {
@@ -701,7 +720,10 @@ static void take_n1(n1_content_t *content, ogs_nas_5gs_message_t *nas,
     if (container->length && container->length <= sizeof(content->container))
         memcpy(content->container, container->buffer, container->length);
     if (descriptions->length)
-        content->num = ogs_nas_parse_qos_flow_descriptions(content->description, descriptions);
+        content->num = num_of_descriptions(descriptions);
+    /* what the parser holds */
+    if (content->num && content->num <= OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION)
+        CHECK(ogs_nas_parse_qos_flow_descriptions(content->description, descriptions) == content->num);
 }
 
 /* A PDU SESSION MODIFICATION COMMAND, or a PDU SESSION ESTABLISHMENT ACCEPT */
@@ -985,8 +1007,8 @@ static void upf_answers(smf_sess_t *sess, uint8_t cause, tunnel_e tunnel, uint32
 typedef struct n4_content_s {
     bool sent;
     int num_of_create, num_of_remove, num_of_update;
-    uint8_t mbs_qfi[4], qfi[4];             /* of the PDRs and of their QERs, in the order of the message */
-    uint64_t mbr[4], gbr[4];
+    uint8_t mbs_qfi[MAX_FLOWS], qfi[MAX_FLOWS];     /* of the PDRs and of their QERs, in the order of the message */
+    uint64_t mbr[MAX_FLOWS], gbr[MAX_FLOWS];
     bool choose, urr, same_far;
     uint32_t teid;                          /* of the N19mb DL tunnel that the SMF names */
     int num_of_control;
@@ -1008,7 +1030,7 @@ static n4_content_t rules_sent(smf_sess_t *sess)
     req = &sent->message->pfcp_session_modification_request;
     content.sent = true;
     content.same_far = content.urr = true;
-    for (i = 0; i < 4 && req->create_pdr[i].presence; i++) {
+    for (i = 0; i < MAX_FLOWS && req->create_pdr[i].presence; i++) {
         ogs_pfcp_tlv_create_pdr_t *pdr = &req->create_pdr[i];
         ogs_pfcp_f_teid_t f_teid;
 
@@ -1019,7 +1041,7 @@ static n4_content_t rules_sent(smf_sess_t *sess)
         content.same_far &= pdr->far_id.u32 == smf_default_bearer_in_sess(sess)->dl_far->id;
         content.urr &= pdr->urr_id[0].presence && req->create_urr[i].presence &&
             req->create_urr[i].urr_id.u32 == pdr->urr_id[0].u32;
-        for (j = 0; j < 4; j++)
+        for (j = 0; j < MAX_FLOWS; j++)
             if (req->create_qer[j].presence && req->create_qer[j].qer_id.u32 == pdr->qer_id[0].u32) {
                 ogs_pfcp_bitrate_t bitrate;
 
@@ -1041,12 +1063,12 @@ static n4_content_t rules_sent(smf_sess_t *sess)
                 content.teid = be32toh(f_teid.teid);
         }
     }
-    for (i = 0; i < 4 && req->remove_pdr[i].presence; i++) {
+    for (i = 0; i < MAX_FLOWS && req->remove_pdr[i].presence; i++) {
         content.num_of_remove++;
         CHECK(req->remove_qer[i].presence && req->remove_urr[i].presence);
         CHECK(req->remove_far[i].presence == 0);
     }
-    for (i = 0; i < 4 && req->update_qer[i].presence; i++) {
+    for (i = 0; i < MAX_FLOWS && req->update_qer[i].presence; i++) {
         ogs_pfcp_bitrate_t bitrate;
 
         content.num_of_update++;
@@ -1528,14 +1550,13 @@ static void test_two_mbs_sessions(void)
     n1_content_t n1;
 
     joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
-    add_flow(&other->mbs_qos_flow_list, 3, 8, 0);
     requested(sess, JOIN, OTHER_SERVICE_ID);
     n1 = read_n1(answer.n1);
     CHECK(n1.num == 2 && n1.container_length == 9);
     other_qfi[0] = associated_qfi(sess, other, 1);
     other_qfi[1] = associated_qfi(sess, other, 2);
     CHECK(other_qfi[0] && other_qfi[1] && other_qfi[0] != qfi[0] && other_qfi[0] != qfi[1] && other_qfi[1] != qfi[0] &&
-            other_qfi[1] != qfi[1] && !associated_qfi(sess, other, 3));
+            other_qfi[1] != qfi[1]);
     ran_modifies(sess, WITHOUT_MBS, other_qfi, 2, NULL, 0);
     CHECK(rules_sent(sess).num_of_create == 2 && rules_sent(sess).choose);
     upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
@@ -1546,6 +1567,60 @@ static void test_two_mbs_sessions(void)
     CHECK(n1.num == 2 && n1.description[0].identifier == qfi[0] && n1.description[1].identifier == qfi[1]);
     CHECK(rules_sent(sess).num_of_remove == 2 && has_rules(sess));
     CHECK(associated_qfi(sess, other, 1) == other_qfi[0]);
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* The QoS flows of two MBS sessions, more than those that the QERs of the PFCP session leave: the first ones have an associated
+ * QoS flow, and the rest have none */
+static void test_many_associated_qos_flows(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID), *other = mbs_session(OTHER_SERVICE_ID);
+    uint8_t first[7], rest[7];
+    n4_content_t n4;
+    int i;
+
+    CHECK(SMF_MBS_MAX_ASSOC_FLOW == 12);
+    for (i = 3; i <= 7; i++) {
+        add_flow(&mbs_sess->mbs_qos_flow_list, i, 8, 0);
+        add_flow(&other->mbs_qos_flow_list, i, 2, GFBR);
+    }
+    requested(sess, JOIN, SERVICE_ID);
+    for (i = 0; i < 7; i++)
+        CHECK((first[i] = associated_qfi(sess, mbs_sess, i + 1)) != 0);
+    CHECK(read_n1(answer.n1).num == 7 && read_n2_modify(answer.n2).added.num == 7);
+    ran_modifies(sess, WITHOUT_MBS, first, 7, NULL, 0);
+    n4 = rules_sent(sess);
+    CHECK(n4.num_of_create == 7 && n4.qfi[6] == first[6] && n4.mbs_qfi[6] == 7);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+
+    requested(sess, JOIN, OTHER_SERVICE_ID);
+    for (i = 0; i < 7; i++) {
+        rest[i] = associated_qfi(sess, other, i + 1);
+        CHECK((rest[i] != 0) == (i < 5));
+    }
+    CHECK(read_n1(answer.n1).num == 5 && read_n2_modify(answer.n2).added.num == 5);
+    ran_modifies(sess, WITHOUT_MBS, rest, 5, NULL, 0);
+    n4 = rules_sent(sess);
+    CHECK(n4.num_of_create == 5 && n4.qfi[4] == rest[4] && n4.mbr[4] == 2 * GFBR);
+    CHECK(ogs_list_count(&sess->pfcp.qer_list) == 13 && ogs_list_count(&sess->pfcp.urr_list) == 13);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+
+    /* leaving gives them all back */
+    requested(sess, LEAVE, SERVICE_ID);
+    CHECK(read_n1(answer.n1).num == 7 && read_n2_modify(answer.n2).released.num == 7);
+    CHECK(rules_sent(sess).num_of_remove == 7);
+    CHECK(ogs_list_count(&sess->pfcp.qer_list) == 6);
+    remove_pdu_session(sess);
+
+    /* all of them in one command */
+    for (i = 8; i <= 12; i++)
+        add_flow(&mbs_sess->mbs_qos_flow_list, i, 8, 0);
+    sess = pdu_session(1);
+    requested(sess, JOIN, SERVICE_ID);
+    CHECK(read_n1(answer.n1).num == 12 && read_n2_modify(answer.n2).added.num == 12);
 
     remove_pdu_session(sess);
     end();
@@ -4158,6 +4233,7 @@ int main(void)
     test_ran_with_mbs_gets_the_shared_delivery();
     test_qos_flow_refused_by_the_ran_gets_no_rules();
     test_two_mbs_sessions();
+    test_many_associated_qos_flows();
     test_multicast_transport_over_n19mb();
     test_new_low_layer_ssm_after_a_relocation();
     test_nid_of_the_mbs_session();
