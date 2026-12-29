@@ -909,3 +909,24 @@ smf_mbs_status_notify_answer_unit_exe = executable('smf-mbs-status-notify-answer
     dependencies : libsmf_dep)
 
 test('smf-mbs-status-notify-answer', smf_mbs_status_notify_answer_unit_exe, is_parallel : false, suite: 'unit')
+nef_rows_link_args = ['-Wl,--wrap=ogs_sbi_server_send_response',
+                      '-Wl,--wrap=ogs_sbi_server_send_error',
+                      '-Wl,--wrap=ogs_sbi_server_send_invalid_param',
+                      '-Wl,--wrap=ogs_sbi_server_from_stream',
+                      '-Wl,--wrap=ogs_sbi_server_uri',
+                      '-Wl,--wrap=nef_sbi_discover_and_send',
+                      '-Wl,--wrap=nef_sbi_discover_for_area',
+                      '-Wl,--wrap=ogs_sbi_client_find_or_add_by_uri',
+                      '-Wl,--wrap=ogs_sbi_send_request_to_client',
+                      '-Wl,--wrap=ogs_sbi_id_from_stream',
+                      '-Wl,--wrap=ogs_sbi_stream_find_by_id']
+
+nef_rows_tmgi_unit_exe = executable('nef-rows-tmgi',
+    sources : files('nef-rows-tmgi-test.c', 'nef-rows-harness.c'),
+    include_directories : include_directories('../../src/nef'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : nef_rows_link_args,
+    dependencies : libnef_dep)
+
+test('nef-rows-tmgi', nef_rows_tmgi_unit_exe, is_parallel : false, suite: 'unit')
+
