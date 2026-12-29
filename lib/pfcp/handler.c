@@ -654,6 +654,45 @@ int ogs_pfcp_check_sdf_filters(const ogs_pfcp_tlv_pdi_t *pdi)
     return OGS_OK;
 }
 
+/* The F-TEID of a peer and its length as its flags tell it (TS 29.244 V19.6.0 clause 8.2.3), with the TEID in host byte order. The
+ * octets after those are ignored. False when the IE is shorter, or has no IP address. */
+bool ogs_pfcp_handle_f_teid(ogs_pfcp_f_teid_t *f_teid, int *f_teid_len,
+        const ogs_tlv_octet_t *message, uint8_t *cause_value, uint16_t *offending_ie_value)
+{
+    int len = 1;
+
+    ogs_assert(f_teid);
+    ogs_assert(f_teid_len);
+    ogs_assert(message);
+
+    memset(f_teid, 0, sizeof(*f_teid));
+    if (message->data)
+        memcpy(f_teid, message->data, ogs_min(sizeof(*f_teid), message->len));
+
+    if (f_teid->ch)
+        len += f_teid->chid ? 1 : 0;
+    else
+        len += sizeof(f_teid->teid) + (f_teid->ipv4 ? OGS_IPV4_LEN : 0) + (f_teid->ipv6 ? OGS_IPV6_LEN : 0);
+
+    if (message->len >= 1 && !f_teid->ipv4 && !f_teid->ipv6) {
+        ogs_error("One of the IPv4 and IPv6 flags should be 1 in the F-TEID");
+        *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+        *offending_ie_value = OGS_PFCP_F_TEID_TYPE;
+        return false;
+    }
+    if (message->len < len) {
+        ogs_error("Invalid F-TEID [Len:%d]", message->len);
+        *cause_value = OGS_PFCP_CAUSE_INVALID_LENGTH;
+        *offending_ie_value = OGS_PFCP_F_TEID_TYPE;
+        return false;
+    }
+
+    f_teid->teid = be32toh(f_teid->teid);       /* or the CHOOSE ID, in the same octets */
+    *f_teid_len = len;
+
+    return true;
+}
+
 /*
  * The IP Multicast Addressing Info IEs of a request are valid when each address and each source specific address of them decodes
  * (the flags of the IE and its length agree).
@@ -848,6 +887,8 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
     ogs_pfcp_far_t *far = NULL;
     ogs_pfcp_urr_t *urr = NULL;
     ogs_pfcp_qer_t *qer = NULL;
+    ogs_pfcp_f_teid_t f_teid;
+    int f_teid_len = 0;
     int i, len;
     int rv;
 
@@ -895,22 +936,14 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
         return NULL;
     }
 
+    memset(&f_teid, 0, sizeof(f_teid));
     if (message->pdi.local_f_teid.presence) {
-        ogs_pfcp_f_teid_t f_teid;
-
-        memcpy(&f_teid, message->pdi.local_f_teid.data,
-                ogs_min(sizeof(f_teid), message->pdi.local_f_teid.len));
-        if (f_teid.ipv4 == 0 && f_teid.ipv6 == 0) {
-            ogs_error("One of the IPv4 and IPv6 flags should be 1 "
-                        "in the local F-TEID");
-            *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
-            *offending_ie_value = OGS_PFCP_F_TEID_TYPE;
+        if (!ogs_pfcp_handle_f_teid(&f_teid, &f_teid_len,
+                    &message->pdi.local_f_teid, cause_value, offending_ie_value))
             return NULL;
-        }
 
         if (f_teid.ch == 0) {
             if (sereq_flags && sereq_flags->restoration_indication == 1) {
-                f_teid.teid = be32toh(f_teid.teid);
                 if (ogs_pfcp_object_find_by_teid(f_teid.teid)) {
                     ogs_error("TEID:%x had already been allocated", f_teid.teid);
                     *cause_value = OGS_PFCP_CAUSE_INVALID_F_TEID_ALLOCATION_OPTION;
@@ -1121,29 +1154,8 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
     pdr->chid = false;
     pdr->choose_id = 0;
 
-    memset(&pdr->f_teid, 0, sizeof(pdr->f_teid));
-    pdr->f_teid_len = 0;
-
-    if (message->pdi.local_f_teid.presence) {
-        if (!message->pdi.local_f_teid.len) {
-            ogs_error("No F-TEID LEN");
-            *cause_value = OGS_PFCP_CAUSE_INVALID_LENGTH;
-            *offending_ie_value = OGS_PFCP_F_TEID_TYPE;
-            return NULL;
-        }
-        pdr->f_teid_len =
-            ogs_min(message->pdi.local_f_teid.len, sizeof(pdr->f_teid));
-        memcpy(&pdr->f_teid, message->pdi.local_f_teid.data, pdr->f_teid_len);
-
-        if (!pdr->f_teid.ipv4 && !pdr->f_teid.ipv6) {
-            ogs_error("Invalid F-TEID ");
-            *cause_value = OGS_PFCP_CAUSE_INVALID_F_TEID_ALLOCATION_OPTION;
-            *offending_ie_value = OGS_PFCP_F_TEID_TYPE;
-            return NULL;
-        }
-
-        pdr->f_teid.teid = be32toh(pdr->f_teid.teid);
-    }
+    pdr->f_teid = f_teid;
+    pdr->f_teid_len = f_teid_len;
 
     pdr->qfi = 0;
 
@@ -1349,23 +1361,14 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_created_pdr(ogs_pfcp_sess_t *sess,
 
     if (message->local_f_teid.presence) {
         ogs_pfcp_f_teid_t f_teid;
+        int f_teid_len = 0;
 
-        memcpy(&f_teid, message->local_f_teid.data,
-                ogs_min(sizeof(f_teid), message->local_f_teid.len));
-        if (f_teid.ipv4 == 0 && f_teid.ipv6 == 0) {
-            ogs_error("One of the IPv4 and IPv6 flags should be 1 "
-                        "in the local F-TEID");
-            *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
-            *offending_ie_value = OGS_PFCP_F_TEID_TYPE;
-
+        if (!ogs_pfcp_handle_f_teid(&f_teid, &f_teid_len,
+                    &message->local_f_teid, cause_value, offending_ie_value))
             return NULL;
-        }
 
-        pdr->f_teid_len = message->local_f_teid.len;
-        memcpy(&pdr->f_teid, message->local_f_teid.data,
-                ogs_min(sizeof(pdr->f_teid), pdr->f_teid_len));
-        ogs_assert(pdr->f_teid.ipv4 || pdr->f_teid.ipv6);
-        pdr->f_teid.teid = be32toh(pdr->f_teid.teid);
+        pdr->f_teid = f_teid;
+        pdr->f_teid_len = f_teid_len;
     }
 
     return pdr;
@@ -1376,6 +1379,8 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
         uint8_t *cause_value, uint16_t *offending_ie_value)
 {
     ogs_pfcp_pdr_t *pdr = NULL;
+    ogs_pfcp_f_teid_t f_teid;
+    int f_teid_len = 0;
     int i, len;
     int rv;
 
@@ -1440,19 +1445,10 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
             return NULL;
         }
 
-        if (message->pdi.local_f_teid.presence) {
-            ogs_pfcp_f_teid_t f_teid;
-
-            memcpy(&f_teid, message->pdi.local_f_teid.data,
-                    ogs_min(sizeof(f_teid), message->pdi.local_f_teid.len));
-            if (f_teid.ipv4 == 0 && f_teid.ipv6 == 0) {
-                ogs_error("One of the IPv4 and IPv6 flags should be 1 "
-                            "in the local F-TEID");
-                *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
-                *offending_ie_value = OGS_PFCP_F_TEID_TYPE;
-                return NULL;
-            }
-        }
+        if (message->pdi.local_f_teid.presence &&
+                !ogs_pfcp_handle_f_teid(&f_teid, &f_teid_len,
+                    &message->pdi.local_f_teid, cause_value, offending_ie_value))
+            return NULL;
 
         pdr->src_if = message->pdi.source_interface.u8;
 
@@ -1600,10 +1596,8 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
         }
 
         if (message->pdi.local_f_teid.presence) {
-            pdr->f_teid_len = message->pdi.local_f_teid.len;
-            memcpy(&pdr->f_teid, message->pdi.local_f_teid.data,
-                    ogs_min(sizeof(pdr->f_teid), pdr->f_teid_len));
-            pdr->f_teid.teid = be32toh(pdr->f_teid.teid);
+            pdr->f_teid = f_teid;
+            pdr->f_teid_len = f_teid_len;
         }
 
         if (message->pdi.qfi.presence) {
