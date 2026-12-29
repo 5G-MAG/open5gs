@@ -380,21 +380,17 @@ static void build_protocol_description(
     }
 }
 
-/* TS 29.244 V19.6.0 tables 7.5.2.2-1 and 7.5.2.2-2: in the PDI of a downlink PDR, and next to that of an uplink one */
+/* TS 29.244 V19.6.0 tables 7.5.2.2-1 and 7.5.2.2-2: \p message is in the PDI of a downlink PDR, and next to that of an uplink one */
 static void build_ip_multicast(
-    ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *uplink,
-    ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *downlink,
+    ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *message,
     int i, ogs_pfcp_pdr_t *pdr)
 {
     int j;
 
     ogs_assert(pdr->num_of_ip_multicast <= OGS_PFCP_MAX_IP_MULTICAST_FLOW);
     for (j = 0; j < pdr->num_of_ip_multicast; j++) {
-        ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *info =
-            pdr->src_if == OGS_PFCP_INTERFACE_ACCESS ? &uplink[j] : &downlink[j];
-
-        info->presence = 1;
-        ogs_pfcp_build_ip_multicast_flow(&info->ip_multicast_address, info->source_ip_address,
+        message[j].presence = 1;
+        ogs_pfcp_build_ip_multicast_flow(&message[j].ip_multicast_address, message[j].source_ip_address,
                 &pdr->ip_multicast[j], &pdrbuf[i].ip_multicast[j]);
     }
 }
@@ -582,7 +578,8 @@ void ogs_pfcp_build_create_pdr(
         }
     }
 
-    build_ip_multicast(message->ip_multicast_addressing_info, message->pdi.ip_multicast_addressing_info, i, pdr);
+    build_ip_multicast(pdr->src_if == OGS_PFCP_INTERFACE_ACCESS ?
+            message->ip_multicast_addressing_info : message->pdi.ip_multicast_addressing_info, i, pdr);
 
     for (j = 0; j < OGS_PFCP_MAX_PREDEFINED_RULE && pdr->predefined_rule[j]; j++) {
         message->activate_predefined_rules[j].presence = 1;
@@ -662,12 +659,17 @@ void ogs_pfcp_build_update_pdr(
     }
 
     if (modify_flags & OGS_PFCP_MODIFY_IP_MULTICAST) {
+        /* TS 29.244 V19.6.0 table 7.5.4.2-1: “When present, this IE shall replace the PDI previously stored in the UP function for this PDR.”
+         * It is the whole PDI of the Create PDR, where the flows of a downlink PDR are. */
         if (pdr->src_if != OGS_PFCP_INTERFACE_ACCESS) {
-            message->pdi.presence = 1;
-            message->pdi.source_interface.presence = 1;
-            message->pdi.source_interface.u8 = pdr->src_if;
+            ogs_pfcp_tlv_create_pdr_t whole;
+
+            memset(&whole, 0, sizeof(whole));
+            ogs_pfcp_build_create_pdr(&whole, i, pdr);
+            message->pdi = whole.pdi;
+        } else {
+            build_ip_multicast(message->ip_multicast_addressing_info, i, pdr);
         }
-        build_ip_multicast(message->ip_multicast_addressing_info, message->pdi.ip_multicast_addressing_info, i, pdr);
     }
 
     /* the URRs of the PDR (TS 29.244 table 7.5.4.2-1, URR ID) */

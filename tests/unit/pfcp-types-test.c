@@ -502,6 +502,9 @@ static void ip_multicast_of_pdr_func(abts_case *tc, void *data)
     pdr[0].predefined_rule[1] = (char *)"mld";
     ogs_pfcp_pdr_set_ip_multicast(&pdr[0], flow, 3);
     pdr[1].src_if = OGS_PFCP_INTERFACE_CORE;
+    pdr[1].src_if_type_presence = true;
+    pdr[1].src_if_type = OGS_PFCP_3GPP_INTERFACE_TYPE_N6;
+    pdr[1].dnn = ogs_strdup("iptv");
     ogs_pfcp_pdr_set_ip_multicast(&pdr[1], &flow[1], 1);
 
     ogs_pfcp_pdrbuf_init();
@@ -555,6 +558,15 @@ static void ip_multicast_of_pdr_func(abts_case *tc, void *data)
     ogs_pfcp_pdrbuf_clear();
     req = &parsed->pfcp_session_modification_request;
 
+    /* the PDI replaces the one of the Create PDR */
+    ABTS_INT_EQUAL(tc, 0, req->update_pdr[0].pdi.presence);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_INTERFACE_CORE, req->update_pdr[1].pdi.source_interface.u8);
+    ABTS_INT_EQUAL(tc, 1, req->update_pdr[1].pdi.source_interface_type.presence);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_3GPP_INTERFACE_TYPE_N6, req->update_pdr[1].pdi.source_interface_type.u8);
+    ABTS_INT_EQUAL(tc, 5, req->update_pdr[1].pdi.network_instance.len);
+    ABTS_TRUE(tc, req->update_pdr[1].pdi.network_instance.presence &&
+            !memcmp(req->update_pdr[1].pdi.network_instance.data, "\004iptv", 5));
+
     memset(&sess, 0, sizeof(sess));
     for (i = 0; i < 2; i++) {
         pdr[i].sess = &sess;
@@ -581,6 +593,7 @@ static void ip_multicast_of_pdr_func(abts_case *tc, void *data)
 
     for (i = 0; i < 2; i++)
         ogs_pfcp_pdr_set_ip_multicast(&pdr[i], NULL, 0);
+    ogs_free(pdr[1].dnn);
     ogs_pfcp_message_free(parsed);
     ogs_pkbuf_free(pkbuf);
     ogs_free(pdr);
