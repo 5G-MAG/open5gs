@@ -23,6 +23,7 @@
 #include "metrics.h"
 #include "multicastrouter-path.h"
 #include "pim.h"
+#include "ptp.h"
 #include "sbi-path.h"
 
 static ogs_thread_t *thread;
@@ -137,6 +138,7 @@ void upf_terminate(void)
 
     upf_pfcp_close();
     upf_pim_close();
+    upf_ptp_close();
     upf_gtp_close();
     upf_sbi_close();
 

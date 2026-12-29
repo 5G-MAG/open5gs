@@ -2,8 +2,11 @@
  * The NW-TT of the UPF: see nw-tt.h.
  */
 
+#include <net/if.h>
+
 #include "context.h"
 #include "nw-tt.h"
+#include "ptp.h"
 
 /* TS 24.539 V19.3.0: clause 9.5A message identities, clause 9.5B operation codes and parameter names, clause 9.15 PTP instance parameters */
 #define MANAGE_COMMAND          0x01
@@ -58,11 +61,14 @@ bool upf_nwtt_enabled(void)
 void upf_nwtt_final(void)
 {
     memset(&nwtt, 0, sizeof(nwtt));
+    upf_ptp_config_reset();
 }
 
 /*
  * upf.nw_tt.ptp.transport_types: the transport types of the PTP instances that the NW-TT supports, of ipv4 (UDP over IPv4), ipv6 (UDP
  * over IPv6) and ethernet; absent: the three that TS 23.501 clause K.2.2.6 lists.
+ * upf.nw_tt.ptp.interface: the device of the PTP port of the NW-TT, where the PTP instances run (src/upf/ptp.c); domain: the domain number
+ * of the PTP instances (default 0); delay_req_interval_ms: the interval of the Delay_Req messages (default 1000).
  */
 int upf_nwtt_parse_config(ogs_yaml_iter_t *iter)
 {
@@ -110,6 +116,32 @@ int upf_nwtt_parse_config(ogs_yaml_iter_t *iter)
                         }
                         listed = true;
                     } while (ogs_yaml_iter_type(&item) == YAML_SEQUENCE_NODE);
+                } else if (!strcmp(k, "interface")) {
+                    const char *v = ogs_yaml_iter_value(&ptp_iter);
+
+                    if (!v || !*v || strlen(v) >= IFNAMSIZ) {
+                        ogs_error("Invalid upf.nw_tt.ptp.interface in '%s': a device name", ogs_app()->file);
+                        return OGS_ERROR;
+                    }
+                    upf_ptp_config(v, -1, 0);
+                } else if (!strcmp(k, "domain")) {
+                    const char *v = ogs_yaml_iter_value(&ptp_iter);
+                    int domain = v ? atoi(v) : -1;
+
+                    if (!v || domain < 0 || domain > 255) {
+                        ogs_error("Invalid upf.nw_tt.ptp.domain in '%s': 0 to 255", ogs_app()->file);
+                        return OGS_ERROR;
+                    }
+                    upf_ptp_config(NULL, domain, 0);
+                } else if (!strcmp(k, "delay_req_interval_ms")) {
+                    const char *v = ogs_yaml_iter_value(&ptp_iter);
+                    int ms = v ? atoi(v) : 0;
+
+                    if (ms < 10 || ms > 60000) {
+                        ogs_error("Invalid upf.nw_tt.ptp.delay_req_interval_ms in '%s': 10 to 60000", ogs_app()->file);
+                        return OGS_ERROR;
+                    }
+                    upf_ptp_config(NULL, -1, ms);
                 } else {
                     ogs_warn("unknown key `upf.nw_tt.ptp.%s`", k);
                 }
@@ -294,6 +326,9 @@ static int ptp_instances_set(const uint8_t *value, size_t len)
             nwtt.instance[j].has_transport = true;
             nwtt.instance[j].transport = staged[i].transport;
         }
+        /* the PTP instance runs with the transport type it is configured with */
+        if (staged[i].has_transport)
+            upf_ptp_instance(staged[i].id, staged[i].transport);
     }
     return 0;
 }

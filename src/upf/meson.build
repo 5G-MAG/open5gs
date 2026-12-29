@@ -70,6 +70,8 @@ libupf_sources = files('''
     pim.h
     nw-tt.h
     nw-tt.c
+    ptp.h
+    ptp.c
     pim.c
     tsn-tl.h
     sbi-path.h

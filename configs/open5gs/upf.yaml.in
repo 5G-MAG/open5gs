@@ -146,9 +146,18 @@ upf:
 #  o NW-TT of the TSN (TS 23.501 clause 5.28.3 and Annex K, TS 24.539 clause 6.3): the UPF takes the user plane node management
 #    information of the TSN AF that the SMF relays in the UMIC. ptp.transport_types lists the transport types of the PTP instances
 #    that the NW-TT supports (udp_ipv4, udp_ipv6, ethernet); absent: the three. Off when absent.
+#    A PTP instance that the TSN AF configures with a transport type runs on the device ptp.interface (Linux, CAP_NET_RAW) as a PTP
+#    slave (IEEE Std 1588-2019, end-to-end delay mechanism, software time stamps): it follows the grandmaster of its domain (ptp.domain,
+#    default 0), sends a Delay_Req every ptp.delay_req_interval_ms (default 1000) and logs the offset from the master and the mean path
+#    delay. The Ethernet transport uses the Ethertype 0x88F7 and the multicast address 01-1B-19-00-00-00, UDP over IPv4 the group
+#    224.0.1.129 and UDP over IPv6 the group ff0e::181 on the ports 319 and 320. Without ptp.interface the instances only hold their
+#    configuration.
 #  nw_tt:
 #    ptp:
 #      transport_types: [ethernet, udp_ipv4]
+#      interface: eth1
+#      domain: 0
+#      delay_req_interval_ms: 1000
 #
 #  o CN-TL function of the TSN (TS 23.501 Annex M, TS 29.585): the End Station interfaces that the SMF configures through
 #    the TL-Container IE. vlan_tag_capable (default false): the interfaces add and remove the C-TAG of the network.

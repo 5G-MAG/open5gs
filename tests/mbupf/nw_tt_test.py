@@ -230,6 +230,293 @@ def t_ptp_a_parameter_that_the_nw_tt_does_not_have_gets_the_cause_not_supported(
         n.close()
 
 
+# ---- the PTP instance against a simulated grandmaster ------------------------------------------------------------------------------
+#
+# The PTP port of the NW-TT is the veth end v0 (upf.nw_tt.ptp.interface); the simulated grandmaster is the other end v1. Its clock is
+# the clock of the host plus GM_OFFSET, so that the offset the UPF computes from the master is known: -GM_OFFSET, and the path delay is the
+# one of the veth pair (a few tens of microseconds).
+
+import re
+import time
+
+GM_OFFSET = 5_250_000_000       # ns: the grandmaster is 5.25 s ahead of the clock of the UPF
+SYNC, DELAY_REQ, FOLLOW_UP, DELAY_RESP, ANNOUNCE = 0x0, 0x1, 0x8, 0x9, 0xB
+PTP_MAC = bytes.fromhex('011b19000000')
+GROUP4, GROUP6, EVENT_PORT, GENERAL_PORT = '224.0.1.129', 'ff0e::181', 319, 320
+NW_TT_PTP = ("  nw_tt:\n    ptp:\n      transport_types: [ethernet, udp_ipv4, udp_ipv6]\n      interface: v0\n"
+             "      delay_req_interval_ms: 100\n")
+GM_A = bytes.fromhex('0a0000fffe000001') + b'\x00\x01'      # the port identity of a simulated grandmaster
+GM_B = bytes.fromhex('0b0000fffe000002') + b'\x00\x01'
+
+
+def mac_of(dev):
+    """The MAC address of the device in this network namespace (/sys shows the one of the host)."""
+    import fcntl
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+        return fcntl.ioctl(sk.fileno(), 0x8927, struct.pack('256s', dev.encode()))[18:24]     # SIOCGIFHWADDR
+
+
+def ptp_timestamp(ns):
+    sec, nsec = divmod(ns, 1_000_000_000)
+    return struct.pack('>HII', sec >> 32, sec & 0xffffffff, nsec)
+
+
+def ptp_header(kind, length, domain, seq, port, flags=0, control=5, log=0x7f):
+    return (bytes([kind, 2]) + struct.pack('>HBBH', length, domain, 0, flags) + bytes(8) + bytes(4) + port +
+            struct.pack('>HBb', seq, control, log))
+
+
+def announce_msg(port, domain=0, seq=0, priority1=128, log=0):
+    body = bytes(10) + struct.pack('>HBBBBHB', 37, 0, priority1, 248, 0xfe, 0xffff, 128) + port[:8] + struct.pack('>HB', 0, 0xa0)
+    return ptp_header(ANNOUNCE, 34 + len(body), domain, seq, port, flags=0, control=5, log=log) + body
+
+
+def sync_msg(port, domain, seq):
+    return ptp_header(SYNC, 44, domain, seq, port, flags=0x0200, control=0, log=-3) + bytes(10)
+
+
+def follow_up_msg(port, domain, seq, t1):
+    return ptp_header(FOLLOW_UP, 44, domain, seq, port, control=2, log=-3) + ptp_timestamp(t1)
+
+
+def delay_resp_msg(port, domain, seq, t4, requesting):
+    return ptp_header(DELAY_RESP, 54, domain, seq, port, control=3, log=0) + ptp_timestamp(t4) + requesting
+
+
+class Grandmaster:
+    """The simulated grandmaster on v1: sends Announce, Sync and Follow_Up and answers the Delay_Req of the UPF with its own clock."""
+    def __init__(self, transport):
+        self.transport = transport
+        self.mac = mac_of('v1')
+        self.requests = []          # what the UPF sent: (frame or datagram, destination)
+        self.seq = 0
+        if transport == ETHERNET:
+            self.ev = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x88F7))
+            self.ev.bind(('v1', 0x88F7))
+            self.gen = self.ev
+        else:
+            v6 = transport == IPV6
+            if not v6:
+                # the address of v0 is a local one: let v1 accept it as the source of what arrives from the UPF
+                import subprocess
+                subprocess.run(['sysctl', '-q', '-w', 'net.ipv4.conf.v1.rp_filter=0', 'net.ipv4.conf.v1.accept_local=1'], check=True)
+            self.ev, self.gen = [socket.socket(socket.AF_INET6 if v6 else socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+            for sk, port in ((self.ev, EVENT_PORT), (self.gen, GENERAL_PORT)):
+                sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sk.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'v1')
+                if v6:
+                    ifindex = socket.if_nametoindex('v1')
+                    sk.bind((GROUP6, port, 0, ifindex))
+                    sk.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_JOIN_GROUP, socket.inet_pton(socket.AF_INET6, GROUP6) + struct.pack('@I', ifindex))
+                    sk.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, ifindex)
+                    sk.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_LOOP, 0)
+                else:
+                    sk.bind((GROUP4, port))
+                    sk.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(GROUP4) + socket.inet_aton(NEIGHBOR))
+                    sk.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(NEIGHBOR))
+                    sk.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+                    sk.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 0)
+
+    def close(self):
+        self.ev.close()
+        if self.gen is not self.ev:
+            self.gen.close()
+
+    def send(self, msg, event):
+        if self.transport == ETHERNET:
+            self.ev.send(PTP_MAC + self.mac + b'\x88\xf7' + msg)
+        else:
+            sk, port = (self.ev, EVENT_PORT) if event else (self.gen, GENERAL_PORT)
+            if self.transport == IPV6:
+                sk.sendto(msg, (GROUP6, port, 0, socket.if_nametoindex('v1')))
+            else:
+                sk.sendto(msg, (GROUP4, port))
+
+    def receive_delay_req(self, port, domain, offset, answer=True, timeout=0.05, extra=0, stray=False):
+        """The Delay_Req that the UPF sent, answered with the clock of this grandmaster; None when there is none."""
+        import select
+        socks = [self.ev] if self.gen is self.ev else [self.ev]
+        ready, _, _ = select.select(socks, [], [], timeout)
+        if not ready:
+            return None
+        if self.transport == ETHERNET:
+            frame, addr = self.ev.recvfrom(2048)
+            if addr[2] == socket.PACKET_OUTGOING:
+                return None
+            msg, where = frame[14:], (frame[:6], frame[6:12], frame[12:14])
+        else:
+            msg, addr = self.ev.recvfrom(2048)
+            where = addr
+        t4 = time.time_ns() + offset + extra
+        if len(msg) < 44 or msg[0] & 15 != DELAY_REQ:
+            return None
+        self.requests.append((msg, where))
+        seq = struct.unpack('>H', msg[30:32])[0]
+        if answer:
+            if stray:
+                # an answer to a request of another port, with the same sequence id and a time that is a second off: not for this port
+                self.send(delay_resp_msg(port, domain, seq, t4 + 1_000_000_000, bytes.fromhex('0c0000fffe0000030001')), False)
+            self.send(delay_resp_msg(port, domain, seq, t4, msg[20:30]), False)
+        return msg, where
+
+    def run(self, seconds, port=GM_A, domain=0, offset=GM_OFFSET, announces=True, priority1=128, announce_log=0, answer=True, extra=0,
+            stray=False):
+        """Announce, Sync and Follow_Up every 100 ms for \\p seconds, and the answers to the Delay_Req of the UPF."""
+        end, next_msg = time.time() + seconds, 0
+        while time.time() < end:
+            if time.time() >= next_msg:
+                if announces and self.seq % 4 == 0:
+                    self.send(announce_msg(port, domain, self.seq // 4, priority1, announce_log), False)
+                t1 = time.time_ns() + offset
+                self.send(sync_msg(port, domain, self.seq), True)
+                if stray:
+                    # a Follow_Up of another Sync, a second off: not the one of this Sync
+                    self.send(follow_up_msg(port, domain, (self.seq + 1000) & 0xffff, t1 + 1_000_000_000), False)
+                self.send(follow_up_msg(port, domain, self.seq, t1), False)
+                self.seq += 1
+                next_msg = time.time() + 0.1
+            self.receive_delay_req(port, domain, offset, answer, extra=extra, stray=stray)
+
+
+def offsets_in(log):
+    """(offset, mean path delay) of the lines the UPF logs for the PTP instance."""
+    return [(int(a), int(b)) for a, b in re.findall(r'offsetFromMaster (-?\d+) ns, meanPathDelay (-?\d+) ns', log)]
+
+
+class PtpUpf:
+    def __init__(self, transport, config=NW_TT_PTP, instance=1):
+        H.U.restart(extra_upf=config)
+        self.start = len(H.U.log_text())            # the log of an earlier run of the UPF is in the file as well
+        self.s = H.accepted(establish(0xe102), 'the session')
+        time.sleep(1.5 if transport == IPV6 else 0.2)       # the link-local address of an IPv6 interface leaves the tentative state
+        spec = ptp_instance(instance, (TRANSPORT_TYPE, bytes([transport])))
+        values, errors = update_of(complete_of(manage(self.s, command(op_set(PTP_INSTANCE_SPECIFICATION, spec))))[UPDATE_RESULT_IEI])
+        assert not errors, 'set: %s' % errors
+
+    def log(self):
+        return H.U.log_text()[self.start:]
+
+    def close(self):
+        H.U.delete(self.s)
+
+
+NEIGHBOR = '10.99.0.2'
+
+
+# TS 23.501 V19.9.0 clause K.2.2.6: “1) Ethernet as described in Annex E of IEEE Std 1588 [126]. The Ethertype as defined for PTP shall be used. The related Ethernet frames carry the PTP multicast Ethernet destination MAC address.”
+@test
+def t_8d4ebd368a00_a_ptp_instance_with_the_ethernet_transport_sends_frames_of_the_ptp_ethertype_to_the_ptp_multicast_address():
+    n = PtpUpf(ETHERNET)
+    gm = Grandmaster(ETHERNET)
+    try:
+        gm.run(1.5)
+        sent = [r for r in gm.requests if r[1][0] == PTP_MAC]
+        assert gm.requests and len(sent) == len(gm.requests), 'Delay_Req frames: %s' % [r[1] for r in gm.requests]
+        msg, (dst, src, ethertype) = gm.requests[0]
+        assert ethertype == b'\x88\xf7' and dst == PTP_MAC, 'ethertype %s destination %s' % (ethertype.hex(), dst.hex())
+        v0 = mac_of('v0')
+        assert src == v0, 'source %s, the MAC of the PTP port is %s' % (src.hex(), v0.hex())
+        assert msg[1] & 15 == 2 and msg[4] == 0 and struct.unpack('>H', msg[2:4])[0] == 44, 'header: %s' % msg[:34].hex()
+        assert msg[20:30] == v0[:3] + b'\xff\xfe' + v0[3:] + b'\x00\x01', 'source port identity %s' % msg[20:30].hex()
+        seqs = [struct.unpack('>H', r[0][30:32])[0] for r in gm.requests]
+        assert len(seqs) >= 3 and seqs == list(range(seqs[0], seqs[0] + len(seqs))), 'sequence ids: %s' % seqs
+    finally:
+        gm.close()
+        n.close()
+
+
+# TS 23.501 V19.9.0 clause K.2.2.6: “The PTP instance shall be configured to use one of the following transport protocols:”
+# TS 23.501 V19.9.0 clause K.2.2.6: “2) UDP over IPv4 as described in Annex C of IEEE Std 1588 [126],”
+# TS 23.501 V19.9.0 clause K.2.2.6: “3) UDP over IPv6 as described in Annex D of IEEE Std 1588 [126].”
+def check_synchronized(transport):
+    n = PtpUpf(transport)
+    gm = Grandmaster(transport)
+    extra = 20_000_000          # the grandmaster answers 20 ms late: the path is asymmetric, so the offset is off by half and the delay is half of it
+    try:
+        gm.run(2.0, extra=extra, stray=True)
+        log = n.log()
+        found = offsets_in(log)
+        assert found, 'the UPF logged no offset from the master; Delay_Req received: %d' % len(gm.requests)
+        offset, delay = found[-1]
+        assert abs(offset + GM_OFFSET + extra // 2) < 2_500_000, 'offsetFromMaster %d ns, expected %d' % (offset, -GM_OFFSET - extra // 2)
+        assert extra // 2 - 500_000 < delay < extra // 2 + 2_500_000, 'meanPathDelay %d ns, expected about %d' % (delay, extra // 2)
+        assert 'the master is the port [0a0000fffe0000010001] of the grandmaster [0a0000fffe000001]' in log, 'no master selected'
+        return gm
+    finally:
+        gm.close()
+        n.close()
+
+
+@test
+def t_8d4ebd368a00_an_instance_with_the_ethernet_transport_computes_the_offset_from_the_grandmaster():
+    check_synchronized(ETHERNET)
+
+
+@test
+def t_8d4ebd368a00_an_instance_with_the_udp_ipv4_transport_uses_the_ptp_group_and_computes_the_offset():
+    gm = check_synchronized(IPV4)
+    assert gm.requests and all(r[1] == ('10.99.0.1', EVENT_PORT) for r in gm.requests), 'sources: %s' % {r[1] for r in gm.requests}
+
+
+@test
+def t_8d4ebd368a00_an_instance_with_the_udp_ipv6_transport_uses_the_ptp_group_and_computes_the_offset():
+    gm = check_synchronized(IPV6)
+    assert gm.requests and all(r[1][1] == EVENT_PORT for r in gm.requests), 'sources: %s' % {r[1] for r in gm.requests}
+
+
+# The selection of the master is that of IEEE Std 1588-2019 clause 9.3 (the data set comparison), the domain number that of clause 7.1.
+@test
+def t_8d4ebd368a00_the_better_grandmaster_becomes_the_master_and_a_worse_one_and_another_domain_are_ignored():
+    n = PtpUpf(ETHERNET)
+    gm = Grandmaster(ETHERNET)
+    try:
+        gm.run(1.0, port=GM_A, priority1=128)
+        gm.run(1.5, port=GM_B, priority1=100, offset=GM_OFFSET + 1_000_000_000)
+        log = n.log()
+        assert 'the master is the port [0b0000fffe0000020001]' in log, 'the better grandmaster was not selected'
+        # the worse grandmaster is heard again and the other domain: neither changes what is followed
+        before = len(offsets_in(log))
+        gm.run(1.0, port=GM_A, priority1=128)
+        gm.run(1.0, port=GM_A, domain=7, priority1=1)
+        log = n.log()
+        assert log.count('the master is the port') == 2, 'the master changed: %s' % re.findall(r'the master is the port \[\w+\]', log)
+        last = offsets_in(log)[-1][0]
+        assert abs(last + GM_OFFSET + 1_000_000_000) < 20_000_000, 'offsetFromMaster %d ns of the master B' % last
+    finally:
+        gm.close()
+        n.close()
+
+
+# The announce receipt timeout is that of IEEE Std 1588-2019 clause 8.2.15.3.2: three announce intervals.
+@test
+def t_8d4ebd368a00_the_master_is_lost_when_its_announce_messages_stop():
+    n = PtpUpf(ETHERNET)
+    gm = Grandmaster(ETHERNET)
+    try:
+        gm.run(1.2, announce_log=-2)
+        gm.run(2.0, announces=False)
+        assert 'no Announce from the master' in n.log(), 'the master was not given up'
+        count = len(offsets_in(n.log()))
+        gm.run(1.0, announces=False)
+        assert len(offsets_in(n.log())) == count, 'the Sync messages of a lost master were followed'
+    finally:
+        gm.close()
+        n.close()
+
+
+# TS 23.501 V19.9.0 clause K.2.2.6: “The TSN AF or TSCTSF may use the element "Transport type" (per PTP instance) in UMIC to configure the transport protocol in use for the PTP instance in NW-TT.”
+@test
+def t_8d4ebd368a00_a_ptp_instance_without_a_ptp_port_is_configured_and_does_not_run():
+    n = PtpUpf(ETHERNET, config=NW_TT_ALL)
+    try:
+        assert 'upf.nw_tt.ptp.interface is not set' in n.log()
+        spec = ptp_instance(1, (TRANSPORT_TYPE, bytes([ETHERNET])))
+        values, errors = status_of(complete_of(manage(n.s, command(op_read(PTP_INSTANCE_SPECIFICATION))))[STATUS_IEI])
+        assert not errors and values[PTP_INSTANCE_SPECIFICATION] == spec, 'the instance is not held: %s %s' % (values, errors)
+    finally:
+        n.close()
+
+
 def main():
     H.U = H.Upf()
     failed = 0
