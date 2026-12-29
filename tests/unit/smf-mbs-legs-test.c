@@ -475,7 +475,7 @@ static void test_7ba40fb27217_the_session_has_an_n4mb_session_at_each_mb_upf(voi
     smf_mbs_sess_t *s;
     smf_mbs_leg_t *leg;
     ogs_pfcp_node_t *own;
-    uint64_t own_seid, leg_seid;
+    uint64_t own_seid, leg_seid = 0;
     ogs_5gs_tai_t tai;
 
     nodes_add();
