@@ -64,6 +64,7 @@ static struct {
     char via[128];
     char user_agent[32];
     char routing_binding[128];
+    const char *location;           /* In the answer */
     int status;
 } producer;
 
@@ -128,7 +129,8 @@ static int producer_cb(ogs_sbi_request_t *request, void *data)
     if (producer.status == 401)
         answer(stream, 401, NULL, NULL, OGS_SBI_WWW_AUTHENTICATE, "Bearer realm=\"a\"");
     else
-        answer(stream, producer.status, OGS_SBI_CONTENT_JSON_TYPE, "{\"a\":1}", OGS_SBI_CUSTOM_PRODUCER_ID, "a");
+        answer(stream, producer.status, OGS_SBI_CONTENT_JSON_TYPE, "{\"a\":1}",
+                producer.location ? OGS_SBI_LOCATION : OGS_SBI_CUSTOM_PRODUCER_ID, producer.location ? producer.location : "a");
     return OGS_OK;
 }
 
@@ -144,6 +146,7 @@ static struct {
     char via[64];
     char token[64];
     char producer_id[64];
+    char target_apiroot[64];
 } received;
 
 static int consumer_cb(int status, ogs_sbi_response_t *response, void *data)
@@ -165,6 +168,7 @@ static int consumer_cb(int status, ogs_sbi_response_t *response, void *data)
             ITEM(via, ogs_sbi_header_get(response->http.headers, OGS_SBI_VIA)),
             ITEM(token, ogs_sbi_header_get(response->http.headers, OGS_SBI_CUSTOM_ACCESS_TOKEN)),
             ITEM(producer_id, ogs_sbi_header_get(response->http.headers, OGS_SBI_CUSTOM_PRODUCER_ID)),
+            ITEM(target_apiroot, ogs_sbi_header_get(response->http.headers, OGS_SBI_CUSTOM_TARGET_APIROOT)),
         };
         int i;
 
@@ -221,6 +225,22 @@ static void clear(void)
 {
     nrf.token_status = nrf.discovery_status = producer.status = 200;
     nrf.discovery_body = NULL;
+}
+
+/* TS 29.500 V19.7.1 clause 6.10.4: the consumer has to know where the resource is */
+static void test_target_of_the_answer(void)
+{
+#define PRODUCER "http://127.0.0.1:18092"
+    clear();
+    CHECK(ask(NULL) == 200 && !strcmp(received.target_apiroot, PRODUCER));
+    CHECK(ask(OGS_SBI_CUSTOM_DISCOVERY_TARGET_NF_INSTANCE_ID, SMF_ID, NULL) == 200 && !strcmp(received.target_apiroot, PRODUCER));
+    /* the consumer has chosen it */
+    CHECK(ask(OGS_SBI_CUSTOM_TARGET_APIROOT, PRODUCER, NULL) == 200 && !received.target_apiroot[0]);
+    producer.location = "/a";
+    CHECK(ask(NULL) == 200 && !received.target_apiroot[0]);
+    producer.location = NULL;
+    producer.status = 404;
+    CHECK(ask(NULL) == 404 && !received.target_apiroot[0]);
 }
 
 #define NF_SET "set1.smfset.5gc.mnc070.mcc999"
@@ -310,6 +330,7 @@ int main(void)
     scp_client = ogs_sbi_client_add(OpenAPI_uri_scheme_http, NULL, 0, addr, NULL);
     ogs_freeaddrinfo(addr);
 
+    test_target_of_the_answer();
     test_routing_binding();
     test_errors(nrf_server, producer_server);
 

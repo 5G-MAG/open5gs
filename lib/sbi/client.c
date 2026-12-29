@@ -941,6 +941,7 @@ static const char *response_header_name(const char *name)
         OGS_SBI_CUSTOM_MESSAGE_PRIORITY,
         OGS_SBI_CUSTOM_BINDING, OGS_SBI_CUSTOM_PRODUCER_ID, OGS_SBI_CUSTOM_OCI,
         OGS_SBI_CUSTOM_TARGET_NF_ID, OGS_SBI_CUSTOM_ACCESS_TOKEN,
+        OGS_SBI_CUSTOM_TARGET_APIROOT,
     };
     int i;
 

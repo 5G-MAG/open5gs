@@ -369,6 +369,8 @@ void scp_assoc_remove(scp_assoc_t *assoc)
 
     if (assoc->target_apiroot)
         ogs_free(assoc->target_apiroot);
+    if (assoc->sent_apiroot)
+        ogs_free(assoc->sent_apiroot);
     if (assoc->producer_id)
         ogs_free(assoc->producer_id);
 

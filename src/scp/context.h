@@ -58,6 +58,10 @@ typedef struct scp_assoc_s {
     char *producer_id;
 
     char *target_apiroot;
+
+    /* Where the request has gone, and whether the SCP has chosen it */
+    char *sent_apiroot;
+    bool is_chosen;
 } scp_assoc_t;
 
 void scp_context_init(void);
