@@ -643,6 +643,78 @@ static void ip_multicast_of_usage_report_func(abts_case *tc, void *data)
     ogs_pkbuf_free(pkbuf);
 }
 
+/* TS 29.244 V19.6.0 clause 8.2.3: the flags of an F-TEID tell which octets it has, and any others may follow */
+static void f_teid_length_func(abts_case *tc, void *data)
+{
+    static const struct {
+        uint8_t octet[200];
+        int len;
+        int needed;     /* 0: it is refused */
+        uint8_t cause;
+        bool created;   /* the UP function may send it */
+    } f_teid[] = {
+        { { 0x01, 0, 0, 0, 7, 127, 0, 0, 7 }, 9, 9, 0, true },
+        { { 0x01, 0, 0, 0, 7, 127, 0, 0, 7 }, 200, 9, 0, true },
+        { { 0x03, 0, 0, 0, 7, 127, 0, 0, 7, 0x20, 0x01 }, 25, 25, 0, true },
+        { { 0x03, 0, 0, 0, 7, 127, 0, 0, 7, 0x20, 0x01 }, 24, 0, OGS_PFCP_CAUSE_INVALID_LENGTH, true },
+        { { 0x02, 0, 0, 0, 7, 0x20, 0x01 }, 21, 21, 0, true },
+        { { 0x02, 0, 0, 0, 7, 0x20, 0x01 }, 9, 0, OGS_PFCP_CAUSE_INVALID_LENGTH, true },
+        { { 0x01 }, 1, 0, OGS_PFCP_CAUSE_INVALID_LENGTH, true },
+        { { 0x01 }, 0, 0, OGS_PFCP_CAUSE_INVALID_LENGTH, true },
+        { { 0x00, 0, 0, 0, 7 }, 5, 0, OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, true },
+        { { 0x05 }, 1, 1, 0, false },
+        { { 0x0d, 5 }, 2, 2, 0, false },
+        { { 0x0d }, 1, 0, OGS_PFCP_CAUSE_INVALID_LENGTH, false },
+    };
+    ogs_pfcp_pdr_t *pdr = ogs_calloc(1, sizeof(*pdr));
+    ogs_pfcp_sess_t *sess = ogs_calloc(1, sizeof(*sess));
+    ogs_pfcp_tlv_created_pdr_t *created = ogs_calloc(1, sizeof(*created));
+    ogs_pfcp_tlv_update_pdr_t *update = ogs_calloc(1, sizeof(*update));
+    int i, step;
+
+    pdr->id = 1;
+    pdr->sess = sess;
+    ogs_list_add(&sess->pdr_list, pdr);
+    created->presence = created->pdr_id.presence = 1;
+    created->pdr_id.u16 = 1;
+    update->presence = update->pdr_id.presence = 1;
+    update->pdr_id.u16 = 1;
+    update->pdi.presence = update->pdi.source_interface.presence = 1;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(f_teid); i++) {
+        ogs_tlv_octet_t octet = { .presence = 1, .data = (void *)f_teid[i].octet, .len = f_teid[i].len };
+
+        for (step = f_teid[i].created ? 0 : 1; step < 2; step++) {
+            uint8_t cause = 0;
+            uint16_t offending = 0;
+            ogs_pfcp_pdr_t *found = NULL;
+
+            memset(&pdr->f_teid, 0, sizeof(pdr->f_teid));
+            pdr->f_teid_len = 0;
+            if (step == 0) {
+                created->local_f_teid = octet;
+                found = ogs_pfcp_handle_created_pdr(sess, created, &cause, &offending);
+            } else {
+                update->pdi.local_f_teid = octet;
+                found = ogs_pfcp_handle_update_pdr(sess, update, &cause, &offending);
+            }
+            ABTS_INT_EQUAL(tc, f_teid[i].needed, pdr->f_teid_len);
+            ABTS_TRUE(tc, (found != NULL) == (f_teid[i].needed != 0));
+            ABTS_INT_EQUAL(tc, f_teid[i].cause, cause);
+            ABTS_INT_EQUAL(tc, f_teid[i].cause ? OGS_PFCP_F_TEID_TYPE : 0, offending);
+            if (f_teid[i].needed > 2)
+                ABTS_INT_EQUAL(tc, 7, pdr->f_teid.teid);
+            else if (f_teid[i].needed == 2)
+                ABTS_INT_EQUAL(tc, 5, pdr->f_teid.choose_id);
+        }
+    }
+
+    ogs_free(update);
+    ogs_free(created);
+    ogs_free(sess);
+    ogs_free(pdr);
+}
+
 abts_suite *test_pfcp_types(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -656,6 +728,7 @@ abts_suite *test_pfcp_types(abts_suite *suite)
     abts_run_test(suite, mbs_session_n4_information_func, NULL);
     abts_run_test(suite, ip_multicast_of_pdr_func, NULL);
     abts_run_test(suite, ip_multicast_of_usage_report_func, NULL);
+    abts_run_test(suite, f_teid_length_func, NULL);
 
     return suite;
 }

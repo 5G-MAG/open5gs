@@ -273,17 +273,16 @@ static bool same_multicast(const ogs_pfcp_multicast_transport_information_t *a,
 static bool local_f_teid_of(ogs_pfcp_tlv_create_pdr_t *message, bool *presence, ogs_pfcp_f_teid_t *f_teid)
 {
     ogs_pfcp_tlv_f_teid_t *ie = &message->pdi.local_f_teid;
+    int f_teid_len = 0;
+    uint8_t cause_value = 0;
+    uint16_t offending_ie_value = 0;
 
     *presence = false;
     memset(f_teid, 0, sizeof(*f_teid));
     if (!ie->presence)
         return true;
-    if (!ie->data || !ie->len)
+    if (!ogs_pfcp_handle_f_teid(f_teid, &f_teid_len, ie, &cause_value, &offending_ie_value))
         return false;
-    memcpy(f_teid, ie->data, ogs_min(ie->len, sizeof(*f_teid)));
-    if ((!f_teid->ipv4 && !f_teid->ipv6) || (!f_teid->ch && ie->len < 5))
-        return false;
-    f_teid->teid = be32toh(f_teid->teid);
     *presence = true;
     return true;
 }

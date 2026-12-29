@@ -2026,7 +2026,10 @@ ogs_pfcp_far_t *ogs_pfcp_far_find_by_pfcp_session_report(
         ogs_pfcp_tlv_error_indication_report_t *error_indication_report)
 {
     ogs_pfcp_far_t *far = NULL;
-    ogs_pfcp_f_teid_t *remote_f_teid = NULL;
+    ogs_pfcp_f_teid_t remote_f_teid;
+    int remote_f_teid_len = 0;
+    uint8_t cause_value = 0;
+    uint16_t offending_ie_value = 0;
 
     uint32_t teid;
     uint16_t len;  /* OGS_IPV4_LEN or OGS_IPV6_LEN */
@@ -2045,19 +2048,20 @@ ogs_pfcp_far_t *ogs_pfcp_far_find_by_pfcp_session_report(
         return NULL;
     }
 
-    remote_f_teid = error_indication_report->remote_f_teid.data;
-    ogs_assert(remote_f_teid);
+    if (!ogs_pfcp_handle_f_teid(&remote_f_teid, &remote_f_teid_len,
+                &error_indication_report->remote_f_teid, &cause_value, &offending_ie_value))
+        return NULL;
 
-    teid = be32toh(remote_f_teid->teid);
-    if (remote_f_teid->ipv4 && remote_f_teid->ipv6) {
+    teid = remote_f_teid.teid;
+    if (remote_f_teid.ipv4 && remote_f_teid.ipv6) {
         ogs_error("User plane should not set both IPv4 and IPv6");
         return NULL;
-    } else if (remote_f_teid->ipv4) {
+    } else if (remote_f_teid.ipv4) {
         len = OGS_IPV4_LEN;
-        memcpy(addr, &remote_f_teid->addr, len);
-    } else if (remote_f_teid->ipv6) {
+        memcpy(addr, &remote_f_teid.addr, len);
+    } else if (remote_f_teid.ipv6) {
         len = OGS_IPV6_LEN;
-        memcpy(addr, remote_f_teid->addr6, len);
+        memcpy(addr, remote_f_teid.addr6, len);
     } else {
         ogs_error("No IPv4 and IPv6");
         return NULL;

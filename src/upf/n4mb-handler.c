@@ -1339,6 +1339,8 @@ static int _check_flow_pdi(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_tlv_pdi_t *p
     bool has_dest, has_src;
     ogs_pfcp_decoded_ip_multicast_address_t dest;
     ogs_pfcp_decoded_source_ip_address_t src;
+    ogs_pfcp_f_teid_t f_teid;
+    int f_teid_len = 0;
 
 #define FAIL(c, t) do { *cause_value = (c); *offending_ie_value = (t); return OGS_ERROR; } while (0)
 
@@ -1346,10 +1348,10 @@ static int _check_flow_pdi(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_tlv_pdi_t *p
         FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_SDF_FILTER_TYPE);
     if (pdi->local_ingress_tunnel.presence)
         FAIL(OGS_PFCP_CAUSE_SERVICE_NOT_SUPPORTED, OGS_PFCP_LOCAL_INGRESS_TUNNEL_TYPE);
-    /* the PDR handlers refuse an F-TEID with neither the V4 nor the V6 flag (the first octet, bits 1 and 2) */
+    /* the PDR handlers refuse these too */
     if (pdi->local_f_teid.presence &&
-            (pdi->local_f_teid.len < 1 || (*(const uint8_t *)pdi->local_f_teid.data & 0x03) == 0))
-        FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_F_TEID_TYPE);
+            !ogs_pfcp_handle_f_teid(&f_teid, &f_teid_len, &pdi->local_f_teid, cause_value, offending_ie_value))
+        return OGS_ERROR;
     if (pdi->traffic_endpoint_id.presence &&
             (pdi->traffic_endpoint_id.len < 1 || !mbs_sess->traffic_endpoint_id_presence ||
              *(const uint8_t *)pdi->traffic_endpoint_id.data != mbs_sess->traffic_endpoint_id))
