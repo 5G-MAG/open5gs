@@ -848,3 +848,15 @@ pcf_iptv_refresh_unit_exe = executable('pcf-iptv-refresh',
     dependencies : libpcf_dep)
 
 test('pcf-iptv-refresh', pcf_iptv_refresh_unit_exe, is_parallel : false, suite: 'unit')
+
+bsf_mbs_rows_unit_exe = executable('bsf-mbs-rows',
+    sources : files('bsf-mbs-rows-test.c'),
+    include_directories : include_directories('../../src/bsf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_from_stream',
+                 '-Wl,--wrap=ogs_sbi_server_uri'],
+    dependencies : libbsf_dep)
+
+test('bsf-mbs-rows', bsf_mbs_rows_unit_exe, is_parallel : false, suite: 'unit')
