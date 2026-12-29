@@ -7190,6 +7190,236 @@ static void test_1dfc6f56ec12_a_create_for_another_tai_that_fails_keeps_the_sess
     ogs_sbi_nf_instance_remove(amf_two);
 }
 
+/* An AMF instance that offers the Namf_MBSBroadcast service and whose profile lists up to two TACs */
+static ogs_sbi_nf_instance_t *add_mbs_amf_for_tacs(const char *id, const char *tac1, const char *tac2, OpenAPI_nf_status_e status,
+        bool offers_mbs_broadcast)
+{
+    ogs_sbi_nf_instance_t *nf_instance = add_amf_for_tacs(id, tac1, tac2);
+    ogs_sbi_nf_service_t *service;
+
+    nf_instance->nf_status = status;
+    if (offers_mbs_broadcast) {
+        service = ogs_sbi_nf_service_add(nf_instance, (char *)"namf-mbs-bc", OpenAPI_service_name_namf_mbs_bc, OpenAPI_uri_scheme_http);
+        ogs_sbi_nf_service_add_version(service, OGS_SBI_API_V1, "1.0.0", NULL);
+    }
+    return nf_instance;
+}
+
+#define PARALLEL_MAX 8
+static int parallel_creates;
+static char parallel_instance[PARALLEL_MAX][64];
+static bool parallel_has_tai[PARALLEL_MAX];
+static ogs_5gs_tai_t parallel_tai[PARALLEL_MAX];
+static smf_mbs_amf_t *parallel_entry[PARALLEL_MAX];
+
+/* The ContextCreate sender of the real MB-SMF as the tests see it: an entry that waits for its answer, bound to the AMF instance
+ * when the MB-SMF chose one */
+static int record_parallel_create(smf_mbs_sess_t *mbs_sess)
+{
+    int i = parallel_creates++;
+    smf_mbs_amf_t *amf = NULL;
+
+    CHECK(i < PARALLEL_MAX);
+    if (i >= PARALLEL_MAX)
+        return OGS_ERROR;
+    parallel_instance[i][0] = '\0';
+    if (mbs_sess->create_instance_id)
+        snprintf(parallel_instance[i], sizeof(parallel_instance[i]), "%s", mbs_sess->create_instance_id);
+    parallel_has_tai[i] = mbs_sess->has_create_tai;
+    parallel_tai[i] = mbs_sess->create_tai;
+    amf = smf_mbs_sess_amf_add(mbs_sess);
+    amf->has_tai = mbs_sess->has_create_tai;
+    if (amf->has_tai)
+        amf->tai = mbs_sess->create_tai;
+    if (mbs_sess->create_instance_id)
+        amf->nf_instance_id = ogs_strdup(mbs_sess->create_instance_id);
+    parallel_entry[i] = amf;
+    return OGS_OK;
+}
+
+static void answer_parallel_create(smf_mbs_sess_t *mbs_sess, int i, const char *ref)
+{
+    parallel_entry[i]->mbs_context_ref = ogs_strdup(ref);
+    smf_mbs_amf_create_answered(mbs_sess, parallel_entry[i]);
+}
+
+static void area_add_tac(ogs_mbs_service_area_t *area, const char *tac)
+{
+    ogs_tai_t *tai = ogs_calloc(1, sizeof(*tai));
+
+    ogs_plmn_id_build(&tai->plmn_id, 1, 1, 2);
+    tai->tac = ogs_strdup(tac);
+    ogs_list_add(area->tai_list, tai);
+}
+
+/* The AMFs that serve the TAIs of the area are chosen from the NF profiles that the MB-SMF holds and their Creates go out together.
+ *
+ * TS 23.247 V19.3.0 clause 7.3.1: “to the selected AMF(s) in parallel if the service type is broadcast service.”
+ */
+static void test_9f3c124ab999_the_creates_of_the_amfs_that_serve_the_area_go_out_in_parallel(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000001", "000002");
+    ogs_sbi_nf_instance_t *x, *y, *z, *no_service, *suspended;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    area_add_tac(mbs_sess->mbs_service_area, "000003");
+    smf_mbs_set_context_create_sender(record_parallel_create);
+    parallel_creates = 0;
+    /* x serves TAC 1 and 2, y TAC 3, z TAC 1 (x serves it already); an AMF that does not offer the service, and one that is not
+     * registered, are not chosen */
+    x = add_mbs_amf_for_tacs("par-amf-x", "000001", "000002", OpenAPI_nf_status_REGISTERED, true);
+    y = add_mbs_amf_for_tacs("par-amf-y", "000003", NULL, OpenAPI_nf_status_REGISTERED, true);
+    z = add_mbs_amf_for_tacs("par-amf-z", "000001", NULL, OpenAPI_nf_status_REGISTERED, true);
+    no_service = add_mbs_amf_for_tacs("par-amf-nosvc", "000003", NULL, OpenAPI_nf_status_REGISTERED, false);
+    suspended = add_mbs_amf_for_tacs("par-amf-susp", "000003", NULL, OpenAPI_nf_status_SUSPENDED, true);
+
+    /* the first Create of the session goes to both AMFs at once, each to its instance, neither answered yet */
+    CHECK(smf_mbs_create_first_context(mbs_sess) == OGS_OK);
+    CHECK(parallel_creates == 2);
+    CHECK_STR("par-amf-x", parallel_instance[0]);
+    CHECK_STR("par-amf-y", parallel_instance[1]);
+    CHECK(parallel_has_tai[0] && parallel_tai[0].tac.v == 1 && parallel_has_tai[1] && parallel_tai[1].tac.v == 3);
+    CHECK(ogs_list_count(&mbs_sess->amf_list) == 2);
+    CHECK(!mbs_sess->has_create_tai && mbs_sess->create_instance_id == NULL);
+
+    /* the answer of one AMF sends nothing more: the AMF of the other Create is on its way */
+    answer_parallel_create(mbs_sess, 0, "81");
+    CHECK(parallel_creates == 2);
+    CHECK(mbs_sess->num_unserved_tais == 0);
+
+    /* the Create of the other AMF is refused: the session has its context in the first AMF and goes on without the TAI of the
+     * second, which is not asked for again, nor is the AMF that refused it */
+    mbs_sess->broadcast_context_pending = false;
+    smf_mbs_amf_create_failed(mbs_sess, parallel_entry[1]);
+    CHECK(parallel_creates == 2);
+    CHECK(ogs_list_count(&mbs_sess->amf_list) == 1);
+    CHECK(mbs_sess->num_unserved_tais == 1 && mbs_sess->unserved_tai[0].tac.v == 3);
+    CHECK(!mbs_sess->broadcast_context_pending);
+
+    smf_mbs_set_context_create_sender(NULL);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(x);
+    ogs_sbi_nf_instance_remove(y);
+    ogs_sbi_nf_instance_remove(z);
+    ogs_sbi_nf_instance_remove(no_service);
+    ogs_sbi_nf_instance_remove(suspended);
+}
+
+/* The TAIs that the AMF of the first Create does not serve go to the AMFs that serve them together, and a TAI that no profile
+ * lists is asked of the AMF that the NRF discovers for it, alone.
+ *
+ * TS 23.247 V19.3.0 clause 7.3.1: “to the selected AMF(s) in parallel if the service type is broadcast service.”
+ */
+static void test_9f3c124ab999_the_other_tais_of_the_area_are_asked_together_and_an_unlisted_tai_by_discovery(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000001", "000002");
+    ogs_sbi_nf_instance_t *a, *b, *c;
+    smf_mbs_amf_t *discovered;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    area_add_tac(mbs_sess->mbs_service_area, "000003");
+    area_add_tac(mbs_sess->mbs_service_area, "000004");
+    smf_mbs_set_context_create_sender(record_parallel_create);
+    parallel_creates = 0;
+    a = add_mbs_amf_for_tacs("par2-amf-a", "000001", NULL, OpenAPI_nf_status_REGISTERED, true);
+    b = add_mbs_amf_for_tacs("par2-amf-b", "000002", NULL, OpenAPI_nf_status_REGISTERED, true);
+    c = add_mbs_amf_for_tacs("par2-amf-c", "000003", NULL, OpenAPI_nf_status_REGISTERED, true);
+
+    /* the AMF of the first Create serves TAC 1: TAC 2 and 3 go to their AMFs at once, TAC 4 (no profile lists it) to the AMF
+     * that the NRF discovers for it, with no instance */
+    answered_entry(mbs_sess, NULL, "82", "par2-amf-a");
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 3);
+    CHECK(parallel_creates == 3);
+    CHECK_STR("par2-amf-b", parallel_instance[0]);
+    CHECK_STR("par2-amf-c", parallel_instance[1]);
+    CHECK_STR("", parallel_instance[2]);
+    CHECK(parallel_tai[0].tac.v == 2 && parallel_tai[1].tac.v == 3 && parallel_tai[2].tac.v == 4);
+    discovered = parallel_entry[2];
+    CHECK(!discovered->nf_instance_id && discovered->has_tai);
+
+    /* the Create that waits for the AMF the NRF discovers sends no other: what that AMF serves is not known */
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 0 && parallel_creates == 3);
+
+    /* the AMFs of the two Creates answer: nothing is asked again */
+    answer_parallel_create(mbs_sess, 0, "83");
+    answer_parallel_create(mbs_sess, 1, "84");
+    CHECK(parallel_creates == 3);
+
+    smf_mbs_set_context_create_sender(NULL);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(a);
+    ogs_sbi_nf_instance_remove(b);
+    ogs_sbi_nf_instance_remove(c);
+}
+
+/* An AMF instance that offers the Namf_MBSBroadcast service at \p address, for the Create that the real MB-SMF sends */
+static ogs_sbi_nf_instance_t *add_reachable_mbs_amf(const char *id, const char *address, const char *tac)
+{
+    ogs_sbi_nf_instance_t *nf_instance = add_mbs_amf_for_tacs(id, tac, NULL, OpenAPI_nf_status_REGISTERED, true);
+    ogs_sbi_nf_service_t *service = ogs_sbi_nf_service_find_by_name(nf_instance, OpenAPI_service_name_namf_mbs_bc);
+    ogs_sbi_client_t *client;
+    ogs_sockaddr_t *addr = NULL;
+
+    ogs_assert(OGS_OK == ogs_getaddrinfo(&addr, AF_UNSPEC, address, 7777, 0));
+    client = ogs_sbi_client_find(OpenAPI_uri_scheme_http, NULL, 7777, addr, NULL);
+    if (!client)
+        client = ogs_sbi_client_add(OpenAPI_uri_scheme_http, NULL, 7777, addr, NULL);
+    ogs_assert(client);
+    OGS_SBI_SETUP_CLIENT(service, client);
+    ogs_freeaddrinfo(addr);
+    return nf_instance;
+}
+
+/* The transactions of \p mbs_sess for the Namf_MBSBroadcast service that name \p nf_instance_id as the target of their discovery
+ * and hold a request */
+static int mbs_bc_requests_to(smf_mbs_sess_t *mbs_sess, const char *nf_instance_id)
+{
+    ogs_sbi_xact_t *xact = NULL;
+    int count = 0;
+
+    ogs_list_for_each(&mbs_sess->sbi.xact_list, xact)
+        if (xact->service_name == OpenAPI_service_name_namf_mbs_bc && xact->request && xact->discovery_option &&
+                xact->discovery_option->target_nf_instance_id && strcmp(xact->discovery_option->target_nf_instance_id, nf_instance_id) == 0)
+            count++;
+    return count;
+}
+
+/* The Creates that the MB-SMF sends to the AMFs it chose go out as requests of their own, each addressed to its instance.
+ *
+ * TS 23.247 V19.3.0 clause 7.3.1: “to the selected AMF(s) in parallel if the service type is broadcast service.”
+ */
+static void test_9f3c124ab999_the_creates_to_the_chosen_amfs_are_requests_of_their_own_to_each_instance(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000001", "000002");
+    ogs_sbi_nf_instance_t *a, *b;
+    smf_mbs_amf_t *amf;
+    int bound = 0;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    a = add_reachable_mbs_amf("real-amf-a", "127.0.0.21", "000001");
+    b = add_reachable_mbs_amf("real-amf-b", "127.0.0.22", "000002");
+
+    CHECK(smf_mbs_create_first_context(mbs_sess) == OGS_OK);
+    CHECK(ogs_list_count(&mbs_sess->amf_list) == 2);
+    ogs_list_for_each(&mbs_sess->amf_list, amf)
+        if (amf->nf_instance_id && amf->has_tai && !amf->mbs_context_ref)
+            bound++;
+    CHECK(bound == 2);
+    CHECK(mbs_bc_requests_to(mbs_sess, "real-amf-a") == 1);
+    CHECK(mbs_bc_requests_to(mbs_sess, "real-amf-b") == 1);
+
+    ogs_sbi_xact_remove_all(&mbs_sess->sbi);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(a);
+    ogs_sbi_nf_instance_remove(b);
+}
+
 /* TS 23.247 V18.8.0 cl. 7.1.1.2 step 11: "For broadcast communication, if no MBS FSA ID(s) have been received, the MB-SMF
  * selects MBS FSA ID(s) for the Broadcast MBS session based on local configuration." The configuration is smf.mbsFsaIds
  * (read from the test configuration: 00A001 and 00a002); TS 38.413 V18.8.0 cl. 9.3.5.3: at most 64 per MBS session. */
@@ -14265,6 +14495,9 @@ int main(void)
     test_1dfc6f56ec12_the_new_service_area_gets_the_amfs_that_serve_it();
     test_b6bf2313085c_the_amfs_outside_the_new_service_area_are_released();
     test_1dfc6f56ec12_a_create_for_another_tai_that_fails_keeps_the_session();
+    test_9f3c124ab999_the_creates_of_the_amfs_that_serve_the_area_go_out_in_parallel();
+    test_9f3c124ab999_the_other_tais_of_the_area_are_asked_together_and_an_unlisted_tai_by_discovery();
+    test_9f3c124ab999_the_creates_to_the_chosen_amfs_are_requests_of_their_own_to_each_instance();
     test_mb_upf_selection();
     test_50541ee9eb58_mb_upf_is_selected_by_the_service_area();
     test_7ba40fb27217_mb_upf_selection_by_service_area();

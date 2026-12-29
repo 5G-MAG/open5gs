@@ -2115,7 +2115,15 @@ int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess)
      * Create and, for a Create that follows, a TAI that no AMF of the session serves.
      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.1. */
     has_tai = smf_sbi_mbs_create_tai(mbs_sess, &tai);
-    if (has_tai) {
+    if (mbs_sess->create_instance_id) {
+        /* the MB-SMF chose the AMF from the NF profile it holds: the Create goes to that instance (the header
+         * 3gpp-Sbi-Discovery-target-nf-instance-id, TS 29.500 V18.10.0 cl. 6.10.3.2), and the Creates of the other AMFs of the
+         * area go out beside it, in parallel
+         * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.1. */
+        discovery_option = ogs_sbi_discovery_option_new();
+        ogs_assert(discovery_option);
+        ogs_sbi_discovery_option_set_target_nf_instance_id(discovery_option, (char *)mbs_sess->create_instance_id);
+    } else if (has_tai) {
         discovery_option = ogs_sbi_discovery_option_new();
         ogs_assert(discovery_option);
         ogs_sbi_discovery_option_add_tai_list(discovery_option, &tai);
@@ -2125,6 +2133,8 @@ int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess)
     amf->has_tai = has_tai;
     if (has_tai)
         amf->tai = tai;
+    if (mbs_sess->create_instance_id)
+        amf->nf_instance_id = ogs_strdup(mbs_sess->create_instance_id);
     r = smf_sbi_old_discover_and_send(
             OpenAPI_service_name_namf_mbs_bc, discovery_option,
             smf_namf_build_mbs_broadcast_context_create_request,

@@ -1207,6 +1207,9 @@ typedef struct smf_mbs_sess_s {
      * and the TAIs for which no AMF was found: they are not asked for again. */
     bool has_create_tai;
     ogs_5gs_tai_t create_tai;
+    /* The NF instance ID of the AMF that the ContextCreate that is being sent goes to, when the MB-SMF chose the AMF from the NF
+     * profiles it holds (smf_mbs_sess_select_amfs()); NULL while the AMF is discovered at the NRF. Only valid while the sender runs. */
+    const char *create_instance_id;
 #define SMF_MBS_MAX_UNSERVED_TAIS 32
     ogs_5gs_tai_t unserved_tai[SMF_MBS_MAX_UNSERVED_TAIS];
     int num_unserved_tais;
@@ -1589,24 +1592,48 @@ void smf_mbs_sess_amf_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
 /*
  * The AMFs of a broadcast MBS session by the TAIs of its MBS service area (src/smf/mbs-amf-area.c; TS 23.247 V19.3.0
  * clauses 7.3.1 and 7.3.3: the MB-SMF discovers the AMF(s) from the MBS service area and sends the ContextCreate to each of
- * them). The first Create is for the first TAI of the area; once its AMF has answered, the TAIs that no AMF of the session
- * serves are asked of another AMF, one Create at a time.
+ * them). The AMFs whose NF profiles the MB-SMF holds and that support the MBS broadcast service are selected for the TAIs of
+ * the area together and their Creates go out in parallel; a TAI that no such profile lists is asked of the AMF that the NRF
+ * discovers for it: the first Create is for the first TAI of the area; once its AMF has answered, the TAIs that no AMF of the
+ * session serves are asked of another AMF, one Create at a time.
  */
 
 /* The first TAI of the MBS service area of \p mbs_sess (the TAI list, then the NCGI TAI list); false when it has none */
 bool smf_mbs_sess_first_area_tai(const smf_mbs_sess_t *mbs_sess, ogs_5gs_tai_t *tai);
 
+/* The AMF that a ContextCreate is sent to, chosen from the NF profiles that the MB-SMF holds: the NF instance ID, and the first TAI
+ * of the area that the AMF is chosen for */
+#define SMF_MBS_MAX_AMF_CHOICES 16
+typedef struct smf_mbs_amf_choice_s {
+    const char *instance_id;
+    bool has_tai;
+    ogs_5gs_tai_t tai;
+} smf_mbs_amf_choice_t;
+
+/* Chooses AMFs for the TAIs of the MBS service area of \p mbs_sess that no AMF of the session serves and that were not found an
+ * AMF for: registered AMF instances whose NF profile offers the Namf_MBSBroadcast service and lists the TAI (a profile with no TAI
+ * serves any), the one that serves most of the TAIs that are left first, until every TAI that has a profile is served, at most
+ * \p max. Fills \p choice and returns the number of AMFs. None is chosen while a Create that was discovered for a TAI waits for
+ * its answer. */
+int smf_mbs_sess_select_amfs(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_choice_t *choice, int max);
+
+/* Sends the ContextCreate of a session that has no context: to every AMF that smf_mbs_sess_select_amfs() chooses, all at once
+ * (mbs_sess->create_instance_id while each sender runs); when it chooses none, to the AMF discovered for the first TAI of the
+ * area. Returns OGS_OK when a Create was sent. */
+int smf_mbs_sess_send_creates(smf_mbs_sess_t *mbs_sess);
+
 /* A TAI of the MBS service area that no AMF of the session serves and that was not found an AMF for. False while an entry is
- * waiting for the answer of its Create, when the session has no entry, and when it has no such TAI. An entry serves a TAI when
+ * waiting for the answer of a Create that was discovered for a TAI, when the session has no entry, and when it has no such TAI. An entry serves a TAI when
  * the NF profile of its AMF lists it (a profile with no TAI serves any), or when nothing is known of the AMF. */
 bool smf_mbs_sess_uncovered_tai(smf_mbs_sess_t *mbs_sess, ogs_5gs_tai_t *tai);
 
 /* No AMF is to be asked for \p tai any more */
 void smf_mbs_sess_note_unserved_tai(smf_mbs_sess_t *mbs_sess, const ogs_5gs_tai_t *tai);
 
-/* Sends the ContextCreate for the TAI that smf_mbs_sess_uncovered_tai() gives (mbs_sess->create_tai while the sender runs). A
- * Create that cannot be sent leaves its TAI without an AMF and the next one is asked for. Returns 1 when one was sent, 0 when
- * none was needed. */
+/* Sends the ContextCreates of the TAIs that no AMF of the session serves: to the AMFs that smf_mbs_sess_select_amfs() chooses, all at
+ * once, and then, for a TAI that no known profile lists, the Create for the TAI that smf_mbs_sess_uncovered_tai() gives
+ * (mbs_sess->create_tai while the sender runs). A Create that cannot be sent leaves its TAI without an AMF and the next one is
+ * asked for. Returns the number of Creates sent, 0 when none was needed. */
 int smf_mbs_sess_create_more_contexts(smf_mbs_sess_t *mbs_sess);
 
 /* The MBS service area of \p mbs_sess changed: the TAIs that were left without an AMF are asked for again, and the TAIs of the
