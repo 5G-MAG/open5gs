@@ -61,6 +61,7 @@ typedef struct reply_s {
     char *content;
     char *content_type;
     char *location;
+    char *target_nf;
     char *cause;
 } reply_t;
 static reply_t reply;
@@ -71,6 +72,7 @@ static void reply_clear(void)
     if (reply.content) ogs_free(reply.content);
     if (reply.content_type) ogs_free(reply.content_type);
     if (reply.location) ogs_free(reply.location);
+    if (reply.target_nf) ogs_free(reply.target_nf);
     if (reply.cause) ogs_free(reply.cause);
     memset(&reply, 0, sizeof(reply));
 }
@@ -92,6 +94,7 @@ bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_respo
     if (response->http.content) reply.content = ogs_strdup(response->http.content);
     if ((value = ogs_sbi_header_get(response->http.headers, "Content-Type"))) reply.content_type = ogs_strdup(value);
     if ((value = ogs_sbi_header_get(response->http.headers, "Location"))) reply.location = ogs_strdup(value);
+    if ((value = ogs_sbi_header_get(response->http.headers, "3gpp-Sbi-Target-Nf-Id"))) reply.target_nf = ogs_strdup(value);
     ogs_sbi_response_free(response);
     return true;
 }
@@ -241,9 +244,10 @@ static cJSON *discover(const char *session, const char *supp_feat)
 
 /*
  * TS 29.521 V19.7.0 Table 5.3.1-1: “Individual PCF for an MBS Session Binding | /pcf-mbs-bindings/{bindingId} | DELETE | Deregister an existing PCF for an MBS Session Binding.” (case 0a16cce2a615)
+ * TS 29.513 V19.7.0 clause 8.6.3.4: “2. Upon success, the BSF shall send an HTTP "204 No Content" response to the PCF and remove the corresponding stored PCF for an MBS session binding information.” (case 26d88cf96bbb)
  * A DELETE of the Individual PCF for an MBS Session Binding resource deregisters the binding: 204 and nothing left.
  */
-static void test_0a16cce2a615_delete_of_the_individual_binding_deregisters_it(void)
+static void test_0a16cce2a615_26d88cf96bbb_delete_of_the_individual_binding_deregisters_it(void)
 {
     char *id = post("{\"mbsSessionId\":" TMGI("000101") ",\"pcfFqdn\":\"pcf.example\"}");
 
@@ -291,9 +295,10 @@ static void test_f42e4cf6b1bc_post_to_the_collection_registers_a_new_binding(voi
 
 /*
  * TS 29.521 V19.7.0 Table 5.3.1-1: “Individual PCF for an MBS Session Binding | /pcf-mbs-bindings/{bindingId} | PATCH | Modify an existing PCF for an MBS Session Binding.” (case e8116c9f0fe6)
+ * TS 29.513 V19.7.0 clause 8.6.3.3: “2. Upon success, the BSF shall send an HTTP "200 OK" response to the PCF and update the corresponding PCF for an MBS session binding information.” (case df590951de98)
  * A PATCH of the Individual PCF for an MBS Session Binding resource modifies the binding.
  */
-static void test_e8116c9f0fe6_patch_of_the_individual_binding_modifies_it(void)
+static void test_e8116c9f0fe6_df590951de98_patch_of_the_individual_binding_modifies_it(void)
 {
     char *id = post("{\"mbsSessionId\":" TMGI("000105") ",\"pcfFqdn\":\"old.example\"}");
     cJSON *body;
@@ -1072,9 +1077,10 @@ static void test_c9603ef490e8_the_403_has_the_fqdn_of_the_existing_pcf(void)
 
 /*
  * TS 29.521 V19.7.0 Table 5.3.9.3.1-3: “MbsExtProblemDetails | O | 0..1 | 403 Forbidden | The existing PCF binding information stored in the BSF for the MBS session and/or a ProblemDetails object shall be returned within the MbsExtProblemDetails data structure. (NOTE 2)” (case cfb99c4d8f04)
+ * TS 29.513 V19.7.0 clause 8.6.3.2: “- if there is already a PCF handling the MBS session (i.e., there is an existing PCF for an MBS session binding stored at the BSF for the MBS session identified by the received MBS session ID), the BSF shall reject the request and return in the response the information of the PCF currently handling the MBS session as defined in clause 4.2.2.4 of 3GPP TS 29.521 [22].” (case 61fe75c066ea)
  * The 403 answer is one MbsExtProblemDetails: the ProblemDetails (status, cause) and the existing binding information in one body.
  */
-static void test_cfb99c4d8f04_the_403_is_a_problem_details_with_the_existing_binding(void)
+static void test_cfb99c4d8f04_61fe75c066ea_the_403_is_a_problem_details_with_the_existing_binding(void)
 {
     char *id = post("{\"mbsSessionId\":" TMGI("000172") ",\"pcfFqdn\":\"first.example\",\"pcfIpEndPoints\":[" ENDPOINT "]}");
     cJSON *body, *status;
@@ -1419,6 +1425,437 @@ static void test_e23981df89eb_a_get_with_a_bad_query_is_answered_400_with_proble
     if (body) cJSON_Delete(body);
 }
 
+#define ALT_ROOT "https://bsf2.example.org:7777"
+#define ALT_ID "54804518-4191-46b3-955c-ac631f953ed8"
+
+static void alternative_off(void)
+{
+    CHECK(bsf_mbs_binding_set_alternative(NULL, NULL, false));
+}
+
+/*
+ * TS 29.513 V19.7.0 clause 8.6.2.1: “When multiple and separately addressable PCFs are deployed, the BSF, as described in clause 8.6.2.2, is required in order to ensure that a consumer NF (e.g. AF, NEF, MBSF, MB-SMF) reaches over N5/N30/Nmb12/N7mb the PCF currently handling the MBS session.” (case 22b5ac919923)
+ * Two PCFs each handle one MBS session and register at the BSF; a consumer that asks the BSF for a session gets the address of
+ * the PCF that handles that session, and the address of the other PCF for the other session, so that it reaches the right PCF.
+ */
+static void test_22b5ac919923_a_consumer_reaches_the_pcf_that_handles_the_session_through_the_bsf(void)
+{
+    char *first = post("{\"mbsSessionId\":" TMGI("000401") ",\"pcfFqdn\":\"pcf-a.example\",\"pcfIpEndPoints\":[" ENDPOINT "]}");
+    char *second = post("{\"mbsSessionId\":" TMGI("000402") ",\"pcfFqdn\":\"pcf-b.example\",\"pcfIpEndPoints\":[" ENDPOINT2 "]}");
+    cJSON *array, *binding, *end_points;
+
+    CHECK(first != NULL && second != NULL);
+    array = discover(TMGI("000401"), NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    binding = array ? cJSON_GetArrayItem(array, 0) : NULL;
+    CHECK_STR("pcf-a.example", string_of(binding, "pcfFqdn"));
+    end_points = binding ? cJSON_GetObjectItemCaseSensitive(binding, "pcfIpEndPoints") : NULL;
+    CHECK(end_points != NULL && cJSON_GetArraySize(end_points) == 1);
+    CHECK_STR("10.1.1.1", end_points ? string_of(cJSON_GetArrayItem(end_points, 0), "ipv4Address") : NULL);
+    if (array) cJSON_Delete(array);
+    array = discover(TMGI("000402"), NULL);
+    CHECK_STR("pcf-b.example", array ? string_of(cJSON_GetArrayItem(array, 0), "pcfFqdn") : NULL);
+    if (array) cJSON_Delete(array);
+    forget(first);
+    forget(second);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 5.3.10.3.2: “This method shall support the URI query parameters specified in table 5.3.10.3.2-1.” (case 4a99d5820e1d)
+ * TS 29.521 V19.7.0 Table 5.3.10.3.2-1: “n/a | | | |” (case 4a99d5820e1d)
+ * The DELETE of an Individual PCF for an MBS Session Binding has no URI query parameter: the request with none deregisters it.
+ */
+static void test_4a99d5820e1d_the_delete_of_a_binding_needs_no_query_parameter(void)
+{
+    char *id = post("{\"mbsSessionId\":" TMGI("000403") ",\"pcfFqdn\":\"pcf.example\"}");
+
+    CHECK(id != NULL);
+    call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, reply.status);
+    CHECK(id && bsf_mbs_binding_find(id) == NULL);
+    if (id) ogs_free(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 5.3.10.3.2: “This method shall support the request data structures specified in table 5.3.10.3.2-2 and the response data structures and response codes specified in table 5.3.10.3.2-3.” (case 4d43727d6c69)
+ * TS 29.521 V19.7.0 Table 5.3.10.3.2-2: “n/a | | |” (case 4d43727d6c69)
+ * TS 29.521 V19.7.0 Table 5.3.10.3.2-3: “n/a | | | 204 No Content | Successful case: The "Individual PCF for an MBS Session Binding" resource is successfully deleted.” (case 4d43727d6c69)
+ * TS 29.521 V19.7.0 Table 5.3.10.3.2-3: “RedirectResponse | O | 0..1 | 307 Temporary Redirect | Temporary redirection. (NOTE 2)” (case 4d43727d6c69)
+ * TS 29.521 V19.7.0 Table 5.3.10.3.2-3: “RedirectResponse | O | 0..1 | 308 Permanent Redirect | Permanent redirection. (NOTE 2)” (case 4d43727d6c69)
+ * The DELETE has no request body: it answers 204 with no body, and, for a binding that this BSF does not hold, the redirect (307
+ * or 308) to the alternative BSF instance with its Location and the instance ID, as the operator configured it.
+ */
+static void test_4d43727d6c69_the_delete_takes_no_body_and_answers_204_or_a_redirect(void)
+{
+    char *id = post("{\"mbsSessionId\":" TMGI("000404") ",\"pcfFqdn\":\"pcf.example\"}");
+
+    call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, reply.status);
+    CHECK(reply.content == NULL);
+
+    CHECK(bsf_mbs_binding_set_alternative(ALT_ROOT, ALT_ID, false));
+    call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT, reply.status);
+    CHECK(reply.location && id && strstr(reply.location, ALT_ROOT BINDINGS_URI "/") && strstr(reply.location, id));
+    CHECK_STR("nfinst=" ALT_ID, reply.target_nf);
+    CHECK(bsf_mbs_binding_set_alternative(ALT_ROOT, ALT_ID, true));
+    call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT, reply.status);
+    alternative_off();
+
+    call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NOT_FOUND, reply.status);
+    if (id) ogs_free(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 5.3.10.3.1: “This method shall support the URI query parameters specified in table 5.3.10.3.1-1.” (case 5dc8178c318e)
+ * TS 29.521 V19.7.0 Table 5.3.10.3.1-1: “n/a | | | |” (case 5dc8178c318e)
+ * The PATCH of an Individual PCF for an MBS Session Binding has no URI query parameter: the request with none modifies it.
+ */
+static void test_5dc8178c318e_the_patch_of_a_binding_needs_no_query_parameter(void)
+{
+    char *id = post("{\"mbsSessionId\":" TMGI("000405") ",\"pcfFqdn\":\"old.example\"}");
+
+    call(OGS_SBI_HTTP_METHOD_PATCH, id, "{\"pcfFqdn\":\"new.example\"}", NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    CHECK(id && bsf_mbs_binding_find(id) && !strcmp(bsf_mbs_binding_find(id)->binding->pcf_fqdn, "new.example"));
+    forget(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 5.3.9.3.2: “This method shall support the request data structures specified in table 5.3.9.3.2-2 and the response data structures and response codes specified in table 5.3.9.3.2-3.” (case 5ed3fa42049a)
+ * TS 29.521 V19.7.0 Table 5.3.9.3.2-2: “n/a | | |” (case 5ed3fa42049a)
+ * TS 29.521 V19.7.0 Table 5.3.9.3.2-3: “array(PcfMbsBinding) (NOTE 2) | M | 0..N | 200 OK | Successful case. The "Individual PCF for an MBS Session Binding" resource matching the provided query parameter(s) is returned.” (case 5ed3fa42049a)
+ * TS 29.521 V19.7.0 Table 5.3.9.3.2-3: “RedirectResponse | O | 0..1 | 307 Temporary Redirect | Temporary redirection. (NOTE 4)” (case 5ed3fa42049a)
+ * TS 29.521 V19.7.0 Table 5.3.9.3.2-3: “ProblemDetails | O | 0..1 | 400 Bad Request | (NOTE 3)” (case 5ed3fa42049a)
+ * The GET of the collection takes no request body and answers 200 with an array of PcfMbsBinding (one element for the session
+ * that has a binding, none for one that has not), the 307 redirect to the alternative BSF instance for a session without a binding
+ * here when the operator named one, and 400 with a ProblemDetails for a query that lacks the session.
+ */
+static void test_5ed3fa42049a_the_get_answers_an_array_a_redirect_or_a_problem(void)
+{
+    char *id = post("{\"mbsSessionId\":" TMGI("000406") ",\"pcfFqdn\":\"pcf.example\"}");
+    cJSON *array, *body;
+
+    array = discover(TMGI("000406"), NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    CHECK(array != NULL && cJSON_GetArraySize(array) == 1);
+    CHECK(array && has_key(cJSON_GetArrayItem(array, 0), "mbsSessionId"));
+    if (array) cJSON_Delete(array);
+    array = discover(TMGI("000407"), NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    CHECK(array != NULL && cJSON_GetArraySize(array) == 0);
+    if (array) cJSON_Delete(array);
+
+    CHECK(bsf_mbs_binding_set_alternative(ALT_ROOT, NULL, false));
+    call(OGS_SBI_HTTP_METHOD_GET, NULL, NULL, TMGI("000407"), NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT, reply.status);
+    CHECK(reply.location && !strncmp(reply.location, ALT_ROOT BINDINGS_URI "?mbs-session-id=", sizeof(ALT_ROOT BINDINGS_URI "?mbs-session-id=") - 1));
+    alternative_off();
+
+    call(OGS_SBI_HTTP_METHOD_GET, NULL, NULL, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, reply.status);
+    body = reply_json();
+    CHECK(has_key(body, "status") && has_key(body, "cause"));
+    if (body) cJSON_Delete(body);
+    forget(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 5.3.10.2: “This resource shall support the resource URI variables defined in table 5.3.10.2-1.” (case 6ce847bba414)
+ * TS 29.521 V19.7.0 Table 5.3.10.2-1: “bindingId | string | Represents the identifier of the "Individual PCF for an MBS Session Binding" resource. To enable that the value is used as part of a URI, the string shall only contain characters allowed according to the "lower-with-hyphen" naming convention defined in 3GPP TS 29.501 [7].” (case 6ce847bba414)
+ * The bindingId that the BSF gives a binding has only lower case letters, digits and hyphens, so that it is a part of a URI; the
+ * resource {apiRoot}/nbsf-management/<apiVersion>/pcf-mbs-bindings/{bindingId} of that id is the binding and no other.
+ */
+static void test_6ce847bba414_the_binding_id_is_a_uri_variable_of_the_individual_resource(void)
+{
+    char *id = post("{\"mbsSessionId\":" TMGI("000408") ",\"pcfFqdn\":\"pcf.example\"}");
+    char *other = post("{\"mbsSessionId\":" TMGI("000409") ",\"pcfFqdn\":\"other.example\"}");
+    const char *c;
+
+    CHECK(id != NULL && other != NULL && strcmp(id ? id : "", other ? other : ""));
+    for (c = id ? id : ""; *c; c++)
+        CHECK((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-');
+    CHECK(id && strlen(id) > 0);
+    call(OGS_SBI_HTTP_METHOD_PATCH, id, "{\"pcfFqdn\":\"changed.example\"}", NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    CHECK(id && bsf_mbs_binding_find(id) && !strcmp(bsf_mbs_binding_find(id)->binding->pcf_fqdn, "changed.example"));
+    CHECK(other && bsf_mbs_binding_find(other) && !strcmp(bsf_mbs_binding_find(other)->binding->pcf_fqdn, "other.example"));
+    forget(id);
+    forget(other);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 4.2.5.4: “If errors occur when processing the HTTP PATCH request, the BSF shall apply the error handling procedures specified in subclause 5.7.” (case 75c0196cebe7)
+ * TS 29.521 V19.7.0 clause 5.7.1: “HTTP error handling shall be supported as specified in clause 5.2.4 of 3GPP TS 29.500 [6].” (case 75c0196cebe7)
+ * The errors of a PATCH are answered as HTTP errors: 404 with a ProblemDetails for a binding that is not here, 400 with the cause
+ * for a request without its PcfMbsBindingPatch, and 500 with the cause of the failover when the BSF is out of service.
+ */
+static void test_75c0196cebe7_the_errors_of_a_patch_are_answered_as_http_errors(void)
+{
+    char *id = post("{\"mbsSessionId\":" TMGI("000410") ",\"pcfFqdn\":\"pcf.example\"}");
+    cJSON *body;
+
+    call(OGS_SBI_HTTP_METHOD_PATCH, "no-such-binding", "{\"pcfFqdn\":\"new.example\"}", NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NOT_FOUND, reply.status);
+    CHECK(reply.content_type && strstr(reply.content_type, "application/problem+json"));
+    body = reply_json();
+    CHECK(body != NULL && cJSON_GetObjectItemCaseSensitive(body, "status") &&
+            cJSON_GetObjectItemCaseSensitive(body, "status")->valueint == 404);
+    if (body) cJSON_Delete(body);
+
+    call(OGS_SBI_HTTP_METHOD_PATCH, id, NULL, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, reply.status);
+    CHECK_STR("MANDATORY_IE_MISSING", reply.cause);
+
+    CHECK(bsf_mbs_binding_configure_unavailable("nf"));
+    call(OGS_SBI_HTTP_METHOD_PATCH, id, "{\"pcfFqdn\":\"new.example\"}", NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, reply.status);
+    body = reply_json();
+    CHECK_STR("NF_FAILOVER", string_of(body, "cause"));
+    if (body) cJSON_Delete(body);
+    bsf_mbs_binding_load_reset();
+    CHECK(id && bsf_mbs_binding_find(id) && !strcmp(bsf_mbs_binding_find(id)->binding->pcf_fqdn, "pcf.example"));
+    forget(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 5.3.9.3.1: “This method shall support the URI query parameters specified in table 5.3.9.3.1-1.” (case b9f872652f00)
+ * TS 29.521 V19.7.0 Table 5.3.9.3.1-1: “n/a | | | |” (case b9f872652f00)
+ * The POST to the collection has no URI query parameter: the registration with none creates the binding.
+ */
+static void test_b9f872652f00_the_post_to_the_collection_needs_no_query_parameter(void)
+{
+    char *id;
+
+    call(OGS_SBI_HTTP_METHOD_POST, NULL, "{\"mbsSessionId\":" TMGI("000411") ",\"pcfFqdn\":\"pcf.example\"}", NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    id = id_of_location();
+    CHECK(id != NULL && bsf_mbs_binding_find(id) != NULL);
+    forget(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 5.3.10.3.1: “This method shall support the request data structures specified in table 5.3.10.3.1-2 and the response data structures and response codes specified in table 5.3.10.3.1-3.” (case c67f7bb98284)
+ * TS 29.521 V19.7.0 Table 5.3.10.3.1-2: “PcfMbsBindingPatch | M | 1 | Contains the requested modifications to the PCF for an MBS Session Binding.” (case c67f7bb98284)
+ * TS 29.521 V19.7.0 Table 5.3.10.3.1-3: “PcfMbsBinding | M | 1 | 200 OK | Successful case: The "Individual PCF for an MBS Session Binding" resource is successfully modified and a representation of the updated resource is returned in the response body.” (case c67f7bb98284)
+ * TS 29.521 V19.7.0 Table 5.3.10.3.1-3: “n/a | | | 204 No Content | Successful case: The "Individual PCF for an MBS Session Binding" resource is successfully modified and no content is returned in the response body.” (case c67f7bb98284)
+ * The PATCH takes the PcfMbsBindingPatch as its body, which is mandatory (400 without it), and answers 200 with the PcfMbsBinding
+ * that holds the modification or 204 with no content when the patch asks for none.
+ */
+static void test_c67f7bb98284_the_patch_takes_the_binding_patch_and_answers_200_or_204(void)
+{
+    char *id = post("{\"mbsSessionId\":" TMGI("000412") ",\"pcfFqdn\":\"old.example\"}");
+    cJSON *body;
+
+    call(OGS_SBI_HTTP_METHOD_PATCH, id, "{\"pcfFqdn\":\"new.example\"}", NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    CHECK_STR("new.example", string_of(body, "pcfFqdn"));
+    CHECK(has_key(body, "mbsSessionId"));
+    if (body) cJSON_Delete(body);
+    call(OGS_SBI_HTTP_METHOD_PATCH, id, "{}", NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, reply.status);
+    CHECK(reply.content == NULL);
+    call(OGS_SBI_HTTP_METHOD_PATCH, id, NULL, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, reply.status);
+    forget(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 4.2.3.4: “If errors occur when processing the HTTP DELETE request, the BSF shall apply the error handling procedures specified in subclause 5.7.” (case d2bfc2b9ff49)
+ * The errors of a DELETE are answered as HTTP errors: 404 with a ProblemDetails for a binding that is not here, and the 500 with
+ * the cause of the failover when the BSF is out of service, in which case the binding stays.
+ */
+static void test_d2bfc2b9ff49_the_errors_of_a_delete_are_answered_as_http_errors(void)
+{
+    char *id = post("{\"mbsSessionId\":" TMGI("000413") ",\"pcfFqdn\":\"pcf.example\"}");
+    cJSON *body;
+
+    call(OGS_SBI_HTTP_METHOD_DELETE, "no-such-binding", NULL, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NOT_FOUND, reply.status);
+    CHECK(reply.content_type && strstr(reply.content_type, "application/problem+json"));
+    body = reply_json();
+    CHECK(body != NULL && cJSON_GetObjectItemCaseSensitive(body, "status") &&
+            cJSON_GetObjectItemCaseSensitive(body, "status")->valueint == 404);
+    if (body) cJSON_Delete(body);
+
+    CHECK(bsf_mbs_binding_configure_unavailable("nf"));
+    call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, reply.status);
+    body = reply_json();
+    CHECK_STR("NF_FAILOVER", string_of(body, "cause"));
+    if (body) cJSON_Delete(body);
+    bsf_mbs_binding_load_reset();
+    CHECK(id && bsf_mbs_binding_find(id) != NULL);
+    forget(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 4.2.4.4: “If errors occur when processing the HTTP GET request, the BSF shall apply the error handling procedures, as specified in subclause 5.7.” (case d4e3868c48e5)
+ * TS 29.521 V19.7.0 Table 5.7.3-1: “MULTIPLE_BINDING_INFO_FOUND | 400 Bad Request | Indicates that the BSF found more than one binding resource so it cannot provide the selected PCF to the consumer. (NOTE 1)” (case d4e3868c48e5)
+ * The errors of a GET are answered as HTTP errors: 400 with a ProblemDetails and a cause for a query without the session or with
+ * one that is not an MbsSessionId, and 500 with the cause of the failover when the BSF is out of service.
+ */
+static void test_d4e3868c48e5_the_errors_of_a_get_are_answered_as_http_errors(void)
+{
+    cJSON *body;
+
+    call(OGS_SBI_HTTP_METHOD_GET, NULL, NULL, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, reply.status);
+    CHECK(reply.content_type && strstr(reply.content_type, "application/problem+json"));
+    body = reply_json();
+    CHECK_STR("MANDATORY_QUERY_PARAM_MISSING", string_of(body, "cause"));
+    if (body) cJSON_Delete(body);
+    call(OGS_SBI_HTTP_METHOD_GET, NULL, NULL, "{\"tmgi\":{}}", NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, reply.status);
+    body = reply_json();
+    CHECK_STR("MANDATORY_QUERY_PARAM_INCORRECT", string_of(body, "cause"));
+    if (body) cJSON_Delete(body);
+
+    CHECK(bsf_mbs_binding_configure_unavailable("nf"));
+    call(OGS_SBI_HTTP_METHOD_GET, NULL, NULL, TMGI("000414"), NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, reply.status);
+    body = reply_json();
+    CHECK_STR("NF_FAILOVER", string_of(body, "cause"));
+    if (body) cJSON_Delete(body);
+    bsf_mbs_binding_load_reset();
+}
+
+/*
+ * TS 29.513 V19.7.0 clause 8.6.3.1: “These procedures concern the storage, update, discovery and removal of MBS session binding information in the BSF and the retrieval of binding information from the BSF.” (case d58cf164266a)
+ * The BSF stores the binding that a PCF registers, updates it, gives it to a consumer that discovers it, and removes it: after the
+ * removal the discovery finds none.
+ */
+static void test_d58cf164266a_the_bsf_stores_updates_discovers_and_removes_a_binding(void)
+{
+    char *id = post("{\"mbsSessionId\":" TMGI("000415") ",\"pcfFqdn\":\"first.example\"}");
+    cJSON *array;
+
+    CHECK(id != NULL && bsf_mbs_binding_find(id) != NULL);
+    call(OGS_SBI_HTTP_METHOD_PATCH, id, "{\"pcfFqdn\":\"second.example\"}", NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    array = discover(TMGI("000415"), NULL);
+    CHECK_STR("second.example", array ? string_of(cJSON_GetArrayItem(array, 0), "pcfFqdn") : NULL);
+    if (array) cJSON_Delete(array);
+    call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, reply.status);
+    array = discover(TMGI("000415"), NULL);
+    CHECK(array != NULL && cJSON_GetArraySize(array) == 0);
+    if (array) cJSON_Delete(array);
+    if (id) ogs_free(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 5.3.9.3.1: “This method shall support the request data structures specified in table 5.3.9.3.1-2 and the response data structures and response codes specified in table 5.3.9.3.1-3.” (case f72e6d268fab)
+ * TS 29.521 V19.7.0 Table 5.3.9.3.1-2: “PcfMbsBinding | M | 1 | Contains the parameters to request to register a new PCF for an MBS Session Binding.” (case f72e6d268fab)
+ * TS 29.521 V19.7.0 Table 5.3.9.3.1-3: “PcfMbsBinding | M | 1 | 201 Created | Successful case. A new "Individual PCF for an MBS Session Binding" resource is created and the corresponding URI is returned in an HTTP Location header.” (case f72e6d268fab)
+ * TS 29.521 V19.7.0 Table 5.3.9.3.1-3: “MbsExtProblemDetails | O | 0..1 | 403 Forbidden | The existing PCF binding information stored in the BSF for the MBS session and/or a ProblemDetails object shall be returned within the MbsExtProblemDetails data structure. (NOTE 2)” (case f72e6d268fab)
+ * The POST takes the PcfMbsBinding as its body, which is mandatory (400 without it), and answers 201 with the PcfMbsBinding and
+ * the Location of the new resource, or 403 with the existing binding information for a session that has a binding.
+ */
+static void test_f72e6d268fab_the_post_takes_the_pcf_binding_and_answers_201_or_403(void)
+{
+    char *id;
+    cJSON *body;
+
+    call(OGS_SBI_HTTP_METHOD_POST, NULL, "{\"mbsSessionId\":" TMGI("000416") ",\"pcfFqdn\":\"pcf.example\"}", NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    body = reply_json();
+    CHECK_STR("pcf.example", string_of(body, "pcfFqdn"));
+    CHECK(has_key(body, "mbsSessionId"));
+    if (body) cJSON_Delete(body);
+    CHECK(reply.location != NULL);
+    id = id_of_location();
+
+    call(OGS_SBI_HTTP_METHOD_POST, NULL, "{\"mbsSessionId\":" TMGI("000416") ",\"pcfFqdn\":\"other.example\"}", NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_FORBIDDEN, reply.status);
+    body = reply_json();
+    CHECK_STR("pcf.example", string_of(body, "pcfFqdn"));
+    CHECK_STR("EXISTING_BINDING_INFO_FOUND", string_of(body, "cause"));
+    if (body) cJSON_Delete(body);
+
+    call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, reply.status);
+    forget(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 5.3.9.2: “This resource shall support the resource URI variables defined in table 5.3.9.2-1.” (case f7fdd51049ce)
+ * TS 29.521 V19.7.0 Table 5.3.9.2-1: “apiRoot | string | See subclause 5.1.” (case f7fdd51049ce)
+ * The collection has no URI variable but the apiRoot: the registration and the discovery on {apiRoot}/nbsf-management/<apiVersion>/pcf-mbs-bindings
+ * work with no other component, and the Location of the new binding is under the apiRoot of the server that answered.
+ */
+static void test_f7fdd51049ce_the_collection_has_the_api_root_as_its_only_uri_variable(void)
+{
+    char *id;
+    cJSON *array;
+
+    call(OGS_SBI_HTTP_METHOD_POST, NULL, "{\"mbsSessionId\":" TMGI("000417") ",\"pcfFqdn\":\"pcf.example\"}", NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    CHECK(reply.location && !strncmp(reply.location, "http://bsf.example:7777" BINDINGS_URI "/", sizeof("http://bsf.example:7777" BINDINGS_URI "/") - 1));
+    id = id_of_location();
+    array = discover(TMGI("000417"), NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    CHECK(array != NULL && cJSON_GetArraySize(array) == 1);
+    if (array) cJSON_Delete(array);
+    forget(id);
+}
+
+/*
+ * TS 29.513 V19.7.0 clause 8.6.3.5: “2. Once the request is accepted and a PCF for an MBS session binding resource matching the provided query parameter(s) exists, the BSF shall send an HTTP "200 OK" response to the NF service consumer with the address information of the PCF currently handling the MBS session (i.e. PCF address(es), and if available, the associated PCF set ID, the PCF instance ID and the SBA binding level information).” (case 1debbe363973)
+ * The 200 answer has the PCF addresses (FQDN and IP end points) and, when the PCF registered them, the PCF set ID, the PCF
+ * instance ID and the SBA binding level.
+ */
+static void test_1debbe363973_the_200_has_the_pcf_address_set_id_instance_id_and_binding_level(void)
+{
+    char *id = post("{\"mbsSessionId\":" TMGI("000418") ",\"pcfFqdn\":\"pcf.example\",\"pcfIpEndPoints\":[" ENDPOINT "],"
+            "\"pcfId\":\"" PCF_ID "\",\"pcfSetId\":\"set1.pcfset.5gc.mnc001.mcc001\",\"bindLevel\":\"NF_SET\"}");
+    cJSON *array = discover(TMGI("000418"), NULL), *binding = array ? cJSON_GetArrayItem(array, 0) : NULL;
+
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    CHECK_STR("pcf.example", string_of(binding, "pcfFqdn"));
+    CHECK(binding && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(binding, "pcfIpEndPoints")) == 1);
+    CHECK_STR("set1.pcfset.5gc.mnc001.mcc001", string_of(binding, "pcfSetId"));
+    CHECK_STR(PCF_ID, string_of(binding, "pcfId"));
+    CHECK_STR("NF_SET", string_of(binding, "bindLevel"));
+    if (array) cJSON_Delete(array);
+    forget(id);
+}
+
+/*
+ * TS 29.513 V19.7.0 clause 8.6.3.2: “- for location-dependent MBS sessions and if there is no PCF already handling the MBS session, register the PCF sending the request as the PCF handling the MBS session by creating the corresponding PCF for an MBS session binding resource and storing the received information. The BSF shall then send back a successful response to the PCF as defined in clause 4.2.2.4 of 3GPP TS 29.521 [22]; or” (case e7262465ba3b)
+ * For a session that no PCF handles, the BSF registers the requesting PCF: it creates the binding resource, stores what the request
+ * gave (FQDN, IP end points, instance ID) and answers 201 with the Location of the resource.
+ */
+static void test_e7262465ba3b_the_pcf_is_registered_when_no_pcf_handles_the_session(void)
+{
+    char *id;
+    bsf_mbs_binding_t *entry;
+    cJSON *array;
+
+    array = discover(TMGI("000419"), NULL);
+    CHECK(array != NULL && cJSON_GetArraySize(array) == 0);
+    if (array) cJSON_Delete(array);
+    call(OGS_SBI_HTTP_METHOD_POST, NULL, "{\"mbsSessionId\":" TMGI("000419") ",\"pcfFqdn\":\"pcf.example\",\"pcfIpEndPoints\":["
+            ENDPOINT "],\"pcfId\":\"" PCF_ID "\"}", NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    CHECK(reply.location != NULL);
+    id = id_of_location();
+    entry = id ? bsf_mbs_binding_find(id) : NULL;
+    CHECK(entry != NULL);
+    if (entry) {
+        CHECK_STR("pcf.example", entry->binding->pcf_fqdn);
+        CHECK_STR(PCF_ID, entry->binding->pcf_id);
+        CHECK(entry->binding->pcf_ip_end_points && entry->binding->pcf_ip_end_points->count == 1);
+    }
+    array = discover(TMGI("000419"), NULL);
+    CHECK(array != NULL && cJSON_GetArraySize(array) == 1);
+    if (array) cJSON_Delete(array);
+    forget(id);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/bsf-mbs-rows-test-XXXXXX";
@@ -1445,10 +1882,10 @@ int main(void)
     ogs_sbi_message_init(32, 32);
     ogs_local_conf()->time.message.duration = ogs_time_from_sec(10);
 
-    test_0a16cce2a615_delete_of_the_individual_binding_deregisters_it();
+    test_0a16cce2a615_26d88cf96bbb_delete_of_the_individual_binding_deregisters_it();
     test_0b227da3cc69_get_of_the_collection_retrieves_the_binding();
     test_f42e4cf6b1bc_post_to_the_collection_registers_a_new_binding();
-    test_e8116c9f0fe6_patch_of_the_individual_binding_modifies_it();
+    test_e8116c9f0fe6_df590951de98_patch_of_the_individual_binding_modifies_it();
     test_0e6a6a341602_the_pcf_instance_and_addresses_are_updated();
     test_3922b6e4f5be_the_session_binding_information_is_stored();
     test_43658ba088bc_deregistration_of_an_individual_binding_is_supported();
@@ -1487,7 +1924,7 @@ int main(void)
     test_b39c84104b18_the_collection_holds_the_registered_bindings();
     test_bd4bbf60e8f0_the_ip_end_points_are_a_list_of_at_least_one();
     test_c9603ef490e8_the_403_has_the_fqdn_of_the_existing_pcf();
-    test_cfb99c4d8f04_the_403_is_a_problem_details_with_the_existing_binding();
+    test_cfb99c4d8f04_61fe75c066ea_the_403_is_a_problem_details_with_the_existing_binding();
     test_d41a9bd3ce41_the_binding_information_of_the_403_has_the_fqdn_and_end_points_only();
     test_d482c11de24e_the_201_has_the_location_of_the_new_resource();
     test_d65f329a3422_all_the_parameters_of_a_modification_are_applied();
@@ -1506,6 +1943,22 @@ int main(void)
     test_ff4ce841e480_the_modified_resource_is_answered_with_its_representation();
     test_39a8f800c8cb_the_supp_feat_query_parameter_negotiates_the_features();
     test_e23981df89eb_a_get_with_a_bad_query_is_answered_400_with_problem_details();
+    test_22b5ac919923_a_consumer_reaches_the_pcf_that_handles_the_session_through_the_bsf();
+    test_4a99d5820e1d_the_delete_of_a_binding_needs_no_query_parameter();
+    test_4d43727d6c69_the_delete_takes_no_body_and_answers_204_or_a_redirect();
+    test_5dc8178c318e_the_patch_of_a_binding_needs_no_query_parameter();
+    test_5ed3fa42049a_the_get_answers_an_array_a_redirect_or_a_problem();
+    test_6ce847bba414_the_binding_id_is_a_uri_variable_of_the_individual_resource();
+    test_75c0196cebe7_the_errors_of_a_patch_are_answered_as_http_errors();
+    test_b9f872652f00_the_post_to_the_collection_needs_no_query_parameter();
+    test_c67f7bb98284_the_patch_takes_the_binding_patch_and_answers_200_or_204();
+    test_d2bfc2b9ff49_the_errors_of_a_delete_are_answered_as_http_errors();
+    test_d4e3868c48e5_the_errors_of_a_get_are_answered_as_http_errors();
+    test_d58cf164266a_the_bsf_stores_updates_discovers_and_removes_a_binding();
+    test_f72e6d268fab_the_post_takes_the_pcf_binding_and_answers_201_or_403();
+    test_f7fdd51049ce_the_collection_has_the_api_root_as_its_only_uri_variable();
+    test_1debbe363973_the_200_has_the_pcf_address_set_id_instance_id_and_binding_level();
+    test_e7262465ba3b_the_pcf_is_registered_when_no_pcf_handles_the_session();
 
     reply_clear();
     ogs_sbi_message_final();
