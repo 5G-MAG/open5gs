@@ -81,7 +81,7 @@ static bool operation(cJSON *doc, const char *op, const char *path, const cJSON 
     if (cJSON_IsObject(parent)) {
         cJSON *existing = cJSON_GetObjectItemCaseSensitive(parent, token);
 
-        if (is_test) ok = existing && cJSON_Compare(existing, value, 1);
+        if (is_test) ok = existing && ogs_sbi_json_is_equal(existing, value);
         else if (is_remove) { if (existing) { cJSON_DeleteItemFromObjectCaseSensitive(parent, token); ok = true; } }
         else if (is_replace) { if (existing) { cJSON_ReplaceItemInObjectCaseSensitive(parent, token, cJSON_Duplicate(value, 1)); ok = true; } }
         else { /* add: a member that is there is replaced */
@@ -97,7 +97,7 @@ static bool operation(cJSON *doc, const char *op, const char *path, const cJSON 
             if (i == -1 || i == size) { cJSON_AddItemToArray(parent, cJSON_Duplicate(value, 1)); ok = true; }
             else if (i < size) { cJSON_InsertItemInArray(parent, i, cJSON_Duplicate(value, 1)); ok = true; }
         } else if (i >= 0 && i < size) {
-            if (is_test) ok = cJSON_Compare(cJSON_GetArrayItem(parent, i), value, 1);
+            if (is_test) ok = ogs_sbi_json_is_equal(cJSON_GetArrayItem(parent, i), value);
             else if (is_remove) { cJSON_DeleteItemFromArray(parent, i); ok = true; }
             else { cJSON_ReplaceItemInArray(parent, i, cJSON_Duplicate(value, 1)); ok = true; }
         }

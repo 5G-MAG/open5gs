@@ -104,7 +104,7 @@ static bool list_has_session(OpenAPI_list_t *list, OpenAPI_mbs_session_id_t *id)
     OpenAPI_list_for_each(list, node) {
         cJSON *item = OpenAPI_mbs_session_id_convertToJSON(node->data);
 
-        if (item && wanted && cJSON_Compare(item, wanted, 1))
+        if (item && wanted && ogs_sbi_json_is_equal(item, wanted))
             found = true;
         cJSON_Delete(item);
     }

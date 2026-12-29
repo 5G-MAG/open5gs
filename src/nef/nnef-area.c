@@ -188,7 +188,7 @@ static int parse_place(ogs_yaml_iter_t *place, bool cell, cJSON *area)
         cJSON *list = item(area, "ncgiList"), *ncgi_tai = NULL, *want = tai_json(mcc, mnc, tac), *grouped = NULL, *c = NULL;
 
         cJSON_ArrayForEach(grouped, list) {
-            if (cJSON_Compare(item(grouped, "tai"), want, 1))
+            if (ogs_sbi_json_is_equal(item(grouped, "tai"), want))
                 ncgi_tai = grouped;
         }
         if (!ncgi_tai) {
@@ -464,7 +464,7 @@ static void add_unique(cJSON *list, cJSON *entry_item)
     cJSON *have = NULL;
 
     cJSON_ArrayForEach(have, list) {
-        if (cJSON_Compare(have, entry_item, 1))
+        if (ogs_sbi_json_is_equal(have, entry_item))
             return;
     }
     cJSON_AddItemToArray(list, cJSON_Duplicate(entry_item, 1));
@@ -870,7 +870,7 @@ static bool list_has(cJSON *list, cJSON *entry)
     cJSON *have = NULL;
 
     cJSON_ArrayForEach(have, list) {
-        if (cJSON_Compare(have, entry, 1))
+        if (ogs_sbi_json_is_equal(have, entry))
             return true;
     }
 
@@ -885,7 +885,7 @@ static bool cell_retained(cJSON *retained, cJSON *tai, cJSON *cell)
     if (list_has(item(retained, "taiList"), tai))
         return true;
     cJSON_ArrayForEach(have, item(retained, "ncgiList")) {
-        if (cJSON_Compare(item(have, "tai"), tai, 1) && list_has(item(have, "cellList"), cell))
+        if (ogs_sbi_json_is_equal(item(have, "tai"), tai) && list_has(item(have, "cellList"), cell))
             return true;
     }
 
@@ -996,7 +996,7 @@ static void add_part(cJSON **out, const char *name, cJSON *part)
         cJSON_AddItemToObject(*out, name, cJSON_CreateArray());
     }
     cJSON_ArrayForEach(have, item(*out, name)) {
-        if (cJSON_Compare(have, part, 1)) {
+        if (ogs_sbi_json_is_equal(have, part)) {
             cJSON_Delete(part);
             return;
         }

@@ -372,7 +372,7 @@ static bool item_in(const cJSON *items, const cJSON *item)
     cJSON *other = NULL;
 
     cJSON_ArrayForEach(other, items) {
-        if (cJSON_Compare(other, item, true))
+        if (ogs_sbi_json_is_equal(other, item))
             return true;
     }
 
@@ -477,7 +477,7 @@ char *nef_pp_plan(const char *method, const char *old_text, const char *new_text
 
     /* what the AF provisions now */
     if (group_after && (!group_before || strcmp(group_before, group_after) ||
-                        !cJSON_Compare(member(auth_before, "mbsSessionIdList"), member(auth_after, "mbsSessionIdList"), true)))
+                        !ogs_sbi_json_is_equal(member(auth_before, "mbsSessionIdList"), member(auth_after, "mbsSessionIdList"))))
         add_pp_step(steps, group_after, PP_AUTH, member(auth_after, "mbsSessionIdList"));
     cJSON_ArrayForEach(item, items_after) {
         cJSON *list = member(item, "assistanceInfo"), *gpsi = NULL;

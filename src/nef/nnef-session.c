@@ -878,7 +878,7 @@ static int apply_patch_item(cJSON **doc, cJSON *item, const char *attribute)
 
     target = pointer_get(*doc, at);
     if (!strcmp(op, "test"))
-        return target && cJSON_Compare(target, value, true) ? 0 : NEF_SESSION_PATCH_NOT_APPLICABLE;
+        return target && ogs_sbi_json_is_equal(target, value) ? 0 : NEF_SESSION_PATCH_NOT_APPLICABLE;
 
     /* the attribute as a whole is an object, which the whole of the MBS service information is replaced by */
     if (!*at) {
@@ -905,7 +905,7 @@ static cJSON *merge_diff(const cJSON *old, const cJSON *now)
     cJSON *out = NULL, *member = NULL, *change = NULL;
 
     if (!cJSON_IsObject(old) || !cJSON_IsObject(now))
-        return cJSON_Compare(old, now, true) ? NULL : cJSON_Duplicate(now, 1);
+        return ogs_sbi_json_is_equal(old, now) ? NULL : cJSON_Duplicate(now, 1);
 
     out = cJSON_CreateObject();
     ogs_assert(out);

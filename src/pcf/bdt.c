@@ -335,7 +335,7 @@ static bool bdt_equivalent(const cJSON *a, const cJSON *b)
     for (i = 0; i < (int)OGS_ARRAY_SIZE(names); i++) {
         cJSON *x = cJSON_GetObjectItem((cJSON *)a, names[i]), *y = cJSON_GetObjectItem((cJSON *)b, names[i]);
 
-        if ((x == NULL) != (y == NULL) || (x && !cJSON_Compare(x, y, 1)))
+        if ((x == NULL) != (y == NULL) || (x && !ogs_sbi_json_is_equal(x, y)))
             return false;
     }
     return true;

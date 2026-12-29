@@ -42,6 +42,9 @@ bool ogs_sbi_json_is_integer(const cJSON *item, double min, double max);
 /* Put a member in an object in place of the one with the same name; the object takes the item */
 void ogs_sbi_json_set(cJSON *object, const char *name, cJSON *item);
 
+/* The same value, whatever the order of the members of the objects. The time that cJSON_Compare() takes doubles with each level of nesting. */
+bool ogs_sbi_json_is_equal(const cJSON *a, const cJSON *b);
+
 /* RFC 7396 JSON Merge Patch of an object */
 void ogs_sbi_json_merge_patch(cJSON *target, const cJSON *patch);
 

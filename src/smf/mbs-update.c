@@ -784,7 +784,7 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
         cJSON *current = mbs_sess->security_context ?
             OpenAPI_mbs_security_context_convertToJSON(mbs_sess->security_context) : NULL;
         bool same = (!current && !member_is_security(doc)) || (current && member_is_security(doc) &&
-                cJSON_Compare(current, cJSON_GetObjectItemCaseSensitive(doc, "mbsSecurityContext"), true));
+                ogs_sbi_json_is_equal(current, cJSON_GetObjectItemCaseSensitive(doc, "mbsSecurityContext")));
 
         if (current)
             cJSON_Delete(current);
