@@ -957,3 +957,11 @@ nef_rows_session_unit_exe = executable('nef-rows-session',
 
 test('nef-rows-session', nef_rows_session_unit_exe, is_parallel : false, suite: 'unit')
 
+nef_rows_pp_unit_exe = executable('nef-rows-pp',
+    sources : files('nef-rows-pp-test.c', 'nef-rows-harness.c'),
+    include_directories : include_directories('../../src/nef'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : nef_rows_link_args,
+    dependencies : libnef_dep)
+
+test('nef-rows-pp', nef_rows_pp_unit_exe, is_parallel : false, suite: 'unit')
