@@ -97,8 +97,9 @@ bool nef_group_msg_configured(void)
 {
     const nef_group_msg_conf_t *c = &self.group_msg;
 
+    /* the object server is for the MBSTF that pulls the object: the NEF that pushes it has none */
     return c->service_id_prefix && c->service_class && c->service_name && c->service_language && c->num_ann_modes > 0 &&
-           c->max_bit_rate && c->object_address && c->object_port > 0;
+           c->max_bit_rate && (c->push_objects || (c->object_address && c->object_port > 0));
 }
 
 static void set_string(char **dst, const char *value)
@@ -122,6 +123,7 @@ static void group_msg_conf_free(nef_group_msg_conf_t *c)
     for (i = 0; i < c->num_ann_modes; i++)
         set_string(&c->ann_modes[i], NULL);
     c->num_ann_modes = 0;
+    c->push_objects = false;
 }
 
 static int parse_object_server(ogs_yaml_iter_t *parent, nef_group_msg_conf_t *c)
@@ -181,6 +183,16 @@ static int parse_group_msg_delivery(ogs_yaml_iter_t *parent)
                     return OGS_ERROR;
                 }
                 c->ann_modes[c->num_ann_modes++] = ogs_strdup(mode);
+            }
+        } else if (!strcmp(key, "object_acquisition")) {
+            /* pull: the MBSTF fetches the object from the NEF (the default); push: the NEF sends it to the MBSTF */
+            if (v && !strcmp(v, "push")) {
+                c->push_objects = true;
+            } else if (v && !strcmp(v, "pull")) {
+                c->push_objects = false;
+            } else {
+                ogs_error("`nef.group_msg_delivery.object_acquisition` is `pull` or `push`");
+                return OGS_ERROR;
             }
         } else if (!strcmp(key, "object_server")) {
             if (parse_object_server(&iter, c) != OGS_OK)
@@ -409,6 +421,8 @@ void nef_res_remove(nef_res_t *res)
         ogs_free(res->iptv_patch);
     if (res->iptv_ids)
         ogs_free(res->iptv_ids);
+    if (res->push_uri)
+        ogs_free(res->push_uri);
     if (res->area_text)
         ogs_free(res->area_text);
     if (res->pcf_text)

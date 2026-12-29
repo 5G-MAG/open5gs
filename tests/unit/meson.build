@@ -617,6 +617,24 @@ nef_iptv_unit_exe = executable('nef-iptv',
 
 test('nef-iptv', nef_iptv_unit_exe, is_parallel : false, suite: 'unit')
 
+nef_groupmsg_push_unit_exe = executable('nef-groupmsg-push',
+    sources : files('nef-groupmsg-push-test.c'),
+    include_directories : include_directories('../../src/nef'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_invalid_param',
+                 '-Wl,--wrap=ogs_sbi_server_from_stream',
+                 '-Wl,--wrap=ogs_sbi_server_uri',
+                 '-Wl,--wrap=nef_sbi_discover_and_send',
+                 '-Wl,--wrap=ogs_sbi_client_find_or_add_by_uri',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id'],
+    dependencies : libnef_dep)
+
+test('nef-groupmsg-push', nef_groupmsg_push_unit_exe, is_parallel : false, suite: 'unit')
+
 nef_mbs_pp_unit_exe = executable('nef-mbs-pp',
     sources : files('nef-mbs-pp-test.c'),
     include_directories : include_directories('../../src/nef'),

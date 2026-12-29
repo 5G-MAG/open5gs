@@ -102,6 +102,7 @@ typedef struct nef_group_msg_conf_s {
     char *object_address;       /* the address the object server listens on */
     int object_port;
     char *object_advertise;     /* host[:port] of the object base URL the MBSTF is given, default the listening address */
+    bool push_objects;          /* the NEF pushes the object to the MBSTF (objAcqMethod PUSH) instead of the MBSTF pulling it */
 } nef_group_msg_conf_t;
 
 typedef struct nef_context_s {
@@ -160,6 +161,7 @@ typedef struct nef_res_s {
     char *area_text;            /* the MBS service area of a TMGI allocation the NRF discovery of the MB-SMF is judged by, as JSON text */
     char *iptv_patch;           /* the IptvConfigDataPatch of the UDR for the PATCH of an IPTV configuration not answered yet, as JSON text */
     char *iptv_ids;             /* the SUPI or the internal group identifier the UDM gave for an IPTV configuration, as JSON text */
+    char *push_uri;             /* the URL at the MBSTF that the NEF pushed the object of a group message delivery to */
 } nef_res_t;
 
 void nef_context_init(void);

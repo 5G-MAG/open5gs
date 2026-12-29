@@ -37,9 +37,11 @@ enum {
     GM_NONE = 0,
     GM_CREATE_US,
     GM_CREATE_ING,
+    GM_PUSH,                /* the object goes to the MBSTF (HTTP PUT), the answer comes from the MBSTF */
     GM_CREATE_SUB,
     GM_CREATE_ANN,
     GM_UPDATE_ING,
+    GM_DELETE_PUSH,         /* the pushed object is cancelled at the MBSTF (HTTP DELETE), the answer comes from the MBSTF */
     GM_DELETE_ING,
     GM_DELETE_US,
     GM_ROLLBACK_ING,
@@ -448,7 +450,8 @@ char *nef_gm_with_announcement(const char *ingest_text, const char *response_tex
 
 /*
  * The group message is one object, distributed once (the operating mode of the enumeration of TS 29.581, which TS 29.580 uses),
- * that the MBSTF pulls from the NEF; the NEF is a trusted AF, so the service area it gives is the internal one, and the start and
+ * that the MBSTF pulls from the NEF (or that the NEF pushes to the MBSTF, when nef.group_msg_delivery.object_acquisition is push);
+ * the NEF is a trusted AF, so the service area it gives is the internal one, and the start and
  * the end of the delivery are the active period of the ingest session.
  * Basis: 3GPP TS 29.581 V19.3.0, clause 6.1.6.3.4.
  */
@@ -490,10 +493,15 @@ char *nef_gm_build_ingest(const nef_group_msg_conf_t *conf, const char *us_id, c
     if (cJSON_IsString(item(stored, "nrRedCapUeInfo")))
         cJSON_AddStringToObject(info, "nrRedCapUeInfo", item(stored, "nrRedCapUeInfo")->valuestring);
     cJSON_AddStringToObject(obj, "operatingMode", "SINGLE");
-    cJSON_AddStringToObject(obj, "objAcqMethod", "PULL");
+    /*
+     * With the push of the object the object ingest base URI is the MBSF's to give, in its answer; with the pull it is the NEF's.
+     * Basis: 3GPP TS 29.580 V19.6.0, clause 6.2.6.2.5.
+     */
+    cJSON_AddStringToObject(obj, "objAcqMethod", conf->push_objects ? "PUSH" : "PULL");
     cJSON_AddItemToArray(ids, cJSON_CreateString(object_id));
     cJSON_AddItemToObject(obj, "objAcqIds", ids);
-    cJSON_AddStringToObject(obj, "objIngUri", object_base);
+    if (!conf->push_objects)
+        cJSON_AddStringToObject(obj, "objIngUri", object_base);
     cJSON_AddItemToObject(info, "objDistrInfo", obj);
     cJSON_AddItemToObject(info, "tgtServAreas", area);
     cJSON_AddItemToObject(infos, DIST_KEY, info);
@@ -678,6 +686,78 @@ char *nef_gm_object_base(const nef_group_msg_conf_t *conf)
     return base;
 }
 
+/*
+ * The URL at the MBSTF that the NEF pushes the object to: the object ingest base URI that the MBSF gave in its answer to the creation
+ * of the ingest session, and the path of the object relative to it (objAcqIds); NULL when the MBSF gave no base URI.
+ * Basis: 3GPP TS 29.580 V19.6.0, clause 6.2.6.2.5.
+ */
+char *nef_gm_push_uri(const char *ingest_text, const char *object_id)
+{
+    cJSON *ingest = ingest_text ? cJSON_Parse(ingest_text) : NULL;
+    cJSON *base = item(item(item(item(ingest, "mbsDisSessInfos"), DIST_KEY), "objDistrInfo"), "objIngUri");
+    char *uri = NULL;
+
+    if (cJSON_IsString(base) && base->valuestring[0] && object_id) {
+        size_t len = strlen(base->valuestring);
+
+        uri = ogs_msprintf("%s%s%s", base->valuestring, base->valuestring[len - 1] == '/' ? "" : "/", object_id);
+    }
+    cJSON_Delete(ingest);
+
+    return uri;
+}
+
+/*
+ * The request that pushes the object of the group message delivery, the decoded payload, to the MBSTF (HTTP PUT of the object at
+ * \p uri), and the one that cancels it (HTTP DELETE). NULL when the payload is not base64.
+ * Basis: 3GPP TS 26.502 V19.6.0, clause B.2.2 (the MBS Application Provider pushes objects into the MBSTF using HTTP PUT).
+ */
+ogs_sbi_request_t *nef_gm_build_push(const char *uri, const char *payload_base64)
+{
+    ogs_sbi_request_t *request = NULL;
+    uint8_t *data = NULL;
+    int size;
+
+    ogs_assert(uri);
+    ogs_assert(payload_base64);
+
+    size = ogs_base64_decoded_size(payload_base64);
+    if (size < 0)
+        return NULL;
+    data = ogs_malloc(size + 1);
+    ogs_assert(data);
+    size = size ? ogs_base64_decode_to_buffer(data, size, payload_base64) : 0;
+    if (size < 0) {
+        ogs_free(data);
+        return NULL;
+    }
+    data[size] = 0;
+
+    request = ogs_sbi_request_new();
+    ogs_assert(request);
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_PUT);
+    request->h.uri = ogs_strdup(uri);
+    ogs_assert(request->h.method && request->h.uri);
+    request->http.content = (char *)data;
+    request->http.content_length = size;
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, "application/octet-stream");
+
+    return request;
+}
+
+ogs_sbi_request_t *nef_gm_build_push_cancel(const char *uri)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+
+    ogs_assert(uri);
+    ogs_assert(request);
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_DELETE);
+    request->h.uri = ogs_strdup(uri);
+    ogs_assert(request->h.method && request->h.uri);
+
+    return request;
+}
+
 static void send_error(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, int status, const char *title,
         const char *detail, const char *cause)
 {
@@ -726,9 +806,65 @@ static int to_mbsf(nef_res_t *res, ogs_sbi_stream_t *stream, bool ingest, const 
     return rv;
 }
 
+static void set_string(char **dst, const char *value);
+
+/* The exchange with the MBSTF is no SBI service: its answer comes to this callback with the delivery and the AF request it is for */
+typedef struct {
+    ogs_pool_id_t res_id;
+    ogs_pool_id_t stream_id;
+} mbstf_ctx_t;
+
+static int mbstf_cb(int status, ogs_sbi_response_t *response, void *data)
+{
+    mbstf_ctx_t *ctx = data;
+    nef_res_t *res = nef_res_find_by_id(ctx->res_id);
+    ogs_sbi_stream_t *stream = ctx->stream_id >= OGS_MIN_POOL_ID && ctx->stream_id <= OGS_MAX_POOL_ID ?
+        ogs_sbi_stream_find_by_id(ctx->stream_id) : NULL;
+    int code = status == OGS_OK && response ? response->status : 0;
+
+    ogs_free(ctx);
+    nef_groupmsg_mbstf_result(res, stream, code);
+    if (response)
+        ogs_sbi_response_free(response);
+
+    return OGS_OK;
+}
+
+/* The request to the MBSTF leaves; false when it cannot be sent (the exchange does not take place) */
+static bool to_mbstf(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_request_t *request)
+{
+    ogs_sbi_client_t *client = NULL;
+    mbstf_ctx_t *ctx = NULL;
+    bool rc = false;
+
+    if (!request)
+        return false;
+    client = ogs_sbi_client_find_or_add_by_uri(request->h.uri);
+    if (!client) {
+        ogs_error("No client for the MBSTF [%s]", request->h.uri);
+        ogs_sbi_request_free(request);
+        return false;
+    }
+    ctx = ogs_calloc(1, sizeof(*ctx));
+    ogs_assert(ctx);
+    ctx->res_id = res->id;
+    ctx->stream_id = stream ? ogs_sbi_id_from_stream(stream) : OGS_INVALID_POOL_ID;
+    rc = ogs_sbi_send_request_to_client(client, mbstf_cb, request, ctx);
+    ogs_sbi_request_free(request);
+    if (!rc)
+        ogs_free(ctx);
+
+    return rc;
+}
+
 /* What the NEF created at the MBSF for a delivery that did not come about goes, the ingest session first; nobody waits for it */
 static void rollback(nef_res_t *res)
 {
+    /* an object that was pushed is cancelled at the MBSTF as well (an answer to that changes nothing) */
+    if (res->push_uri) {
+        (void)to_mbstf(res, NULL, nef_gm_build_push_cancel(res->push_uri));
+        set_string(&res->push_uri, NULL);
+    }
     if (res->producer_uri) {
         res->phase = GM_ROLLBACK_ING;
         if (to_mbsf(res, NULL, true, ING_RESOURCE, res->producer_uri, OGS_SBI_HTTP_METHOD_DELETE, NULL, NULL) == OGS_OK)
@@ -739,6 +875,88 @@ static void rollback(nef_res_t *res)
             return;
     }
     nef_res_remove(res);
+}
+
+/*
+ * The ingest session goes first and then the MBS User Service it belongs to.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.7.4.
+ */
+static void delete_ingest(nef_res_t *res, ogs_sbi_stream_t *stream)
+{
+    res->phase = GM_DELETE_ING;
+    if (to_mbsf(res, stream, true, ING_RESOURCE, res->producer_uri, OGS_SBI_HTTP_METHOD_DELETE, NULL, NULL) != OGS_OK)
+        res->phase = GM_NONE;
+}
+
+static void create_subscription(nef_res_t *res, ogs_sbi_stream_t *stream);
+
+/*
+ * The MBSF nominated the object ingest base URI of the MBSTF in the answer to the creation of the ingest session: the NEF, the MBS
+ * Application Provider, pushes the object there. The AF is answered 502 when the MBSF gave no base URI or the object cannot be sent.
+ * Basis: 3GPP TS 29.580 V19.6.0, clause 6.2.6.2.5.
+ */
+static void push_object(nef_res_t *res, ogs_sbi_stream_t *stream)
+{
+    char *uri = nef_gm_push_uri(res->ing_text, res->res_id);
+    cJSON *stored = res->body ? cJSON_Parse(res->body) : NULL, *payload = item(stored, "payload");
+
+    if (!uri) {
+        send_error(stream, NULL, NEF_HTTP_STATUS_BAD_GATEWAY, "Invalid answer of the MBSF", "objIngUri", NULL);
+        cJSON_Delete(stored);
+        rollback(res);
+        return;
+    }
+    set_string(&res->push_uri, uri);
+    res->phase = GM_PUSH;
+    if (!cJSON_IsString(payload) || !to_mbstf(res, stream, nef_gm_build_push(uri, payload->valuestring))) {
+        send_error(stream, NULL, NEF_HTTP_STATUS_BAD_GATEWAY, "The object cannot be pushed to the MBSTF", uri, NULL);
+        set_string(&res->push_uri, NULL);
+        ogs_free(uri);
+        cJSON_Delete(stored);
+        rollback(res);
+        return;
+    }
+    ogs_free(uri);
+    cJSON_Delete(stored);
+}
+
+/* The answer of the MBSTF to what the NEF sent it (\p code is 0 when there was none); \p res is NULL when the delivery has gone */
+void nef_groupmsg_mbstf_result(nef_res_t *res, ogs_sbi_stream_t *stream, int code)
+{
+    bool ok = code >= 200 && code < 300;
+
+    if (!res)
+        return;
+
+    if (res->phase == GM_PUSH) {
+        if (!stream) {
+            ogs_error("The AF request of the group message delivery [%s] has already gone", res->res_id);
+            rollback(res);
+        } else if (!ok) {
+            send_error(stream, NULL, NEF_HTTP_STATUS_BAD_GATEWAY, "The MBSTF did not take the object", res->push_uri, NULL);
+            set_string(&res->push_uri, NULL);
+            rollback(res);
+        } else {
+            create_subscription(res, stream);
+        }
+        return;
+    }
+
+    if (res->phase == GM_DELETE_PUSH) {
+        /* the cancellation is optional ("may"): whatever the MBSTF answers, the ingest session is deleted next */
+        if (!ok)
+            ogs_warn("The MBSTF did not cancel the object of the delivery [%s]: status [%d]", res->res_id, code);
+        set_string(&res->push_uri, NULL);
+        if (stream)
+            delete_ingest(res, stream);
+        else
+            res->phase = GM_NONE;
+        return;
+    }
+
+    /* the new object of a modification, or the cancellation of an object of a delivery that did not come about */
+    if (!ok)
+        ogs_warn("The MBSTF did not do what the NEF asked for the delivery [%s]: status [%d]", res->res_id, code);
 }
 
 static bool ready(nef_res_t *res)
@@ -774,12 +992,16 @@ static void send_representation(ogs_sbi_stream_t *stream, int status, nef_res_t 
 
 static void create_ingest(nef_res_t *res, ogs_sbi_stream_t *stream)
 {
-    char *us_id = nef_uri_last_segment(res->us_uri), *base = nef_gm_object_base(&nef_self()->group_msg), *body = NULL;
+    char *us_id = nef_uri_last_segment(res->us_uri), *base = NULL, *body = NULL;
 
-    ogs_assert(us_id && base);
+    /* the object server is the NEF's own, for an MBSTF that pulls: the NEF that pushes has none */
+    if (!nef_self()->group_msg.push_objects)
+        base = nef_gm_object_base(&nef_self()->group_msg);
+    ogs_assert(us_id && (base || nef_self()->group_msg.push_objects));
     body = nef_gm_build_ingest(&nef_self()->group_msg, us_id, res->body, base, res->res_id);
     ogs_free(us_id);
-    ogs_free(base);
+    if (base)
+        ogs_free(base);
 
     res->phase = GM_CREATE_ING;
     if (to_mbsf(res, stream, true, ING_RESOURCE, NULL, OGS_SBI_HTTP_METHOD_POST, OGS_SBI_CONTENT_JSON_TYPE, body) != OGS_OK)
@@ -875,6 +1097,9 @@ static void apply_update(nef_res_t *res, ogs_sbi_stream_t *stream, const char *m
     text = nef_gm_stored_patched(res->body, patch);
     nef_res_set_body(res, text);
     cJSON_free(text);
+    /* an object that the NEF pushed is replaced by the new payload at the same URL; the answer to the AF does not wait for it */
+    if (res->push_uri && cJSON_IsString(item(patch, "payload")))
+        (void)to_mbstf(res, NULL, nef_gm_build_push(res->push_uri, item(patch, "payload")->valuestring));
     cJSON_Delete(patch);
     set_string(&res->pending_body, NULL);
     res->phase = GM_NONE;
@@ -986,12 +1211,17 @@ void nef_groupmsg_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *me
             handle_update(res, stream, message, request);
         } else {
             /*
-             * The ingest session goes first and then the MBS User Service it belongs to.
-             * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.7.4.
+             * An object that the NEF pushed to the MBSTF is cancelled there first.
+             * Basis: 3GPP TS 23.247 V19.3.0, clause 7.5.3.
              */
-            res->phase = GM_DELETE_ING;
-            if (to_mbsf(res, stream, true, ING_RESOURCE, res->producer_uri, OGS_SBI_HTTP_METHOD_DELETE, NULL, NULL) != OGS_OK)
-                res->phase = GM_NONE;
+            if (res->push_uri) {
+                res->phase = GM_DELETE_PUSH;
+                if (to_mbstf(res, stream, nef_gm_build_push_cancel(res->push_uri)))
+                    break;
+                /* the cancellation is optional: when it cannot be sent the ingest session goes on */
+                set_string(&res->push_uri, NULL);
+            }
+            delete_ingest(res, stream);
         }
         break;
 
@@ -1087,7 +1317,10 @@ void nef_groupmsg_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_
             rollback(res);
             break;
         }
-        create_subscription(res, stream);
+        if (nef_self()->group_msg.push_objects)
+            push_object(res, stream);
+        else
+            create_subscription(res, stream);
         break;
 
     case GM_CREATE_SUB:

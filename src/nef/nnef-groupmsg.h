@@ -115,6 +115,18 @@ int nef_gm_del_status(cJSON *notif);
 /* The MbsGroupMsgDelStatusNotif for the AF */
 char *nef_gm_af_notif(bool del_status);
 
+/*
+ * With nef.group_msg_delivery.object_acquisition push, the NEF pushes the object to the MBSTF: the URL that it goes to (the object ingest
+ * base URI that the MBSF named in the answer to the creation of the ingest session, and the object below it; NULL when the MBSF named
+ * none, for a free()), the request that pushes the decoded payload (HTTP PUT; NULL when the payload is not base64) and the request
+ * that cancels it (HTTP DELETE).
+ */
+char *nef_gm_push_uri(const char *ingest_text, const char *object_id);
+ogs_sbi_request_t *nef_gm_build_push(const char *uri, const char *payload_base64);
+ogs_sbi_request_t *nef_gm_build_push_cancel(const char *uri);
+/* The answer of the MBSTF (\p code, 0 when there was none) to a request of the NEF; \p res is NULL when the delivery is gone */
+void nef_groupmsg_mbstf_result(nef_res_t *res, ogs_sbi_stream_t *stream, int code);
+
 /* The base URL of the object server the MBSTF is given (ends with the slash); a new string, NULL if the server is not configured */
 char *nef_gm_object_base(const nef_group_msg_conf_t *conf);
 

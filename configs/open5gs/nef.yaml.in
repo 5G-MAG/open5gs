@@ -110,6 +110,9 @@ nef:
   #  service_announcement_modes:
   #    - PASSED_BACK
   #  max_content_bit_rate: 1 Mbps
+  #  # pull (default): the MBSTF fetches the object from the object_server below; push: the NEF sends the object to the MBSTF with HTTP PUT
+  #  # at the object ingest base URI that the MBSF names, cancels it with HTTP DELETE when the AF deletes the delivery, and needs no object_server
+  #  object_acquisition: pull
   #  object_server:
   #    address: 127.0.0.17
   #    port: 7778
