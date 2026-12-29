@@ -865,6 +865,333 @@ static void test_26a89bc7bdba_the_put_of_a_status_subscription_needs_the_body(vo
     reset();
 }
 
+/*
+ * TS 29.522 V19.7.0 clause 5.27.2.2.3.1: “All the active MBS User Data Ingest Sessions managed by the NEF are returned.”
+ * A GET on /sessions answers 200 with the array of the ingest sessions the NEF manages, from its own store; with none it is the
+ * empty array, and the MBSF is not asked.
+ */
+static void test_2cc6c6447a0c_the_get_of_the_sessions_returns_the_ingest_sessions_the_nef_manages(void)
+{
+    chain_t c;
+    cJSON *doc = NULL;
+
+    reset();
+    ing_req(OGS_SBI_HTTP_METHOD_GET, NULL, NULL);
+    CHECK_INT(200, sent.status);
+    CHECK_STR("[]", sent.body);
+
+    c = chain_create();
+    (void)c;
+    rows_clear();
+    ing_req(OGS_SBI_HTTP_METHOD_GET, NULL, NULL);
+    CHECK_INT(200, sent.status);
+    CHECK_INT(0, out.requests);
+    doc = sent.body ? cJSON_Parse(sent.body) : NULL;
+    CHECK(cJSON_IsArray(doc));
+    CHECK_INT(1, cJSON_GetArraySize(doc));
+    /* the AF sees the user service by the id the NEF assigned */
+    CHECK_STR(c.us->res_id, cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(doc, 0), "mbsUserServId")));
+    cJSON_Delete(doc);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.2.2: “The NEF shall then check whether the AF is authorized to perform this operation or not”
+ * The NEF checks whether the AF is authorized before it does anything: the bodies of these APIs name no AF, so with a list of
+ * authorized AFs configured the request is refused with 403 and the MBSF is not asked; without a list it is served.
+ */
+static void test_2d1d3a5b82de_the_af_is_checked_before_the_request_is_relayed(void)
+{
+    reset();
+    us_req(OGS_SBI_HTTP_METHOD_POST, NULL, US_BODY);
+    CHECK_INT(1, out.requests);
+    CHECK_INT(0, sent.status);
+    rows_clear();
+    nef_res_remove_all();
+
+    CHECK(nef_af_add("af-1"));
+    us_req(OGS_SBI_HTTP_METHOD_POST, NULL, US_BODY);
+    CHECK_INT(403, sent.status);
+    CHECK_INT(0, out.requests);
+    ing_req(OGS_SBI_HTTP_METHOD_GET, NULL, NULL);
+    CHECK_INT(403, sent.status);
+    sub_req(OGS_SBI_HTTP_METHOD_DELETE, "x", NULL);
+    CHECK_INT(403, sent.status);
+    CHECK_INT(0, out.requests);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.5.5: “Upon reception of a successful response from the MBSF, as defined in 3GPP TS 29.580 [66], the NEF shall return a Nnef_MBSUserService_Delete response with an HTTP "204 No Content" status code, as specified in clause 5.26.2.3.3.4.”
+ * When the MBSF has deleted the MBS User Service the AF is answered 204 with no body and the NEF no longer has the service.
+ */
+static void test_30031ffb82fa_the_deletion_of_an_mbs_user_service_is_answered_204(void)
+{
+    nef_res_t *us = NULL;
+    char *id = NULL;
+
+    reset();
+    us = us_create();
+    id = ogs_strdup(us->res_id);
+    us_req(OGS_SBI_HTTP_METHOD_DELETE, id, NULL);
+    us_ans(204, NULL, NULL);
+    CHECK_INT(204, sent.status);
+    CHECK(sent.body == NULL);
+    CHECK(nef_res_find(NEF_RES_MBS_USER_SERVICE, id) == NULL);
+    ogs_free(id);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.5.4: “Upon reception of a successful response from the MBSF, as defined in 3GPP TS 29.580 [66], the NEF shall return a Nnef_MBSUserService_Update response with an”
+ * When the MBSF has updated the MBS User Service the AF is answered with the status the MBSF gave: 200 with the representation
+ * of the updated service, or 204 with no body.
+ */
+static void test_31c3f919ab43_the_update_of_an_mbs_user_service_is_answered_200_or_204(void)
+{
+    nef_res_t *us = NULL;
+    static const char changed[] = "{\"extServiceIds\":[\"urn:example:svc\"],\"servType\":\"BROADCAST\","
+        "\"servClass\":\"urn:example:other\",\"servAnnModes\":[\"PASSED_BACK\"],"
+        "\"servNameDescs\":[{\"language\":\"en\",\"servName\":\"News\"}]}";
+
+    reset();
+    us = us_create();
+    us_req(OGS_SBI_HTTP_METHOD_PUT, us->res_id, changed);
+    us_ans(200, NULL, changed);
+    CHECK_INT(200, sent.status);
+    CHECK_STR("urn:example:other", rows_json_string(sent.body, "servClass"));
+
+    us_req(OGS_SBI_HTTP_METHOD_PATCH, us->res_id, "{\"servClass\":\"urn:example:class\"}");
+    us_ans(204, NULL, NULL);
+    CHECK_INT(204, sent.status);
+    CHECK(sent.body == NULL);
+    /* the representation the NEF keeps follows the merge patch the MBSF accepted without a body */
+    CHECK_STR("urn:example:class", rows_json_string(us->body, "servClass"));
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.27.2.4.3.1: “This method allows an AF to retrieve all the active MBS User Data Ingest Session Status Subscriptions managed by the NEF.”
+ * The AF retrieves all the active status subscriptions managed by the NEF: the answer is 200 with the array of them, from the
+ * store of the NEF.
+ */
+static void test_32848753e289_the_af_retrieves_all_the_status_subscriptions_of_the_nef(void)
+{
+    chain_t c;
+    cJSON *doc = NULL;
+
+    reset();
+    c = chain_create();
+    sub_req(OGS_SBI_HTTP_METHOD_GET, NULL, NULL);
+    CHECK_INT(200, sent.status);
+    doc = sent.body ? cJSON_Parse(sent.body) : NULL;
+    CHECK(cJSON_IsArray(doc));
+    CHECK_INT(1, cJSON_GetArraySize(doc));
+    CHECK_STR(c.ing->res_id, cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(doc, 0),
+            "mbsIngSessionId")));
+    cJSON_Delete(doc);
+    CHECK_INT(0, out.requests);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.5.2: “On failure or if the NEF receives an error response from the MBSF, the NEF shall take proper error handling actions, as specified in clause 5.26.7, and respond to the AF with an appropriate error status code.”
+ * An error response of the MBSF to an operation on an MBS User Service is answered to the AF with its status code and its
+ * ProblemDetails, and a service whose creation the MBSF refused is not kept.
+ */
+static void test_376c8fe1af77_an_error_of_the_mbsf_on_an_mbs_user_service_is_answered_to_the_af(void)
+{
+    nef_res_t *us = NULL, *res = NULL;
+    char *id = NULL;
+
+    reset();
+    us = us_create();
+    us_req(OGS_SBI_HTTP_METHOD_GET, us->res_id, NULL);
+    us_ans(404, NULL, PROBLEM);
+    CHECK_INT(404, sent.status);
+    CHECK_JSON(PROBLEM, sent.body);
+    CHECK(nef_res_find(NEF_RES_MBS_USER_SERVICE, us->res_id) == us);
+
+    rows_clear_out();
+    us_req(OGS_SBI_HTTP_METHOD_POST, NULL, US_BODY);
+    res = out.res;
+    id = res ? ogs_strdup(res->res_id) : NULL;
+    us_ans(500, NULL, "{\"status\":500,\"cause\":\"SYSTEM_FAILURE\"}");
+    CHECK_INT(500, sent.status);
+    CHECK_HAS(sent.body, "SYSTEM_FAILURE");
+    CHECK(id && nef_res_find(NEF_RES_MBS_USER_SERVICE, id) == NULL);
+    if (id)
+        ogs_free(id);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.27.2.4.3.1: “This method shall support the request data structures specified in table 5.27.2.4.3.1-2 and the response data structures and response codes specified in table 5.27.2.4.3.1-3.”
+ * The GET on the status subscriptions has no request body: a body sent with it is not read, and the response is 200 with the
+ * array of MBSUserDataIngStatSubsc, the array being empty where the NEF manages none.
+ */
+static void test_5b94ec6ed264_the_get_on_the_status_subscriptions_takes_no_body_and_returns_the_array(void)
+{
+    reset();
+    sub_req(OGS_SBI_HTTP_METHOD_GET, NULL, "not json at all");
+    CHECK_INT(200, sent.status);
+    CHECK_STR("[]", sent.body);
+    CHECK_STR(OGS_SBI_CONTENT_JSON_TYPE, sent.content_type);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.5.4: “If the AF is authorized, the NEF shall then trigger the Nmbsf_MBSUserService service API of the MBSF to request the update/modification of the corresponding MBS User Service at the MBSF, as specified in 3GPP TS 29.580 [66].”
+ * The update of an MBS User Service by an authorized AF is triggered at the MBSF on the service the MBSF knows by its own id, the
+ * PUT with the representation and the PATCH as a merge patch.
+ */
+static void test_6a68a57baeb5_the_update_of_an_mbs_user_service_goes_to_the_mbsf(void)
+{
+    nef_res_t *us = NULL;
+
+    reset();
+    us = us_create();
+    us_req(OGS_SBI_HTTP_METHOD_PUT, us->res_id, US_BODY);
+    CHECK_INT(1, out.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PUT, out.method);
+    CHECK_STR("nmbsf-mbs-us", out.service_name);
+    CHECK_STR("mbs-user-services", out.res0);
+    CHECK_STR("us-1", out.res1);
+    CHECK_STR(OGS_SBI_CONTENT_JSON_TYPE, out.content_type);
+    CHECK_JSON(US_BODY, out.body);
+    us_ans(204, NULL, NULL);
+
+    rows_clear_out();
+    us_req(OGS_SBI_HTTP_METHOD_PATCH, us->res_id, "{\"servClass\":\"urn:example:other\"}");
+    CHECK_INT(1, out.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PATCH, out.method);
+    CHECK_STR(OGS_SBI_CONTENT_MERGE_PATCH_TYPE, out.content_type);
+    CHECK_STR("us-1", out.res1);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.5.3: “If the AF is authorized, the NEF shall then trigger the Nmbsf_MBSUserService service API of the MBSF to request the retrieval of the corresponding MBS User Service at the MBSF, as specified in 3GPP TS 29.580 [66].”
+ * The retrieval of an MBS User Service by an authorized AF is triggered at the MBSF on the service the MBSF knows by its own id.
+ */
+static void test_71fc349f1047_the_retrieval_of_an_mbs_user_service_goes_to_the_mbsf(void)
+{
+    nef_res_t *us = NULL;
+
+    reset();
+    us = us_create();
+    us_req(OGS_SBI_HTTP_METHOD_GET, us->res_id, NULL);
+    CHECK_INT(1, out.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_GET, out.method);
+    CHECK_STR("nmbsf-mbs-us", out.service_name);
+    CHECK_STR("us-1", out.res1);
+    CHECK(out.body == NULL);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.27.2.5.3.2: “The concerned "Individual MBS User Data Ingest Session Status Subscription" resource is successfully updated, and no content is returned in the response body.”
+ * When the MBSF has updated the status subscription and returns no content, the AF is answered 204 with no body.
+ */
+static void test_79f51a1ae90b_the_update_of_a_status_subscription_without_content_is_answered_204(void)
+{
+    chain_t c;
+    char *body = NULL;
+
+    reset();
+    c = chain_create();
+    body = ogs_msprintf("{\"mbsIngSessionId\":\"%s\",\"eventSubscs\":[{\"statusEvent\":\"DIST_SESS_STARTED\"}],"
+            "\"notifUri\":\"" AF_URI "\"}", c.ing->res_id);
+    sub_req(OGS_SBI_HTTP_METHOD_PUT, c.sub->res_id, body);
+    sub_ans(204, NULL, NULL);
+    CHECK_INT(1, sent.answers);
+    CHECK_INT(204, sent.status);
+    CHECK(sent.body == NULL);
+    ogs_free(body);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.27.2.5.3.2: “The PATCH method allows an AF to update an existing "Individual MBS User Data Ingest Session Status Subscription" resource managed by the NEF.”
+ * The sentence names the PATCH method for the update of an individual status subscription, in the clause of the PUT: the NEF
+ * serves both, the PUT with the representation and the PATCH with a merge patch.
+ */
+static void test_7a28f959c610_the_update_of_a_status_subscription_is_served_by_put_and_patch(void)
+{
+    chain_t c;
+    char *body = NULL;
+
+    reset();
+    c = chain_create();
+    body = ogs_msprintf("{\"mbsIngSessionId\":\"%s\",\"eventSubscs\":[{\"statusEvent\":\"DIST_SESS_STARTED\"}],"
+            "\"notifUri\":\"" AF_URI "\"}", c.ing->res_id);
+    sub_req(OGS_SBI_HTTP_METHOD_PUT, c.sub->res_id, body);
+    CHECK_INT(0, sent.answers);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PUT, out.method);
+    sub_ans(204, NULL, NULL);
+    CHECK_INT(204, sent.status);
+    sub_req(OGS_SBI_HTTP_METHOD_PATCH, c.sub->res_id, "{\"notifUri\":\"" AF_URI "\"}");
+    CHECK_INT(0, sent.answers);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PATCH, out.method);
+    sub_ans(204, NULL, NULL);
+    CHECK_INT(204, sent.status);
+    ogs_free(body);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.27.2.2.3.1: “This method shall support the URI query parameters specified in table 5.27.2.2.3.1-1.”
+ * The table of the URI query parameters of the GET on /sessions is n/a: the method has none, so a GET without any is served,
+ * with the array of the sessions.
+ */
+static void test_8645ca59def1_the_get_on_the_sessions_needs_no_query_parameter(void)
+{
+    reset();
+    ing_req(OGS_SBI_HTTP_METHOD_GET, NULL, NULL);
+    CHECK_INT(200, sent.status);
+    CHECK_STR("[]", sent.body);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.5.2: “If the AF is authorized, the NEF shall then trigger the Nmbsf_MBSUserService service API of the MBSF to request the creation of the corresponding MBS User Service at the MBSF, as specified in 3GPP TS 29.580 [66].”
+ * The creation of an MBS User Service by an authorized AF is triggered at the MBSF, once the NEF has found the attributes the
+ * MBSUserService data type requires in the body; with one missing it is refused with 400 and the MBSF is not asked.
+ */
+static void test_9574a0ed3dcb_the_creation_of_an_mbs_user_service_goes_to_the_mbsf(void)
+{
+    static const char *const required[] = { "extServiceIds", "servType", "servClass", "servAnnModes", "servNameDescs" };
+    size_t i;
+
+    reset();
+    rows_clear_out();
+    us_req(OGS_SBI_HTTP_METHOD_POST, NULL, US_BODY);
+    CHECK_INT(1, out.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_POST, out.method);
+    CHECK_STR("nmbsf-mbs-us", out.service_name);
+    CHECK_STR("mbs-user-services", out.res0);
+    CHECK(out.res1 == NULL);
+    CHECK_STR(OGS_SBI_CONTENT_JSON_TYPE, out.content_type);
+    CHECK_JSON(US_BODY, out.body);
+
+    for (i = 0; i < sizeof(required) / sizeof(required[0]); i++) {
+        cJSON *doc = cJSON_Parse(US_BODY);
+        char *text = NULL;
+
+        cJSON_DeleteItemFromObjectCaseSensitive(doc, required[i]);
+        text = cJSON_PrintUnformatted(doc);
+        rows_clear();
+        us_req(OGS_SBI_HTTP_METHOD_POST, NULL, text);
+        CHECK_INT(400, sent.status);
+        CHECK_STR(required[i], sent.detail);
+        CHECK_STR("MANDATORY_IE_MISSING", sent.cause);
+        CHECK_INT(0, out.requests);
+        cJSON_free(text);
+        cJSON_Delete(doc);
+    }
+    reset();
+}
+
 int main(void)
 {
     if (rows_setup() != OGS_OK) {
@@ -898,6 +1225,19 @@ int main(void)
     test_0a5959c3bf3b_the_deletion_of_an_mbs_user_service_goes_to_the_mbsf();
     test_231eb35b90af_the_retrieval_of_an_mbs_user_service_is_answered_200_with_the_representation();
     test_26a89bc7bdba_the_put_of_a_status_subscription_needs_the_body();
+    test_2cc6c6447a0c_the_get_of_the_sessions_returns_the_ingest_sessions_the_nef_manages();
+    test_2d1d3a5b82de_the_af_is_checked_before_the_request_is_relayed();
+    test_30031ffb82fa_the_deletion_of_an_mbs_user_service_is_answered_204();
+    test_31c3f919ab43_the_update_of_an_mbs_user_service_is_answered_200_or_204();
+    test_32848753e289_the_af_retrieves_all_the_status_subscriptions_of_the_nef();
+    test_376c8fe1af77_an_error_of_the_mbsf_on_an_mbs_user_service_is_answered_to_the_af();
+    test_5b94ec6ed264_the_get_on_the_status_subscriptions_takes_no_body_and_returns_the_array();
+    test_6a68a57baeb5_the_update_of_an_mbs_user_service_goes_to_the_mbsf();
+    test_71fc349f1047_the_retrieval_of_an_mbs_user_service_goes_to_the_mbsf();
+    test_79f51a1ae90b_the_update_of_a_status_subscription_without_content_is_answered_204();
+    test_7a28f959c610_the_update_of_a_status_subscription_is_served_by_put_and_patch();
+    test_8645ca59def1_the_get_on_the_sessions_needs_no_query_parameter();
+    test_9574a0ed3dcb_the_creation_of_an_mbs_user_service_goes_to_the_mbsf();
 
     rows_teardown();
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
