@@ -139,6 +139,53 @@ static void test_the_307_and_the_308_have_the_redirect_response_of_the_scp(void)
     ogs_sbi_request_free(request);
 }
 
+#define POLICY_URI  "/npcf-mbspolicycontrol/v1/mbs-policies/0e0e0e0e-0e0e-0e0e-0e0e-0e0e0e0e0e0e"
+
+/* A DELETE of the Individual MBS Policy resource that the SCP redirects with the status that it is set to */
+static void check_policy_delete_redirect(const char *status, int expected)
+{
+    ogs_sbi_request_t *request = request_of(POLICY_URI, NULL, NULL);
+    ogs_sbi_response_t *response;
+    char *cause, *target;
+
+    ogs_free(request->h.method);
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_DELETE);
+    CHECK(scp_redirect_configure(OTHER_SCP, status));
+    response = scp_redirect_response(request);
+    CHECK(response != NULL);
+    if (response) {
+        CHECK(response->status == expected);
+        CHECK_STR(OTHER_SCP POLICY_URI, ogs_hash_get(response->http.headers, OGS_SBI_LOCATION, OGS_HASH_KEY_STRING));
+        body_of(response, &cause, &target);
+        CHECK_STR("SCP_REDIRECTION", cause);
+        CHECK_STR(OTHER_SCP, target);
+        if (cause) ogs_free(cause);
+        if (target) ogs_free(target);
+        ogs_sbi_response_free(response);
+    }
+    scp_redirect_reset();
+    ogs_sbi_request_free(request);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.1.3.3.3.2-3: “RedirectResponse | O | 0..1 | 307 Temporary Redirect | Temporary redirection. (NOTE 3)” (case 4abf0004b5a1)
+ * The DELETE of an Individual MBS Policy that the SCP redirects is answered with the 307 status code and the RedirectResponse
+ * data structure, which names the other SCP, and the Location header has the request URI at that SCP.
+ */
+static void test_4abf0004b5a1_the_delete_of_an_individual_mbs_policy_is_redirected_with_the_307(void)
+{
+    check_policy_delete_redirect(NULL, OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.1.3.3.3.2-3: “RedirectResponse | O | 0..1 | 308 Permanent Redirect | Permanent redirection. (NOTE 3)” (case 988e7ff0a398)
+ * The same for the 308 status code: the SCP that is set to a permanent redirection answers the DELETE with it.
+ */
+static void test_988e7ff0a398_the_delete_of_an_individual_mbs_policy_is_redirected_with_the_308(void)
+{
+    check_policy_delete_redirect("308", OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT);
+}
+
 int main(void)
 {
     const char *tmp = getenv("TMPDIR");
@@ -165,6 +212,8 @@ int main(void)
     ogs_sbi_message_init(32, 32);
 
     test_the_307_and_the_308_have_the_redirect_response_of_the_scp();
+    test_4abf0004b5a1_the_delete_of_an_individual_mbs_policy_is_redirected_with_the_307();
+    test_988e7ff0a398_the_delete_of_an_individual_mbs_policy_is_redirected_with_the_308();
 
     ogs_sbi_message_final();
     printf("scp-redirect: %d checks, %d failures\n", checks, failures);
