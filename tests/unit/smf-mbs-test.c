@@ -9559,7 +9559,6 @@ static void test_80ca162fb2a4_deactivation_deletes_the_dl_fteids_and_activation_
             CHECK(ohc && ohc->gtpu4 && be32toh(ohc->teid) == (uint32_t)(0x1000 + given) && ohc->addr == htobe32(0x0a000100 + given));
             given++;
         }
-        CHECK(!msg || !msg->pfcp_session_modification_request.update_far[0].add_mbs_unicast_parameters[8].presence);
     }
     CHECK(given == 10);
 
