@@ -28,6 +28,19 @@
 extern "C" {
 #endif
 
+/*
+ * [Implementation-defined] Jaime (UPV): the most operations of a JSON Patch, and the most items that a document may have after a copy. A few
+ * copies of a value into itself would take all the memory.
+ */
+#define OGS_SBI_MAX_NUM_OF_PATCH_ITEM 1000
+#define OGS_SBI_MAX_NUM_OF_JSON_ITEM 100000
+
+/*
+ * Whether the document may have the value at the path: it does not get deeper than what the parser reads. A value that is copied from the
+ * document, copied_from, does not make it too large either; without it, the value is one of the request, whose size limits it.
+ */
+bool ogs_sbi_json_patch_fits(const char *path, const cJSON *value, const cJSON *copied_from);
+
 /* RFC 6902 on a cJSON document. Returns NULL when every operation was applied, else a description of the first
  * that was not (the document is then partly modified). */
 const char *ogs_sbi_json_patch_apply(cJSON *doc, OpenAPI_list_t *patch_items);

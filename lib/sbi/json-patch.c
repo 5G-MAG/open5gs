@@ -220,6 +220,54 @@ static bool json_pointer_is_prefix(const char *a, const char *b)
     return strncmp(a, b, len) == 0 && (b[len] == '\0' || b[len] == '/');
 }
 
+static int count_items(const cJSON *item, int max);
+static bool is_deeper(const cJSON *item, int max);
+
+bool ogs_sbi_json_patch_fits(const char *path, const cJSON *value, const cJSON *copied_from)
+{
+    int depth = 0;
+
+    ogs_assert(path);
+    ogs_assert(value);
+
+    for (; *path; path++)
+        if (*path == '/' && ++depth > CJSON_NESTING_LIMIT)
+            return false;
+    if (is_deeper(value, CJSON_NESTING_LIMIT - depth))
+        return false;
+    return !copied_from || count_items(value, OGS_SBI_MAX_NUM_OF_JSON_ITEM) + count_items(copied_from, OGS_SBI_MAX_NUM_OF_JSON_ITEM) <=
+        OGS_SBI_MAX_NUM_OF_JSON_ITEM;
+}
+
+/* It stops when they are more than max */
+static int count_items(const cJSON *item, int max)
+{
+    const cJSON *child = NULL;
+    int num = 1;
+
+    cJSON_ArrayForEach(child, item) {
+        if (num > max)
+            break;
+        num += count_items(child, max - num);
+    }
+    return num;
+}
+
+/* The objects and the arrays inside each other are more than max */
+static bool is_deeper(const cJSON *item, int max)
+{
+    const cJSON *child = NULL;
+
+    if (!cJSON_IsObject(item) && !cJSON_IsArray(item))
+        return false;
+    if (max <= 0)
+        return true;
+    cJSON_ArrayForEach(child, item)
+        if (is_deeper(child, max - 1))
+            return true;
+    return false;
+}
+
 const char *ogs_sbi_json_patch_apply(cJSON *doc, OpenAPI_list_t *patch_items)
 {
     OpenAPI_lnode_t *node;
@@ -228,6 +276,8 @@ const char *ogs_sbi_json_patch_apply(cJSON *doc, OpenAPI_list_t *patch_items)
 
     if (!patch_items)
         return NULL;
+    if (patch_items->count > OGS_SBI_MAX_NUM_OF_PATCH_ITEM)
+        return "there are too many patch operations";
 
     OpenAPI_list_for_each(patch_items, node) {
         OpenAPI_patch_item_t *item = node->data;
@@ -250,6 +300,11 @@ const char *ogs_sbi_json_patch_apply(cJSON *doc, OpenAPI_list_t *patch_items)
             break;
         default:
             break;
+        }
+
+        if (value && item->op != OpenAPI_patch_operation_test && !ogs_sbi_json_patch_fits(item->path, value, NULL)) {
+            cJSON_Delete(value);
+            return "the value of a patch operation is too deep";
         }
 
         switch (item->op) {
@@ -283,6 +338,8 @@ const char *ogs_sbi_json_patch_apply(cJSON *doc, OpenAPI_list_t *patch_items)
             if (item->op == OpenAPI_patch_operation_move &&
                     strcmp(item->from, item->path) != 0 && json_pointer_is_prefix(item->from, item->path))
                 return "a value cannot be moved into itself";
+            if (!ogs_sbi_json_patch_fits(item->path, source, item->op == OpenAPI_patch_operation_copy ? doc : NULL))
+                return "the document would be too large or too deep";
             copy = cJSON_Duplicate(source, 1);
             if (item->op == OpenAPI_patch_operation_move) {
                 err = json_pointer_remove(doc, item->from);

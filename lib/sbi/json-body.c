@@ -144,6 +144,8 @@ static cJSON *pointer_get(cJSON *root, const char *pointer)
     char *name = NULL;
     cJSON *parent = pointer_parent(root, pointer, &name), *item = NULL;
 
+    if (!*pointer)
+        return root;
     if (cJSON_IsArray(parent)) {
         int index = ogs_sbi_json_array_index(name, cJSON_GetArraySize(parent) - 1);
 
@@ -189,13 +191,19 @@ const char *ogs_sbi_json_patch(cJSON *target, const cJSON *item)
         return "No op or path";
     existing = pointer_get(target, path);
 
-    if (!strcmp(op, "test")) {
+    if (!strcmp(op, "test"))
         return value && existing && ogs_sbi_json_is_equal(existing, value) ? NULL : "The value is another one";
-    } else if (!strcmp(op, "add") || !strcmp(op, "copy")) {
-        const cJSON *added = !strcmp(op, "add") ? value : from ? pointer_get(target, from) : NULL;
+    if (!*path)
+        return "The whole document cannot be changed";
+
+    if (!strcmp(op, "add") || !strcmp(op, "copy")) {
+        bool is_copy = !strcmp(op, "copy");
+        const cJSON *added = !is_copy ? value : from ? pointer_get(target, from) : NULL;
 
         if (!added)
             return "No value to add";
+        if (!ogs_sbi_json_patch_fits(path, added, is_copy ? target : NULL))
+            return "The document would be too large or too deep";
         copy = cJSON_Duplicate(added, 1);
         ogs_assert(copy);
         if (pointer_add(target, path, copy))
@@ -205,6 +213,8 @@ const char *ogs_sbi_json_patch(cJSON *target, const cJSON *item)
     } else if (!strcmp(op, "replace")) {
         if (!value || !existing)
             return value ? "No such location" : "No value";
+        if (!ogs_sbi_json_patch_fits(path, value, NULL))
+            return "The document would be too deep";
         copy = cJSON_Duplicate(value, 1);
         ogs_assert(copy);
         parent = pointer_parent(target, path, &name);
@@ -223,31 +233,23 @@ const char *ogs_sbi_json_patch(cJSON *target, const cJSON *item)
         cJSON_Delete(cJSON_DetachItemViaPointer(parent, existing));
         return NULL;
     } else if (!strcmp(op, "move")) {
-        cJSON *moved = cJSON_Duplicate(target, 1);
         size_t len = from ? strlen(from) : 0;
 
-        ogs_assert(moved);
-        source = from ? pointer_get(moved, from) : NULL;
+        source = from ? pointer_get(target, from) : NULL;
         /* RFC 6902 clause 4.4: a location cannot be moved into one of its children */
-        if (!source || (!strncmp(path, from, len) && path[len] == '/')) {
-            cJSON_Delete(moved);
+        if (!source || (!strncmp(path, from, len) && path[len] == '/'))
             return "No such location";
-        }
-        parent = pointer_parent(moved, from, &name);
+        if (!ogs_sbi_json_patch_fits(path, source, NULL))
+            return "The document would be too deep";
+        parent = pointer_parent(target, from, &name);
         ogs_assert(parent);
         ogs_free(name);
         source = cJSON_DetachItemViaPointer(parent, source);
-        if (!pointer_add(moved, path, source)) {
-            cJSON_Delete(source);
-            cJSON_Delete(moved);
-            return "No such location";
-        }
-        /* the root item is the caller's: it changes its members */
-        copy = target->child;
-        target->child = moved->child;
-        moved->child = copy;
-        cJSON_Delete(moved);
-        return NULL;
+        if (pointer_add(target, path, source))
+            return NULL;
+        /* it goes back to where it was */
+        ogs_assert(pointer_add(target, from, source));
+        return "No such location";
     }
     return "Unknown op";
 }
