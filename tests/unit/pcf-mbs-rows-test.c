@@ -984,10 +984,12 @@ static void test_5d47bc7e9103_the_udr_data_bound_the_authorization_of_the_applic
 /*
  * TS 23.247 V19.3.0 clause 7.1.1.7: “the PCF derives the update for the QoS parameters based on the received MBS Service Information and determines whether this new QoS is allowed.” (case 337a6e8b39e7)
  * TS 23.247 V19.3.0 clause 7.1.1.7: “If the policy information for the MBS session has changed, the PCF shall provide an indication that the PCF has to be contacted.” (case 337a6e8b39e7)
+ * TS 29.537 V19.4.0 clause 5.3.2.3.2: “- the PCF shall update the associated "Individual MBS Application Session Context" resource accordingly and respond to the NF service consumer with either an HTTP "200 OK" status code with the response body containing a representation of the updated resource within the MbsAppSessionCtxt data structure, or an HTTP "204 No Content" status code; and” (case df747dc03d1f)
+ * TS 29.537 V19.4.0 clause 5.3.2.3.2: “- if the authorized MBS policies have been changed, the PCF shall include the "contactPcfInd" attribute set to "true" within the returned MbsAppSessionCtxt data structure to indicate that the PCF shall be contacted, i.e. to indicate to the NF service consumer (e.g., MB-SMF) that it needs to trigger the MBS Policy Association Update procedure, as defined in clause 5.2.2.3, to receive updated MBS policies from the PCF;” (case df747dc03d1f)
  * An authorized update that changes the policy gets the contactPcfInd with the value true, an update that changes nothing does not,
  * and an update whose QoS is not allowed is rejected and leaves the policy as it was.
  */
-static void test_337a6e8b39e7_the_changed_policy_has_the_indication_that_the_pcf_has_to_be_contacted(void)
+static void test_337a6e8b39e7_df747dc03d1f_the_changed_policy_has_the_indication_that_the_pcf_has_to_be_contacted(void)
 {
     pcf_mbs_answer_t answer;
     char *id = create_appctx("{" SESSION("000311") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}", &answer);
@@ -1849,7 +1851,7 @@ int main(void)
     test_25f47111cf46_the_pcf_that_does_not_handle_the_session_checks_the_bsf();
     test_046979b75c65_the_create_without_service_information_takes_the_policy_determined_before();
     test_5d47bc7e9103_the_udr_data_bound_the_authorization_of_the_application_session_context();
-    test_337a6e8b39e7_the_changed_policy_has_the_indication_that_the_pcf_has_to_be_contacted();
+    test_337a6e8b39e7_df747dc03d1f_the_changed_policy_has_the_indication_that_the_pcf_has_to_be_contacted();
     test_1297ac909598_the_binding_uses_the_session_id_with_the_area_session_policy_id();
     test_883d9c5a1496_the_binding_is_by_the_mbs_session_id();
     test_fecf4686ea8b_the_request_without_service_information_is_associated_with_the_af_session();
