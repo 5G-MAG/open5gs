@@ -39,7 +39,7 @@ static bool send_request(
 
 static void copy_request(
         ogs_sbi_request_t *target, ogs_sbi_request_t *source,
-        bool do_not_remove_custom_header);
+        bool do_not_remove_custom_header, bool is_for_target_nf);
 
 int scp_sbi_open(void)
 {
@@ -1268,7 +1268,9 @@ static bool send_request(
     ogs_assert(assoc);
 
     /* Copy Request for sending SCP */
-    copy_request(&scp_request, request, do_not_remove_custom_header);
+    copy_request(&scp_request, request, do_not_remove_custom_header,
+            /* neither the next SCP nor the SEPP */
+            !do_not_remove_custom_header && !assoc->target_apiroot);
     ogs_assert(scp_request.http.headers);
 
     /* Added Custom Header(Target-apiRoot) */
@@ -1299,7 +1301,7 @@ static bool send_request(
 
 static void copy_request(
         ogs_sbi_request_t *target, ogs_sbi_request_t *source,
-        bool do_not_remove_custom_header)
+        bool do_not_remove_custom_header, bool is_for_target_nf)
 {
     ogs_hash_index_t *hi;
 
@@ -1344,6 +1346,13 @@ static void copy_request(
         } else if (do_not_remove_custom_header == false &&
             !strncasecmp(key, OGS_SBI_CUSTOM_DISCOVERY_COMMON,
                 strlen(OGS_SBI_CUSTOM_DISCOVERY_COMMON))) {
+        } else if (is_for_target_nf &&
+            !strcasecmp(key, OGS_SBI_CUSTOM_ROUTING_BINDING)) {
+            /*
+             * TS 29.500 V19.7.1 clause 6.12.1: “The SCP shall remove the
+             * Routing Binding Indication if it forwards the request to the
+             * target NF.”
+             */
         } else if (!strcasecmp(key, OGS_SBI_SCHEME)) {
         } else if (!strcasecmp(key, OGS_SBI_AUTHORITY)) {
         } else {
