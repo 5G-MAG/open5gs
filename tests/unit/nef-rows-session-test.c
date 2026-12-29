@@ -359,6 +359,281 @@ static void test_03d6824f136d_the_nef_creates_the_application_session_context_at
     s_reset();
 }
 
+static void test_d4346ead842c_the_creation_of_the_context_is_a_post_on_the_contexts_of_the_pcf(void)
+{
+    s_reset();
+    nef_self()->mbs_policy_authorization = true;
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsServInfo\":" SERV_INFO));
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_POST, out.method);
+    CHECK_STR("contexts", out.res0);
+    CHECK_STR(OGS_SBI_CONTENT_JSON_TYPE, out.content_type);
+    CHECK_HAS(out.body, "\"mbsServInfo\"");
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “At the reception of this HTTP POST request for MBS session creation”
+ * When the NEF interacts with the PCF and received no MBS session identifier, or a TMGI allocation request, it requests the TMGI
+ * allocation to the MB-SMF with the Nmbsmf_TMGI API before it asks the PCF, and the PCF is asked for the session with that TMGI.
+ */
+static void test_47e57498435a_the_nef_allocates_the_tmgi_at_the_mbsmf_before_it_asks_the_pcf(void)
+{
+    s_reset();
+    nef_self()->mbs_policy_authorization = true;
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL,
+            "{\"afId\":\"af-1\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,\"mbsServInfo\":" SERV_INFO "}}");
+    CHECK_INT(1, out.requests);
+    CHECK_STR("nmbsmf-tmgi", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_POST, out.method);
+    CHECK_HAS(out.body, "\"tmgiNumber\":1");
+
+    s_ans(200, NULL, "{\"tmgiList\":[" TMGI "],\"expirationTime\":\"2030-01-01T00:00:00Z\"}");
+    CHECK_INT(2, out.requests);
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    CHECK_JSON(TMGI, jget(jget(out.body, "mbsSessionId", NULL), "tmgi", NULL));
+
+    /* an identifier without a request to allocate one needs no allocation */
+    s_reset();
+    nef_self()->mbs_policy_authorization = true;
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsServInfo\":" SERV_INFO));
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “Upon reception of a successful response from the MB-SMF and successful MBS session creation at the NEF, the NEF shall return a Nnef_MBSSession_Create response”
+ * The creation response has the allocated TMGI within the "tmgi" attribute of the MbsSession when the request asked for the
+ * allocation.
+ */
+static void test_f4c2e4fed128_the_created_session_has_the_tmgi_that_was_allocated(void)
+{
+    s_reset();
+    nef_self()->mbs_policy_authorization = true;
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL,
+            "{\"afId\":\"af-1\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,\"mbsServInfo\":" SERV_INFO "}}");
+    s_ans(200, NULL, "{\"tmgiList\":[" TMGI "],\"expirationTime\":\"2030-01-01T00:00:00Z\"}");
+    s_ans(201, PCF_LOC, "{" SESSION_ID ",\"mbsServInfo\":" SERV_INFO "}");
+    s_ans(201, MBSMF_LOC, "{\"mbsSession\":{\"serviceType\":\"BROADCAST\"}}");
+    CHECK_INT(201, sent.status);
+    CHECK_JSON(TMGI, jget(jget(sent.body, "mbsSession", NULL), "tmgi", NULL));
+    CHECK_STR("\"2030-01-01T00:00:00Z\"", jget(jget(sent.body, "mbsSession", NULL), "expirationTime", NULL));
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “At the reception of this HTTP POST request for MBS session creation”
+ * For a session of a location dependent MBS the NEF asks the BSF for the PCF that already serves the sessions of that MBS, by the
+ * MBS session identifier, and uses the PCF that the BSF names for the policy authorization.
+ */
+static void test_50248ff8b7ec_the_nef_uses_the_pcf_that_the_bsf_names(void)
+{
+    s_reset();
+    nef_self()->mbs_policy_authorization = true;
+    nef_self()->mbs_pcf_binding_lookup = true;
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsServInfo\":" SERV_INFO ",\"locationDependent\":true"));
+    CHECK_INT(1, out.requests);
+    CHECK_STR("nbsf-management", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_GET, out.method);
+    CHECK_STR("pcf-mbs-bindings", out.res0);
+    CHECK_HAS(out.query, "mbs-session-id=");
+
+    s_ans(200, NULL, "[{\"pcfId\":\"" PCF_NF_ID "\",\"bindLevel\":\"NF_INSTANCE\"}]");
+    CHECK_INT(2, out.requests);
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    CHECK_STR(PCF_NF_ID, out.target_nf);
+    CHECK_HAS(out.routing_binding, "nfinst=" PCF_NF_ID);
+
+    /* the context of the session is later asked of that PCF only */
+    s_ans(201, PCF_LOC, "{" SESSION_ID ",\"mbsServInfo\":" SERV_INFO "}");
+    CHECK_STR("nmbsmf-mbssession", out.service_name);
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “At the reception of this HTTP POST request for MBS session creation”
+ * Without a PCF that already serves the sessions of the MBS, or without the BSF (lookup not set, no PCF named, no answer of the
+ * BSF), the PCF is the instance the NRF discovery selects: the request names no instance.
+ */
+static void test_a97b06c33a16_the_pcf_is_discovered_at_the_nrf_when_the_bsf_names_none(void)
+{
+    nef_res_t *res = NULL;
+
+    s_reset();
+    nef_self()->mbs_policy_authorization = true;
+    /* the lookup is not set */
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsServInfo\":" SERV_INFO ",\"locationDependent\":true"));
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    CHECK(out.target_nf == NULL);
+
+    /* the BSF names none */
+    nef_self()->mbs_pcf_binding_lookup = true;
+    rows_clear();
+    nef_res_remove_all();
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsServInfo\":" SERV_INFO ",\"locationDependent\":true"));
+    CHECK_STR("nbsf-management", out.service_name);
+    s_ans(200, NULL, "[]");
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    CHECK(out.target_nf == NULL);
+
+    /* the BSF does not answer */
+    rows_clear();
+    nef_res_remove_all();
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsServInfo\":" SERV_INFO ",\"locationDependent\":true"));
+    res = out.res;
+    CHECK_STR("nbsf-management", out.service_name);
+    CHECK(res && nef_session_request_timeout(res, rows_stream()));
+    CHECK_INT(2, out.requests);
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    CHECK(out.target_nf == NULL);
+    s_reset();
+}
+
+/*
+ * TS 29.513 V19.7.0 clause 8.6.2.1: “The AF/NEF/MBSF performs discovery and selection of the PCF for an MBS session.”
+ * TS 29.513 V19.7.0 clause 8.6.2.1: “The AF/NEF/MBSF selects a PCF instance based on the available PCF instances (obtained from the NRF or locally configured in the NEF/MBSF) and depending on operator's policies.”
+ * The NEF discovers and selects the PCF instance for an MBS session: the one the BSF names where the MBS is location dependent and
+ * a PCF serves it already, otherwise one of the NRF discovery of the service npcf-mbspolicyauth.
+ */
+static void test_2757c28bb227_the_nef_selects_the_pcf_by_the_bsf_or_the_nrf(void)
+{
+    s_reset();
+    nef_self()->mbs_policy_authorization = true;
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsServInfo\":" SERV_INFO));
+    CHECK(out.service == OpenAPI_service_name_npcf_mbspolicyauth);
+    CHECK(out.target_nf == NULL);
+
+    nef_self()->mbs_pcf_binding_lookup = true;
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsServInfo\":" SERV_INFO ",\"locationDependent\":true"));
+    CHECK(out.service == OpenAPI_service_name_nbsf_management);
+    s_ans(200, NULL, "[{\"pcfId\":\"" PCF_NF_ID "\",\"bindLevel\":\"NF_INSTANCE\"}]");
+    CHECK(out.service == OpenAPI_service_name_npcf_mbspolicyauth);
+    CHECK_STR(PCF_NF_ID, out.target_nf);
+    s_reset();
+}
+
+static void test_59f7c7c3bf64_the_pcf_instance_is_selected_among_those_of_the_nrf(void)
+{
+    s_reset();
+    nef_self()->mbs_policy_authorization = true;
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsServInfo\":" SERV_INFO));
+    CHECK_INT(1, out.requests);
+    CHECK(out.service == OpenAPI_service_name_npcf_mbspolicyauth);
+    /* a discovery without a named instance: the NRF returns the PCF instances and the selection is made among them */
+    CHECK(out.target_nf == NULL);
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “At the reception of this HTTP POST request for MBS session creation”
+ * With the authorization of the PCF successful, or when the NEF does not interact with the PCF, the NEF requests the creation of the
+ * MBS session at the MB-SMF with the Nmbsmf_MBSSession API; the AF's identifier is not part of that request, and what the PCF
+ * returned is.
+ */
+static void test_7394e3ee48ce_the_nef_creates_the_session_at_the_mbsmf(void)
+{
+    s_reset();
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(""));
+    CHECK_INT(1, out.requests);
+    CHECK_STR("nmbsmf-mbssession", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_POST, out.method);
+    CHECK_STR("mbs-sessions", out.res0);
+    CHECK(out.res1 == NULL);
+    CHECK(jget(out.body, "afId", NULL) == NULL);
+    CHECK_STR("\"BROADCAST\"", jget(out.body, "mbsSession", "serviceType"));
+
+    s_reset();
+    nef_self()->mbs_policy_authorization = true;
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsServInfo\":" SERV_INFO));
+    s_ans(201, PCF_LOC, "{" SESSION_ID ",\"mbsServInfo\":" SERV_INFO ",\"areaSessPolId\":7,\"contactPcfInd\":true}");
+    CHECK_INT(2, out.requests);
+    CHECK_STR("nmbsmf-mbssession", out.service_name);
+    CHECK_STR("7", jget(out.body, "mbsSession", "areaSessionPolicyId"));
+    CHECK_STR("true", jget(out.body, "mbsSession", "contactPcfInd"));
+    s_reset();
+}
+
+/* ---------------------------------------------------------------- the creation: the answer to the AF */
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “Upon reception of a successful response from the MB-SMF and successful MBS session creation at the NEF, the NEF shall return a Nnef_MBSSession_Create response”
+ * After the MB-SMF has created the session the NEF answers 201 with the Location of the Individual MBS Session resource it created
+ * and the MbsSessionCreateRsp with the mbsSession; the AF is not answered before.
+ */
+static void test_2c216e0eecd9_the_creation_is_answered_201_with_the_location_and_the_session(void)
+{
+    nef_res_t *res = NULL;
+    char *location = NULL;
+
+    s_reset();
+    rows_clear_out();
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(""));
+    res = out.res;
+    CHECK_INT(0, sent.answers);
+    s_ans(201, MBSMF_LOC, MBSMF_ANSWER(""));
+    CHECK_INT(1, sent.answers);
+    CHECK_INT(201, sent.status);
+    location = res ? ogs_msprintf(NEF_SESSIONS_URI "%s", res->res_id) : NULL;
+    CHECK_STR(location ? location : "", sent.location);
+    CHECK_STR("\"BROADCAST\"", jget(sent.body, "mbsSession", "serviceType"));
+    CHECK(res && res->producer_uri && !strcmp(res->producer_uri, MBSMF_LOC));
+    if (location)
+        ogs_free(location);
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “Upon reception of a successful response from the MB-SMF and successful MBS session creation at the NEF, the NEF shall return a Nnef_MBSSession_Create response”
+ * The created session returned to the AF has the area session ID the MB-SMF assigned, within the 'areaSessionId' attribute, for a
+ * location dependent MBS.
+ */
+static void test_803b1102745b_the_area_session_id_of_the_mbsmf_is_in_the_created_session(void)
+{
+    s_reset();
+    create_direct(AF_CREATE(",\"locationDependent\":true"), MBSMF_ANSWER(",\"locationDependent\":true,\"areaSessionId\":5"));
+    CHECK_INT(201, sent.status);
+    CHECK_STR("5", jget(sent.body, "mbsSession", "areaSessionId"));
+    CHECK_STR("true", jget(sent.body, "mbsSession", "locationDependent"));
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “Upon reception of a successful response from the MB-SMF and successful MBS session creation at the NEF, the NEF shall return a Nnef_MBSSession_Create response”
+ * The created session returned to the AF has the ingress MB-UPF tunnel information within the 'ingressTunAddr' attribute where
+ * unicast transport is used over N6mb/Nmb9.
+ */
+static void test_f1cea8d69269_the_ingress_tunnel_address_of_the_mbsmf_is_in_the_created_session(void)
+{
+    s_reset();
+    create_direct(AF_CREATE(",\"ingressTunAddrReq\":true"),
+            MBSMF_ANSWER(",\"ingressTunAddr\":[{\"ipv4Addr\":\"192.0.2.1\",\"portNumber\":5000}]"));
+    CHECK_INT(201, sent.status);
+    CHECK_JSON("[{\"ipv4Addr\":\"192.0.2.1\",\"portNumber\":5000}]", jget(sent.body, "mbsSession", "ingressTunAddr"));
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “Upon reception of a successful response from the MB-SMF and successful MBS session creation at the NEF, the NEF shall return a Nnef_MBSSession_Create response”
+ * The creation response has the list of the MBS session status event reports within the "eventList" attribute, if available: the
+ * list the MB-SMF returned, and none where it returned none.
+ */
+static void test_822883ab03a0_the_event_list_of_the_mbsmf_is_in_the_creation_response(void)
+{
+    s_reset();
+    create_direct(AF_CREATE(""), "{\"mbsSession\":{\"serviceType\":\"BROADCAST\"," SESSION_ID "},\"eventList\":{\"eventReportList\":"
+            "[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\",\"broadcastDelStatus\":\"STARTED\"}]}}");
+    CHECK_INT(201, sent.status);
+    CHECK_JSON("{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\",\"broadcastDelStatus\":\"STARTED\"}]}",
+            jget(sent.body, "eventList", NULL));
+
+    s_reset();
+    create_direct(AF_CREATE(""), MBSMF_ANSWER(""));
+    CHECK_INT(201, sent.status);
+    CHECK(jget(sent.body, "eventList", NULL) == NULL);
+    s_reset();
+}
+
 int main(void)
 {
     if (rows_setup() != OGS_OK) {
@@ -379,7 +654,19 @@ int main(void)
 
     test_94e36f8e06f2_the_nef_interacts_with_the_pcf_only_when_it_decides_to();
     test_03d6824f136d_the_nef_creates_the_application_session_context_at_the_pcf();
+    test_d4346ead842c_the_creation_of_the_context_is_a_post_on_the_contexts_of_the_pcf();
+    test_47e57498435a_the_nef_allocates_the_tmgi_at_the_mbsmf_before_it_asks_the_pcf();
+    test_f4c2e4fed128_the_created_session_has_the_tmgi_that_was_allocated();
+    test_50248ff8b7ec_the_nef_uses_the_pcf_that_the_bsf_names();
+    test_a97b06c33a16_the_pcf_is_discovered_at_the_nrf_when_the_bsf_names_none();
+    test_2757c28bb227_the_nef_selects_the_pcf_by_the_bsf_or_the_nrf();
+    test_59f7c7c3bf64_the_pcf_instance_is_selected_among_those_of_the_nrf();
+    test_7394e3ee48ce_the_nef_creates_the_session_at_the_mbsmf();
 
+    test_2c216e0eecd9_the_creation_is_answered_201_with_the_location_and_the_session();
+    test_803b1102745b_the_area_session_id_of_the_mbsmf_is_in_the_created_session();
+    test_f1cea8d69269_the_ingress_tunnel_address_of_the_mbsmf_is_in_the_created_session();
+    test_822883ab03a0_the_event_list_of_the_mbsmf_is_in_the_creation_response();
 
 
 
