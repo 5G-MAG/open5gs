@@ -83,6 +83,33 @@ static void build_mbs_nf_info(ogs_sbi_nf_instance_t *smf, ogs_sbi_nf_instance_t 
         nf_info->mb_smf.tmgi_range[0].end.v = OGS_MAX_MBS_SERVICE_ID;
         nf_info->mb_smf.tmgi_range[0].plmn_id = plmn_id;
     }
+
+    /*
+     * The MB-SMF includes the TMGIs that the AFs are configured with in the NF profile it registers at the NRF: those of another PLMN
+     * than its own, whose range is there already, have a range of their own.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 6.18.
+     */
+    for (i = 0; i < SMF_MBS_MAX_ASSOCIATED_TMGI; i++) {
+        ogs_plmn_id_t associated_plmn;
+        uint32_t id;
+        int n;
+
+        if (!smf_mbs_associated_tmgi_at(i, &associated_plmn, &id))
+            break;
+        if (tmgi_plmn && memcmp(&associated_plmn, &plmn_id, OGS_PLMN_ID_LEN) == 0)
+            continue;
+        nf_info = ogs_sbi_nf_info_find(&mbs->nf_info_list, OpenAPI_nf_type_MB_SMF);
+        if (!nf_info)
+            nf_info = ogs_sbi_nf_info_add(&mbs->nf_info_list, OpenAPI_nf_type_MB_SMF);
+        ogs_assert(nf_info);
+        n = nf_info->mb_smf.num_of_tmgi_range;
+        if (n >= OGS_SBI_MAX_NUM_OF_TMGI_RANGE)
+            break;
+        nf_info->mb_smf.tmgi_range[n].start.v = id;
+        nf_info->mb_smf.tmgi_range[n].end.v = id;
+        nf_info->mb_smf.tmgi_range[n].plmn_id = associated_plmn;
+        nf_info->mb_smf.num_of_tmgi_range = n + 1;
+    }
 }
 
 /*

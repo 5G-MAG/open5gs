@@ -536,6 +536,67 @@ static bool discovery_matches(ogs_sbi_nf_instance_t *nf_instance, const ogs_plmn
  * TS 29.510 V19.8.0 clause 6.1.6.2.85: “The absence of this attribute and the taiRangeList attribute indicates that the MB-SMF can be selected for any TAI in the serving network.”
  * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If the Snssai(s) are also included, the NF services serving the DNN shall be available in the network slice(s) identified by the Snssai(s).”
  */
+/*
+ * The NOTE 3 of clause 6.18:
+ * TS 23.247 V19.3.0 clause 6.18: “The AFs are configured with TMGIs that are mapped to each other in NG-RAN, and the MB-SMF includes those TMGIs in the NF profile it registers at the NRF, and does not allocate those TMGIs to other MBS services.”
+ * The TMGIs of smf.mbsAssociatedTmgi that are in the PLMN of the MB-SMF are in its range already; one of another PLMN has a range of its own.
+ */
+static void test_24e53bf210ef_the_configured_tmgis_are_in_the_profile(void)
+{
+    ogs_sbi_nf_instance_t *mbs;
+    OpenAPI_nf_profile_t *profile;
+    const OpenAPI_mb_smf_info_t *info;
+    OpenAPI_map_t *entry;
+    OpenAPI_tmgi_range_t *range;
+
+    CHECK(smf_mbs_associated_tmgi_configure("0A0B0C"));
+    CHECK(smf_mbs_associated_tmgi_configure("99999-00000a"));
+    CHECK(smf_mbs_associated_tmgi_configure("00101-000010"));
+
+    smf_sbi_build_nf_instances();
+    mbs = smf_sbi_mbs_nf_instance();
+    CHECK(mbs != NULL);
+    profile = mbs ? ogs_nnrf_nfm_build_nf_profile(mbs, OpenAPI_service_name_NULL, NULL, false) : NULL;
+    CHECK(profile != NULL);
+    info = profile ? first_mb_smf_info(profile) : NULL;
+    CHECK(info != NULL);
+    if (info) {
+        CHECK(info->tmgi_range_list != NULL && info->tmgi_range_list->count == 2);
+        entry = info->tmgi_range_list && info->tmgi_range_list->first ? info->tmgi_range_list->first->data : NULL;
+        range = entry ? entry->value : NULL;
+        CHECK(range != NULL && range->plmn_id != NULL);
+        if (range && range->plmn_id) {
+            CHECK_STR("000000", range->mbs_service_id_start);
+            CHECK_STR("ffffff", range->mbs_service_id_end);
+            CHECK_STR("001", range->plmn_id->mcc);
+        }
+        entry = info->tmgi_range_list && info->tmgi_range_list->first && info->tmgi_range_list->first->next ?
+                info->tmgi_range_list->first->next->data : NULL;
+        range = entry ? entry->value : NULL;
+        CHECK(range != NULL && range->plmn_id != NULL);
+        if (range && range->plmn_id) {
+            CHECK_STR("00000a", range->mbs_service_id_start);
+            CHECK_STR("00000a", range->mbs_service_id_end);
+            CHECK_STR("999", range->plmn_id->mcc);
+            CHECK_STR("99", range->plmn_id->mnc);
+        }
+    }
+    if (profile)
+        ogs_nnrf_nfm_free_nf_profile(profile);
+    reset_nf_instances();
+
+    /* with none configured the profile has the one range */
+    smf_mbs_associated_tmgi_reset();
+    smf_sbi_build_nf_instances();
+    mbs = smf_sbi_mbs_nf_instance();
+    profile = mbs ? ogs_nnrf_nfm_build_nf_profile(mbs, OpenAPI_service_name_NULL, NULL, false) : NULL;
+    info = profile ? first_mb_smf_info(profile) : NULL;
+    CHECK(info != NULL && info->tmgi_range_list != NULL && info->tmgi_range_list->count == 1);
+    if (profile)
+        ogs_nnrf_nfm_free_nf_profile(profile);
+    reset_nf_instances();
+}
+
 static void test_mb_smf_info_kept_by_the_nrf(void)
 {
     ogs_sbi_nf_instance_t *mbs, *stored;
@@ -1824,6 +1885,7 @@ int main(void)
     test_registration_requests_of_the_mb_smf();
     test_no_mb_smf_without_the_nmbsmf_services();
     test_mb_smf_info_of_the_profile();
+    test_24e53bf210ef_the_configured_tmgis_are_in_the_profile();
     test_mb_smf_info_kept_by_the_nrf();
     test_mb_upf_info_kept_by_the_nrf();
     test_mb_upf_discovery_query();

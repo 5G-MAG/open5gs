@@ -240,6 +240,14 @@ typedef struct smf_context_s {
      * session, a TMGI that another MB-SMF allocated. On unless configured off. */
     bool mbs_accept_foreign_tmgi;
 
+    /* The TMGIs that the AFs are configured with and that NG-RAN maps to each other (smf.yaml `mbsAssociatedTmgi`) */
+    int num_of_mbs_associated_tmgi;
+    struct {
+        bool has_plmn;              /* false: the PLMN of the MB-SMF */
+        ogs_plmn_id_t plmn_id;
+        char mbs_service_id[7];     /* six hexadecimal digits, upper case */
+    } mbs_associated_tmgi[7];
+
     /* The grace period, in seconds, after which the SMF removes a UE that left all MBS service areas of a multicast MBS session
      * from it (smf.yaml `mbsOutsideAreaGraceTimer`); unset when not configured, and then the SMF does not remove the UE. 0 removes it
      * at once. Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.6 and 7.2.4.3.5. */
@@ -1546,6 +1554,19 @@ bool smf_mbs_policy_control_configure(const char *enabled, const char *failure_a
  * text. */
 bool smf_mbs_foreign_tmgi_configure(const char *value);
 bool smf_mbs_accepts_foreign_tmgi(void);
+/* The room of the profile at the NRF: the range of the PLMN of the MB-SMF, and a range for each TMGI of another PLMN (at most 8) */
+#define SMF_MBS_MAX_ASSOCIATED_TMGI     7
+/*
+ * The configuration smf.mbsAssociatedTmgi, one TMGI per call: six hexadecimal digits (the MBS Service ID, in the PLMN of the MB-SMF), or
+ * the PLMN (5 or 6 digits), a dash and the MBS Service ID. False is returned for any other text, a TMGI that is set already and a
+ * list that is full.
+ */
+bool smf_mbs_associated_tmgi_configure(const char *text);
+void smf_mbs_associated_tmgi_reset(void);
+/* Whether \p tmgi is one of those TMGIs (the MBS Service ID without regard to the case, and the PLMN) */
+bool smf_mbs_tmgi_is_associated(const ogs_tmgi_t *tmgi);
+/* The \p index-th TMGI of the list: its PLMN (that of the MB-SMF when the entry names none; false if it has none) and MBS Service ID */
+bool smf_mbs_associated_tmgi_at(int index, ogs_plmn_id_t *plmn_id, uint32_t *mbs_service_id);
 bool smf_mbs_tmgi_validity_configure(const char *value);
 int smf_mbs_tmgi_validity(void);
 /* Adds a TMGI that another MB-SMF allocated, as received in a Create request, to the TMGIs of this MB-SMF (it has no

@@ -753,8 +753,15 @@ smf_nmbsmf_foreign_tmgi_e smf_nmbsmf_accept_foreign_tmgi(const OpenAPI_ext_mbs_s
     ogs_assert(received);
     ogs_assert(tmgi);
 
-    if (is_multicast || !(session->is_location_dependent && session->location_dependent) ||
-            !smf_mbs_accepts_foreign_tmgi())
+    /*
+     * A TMGI of smf.mbsAssociatedTmgi is accepted without prior allocation, for a session location dependent or not; any other TMGI
+     * keeps the policy of the foreign TMGIs.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 6.18.
+     */
+    if (is_multicast)
+        return SMF_NMBSMF_FOREIGN_TMGI_NOT_ACCEPTED;
+    if (!smf_mbs_tmgi_is_associated(received) &&
+            (!(session->is_location_dependent && session->location_dependent) || !smf_mbs_accepts_foreign_tmgi()))
         return SMF_NMBSMF_FOREIGN_TMGI_NOT_ACCEPTED;
 
     *tmgi = smf_tmgi_add_foreign(received, &invalid);

@@ -7635,6 +7635,148 @@ static void test_foreign_tmgi(void)
     OpenAPI_ext_mbs_session_free(plain);
 }
 
+/*
+ * TS 23.247 V19.3.0 clause 6.18: “The MB-SMF should be able to accept MBS session creation with TMGIs without prior allocation of those TMGIs.”
+ * The NOTE 3 of that clause:
+ * TS 23.247 V19.3.0 clause 6.18: “The AFs are configured with TMGIs that are mapped to each other in NG-RAN, and the MB-SMF includes those TMGIs in the NF profile it registers at the NRF, and does not allocate those TMGIs to other MBS services.”
+ * The TMGIs are those of smf.mbsAssociatedTmgi. A Create of a broadcast MBS session, location dependent or not, with one of them is
+ * accepted without allocation; they are never allocated to other services; any other TMGI that no allocation made is still unknown
+ * to a session that is not location dependent (TS 29.532 V19.3.0 clause 6.2.7.3: UNKNOWN_TMGI).
+ */
+static void test_24e53bf210ef_a_configured_tmgi_is_accepted_without_allocation(void)
+{
+    static const char loc_dep[] = "{\"serviceType\":\"BROADCAST\",\"locationDependent\":true}";
+    static const char not_loc_dep[] = "{\"serviceType\":\"BROADCAST\"}";
+    OpenAPI_ext_mbs_session_t *dep, *plain;
+    ogs_tmgi_t received, other, *tmgi = NULL;
+    ogs_plmn_id_t plmn;
+    cJSON *json;
+    int count = smf_tmgi_count();
+    char *id;
+
+    json = cJSON_Parse(loc_dep);
+    dep = OpenAPI_ext_mbs_session_parseFromJSON(json);
+    cJSON_Delete(json);
+    json = cJSON_Parse(not_loc_dep);
+    plain = OpenAPI_ext_mbs_session_parseFromJSON(json);
+    cJSON_Delete(json);
+    CHECK(dep && plain);
+    if (!dep || !plain) return;
+
+    ogs_plmn_id_build(&plmn, 1, 1, 2);
+    memset(&received, 0, sizeof(received));
+    received.mbs_service_id = (char *)"0A0B0C";
+    memcpy(&received.plmn_id, &plmn, sizeof(plmn));
+    other = received;
+    other.mbs_service_id = (char *)"0A0B0D";
+
+    /* none is configured: the TMGI of a session that is not location dependent is not accepted (the policy is on) */
+    CHECK(smf_mbs_accepts_foreign_tmgi());
+    CHECK(!smf_mbs_tmgi_is_associated(&received));
+    CHECK(smf_nmbsmf_accept_foreign_tmgi(plain, &received, false, &tmgi) == SMF_NMBSMF_FOREIGN_TMGI_NOT_ACCEPTED);
+
+    /* what the configuration takes: the service ID alone (the PLMN of the MB-SMF), or the PLMN, a dash and the service ID */
+    CHECK(!smf_mbs_associated_tmgi_configure(NULL) && !smf_mbs_associated_tmgi_configure("") &&
+            !smf_mbs_associated_tmgi_configure("0A0B0") && !smf_mbs_associated_tmgi_configure("0A0B0CD") &&
+            !smf_mbs_associated_tmgi_configure("0A0B0G") && !smf_mbs_associated_tmgi_configure("0101-0A0B0C") &&
+            !smf_mbs_associated_tmgi_configure("0010x-0A0B0C") && !smf_mbs_associated_tmgi_configure("00101-0A0B0"));
+    CHECK(smf_mbs_associated_tmgi_configure("0a0b0c"));
+    CHECK(!smf_mbs_associated_tmgi_configure("0A0B0C"));           /* the same one twice */
+    CHECK(smf_mbs_associated_tmgi_configure("99999-000001"));
+    CHECK(smf_mbs_associated_tmgi_configure("310260-000002"));
+
+    CHECK(smf_mbs_tmgi_is_associated(&received));
+    received.mbs_service_id = (char *)"0a0b0C";                   /* the case of the digits makes no difference */
+    CHECK(smf_mbs_tmgi_is_associated(&received));
+    received.mbs_service_id = (char *)"0A0B0C";
+    other.mbs_service_id = (char *)"0A0B0D";
+    CHECK(!smf_mbs_tmgi_is_associated(&other));
+    received.mbs_service_id = (char *)"000001";
+    CHECK(!smf_mbs_tmgi_is_associated(&received));                 /* the PLMN is 001 01, the entry has 999 99 */
+    ogs_plmn_id_build(&received.plmn_id, 999, 99, 2);
+    CHECK(smf_mbs_tmgi_is_associated(&received));
+    received.mbs_service_id = (char *)"000002";
+    ogs_plmn_id_build(&received.plmn_id, 310, 260, 3);
+    CHECK(smf_mbs_tmgi_is_associated(&received));
+    ogs_plmn_id_build(&received.plmn_id, 310, 26, 2);
+    CHECK(!smf_mbs_tmgi_is_associated(&received));                 /* the length of the MNC tells the PLMNs apart */
+    received.mbs_service_id = (char *)"000001";
+    ogs_plmn_id_build(&received.plmn_id, 999, 99, 2);
+    CHECK(smf_mbs_tmgi_is_associated(&received));
+    CHECK(smf_mbs_associated_tmgi_configure("00101-000003"));      /* PLMN 001 01 (two digits) */
+    received.mbs_service_id = (char *)"000003";
+    ogs_plmn_id_build(&received.plmn_id, 1, 1, 2);
+    CHECK(smf_mbs_tmgi_is_associated(&received));
+    ogs_plmn_id_build(&received.plmn_id, 1, 1, 3);                 /* PLMN 001 001 (three digits) has the same MNC value */
+    CHECK(!smf_mbs_tmgi_is_associated(&received));
+    received.mbs_service_id = (char *)"0A0B0C";
+    memcpy(&received.plmn_id, &plmn, sizeof(plmn));
+
+    /* accepted for a session that is not location dependent, and for one that is, whatever the policy of the foreign TMGIs */
+    CHECK(smf_nmbsmf_accept_foreign_tmgi(plain, &received, false, &tmgi) == SMF_NMBSMF_FOREIGN_TMGI_ACCEPTED);
+    CHECK(tmgi != NULL && smf_tmgi_count() == count + 1);
+    if (tmgi) {
+        CHECK_STR("0A0B0C", tmgi->mbs_service_id);
+        CHECK(tmgi->expiration_time == NULL && !smf_tmgi_is_expired(tmgi));
+        smf_tmgi_deallocate(tmgi);
+    }
+    tmgi = NULL;
+    CHECK(smf_mbs_foreign_tmgi_configure("false"));
+    CHECK(smf_nmbsmf_accept_foreign_tmgi(plain, &received, false, &tmgi) == SMF_NMBSMF_FOREIGN_TMGI_ACCEPTED);
+    if (tmgi) smf_tmgi_deallocate(tmgi);
+    tmgi = NULL;
+    CHECK(smf_nmbsmf_accept_foreign_tmgi(dep, &received, false, &tmgi) == SMF_NMBSMF_FOREIGN_TMGI_ACCEPTED);
+    if (tmgi) smf_tmgi_deallocate(tmgi);
+    tmgi = NULL;
+    CHECK(smf_mbs_foreign_tmgi_configure("true"));
+    CHECK(smf_tmgi_count() == count);
+
+    /* not for a multicast session (the sentence is about broadcast MBS sessions), and not for a TMGI that is not configured */
+    CHECK(smf_nmbsmf_accept_foreign_tmgi(plain, &received, true, &tmgi) == SMF_NMBSMF_FOREIGN_TMGI_NOT_ACCEPTED);
+    CHECK(smf_nmbsmf_accept_foreign_tmgi(plain, &other, false, &tmgi) == SMF_NMBSMF_FOREIGN_TMGI_NOT_ACCEPTED);
+    CHECK(tmgi == NULL && smf_tmgi_count() == count);
+
+    /* a configured TMGI is not allocated to another service */
+    id = smf_tmgi_pick_mbs_service_id(&smf_self()->tmgi_list, &plmn, 0x0A0B0C);
+    CHECK_STR("0A0B0D", id);
+    if (id) ogs_free(id);
+    id = smf_tmgi_pick_mbs_service_id(&smf_self()->tmgi_list, &plmn, 0x0A0B0D);
+    CHECK_STR("0A0B0D", id);
+    if (id) ogs_free(id);
+    /* the one of another PLMN does not hold the ID of this PLMN back (an entry names its PLMN) */
+    id = smf_tmgi_pick_mbs_service_id(&smf_self()->tmgi_list, &plmn, 0x000001);
+    CHECK_STR("000001", id);
+    if (id) ogs_free(id);
+    ogs_plmn_id_build(&plmn, 999, 99, 2);
+    id = smf_tmgi_pick_mbs_service_id(&smf_self()->tmgi_list, &plmn, 0x000001);
+    CHECK_STR("000002", id);                                        /* 000001 is held back here, 000002 is of the other PLMN */
+    if (id) ogs_free(id);
+
+    smf_mbs_associated_tmgi_reset();
+    ogs_plmn_id_build(&plmn, 1, 1, 2);
+    CHECK(!smf_mbs_tmgi_is_associated(&received));
+    id = smf_tmgi_pick_mbs_service_id(&smf_self()->tmgi_list, &plmn, 0x0A0B0C);
+    CHECK_STR("0A0B0C", id);
+    if (id) ogs_free(id);
+
+    /* the number of TMGIs that the profile at the NRF has room for */
+    {
+        char text[16];
+        int i, added = 0;
+
+        for (i = 0; i < 20; i++) {
+            snprintf(text, sizeof(text), "99999-%06X", i + 16);
+            if (smf_mbs_associated_tmgi_configure(text))
+                added++;
+        }
+        CHECK(added == SMF_MBS_MAX_ASSOCIATED_TMGI);
+        smf_mbs_associated_tmgi_reset();
+    }
+
+    OpenAPI_ext_mbs_session_free(dep);
+    OpenAPI_ext_mbs_session_free(plain);
+}
+
 /* TS 29.571 V18.12.0 MbsFsaId, pattern '^[A-Fa-f0-9]{6}$' (Create and Update check the entries alike) */
 static void test_fsa_id_pattern(void)
 {
@@ -14395,6 +14537,7 @@ int main(void)
     test_fsa_id_list();
     test_fsa_ids_from_configuration();
     test_foreign_tmgi();
+    test_24e53bf210ef_a_configured_tmgi_is_accepted_without_allocation();
     test_fsa_id_pattern();
     test_context_create_optional_ids();
     test_date_time();

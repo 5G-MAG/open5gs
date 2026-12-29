@@ -1249,6 +1249,31 @@ int smf_context_parse_config(void)
                         ogs_error("`smf.mbsAcceptForeignTmgi` [%s] is not true or false", value ? value : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbsAssociatedTmgi")) {
+                    /* The TMGIs the AFs are configured with are the entries of this list.
+                     * Basis: 3GPP TS 23.247 V19.3.0, clause 6.18. */
+                    ogs_yaml_iter_t tmgi_iter;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &tmgi_iter);
+                    if (ogs_yaml_iter_type(&tmgi_iter) == YAML_MAPPING_NODE) {
+                        ogs_error("`smf.mbsAssociatedTmgi` is a list of TMGIs");
+                        return OGS_ERROR;
+                    }
+                    do {
+                        const char *value = NULL;
+
+                        if (ogs_yaml_iter_type(&tmgi_iter) == YAML_SEQUENCE_NODE) {
+                            if (!ogs_yaml_iter_next(&tmgi_iter))
+                                break;
+                        }
+                        value = ogs_yaml_iter_value(&tmgi_iter);
+                        if (!smf_mbs_associated_tmgi_configure(value)) {
+                            ogs_error("`smf.mbsAssociatedTmgi` entry [%s] is not an MBS Service ID or a PLMN, a dash and an "
+                                    "MBS Service ID, is repeated, or is more than %d", value ? value : "",
+                                    SMF_MBS_MAX_ASSOCIATED_TMGI);
+                            return OGS_ERROR;
+                        }
+                    } while (ogs_yaml_iter_type(&tmgi_iter) == YAML_SEQUENCE_NODE);
                 } else if (!strcmp(smf_key, "mbsTmgiValidity")) {
                     /* [Implementation-defined] Jaime (UPV): The MB-SMF sets the expiration time of the TMGIs it
                      * allocates or refreshes; no clause names a value, so it is this key, in seconds. */
@@ -4888,6 +4913,8 @@ int smf_tmgi_count(void)
  * Starting at "start", returns the first 6-digit MBS Service ID (000000 to FFFFFF, wrapping) that no TMGI of
  * tmgi_list with the same PLMN carries, or NULL when every value is taken. With fewer TMGIs than values it
  * ends after at most one step per TMGI. */
+static bool id_is_associated(const ogs_plmn_id_t *plmn_id, const char *mbs_service_id);
+
 char *smf_tmgi_pick_mbs_service_id(
         ogs_list_t *tmgi_list, const ogs_plmn_id_t *plmn_id, uint32_t start)
 {
@@ -4904,7 +4931,12 @@ char *smf_tmgi_pick_mbs_service_id(
 
         ogs_assert(mbs_service_id);
 
+        /* a TMGI that the AFs are configured with is not allocated to another service */
+        in_use = id_is_associated(plmn_id, mbs_service_id);
+
         ogs_list_for_each(tmgi_list, tmgi) {
+            if (in_use)
+                break;
             if (tmgi->mbs_service_id &&
                 ogs_plmn_id_mcc(&tmgi->plmn_id) == ogs_plmn_id_mcc(plmn_id) &&
                 ogs_plmn_id_mnc(&tmgi->plmn_id) == ogs_plmn_id_mnc(plmn_id) &&
@@ -4970,6 +5002,122 @@ bool smf_mbs_foreign_tmgi_configure(const char *value)
 bool smf_mbs_accepts_foreign_tmgi(void)
 {
     return self.mbs_accept_foreign_tmgi;
+}
+
+static bool same_plmn(const ogs_plmn_id_t *a, const ogs_plmn_id_t *b)
+{
+    return ogs_plmn_id_mcc(a) == ogs_plmn_id_mcc(b) && ogs_plmn_id_mnc(a) == ogs_plmn_id_mnc(b) &&
+        ogs_plmn_id_mnc_len(a) == ogs_plmn_id_mnc_len(b);
+}
+
+/* Six hexadecimal digits, in upper case, in \p out (7 bytes) */
+static bool service_id_text(const char *text, char *out)
+{
+    int i;
+
+    if (!text || strlen(text) != 6)
+        return false;
+    for (i = 0; i < 6; i++) {
+        if (!isxdigit((unsigned char)text[i]))
+            return false;
+        out[i] = toupper((unsigned char)text[i]);
+    }
+    out[6] = '\0';
+    return true;
+}
+
+bool smf_mbs_associated_tmgi_configure(const char *text)
+{
+    char id[7];
+    const char *dash = text ? strchr(text, '-') : NULL;
+    bool has_plmn = false;
+    ogs_plmn_id_t plmn_id;
+    int i;
+
+    if (!text || self.num_of_mbs_associated_tmgi >= SMF_MBS_MAX_ASSOCIATED_TMGI)
+        return false;
+
+    memset(&plmn_id, 0, sizeof(plmn_id));
+    if (dash) {
+        size_t n = dash - text;
+        char digits[7];
+        int mcc, mnc;
+
+        if ((n != 5 && n != 6) || !service_id_text(dash + 1, id))
+            return false;
+        memcpy(digits, text, n);
+        digits[n] = '\0';
+        for (i = 0; i < (int)n; i++)
+            if (!isdigit((unsigned char)digits[i]))
+                return false;
+        mcc = (digits[0] - '0') * 100 + (digits[1] - '0') * 10 + (digits[2] - '0');
+        mnc = atoi(digits + 3);
+        ogs_plmn_id_build(&plmn_id, mcc, mnc, n - 3);
+        has_plmn = true;
+    } else if (!service_id_text(text, id)) {
+        return false;
+    }
+
+    for (i = 0; i < self.num_of_mbs_associated_tmgi; i++)
+        if (!strcmp(self.mbs_associated_tmgi[i].mbs_service_id, id) &&
+                self.mbs_associated_tmgi[i].has_plmn == has_plmn &&
+                (!has_plmn || same_plmn(&self.mbs_associated_tmgi[i].plmn_id, &plmn_id)))
+            return false;
+
+    i = self.num_of_mbs_associated_tmgi++;
+    self.mbs_associated_tmgi[i].has_plmn = has_plmn;
+    self.mbs_associated_tmgi[i].plmn_id = plmn_id;
+    memcpy(self.mbs_associated_tmgi[i].mbs_service_id, id, sizeof(id));
+    return true;
+}
+
+void smf_mbs_associated_tmgi_reset(void)
+{
+    self.num_of_mbs_associated_tmgi = 0;
+    memset(self.mbs_associated_tmgi, 0, sizeof(self.mbs_associated_tmgi));
+}
+
+bool smf_mbs_associated_tmgi_at(int index, ogs_plmn_id_t *plmn_id, uint32_t *mbs_service_id)
+{
+    ogs_assert(plmn_id);
+    ogs_assert(mbs_service_id);
+
+    if (index < 0 || index >= self.num_of_mbs_associated_tmgi)
+        return false;
+    if (self.mbs_associated_tmgi[index].has_plmn)
+        *plmn_id = self.mbs_associated_tmgi[index].plmn_id;
+    else if (!smf_tmgi_own_plmn(plmn_id))
+        return false;
+    *mbs_service_id = (uint32_t)strtoul(self.mbs_associated_tmgi[index].mbs_service_id, NULL, 16);
+    return true;
+}
+
+/*
+ * The AFs are configured with TMGIs that are mapped to each other in NG-RAN, and the MB-SMF does not allocate those TMGIs to other MBS
+ * services.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 6.18.
+ */
+static bool id_is_associated(const ogs_plmn_id_t *plmn_id, const char *mbs_service_id)
+{
+    int i;
+
+    for (i = 0; i < self.num_of_mbs_associated_tmgi; i++) {
+        ogs_plmn_id_t entry;
+        uint32_t id;
+
+        if (!smf_mbs_associated_tmgi_at(i, &entry, &id) || !same_plmn(&entry, plmn_id))
+            continue;
+        if (!ogs_strcasecmp(self.mbs_associated_tmgi[i].mbs_service_id, mbs_service_id))
+            return true;
+    }
+    return false;
+}
+
+bool smf_mbs_tmgi_is_associated(const ogs_tmgi_t *tmgi)
+{
+    ogs_assert(tmgi);
+
+    return tmgi->mbs_service_id && id_is_associated(&tmgi->plmn_id, tmgi->mbs_service_id);
 }
 
 bool smf_mbs_tmgi_validity_configure(const char *value)
