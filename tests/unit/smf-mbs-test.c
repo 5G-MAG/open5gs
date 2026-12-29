@@ -2354,7 +2354,7 @@ static void test_enforced_bit_rates(void)
     CHECK(detail && strstr(detail, "mbsSessionAmbr") != NULL);
 }
 
-static void test_update(void)
+static void test_1f974b9d142b_update(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_mbs_update_t update;
@@ -3428,7 +3428,7 @@ static void test_mbs_comm_notification(void)
  * dependent broadcast MBS session" and "the n2MbsInfoChangeInd IE set to "true" or "false""; the resource is
  * mbs-contexts/{mbsContextRef}/update (table 6.5.3.2.4.1-1, POST). */
 
-static void test_context_update_request(void)
+static void test_98d31e9d77ec_context_update_request(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_mbs_amf_t *amf;
@@ -8229,7 +8229,7 @@ static void test_7ba40fb27217_the_mb_upfs_that_serve_the_whole_area(void)
 /* TS 23.247 V18.8.0 cl. 7.1.1.3: "Deployment of dynamic PCC is optional." The MB-SMF contacts a PCF only when the
  * operator enables it, and the action for MBS_POLICY_CONTEXT_DENIED has no default (TS 29.537 cl. 5.2.2.2.2: "based
  * on the internally configured failure actions"). */
-static void test_mbs_policy_control_config(void)
+static void test_0ba1128ca3ca_mbs_policy_control_config(void)
 {
     smf_mbs_pcf_failure_action_e action = SMF_MBS_PCF_FAILURE_ACTION_ALLOW;
 
@@ -8432,7 +8432,7 @@ static void check_answer(smf_mbs_pcf_op_e op, int status, const char *cause, smf
     }
 }
 
-static void test_mbs_pcf_classify(void)
+static void test_17086d750472_mbs_pcf_classify(void)
 {
     const smf_mbs_pcf_op_e c = SMF_MBS_PCF_OP_CREATE, u = SMF_MBS_PCF_OP_UPDATE, d = SMF_MBS_PCF_OP_DELETE;
     const smf_mbs_pcf_failure_action_e rej = SMF_MBS_PCF_FAILURE_ACTION_REJECT, all = SMF_MBS_PCF_FAILURE_ACTION_ALLOW;
@@ -8475,7 +8475,7 @@ static void test_mbs_pcf_classify(void)
 
 /* TS 29.537 cl. 5.2.2.2.2 step 1: mbsSessionId, mbsServInfo "if available", suppFeat and areaSessPolId for an MBS session
  * of a location-dependent service, dnn and snssai */
-static void test_mbs_pcf_create_request(void)
+static void test_68a9af2222f6_a6b377930429_e8a02b7d782a_d7f3c9cfe0a0_24d45c685c3e_mbs_pcf_create_request(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_sbi_request_t *request;
@@ -8822,7 +8822,7 @@ static bool wanted_with(smf_mbs_sess_t *mbs_sess, const char *path1, const char 
     return wanted;
 }
 
-static void test_mbs_pcf_update(void)
+static void test_2349af78bb4a_291ed2f61516_mbs_pcf_update(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     const char *new_info = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}";
@@ -8898,7 +8898,7 @@ static void test_mbs_pcf_update(void)
 
 /* TS 23.247 V18.8.0 clause 7.1.1.5: the release of the MBS session goes on after the Npcf_MBSPolicyControl_Delete,
  * also when the consumer that asked for it is gone (no stream to answer) */
-static void test_mbs_pcf_release_continue(void)
+static void test_be059d2097c4_mbs_pcf_release_continue(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     ogs_pool_id_t id;
@@ -14754,7 +14754,7 @@ int main(void)
     test_media_component_takes_its_qos_from_mbs_qos_req();
     test_enforced_bit_rates();
     test_json_patch();
-    test_update();
+    test_1f974b9d142b_update();
     test_flow_sdf_filters();
     test_representation_leaves_out_write_only_attributes();
     test_update_reduced_area();
@@ -14770,7 +14770,7 @@ int main(void)
     test_unicast_tunnel_modification();
     test_drop_until_dl_tunnels();
     test_deactivation_stops_forwarding();
-    test_context_update_request();
+    test_98d31e9d77ec_context_update_request();
     test_shared_delivery_of_a_multicast_session();
     test_context_update_takes_the_part_of_its_area_session_id();
     test_a0bc91b02cfd_the_distribution_setup_response_gives_the_areas_of_the_session();
@@ -14841,14 +14841,14 @@ int main(void)
     test_50541ee9eb58_mb_upf_is_selected_by_the_service_area();
     test_7ba40fb27217_mb_upf_selection_by_service_area();
     test_7ba40fb27217_the_mb_upfs_that_serve_the_whole_area();
-    test_mbs_policy_control_config();
+    test_0ba1128ca3ca_mbs_policy_control_config();
     test_npcf_mbspolicycontrol_messages();
-    test_mbs_pcf_classify();
-    test_mbs_pcf_create_request();
+    test_17086d750472_mbs_pcf_classify();
+    test_68a9af2222f6_a6b377930429_e8a02b7d782a_d7f3c9cfe0a0_24d45c685c3e_mbs_pcf_create_request();
     test_area_session_policy_id();
     test_associated_session_id();
     test_intended_service_area();
-    test_mbs_pcf_update();
+    test_2349af78bb4a_291ed2f61516_mbs_pcf_update();
     test_34b92d001c84_a_false_indication_means_that_the_pcf_is_not_contacted();
     test_6259e482cfad_the_indication_says_whether_the_pcf_is_contacted();
     test_c0e19bf8ed08_a_true_indication_means_that_the_pcf_is_contacted();
@@ -14856,7 +14856,7 @@ int main(void)
     test_90dd42edfd7e_the_mb_smf_contacts_the_pcf_on_the_indication_or_on_its_own_decision();
     test_002302b75472_the_mb_smf_requests_the_creation_of_the_association_with_the_session_parameters();
     test_401ccc48f6c7_the_create_has_the_area_session_policy_id_of_a_location_dependent_session();
-    test_mbs_pcf_release_continue();
+    test_be059d2097c4_mbs_pcf_release_continue();
     test_mbs_data_answer_in_every_session_state();
     test_mbs_data_answer_failed_or_late();
     test_mbs_data_subscription_request();

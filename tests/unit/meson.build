@@ -325,6 +325,15 @@ smf_mbs_unit_exe = executable('smf-mbs',
 
 test('smf-mbs', smf_mbs_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_nmbsmf_api_unit_exe = executable('smf-mbs-nmbsmf-api',
+    sources : files('smf-mbs-nmbsmf-api-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-nmbsmf-api', smf_mbs_nmbsmf_api_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_legs_unit_exe = executable('smf-mbs-legs',
     sources : files('smf-mbs-legs-test.c'),
     include_directories : include_directories('../../src/smf'),
