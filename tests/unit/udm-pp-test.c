@@ -576,8 +576,8 @@ static void test_cf9f3035a308_the_requests_that_the_service_does_not_take(void)
 
 int main(void)
 {
-    char dir[] = "/tmp/udm-pp-test-XXXXXX";
-    char path[96];
+    char dir[96] = "/tmp/udm-pp-test-XXXXXX";
+    char path[128];
     FILE *fp;
     const char *argv[] = { "udm-pp", "-c", path, NULL };
     const char *tmp = getenv("TMPDIR");

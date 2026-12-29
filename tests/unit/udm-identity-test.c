@@ -387,8 +387,8 @@ static void test_the_context_of_a_request_goes_with_the_request(void)
 
 int main(void)
 {
-    char dir[] = "/tmp/udm-identity-test-XXXXXX";
-    char path[64];
+    char dir[96] = "/tmp/udm-identity-test-XXXXXX";
+    char path[128];
     FILE *fp;
     const char *argv[] = { "udm-identity", "-c", path, NULL };
     const char *tmp = getenv("TMPDIR");
