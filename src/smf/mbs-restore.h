@@ -106,14 +106,15 @@ void smf_mbs_nf_restarted(ogs_sbi_nf_instance_t *nf_instance);
  * the mbsContextRef of the context. Otherwise, and when that Update cannot be sent, the Create above is used. */
 
 /* The AMF set of an instance (known false when the instance is not an AMF known to this MB-SMF) and an alternative
- * registered AMF instance of the set other than \p not_instance_id (NULL: none), replaceable for a test that has no NRF
- * (NULL: the real ones). */
+ * registered AMF instance of the set other than \p not_instance_id (NULL: none), without a context of \p mbs_sess if that is
+ * given, replaceable for a test that has no NRF (NULL: the real ones). */
 void smf_mbs_set_amf_set_lookup(bool (*set_of)(const char *, smf_mbs_amf_set_t *),
-        const char *(*alternative)(const smf_mbs_amf_set_t *, const char *not_instance_id));
+        const char *(*alternative)(const smf_mbs_amf_set_t *, const char *not_instance_id, const smf_mbs_sess_t *mbs_sess));
 
 /* The two above */
 bool smf_mbs_amf_set_of(const char *nf_instance_id, smf_mbs_amf_set_t *set);
-const char *smf_mbs_alternative_amf(const smf_mbs_amf_set_t *set, const char *not_instance_id);
+const char *smf_mbs_alternative_amf(const smf_mbs_amf_set_t *set, const char *not_instance_id,
+        const smf_mbs_sess_t *mbs_sess);
 
 /* Whether two AMF instances are in the same AMF set: both known, the same amfSetId and amfRegionId, and the same PLMN
  * when both profiles give one. */

@@ -36,6 +36,9 @@ int smf_mbs_sess_create_contexts(smf_mbs_sess_t *mbs_sess);
 /* Whether the discovery, or a Create, of the session has no answer yet */
 bool smf_mbs_sess_awaits_amf(const smf_mbs_sess_t *mbs_sess);
 
+/* Whether the AMF instance has a context of the session, or is asked for one */
+bool smf_mbs_sess_has_amf(const smf_mbs_sess_t *mbs_sess, const char *nf_instance_id);
+
 /* Whether each TAI of the MBS service area has an AMF among those of the session */
 bool smf_mbs_sess_area_has_amfs(smf_mbs_sess_t *mbs_sess);
 

@@ -6201,7 +6201,7 @@ static bool fake_amf_set_of(const char *id, smf_mbs_amf_set_t *set)
     return false;
 }
 
-static const char *fake_alternative_amf(const smf_mbs_amf_set_t *set, const char *not_id)
+static const char *fake_alternative_amf(const smf_mbs_amf_set_t *set, const char *not_id, const smf_mbs_sess_t *mbs_sess)
 {
     int i;
 

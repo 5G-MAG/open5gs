@@ -156,9 +156,12 @@ bool smf_mbs_sess_area_has_amfs(smf_mbs_sess_t *mbs_sess)
     return uncovered == 0;
 }
 
-static bool session_has_amf(const smf_mbs_sess_t *mbs_sess, const char *nf_instance_id)
+bool smf_mbs_sess_has_amf(const smf_mbs_sess_t *mbs_sess, const char *nf_instance_id)
 {
     smf_mbs_amf_t *amf = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(nf_instance_id);
 
     ogs_list_for_each(&mbs_sess->amf_list, amf)
         if (amf->nf_instance_id && strcmp(amf->nf_instance_id, nf_instance_id) == 0)
@@ -190,7 +193,7 @@ static ogs_sbi_nf_instance_t *best_amf(const smf_mbs_sess_t *mbs_sess, const are
         if (nf_instance->nf_type != OpenAPI_nf_type_AMF || !nf_instance->id ||
                 nf_instance->nf_status != OpenAPI_nf_status_REGISTERED ||
                 !ogs_sbi_nf_service_find_by_name(nf_instance, OpenAPI_service_name_namf_mbs_bc) ||
-                session_has_amf(mbs_sess, nf_instance->id))
+                smf_mbs_sess_has_amf(mbs_sess, nf_instance->id))
             continue;
         for (i = 0; i < tais->num; i++)
             if (!tais->covered[i] && ogs_sbi_amf_serves_tai(nf_instance, &tais->tai[i]))

@@ -447,6 +447,57 @@ static void test_broadcast_transport_of_each_amf(void)
     release_session();
 }
 
+#define NF_STATUS "/nnrf-nfm/v1/nf-status-notify"
+#define NF_STATUS_BODY(event, n, more) "{\"event\":\"" event "\",\"nfInstanceUri\":\"http://127.0.0.10:7777/nnrf-nfm/v1/nf-instances/" \
+    AMF_ID(n) "\"" more "}"
+#define AMF_FAILS(n) receive_request("POST", NF_STATUS, NF_STATUS_BODY("NF_DEREGISTERED", n, ""), NULL)
+#define AMF_REGISTERS(n, tais) receive_request("POST", NF_STATUS, \
+        NF_STATUS_BODY("NF_REGISTERED", n, ",\"nfProfile\":" AMF_OF_SET_5(n, tais)), NULL)
+#define AMF_OF_SET_5(n, tais) "{\"nfInstanceId\":\"" AMF_ID(n) "\",\"nfType\":\"AMF\",\"nfStatus\":\"REGISTERED\"," \
+    "\"ipv4Addresses\":[\"127.0.1." n "\"],\"amfInfo\":{\"amfRegionId\":\"02\",\"amfSetId\":\"005\",\"guamiList\":[{" \
+    PLMN ",\"amfId\":\"02014" n "\"}],\"taiList\":[" tais "]},\"nfServiceList\":{" SERVICE("namf-mbs-bc", n) "}}"
+
+/* TS 23.527 V19.5.0 clause 8.3.2.4: “The MB-SMF selects an alternative AMF pertaining to the same AMF set using the Binding Indication
+ * provided by the old AMF or using the NF profile of the old AMF.” The AMFs 1 and 2 have the MBS session, each one for its TAIs: the
+ * context of the AMF 2 goes to the AMF 3, with the MB-UPF that it had, and to nobody when there is no other one. */
+static void test_context_that_goes_to_another_amf(void)
+{
+    sent_request_t *request = NULL;
+    char uri[128], body[384];
+    cJSON *json = NULL;
+
+    create_session("BROADCAST", AREA(TAI("1") "," TAI("2") "," TAI("3")));
+    amfs_found("namf-mbs-bc", SEARCH_RESULT(AMF_OF_SET_5("1", TAI("1")) "," AMF_OF_SET_5("2", TAI("2") "," TAI("3"))));
+    request = request_to_amf("POST", "2", CONTEXTS);
+    ogs_assert(request);
+    json = sent_json(request);
+    ogs_cpystrn(uri, strstr(jpath(json, "notifyUri")->valuestring, "/namf-mbs-bc"), sizeof(uri));
+    cJSON_Delete(json);
+    amf_accepts("1", RAN("000001"), 0x11);
+    amf_accepts("2", RAN("000002"), 0x12);
+    mb_upf_accepts_all();
+    AMF_REGISTERS("3", TAI("2") "," TAI("3"));
+    forget_sent();
+
+    AMF_FAILS("2");
+    CHECK(num_of_sent == 1);
+    request = request_to_amf("POST", "3", CONTEXTS "/22/update");
+    CHECK(request && c_teid_of_transfer(request) == c_teid[8]);
+    if (request)
+        answer_sent(request, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+    ogs_snprintf(body, sizeof(body), "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"999\","
+            "\"mnc\":\"70\"}}},\"operationEvents\":[{\"opEventType\":\"AMF_CHANGE\",\"amfId\":\"" AMF_ID("3") "\"}]}", service_id);
+    CHECK(receive_request("POST", uri, body, NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(num_of_sent == 1 && num_of_pfcp_sent == 0);
+    forget_sent();
+
+    AMF_FAILS("3");
+    CHECK(!request_to_amf("POST", "1", "") && !find_sent("POST", "/update"));
+    release_session();
+    CHECK(!request_to_amf("DELETE", "3", ""));
+    AMF_FAILS("1");
+}
+
 /* The Distribution Setup of the NG-RAN node through the AMF, by unicast transport unless \p teid is 0. Returns the status of the
  * answer, 0 while the MB-SMF waits for the MB-UPF. */
 static int distribution_setup(const char *amf_id, const char *ran, uint32_t teid)
@@ -1312,6 +1363,7 @@ int main(void)
     test_create_and_release();
     test_refused_create();
     test_broadcast_transport_of_each_amf();
+    test_context_that_goes_to_another_amf();
     test_amfs_of_the_same_area();
     test_multicast_transport_of_each_amf();
     test_deactivation_before_the_release();

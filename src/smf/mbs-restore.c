@@ -99,7 +99,8 @@ bool smf_mbs_amf_set_equal(const smf_mbs_amf_set_t *a, const smf_mbs_amf_set_t *
         (!a->has_plmn || !b->has_plmn || memcmp(&a->plmn_id, &b->plmn_id, sizeof(a->plmn_id)) == 0);
 }
 
-static const char *real_alternative_amf(const smf_mbs_amf_set_t *set, const char *not_instance_id)
+static const char *real_alternative_amf(const smf_mbs_amf_set_t *set, const char *not_instance_id,
+        const smf_mbs_sess_t *mbs_sess)
 {
     ogs_sbi_nf_instance_t *nf_instance = NULL;
 
@@ -108,7 +109,7 @@ static const char *real_alternative_amf(const smf_mbs_amf_set_t *set, const char
 
         if (nf_instance->nf_type != OpenAPI_nf_type_AMF || !nf_instance->id ||
                 nf_instance->nf_status != OpenAPI_nf_status_REGISTERED ||
-                strcmp(nf_instance->id, not_instance_id) == 0)
+                strcmp(nf_instance->id, not_instance_id) == 0 || (mbs_sess && smf_mbs_sess_has_amf(mbs_sess, nf_instance->id)))
             continue;
         if (real_amf_set_of(nf_instance->id, &other) && smf_mbs_amf_set_equal(set, &other))
             return nf_instance->id;
@@ -117,20 +118,21 @@ static const char *real_alternative_amf(const smf_mbs_amf_set_t *set, const char
 }
 
 static bool (*amf_set_of)(const char *, smf_mbs_amf_set_t *) = real_amf_set_of;
-static const char *(*alternative_amf)(const smf_mbs_amf_set_t *, const char *) = real_alternative_amf;
+static const char *(*alternative_amf)(const smf_mbs_amf_set_t *, const char *, const smf_mbs_sess_t *) = real_alternative_amf;
 
 bool smf_mbs_amf_set_of(const char *nf_instance_id, smf_mbs_amf_set_t *set)
 {
     return amf_set_of(nf_instance_id, set);
 }
 
-const char *smf_mbs_alternative_amf(const smf_mbs_amf_set_t *set, const char *not_instance_id)
+const char *smf_mbs_alternative_amf(const smf_mbs_amf_set_t *set, const char *not_instance_id,
+        const smf_mbs_sess_t *mbs_sess)
 {
-    return alternative_amf(set, not_instance_id);
+    return alternative_amf(set, not_instance_id, mbs_sess);
 }
 
 void smf_mbs_set_amf_set_lookup(bool (*set_of)(const char *, smf_mbs_amf_set_t *),
-        const char *(*alternative)(const smf_mbs_amf_set_t *, const char *))
+        const char *(*alternative)(const smf_mbs_amf_set_t *, const char *, const smf_mbs_sess_t *))
 {
     amf_set_of = set_of ? set_of : real_amf_set_of;
     alternative_amf = alternative ? alternative : real_alternative_amf;
@@ -284,9 +286,10 @@ int smf_mbs_amf_instance_lost(const char *nf_instance_id)
             if (!amf->nf_instance_id || strcmp(amf->nf_instance_id, nf_instance_id) != 0)
                 continue;
             held = true;
-            /* a context of an AMF of an AMF set goes to another AMF of the set when one is registered */
+            /* a context of an AMF of an AMF set goes to another AMF of the set, if one is registered that has not another
+             * context of the MBS session */
             if (amf->mbs_context_ref && amf->amf_set.known)
-                alternative_id = alternative_amf(&amf->amf_set, nf_instance_id);
+                alternative_id = alternative_amf(&amf->amf_set, nf_instance_id, mbs_sess);
             if (alternative_id && hand_context_to_alternative(mbs_sess, amf, alternative_id) == OGS_OK)
                 continue;
             smf_mbs_sess_amf_remove(mbs_sess, amf);

@@ -41,7 +41,7 @@ int smf_mbs_shared_amf_lost(const char *nf_instance_id)
             continue;
 
         if (node->amf_set.known)
-            alternative = smf_mbs_alternative_amf(&node->amf_set, nf_instance_id);
+            alternative = smf_mbs_alternative_amf(&node->amf_set, nf_instance_id, NULL);
         if (!alternative) {
             ogs_warn("MBS session mbsSessionRef[%s]: the AMF instance [%s] of its shared delivery is gone, and no other AMF of "
                     "its set is known", mbs_sess->mbs_session_ref, nf_instance_id);
@@ -77,7 +77,7 @@ bool smf_mbs_n2_transfer_unanswered(smf_mbs_sess_t *mbs_sess, ogs_sbi_xact_t *xa
             if (strcmp(node->amf_instance_id, failed) == 0 && node->amf_set.known)
                 set = node->amf_set;
     }
-    alternative = set.known ? smf_mbs_alternative_amf(&set, failed) : NULL;
+    alternative = set.known ? smf_mbs_alternative_amf(&set, failed, NULL) : NULL;
     if (!alternative) {
         ogs_error("MBS session mbsSessionRef[%s]: the AMF instance [%s] is not available for the N2MessageTransfer, and no "
                 "other AMF of its set is known", mbs_sess->mbs_session_ref, failed);
