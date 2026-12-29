@@ -20,6 +20,7 @@
 
 #include "smf-mbs-harness.h"
 #include "ogs-ngap.h"
+#include "n4mb-handler.h"
 #include "mbs-chf.h"
 #include "mbs-pcf.h"
 #include "mbs-restore.h"
@@ -30,7 +31,8 @@
 
 #define CONFIG_TAI(tac) "        - plmn_id:\n            mcc: 001\n            mnc: 01\n          tac: \"" tac "\"\n"
 
-/* .7: TAC 1; .8: TAC 2 and 3; .9: TAC 3 and 4; .10: TAC 2; .11 is not an MB-UPF */
+/* .7: TAC 1; .8: TAC 2 and 3; .9: TAC 3 and 4; .10: TAC 2; .11 is not an MB-UPF. .10 serves TAC 6 to 11 too, .7 those from 7 to 10,
+ * .8 those from 6 to 8 and .9 those from 9 to 11. None serves TAC 5. */
 static const char *test_config =
     "logger:\n  level: fatal\n"
     "global:\n  max:\n    ue: 16\n    mbs:\n      mbs_sessions: 8\n"
@@ -48,10 +50,14 @@ static const char *test_config =
     "  mbsCharging:\n    enabled: true\n    volumeThreshold: 1000000\n    period: 3600\n"
     "  mbsInactivityTime: 30\n"
     "  mbUpf:\n"
-    "    - address: 127.0.0.7\n      taiList:\n" CONFIG_TAI("000001")
-    "    - address: 127.0.0.8\n      taiList:\n" CONFIG_TAI("000002") CONFIG_TAI("000003")
-    "    - address: 127.0.0.9\n      taiList:\n" CONFIG_TAI("000003") CONFIG_TAI("000004")
-    "    - address: 127.0.0.10\n      taiList:\n" CONFIG_TAI("000002");
+    "    - address: 127.0.0.7\n      taiList:\n" CONFIG_TAI("000001") CONFIG_TAI("000007") CONFIG_TAI("000008")
+        CONFIG_TAI("000009") CONFIG_TAI("00000A")
+    "    - address: 127.0.0.8\n      taiList:\n" CONFIG_TAI("000002") CONFIG_TAI("000003") CONFIG_TAI("000006")
+        CONFIG_TAI("000007") CONFIG_TAI("000008")
+    "    - address: 127.0.0.9\n      taiList:\n" CONFIG_TAI("000003") CONFIG_TAI("000004") CONFIG_TAI("000009")
+        CONFIG_TAI("00000A") CONFIG_TAI("00000B")
+    "    - address: 127.0.0.10\n      taiList:\n" CONFIG_TAI("000002") CONFIG_TAI("000006") CONFIG_TAI("000007")
+        CONFIG_TAI("000008") CONFIG_TAI("000009") CONFIG_TAI("00000A") CONFIG_TAI("00000B");
 
 #define MBS_SESSIONS "/nmbsmf-mbssession/v1/mbs-sessions"
 #define UPDATE MBS_SESSIONS "/contexts/update"
@@ -1385,6 +1391,48 @@ static void test_failure_that_is_not_restored(void)
     forget_sent();
 }
 
+/* The MB-UPFs that were added serve all of the area of the one that takes over, before this one has answered: its PFCP session is
+ * deleted when it has */
+static void test_mb_upf_that_is_not_needed_when_it_answers(void)
+{
+    enum { ACCEPTED, REFUSED, NO_ANSWER, RELEASED, NUM_OF_ENDS } end;
+
+    for (end = ACCEPTED; end < NUM_OF_ENDS; end++) {
+        smf_mbs_sess_t *mbs_sess = NULL;
+        pfcp_request_t *request = NULL;
+
+        create_session("MULTICAST", AREA(TAI("6") "," TAI("7") "," TAI("8") "," TAI("9") "," TAI("A") "," TAI("B")));
+        mbs_sess = smf_mbs_upf_find_by_seid(seid[10])->mbs_sess;
+        CHECK(ogs_list_count(&mbs_sess->upf_list) == 1 && smf_mbs_node_failed(node_of(10)) == 1);
+        request = ESTABLISHMENT(7);
+        CHECK(num_of_pfcp_sent == 3 && request && mbs_sess->upf->relocating);
+        ogs_assert(request);
+        ACCEPTS(ESTABLISHMENT(8));
+        CHECK(!smf_mbs_sess_upf_of_node(mbs_sess, node_of(7)) && ogs_list_count(&mbs_sess->upf_list) == 3);
+
+        if (end == RELEASED) {
+            receive_request("DELETE", session_uri, NULL, NULL);
+            mb_upf_accepts_all();
+            CHECK(num_of_sessions() == 0);
+            forget_sent();
+            continue;
+        }
+        if (end == NO_ANSWER) {
+            request->answered = true;
+            CHECK(smf_n4mb_handle_session_establishment_failure(smf_mbs_upf_find_by_seid(
+                            be64toh(((ogs_pfcp_f_seid_t *)request->message->pfcp_session_establishment_request.cp_f_seid.data)->seid)),
+                        NULL));
+        } else {
+            upf_answers(request, end == ACCEPTED ? OGS_PFCP_CAUSE_REQUEST_ACCEPTED : OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE);
+        }
+        CHECK((DELETION(7) != NULL) == (end == ACCEPTED));
+        CHECK(num_of_sessions() == 1);
+        mb_upf_accepts_all();
+        CHECK(ogs_list_count(&mbs_sess->upf_list) == 2 && smf_mbs_sess_upfs_are_ready(mbs_sess));
+        release_session();
+    }
+}
+
 /* TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected due to the unavailability of the NF service, and the requester may trigger an immediate re-selection of an alternative NF service based on this information.” */
 static void test_no_mb_upf_in_service(void)
 {
@@ -1436,6 +1484,7 @@ int main(void)
     test_failure_with_an_alternative();
     test_failure_that_needs_two();
     test_failure_that_is_not_restored();
+    test_mb_upf_that_is_not_needed_when_it_answers();
     test_no_mb_upf_in_service();
     test_policy_while_mb_upfs_are_pending();
     test_usage_of_the_rating_groups();

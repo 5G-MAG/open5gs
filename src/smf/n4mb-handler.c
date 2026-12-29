@@ -140,8 +140,17 @@ static void restoration_of_released(smf_mbs_upf_t *upf)
 
     upf->restoring = false;
     upf->relocating = false;
+    upf->deleting = false;
     if (!mbs_sess->pcf_pending)
         smf_nmbsmf_mbs_session_release_n4mb(mbs_sess);
+}
+
+/* The MBS session goes on without the MB-UPF, that was not needed any more while it was being restored */
+static void restoration_of_not_needed(smf_mbs_upf_t *upf)
+{
+    upf->restoring = false;
+    upf->relocating = false;
+    smf_mbs_upf_delete(upf);
 }
 
 bool smf_n4mb_handle_session_establishment_failure(smf_mbs_upf_t *upf, ogs_sbi_stream_t *stream)
@@ -152,9 +161,12 @@ bool smf_n4mb_handle_session_establishment_failure(smf_mbs_upf_t *upf, ogs_sbi_s
     mbs_sess = upf->mbs_sess;
 
     if (upf->restoring || upf->relocating) {
-        if (!mbs_sess->release_triggered)
+        if (mbs_sess->release_triggered)
+            restoration_of_released(upf);
+        else if (upf->deleting)
+            restoration_of_not_needed(upf);
+        else
             return false;
-        restoration_of_released(upf);
         return true;
     }
     if (upf->added) {
@@ -821,6 +833,10 @@ uint8_t smf_n4mb_handle_session_restoration_response(
 
     if (mbs_sess->release_triggered) {
         restoration_of_released(upf);
+        return cause_value;
+    }
+    if (upf->deleting) {
+        restoration_of_not_needed(upf);
         return cause_value;
     }
 

@@ -50,6 +50,9 @@ int smf_mbs_sess_modify_upfs(smf_mbs_sess_t *mbs_sess, const smf_n4mb_modificati
 void smf_mbs_sess_send_apply_actions(smf_mbs_sess_t *mbs_sess);
 /* Deletes the N4mb sessions of an MBS session that is released. Returns false when no MB-UPF is waited for. */
 bool smf_mbs_sess_delete_upfs(smf_mbs_sess_t *mbs_sess);
+/* The MB-UPF serves the MBS session no more, which goes on with the others. One that has not answered its N4mb Session
+ * Establishment Request is deleted when it does. */
+void smf_mbs_upf_delete(smf_mbs_upf_t *upf);
 /* The MB-UPF has answered the N4mb Session Deletion Request, or does not answer it */
 void smf_mbs_upf_deleted(smf_mbs_upf_t *upf);
 

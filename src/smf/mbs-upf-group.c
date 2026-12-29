@@ -174,7 +174,6 @@ void smf_mbs_upf_deleted(smf_mbs_upf_t *upf)
 
 static int num_of_live(const smf_mbs_sess_t *mbs_sess, const smf_mbs_upf_t *but, ogs_pfcp_node_t **nodes);
 static smf_mbs_upf_t *add_upf(smf_mbs_sess_t *mbs_sess, ogs_pfcp_node_t *node);
-static void delete_upf(smf_mbs_upf_t *upf);
 static bool upfs_changed(smf_mbs_sess_t *mbs_sess, const smf_mbs_upf_t *first, smf_mbs_upf_t *const *dropped, int num_of_dropped,
         bool added, bool ingress_changed, bool tell_broadcast);
 
@@ -229,7 +228,7 @@ void smf_mbs_upf_added(smf_mbs_upf_t *upf, bool accepted)
     }
     if (upf->deleting) {
         /* another MB-UPF refused the MBS session, or the Update was given up */
-        delete_upf(upf);
+        smf_mbs_upf_delete(upf);
         return;
     }
     if (!mbs_sess->upf_patch_json) {
@@ -238,7 +237,7 @@ void smf_mbs_upf_added(smf_mbs_upf_t *upf, bool accepted)
             smf_mbs_sess_serve_area(mbs_sess, true);
             smf_mbs_pcf_report_failures(mbs_sess);
         } else {
-            delete_upf(upf);
+            smf_mbs_upf_delete(upf);
             smf_mbs_sess_release_lost(mbs_sess);
         }
         return;
@@ -259,15 +258,16 @@ void smf_mbs_sess_drop_added_upfs(smf_mbs_sess_t *mbs_sess)
 
     ogs_list_for_each_safe(&mbs_sess->upf_list, next, upf)
         if (upf->added && !upf->deleting)
-            delete_upf(upf);
+            smf_mbs_upf_delete(upf);
 }
 
-/* The MB-UPF serves the MBS session no more, which goes on with the others */
-static void delete_upf(smf_mbs_upf_t *upf)
+void smf_mbs_upf_delete(smf_mbs_upf_t *upf)
 {
+    ogs_assert(upf);
+
     upf->deleting = true;
     smf_mbs_sess_set_first_upf(upf->mbs_sess);
-    if (upf->establishing)
+    if (smf_mbs_upf_is_pending(upf))
         return;     /* the answer has the UP F-SEID to delete it with */
     if (!upf->upf_n4mb_seid || smf_5gc_pfcp_n4mb_send_session_deletion_request(upf) != OGS_OK)
         smf_mbs_upf_remove(upf);
@@ -367,7 +367,7 @@ static bool upfs_changed(smf_mbs_sess_t *mbs_sess, const smf_mbs_upf_t *first, s
     for (i = 0; i < num_of_dropped; i++) {
         /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Connection released with UPF" */
         smf_mbs_chf_session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_UPF_RELEASED);
-        delete_upf(dropped[i]);
+        smf_mbs_upf_delete(dropped[i]);
     }
     if (ingress_changed)
         smf_mbs_sess_report_ingress_tunnel_change(mbs_sess);
