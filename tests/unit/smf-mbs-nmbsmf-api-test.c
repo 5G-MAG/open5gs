@@ -26,6 +26,11 @@
 #include "mbs-subsc.h"
 #include "mbs-pcf.h"
 #include "mbs-http.h"
+#include "n4mb-handler.h"
+#include "ngap-build.h"
+#include "asn_internal.h"
+#include "mbs-legs.h"
+#include "mbs-n3mb.h"
 #include "metrics.h"
 
 static int checks, failures;
@@ -235,6 +240,99 @@ static const char *json_cause(void)
         ogs_cpystrn(cause, item->valuestring, sizeof(cause));
     if (json) cJSON_Delete(json);
     return cause;
+}
+
+/* ---- what the MB-SMF sends out is caught: the PFCP requests to an MB-UPF and the StatusNotify to a subscriber ---- */
+
+#define MAX_SENT 16
+typedef struct {
+    ogs_pfcp_node_t *node;
+    uint8_t type;
+    uint64_t seid;              /* the SEID of the header: that of the MB-UPF */
+    ogs_pool_id_t stream_id;    /* the SBI stream that waits for the answer of the MB-UPF */
+} sent_t;
+static sent_t sent[MAX_SENT];
+static int num_sent;
+
+typedef struct {
+    char *method;
+    char *uri;
+    char *content;
+} notified_t;
+static notified_t notified[MAX_SENT];
+static int num_notified;
+
+static void sent_clear(void)
+{
+    int i;
+
+    for (i = 0; i < num_notified && i < MAX_SENT; i++) {
+        ogs_free(notified[i].method);
+        ogs_free(notified[i].uri);
+        ogs_free(notified[i].content);
+    }
+    memset(notified, 0, sizeof(notified));
+    memset(sent, 0, sizeof(sent));
+    num_sent = 0;
+    num_notified = 0;
+}
+
+ogs_pfcp_xact_t *__wrap_ogs_pfcp_xact_local_create(ogs_pfcp_node_t *node, void (*cb)(ogs_pfcp_xact_t *, void *), void *data);
+int __wrap_ogs_pfcp_xact_update_tx(ogs_pfcp_xact_t *xact, ogs_pfcp_header_t *hdesc, ogs_pkbuf_t *pkbuf);
+int __wrap_ogs_pfcp_xact_commit(ogs_pfcp_xact_t *xact);
+void __wrap_smf_mbs_nrf_session_created(smf_mbs_sess_t *mbs_sess);
+bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
+        ogs_sbi_request_t *request, void *data);
+
+ogs_pfcp_xact_t *__wrap_ogs_pfcp_xact_local_create(ogs_pfcp_node_t *node, void (*cb)(ogs_pfcp_xact_t *, void *), void *data)
+{
+    ogs_pfcp_xact_t *xact = ogs_calloc(1, sizeof(*xact));
+
+    (void)cb;
+    (void)data;
+    xact->node = node;
+    return xact;
+}
+
+int __wrap_ogs_pfcp_xact_update_tx(ogs_pfcp_xact_t *xact, ogs_pfcp_header_t *hdesc, ogs_pkbuf_t *pkbuf)
+{
+    sent_t *s = &sent[num_sent < MAX_SENT ? num_sent : MAX_SENT - 1];
+
+    s->node = xact->node;
+    s->type = hdesc->type;
+    s->seid = hdesc->seid;
+    s->stream_id = xact->assoc_stream_id;
+    num_sent++;
+    ogs_pkbuf_free(pkbuf);
+    return OGS_OK;
+}
+
+int __wrap_ogs_pfcp_xact_commit(ogs_pfcp_xact_t *xact)
+{
+    (void)xact;
+    return OGS_OK;
+}
+
+/* the profile of the MB-SMF at the NRF is not under test (this MB-SMF has none) */
+void __wrap_smf_mbs_nrf_session_created(smf_mbs_sess_t *mbs_sess)
+{
+    (void)mbs_sess;
+}
+
+bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
+        ogs_sbi_request_t *request, void *data)
+{
+    (void)client;
+    (void)client_cb;
+    (void)data;
+    if (num_notified < MAX_SENT) {
+        notified[num_notified].method = request->h.method ? ogs_strdup(request->h.method) : NULL;
+        notified[num_notified].uri = request->h.uri ? ogs_strdup(request->h.uri) : NULL;
+        notified[num_notified].content = request->http.content ? ogs_strdup(request->http.content) : NULL;
+        num_notified++;
+    }
+    /* the request stays with the caller, as it does when it goes to the client */
+    return true;
 }
 
 /* ---- Nmbsmf_TMGI ---- */
@@ -1354,6 +1452,513 @@ static void test_1a50400e1f3b_a_delete_of_the_mbs_session_has_no_query_parameter
     ogs_free(path);
 }
 
+/* ---- Nmbsmf_MBSSession: the Create answered once the MB-UPF has accepted, the Release and the ContextUpdate ---- */
+
+#define PLMN_MEMBER "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}"
+#define CONSUMER_INSTANCE_ID "2f0d1d6c-9b5e-4a43-8c9e-6a3f4a0c1b11"
+#define CONTEXT_UPDATE_PATH SESSIONS_PATH "/contexts/update"
+
+static void pfcp_peers_associate(void)
+{
+    ogs_pfcp_node_t *node;
+
+    ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node)
+        node->sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
+}
+
+/* The answer of the MB-UPF to the N4mb Session Establishment Request: accepted, with its SEID and its ingress tunnel address */
+static void establishment_answer(smf_mbs_sess_t *s, ogs_pool_id_t stream_id, const char *ingress, uint64_t upf_seid)
+{
+    ogs_pfcp_session_establishment_response_t rsp;
+    ogs_pfcp_f_seid_t f_seid;
+    ogs_pfcp_local_ingress_tunnel_t lit;
+    ogs_pfcp_xact_t xact;
+    smf_mbs_leg_scope_t scope;
+    uint64_t smf_seid = s->smf_n4mb_seid;
+
+    memset(&rsp, 0, sizeof(rsp));
+    memset(&xact, 0, sizeof(xact));
+    memset(&f_seid, 0, sizeof(f_seid));
+    memset(&lit, 0, sizeof(lit));
+    xact.assoc_stream_id = stream_id;
+    xact.local_seid = smf_seid;
+
+    rsp.cause.presence = 1;
+    rsp.cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    f_seid.ipv4 = 1;
+    f_seid.seid = htobe64(upf_seid);
+    f_seid.addr = inet_addr("127.0.9.9");
+    rsp.up_f_seid.presence = 1;
+    rsp.up_f_seid.data = &f_seid;
+    rsp.up_f_seid.len = 1 + 8 + 4;
+    lit.ipv4 = 1;
+    lit.port = htons(5000);
+    lit.addr = inet_addr(ingress);
+    rsp.created_traffic_endpoint.presence = 1;
+    rsp.created_traffic_endpoint.local_ingress_tunnel.presence = 1;
+    rsp.created_traffic_endpoint.local_ingress_tunnel.data = &lit;
+    rsp.created_traffic_endpoint.local_ingress_tunnel.len = 1 + 2 + 4;
+
+    smf_mbs_leg_scope_begin(&scope, s, smf_seid);
+    smf_n4mb_handle_session_establishment_response(s, &xact, &rsp);
+    smf_mbs_leg_scope_end(&scope);
+}
+
+static void deletion_answer(smf_mbs_sess_t *s)
+{
+    ogs_pfcp_session_deletion_response_t rsp;
+    ogs_pfcp_xact_t xact;
+    smf_mbs_leg_scope_t scope;
+    uint64_t smf_seid = s->smf_n4mb_seid;
+
+    memset(&rsp, 0, sizeof(rsp));
+    memset(&xact, 0, sizeof(xact));
+    rsp.cause.presence = 1;
+    rsp.cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+
+    smf_mbs_leg_scope_begin(&scope, s, smf_seid);
+    smf_n4mb_handle_session_deletion_response(s, &xact, &rsp);
+    smf_mbs_leg_scope_end(&scope);
+}
+
+/* A session that no MB-UPF holds any more is released as it is */
+static void release_quietly(smf_mbs_sess_t *mbs_sess)
+{
+    mbs_sess->upf_n4mb_seid = 0;
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* The Create request as the consumer sends it: \p members are the members of mbsSession besides the service type */
+static void post_create(const char *service_type, const char *members)
+{
+    char *body = ogs_msprintf("{\"mbsSession\":{\"serviceType\":\"%s\",%s}}", service_type, members);
+
+    pfcp_peers_associate();
+    sent_clear();
+    drive("POST", SESSIONS_PATH, NULL, body, NULL, NULL);
+    ogs_free(body);
+}
+
+/* A multicast MBS session created through the API, as far as the MB-SMF goes before the MB-UPF answers: the N4mb Session
+ * Establishment Request is out. NULL when the Create was refused. */
+static smf_mbs_sess_t *create_waiting(const char *members)
+{
+    int before = ogs_list_count(&smf_self()->smf_mbs_sess_list);
+
+    post_create("MULTICAST", members);
+    if (ogs_list_count(&smf_self()->smf_mbs_sess_list) != before + 1)
+        return NULL;
+    return ogs_list_last(&smf_self()->smf_mbs_sess_list);
+}
+
+/* ... and the answer of the MB-UPF, which answers the Create */
+static smf_mbs_sess_t *create_answered(const char *members)
+{
+    smf_mbs_sess_t *mbs_sess = create_waiting(members);
+
+    if (!mbs_sess || num_sent != 1)
+        return NULL;
+    establishment_answer(mbs_sess, sent[0].stream_id, "10.20.30.1", 0x111);
+    return mbs_sess;
+}
+
+/*
+- TS 29.532 V19.3.0 Table 6.2.3.1-1: "MBS sessions collection | /mbs-sessions | POST | Create"
+- TS 29.532 V19.3.0 clause 6.2.3.2.1: "This resource represents the collection of the individual MBS sessions created in the MB-SMF."
+- TS 29.532 V19.3.0 Table 6.2.3.2.3.1-3: "CreateRspData | M | 1 | 201 Created | Successful creation of an MBS session"
+- TS 29.532 V19.3.0 Table 6.2.3.2.3.1-5: "Location | string | M | 1 | Contains the URI of the newly created resource, according to the structure: {apiRoot}/nmbsmf-mbssession/<apiVersion>/mbs-sessions/{mbsSessionRef}"
+ * The Create is routed to the MBS sessions collection; the consumer is answered when the MB-UPF has accepted the N4mb session:
+ * 201 Created, with the Location of the new session (its mbsSessionRef) and the CreateRspData of the session.
+ */
+static void test_5596d8ebb298_a1ac0917e7e8_f2cf537d4c53_b208c1987cdc_the_create_is_answered_201_with_the_location_and_the_create_rsp_data(void)
+{
+    smf_mbs_sess_t *mbs_sess = create_waiting("\"tmgiAllocReq\":true");
+    cJSON *json, *session, *id, *tmgi, *service_id, *type;
+    char *expected;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    /* the consumer waits for the MB-UPF */
+    CHECK(answer.count == 0);
+    CHECK(num_sent == 1 && sent[0].type == OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE);
+    if (num_sent != 1) { release_quietly(mbs_sess); return; }
+
+    establishment_answer(mbs_sess, sent[0].stream_id, "10.20.30.1", 0x111);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_CREATED);
+    expected = ogs_msprintf("http://127.0.0.4:7777" SESSIONS_PATH "/%s", mbs_sess->mbs_session_ref);
+    CHECK_STR(expected, answer.location);
+    ogs_free(expected);
+    CHECK(smf_mbs_sess_find_by_mbs_session_ref(mbs_sess->mbs_session_ref) == mbs_sess);
+
+    json = answer_json();
+    session = json ? cJSON_GetObjectItem(json, "mbsSession") : NULL;
+    id = session ? cJSON_GetObjectItem(session, "mbsSessionId") : NULL;
+    tmgi = id ? cJSON_GetObjectItem(id, "tmgi") : NULL;
+    service_id = tmgi ? cJSON_GetObjectItem(tmgi, "mbsServiceId") : NULL;
+    type = session ? cJSON_GetObjectItem(session, "serviceType") : NULL;
+    CHECK(service_id && cJSON_IsString(service_id) && strcasecmp(service_id->valuestring, mbs_sess->tmgi->mbs_service_id) == 0);
+    CHECK(type && cJSON_IsString(type) && strcmp(type->valuestring, "MULTICAST") == 0);
+    if (json) cJSON_Delete(json);
+    release_quietly(mbs_sess);
+}
+
+/*
+- TS 29.532 V19.3.0 Table 6.2.3.1-1: "Individual MBS session | /mbs-sessions/{mbsSessionRef} | DELETE | Delete"
+- TS 29.532 V19.3.0 clause 5.3.2.4.1: “2a. On success, the MB-SMF shall release ingress resource for the MBS session and return a "204 No Content" response.”
+- TS 29.532 V19.3.0 Table 6.2.3.3.3.2-3: "n/a | | | 204 No Content | Successful response"
+ * The DELETE of the individual session releases the session: the N4mb session at the MB-UPF is deleted (the ingress resource is
+ * released) and the consumer is answered 204 No Content, without a body.
+ */
+static void test_6b75e72e0e84_668e01d4f477_a_delete_releases_the_n4mb_session_and_answers_204(void)
+{
+    smf_mbs_sess_t *mbs_sess = create_answered("\"tmgiAllocReq\":true");
+    ogs_pfcp_node_t *node;
+    ogs_pool_id_t id;
+    char *path;
+
+    CHECK(mbs_sess != NULL && answer.status == OGS_SBI_HTTP_STATUS_CREATED);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    node = mbs_sess->pfcp_node;
+    CHECK(mbs_sess->upf_n4mb_seid == 0x111);
+
+    sent_clear();
+    path = ogs_msprintf(SESSIONS_PATH "/%s", mbs_sess->mbs_session_ref);
+    drive("DELETE", path, NULL, NULL, NULL, NULL);
+    ogs_free(path);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT && answer.body == NULL);
+    CHECK(num_sent == 1 && sent[0].type == OGS_PFCP_SESSION_DELETION_REQUEST_TYPE);
+    CHECK(sent[0].seid == 0x111 && sent[0].node == node);
+
+    /* the MB-UPF has deleted the session: the MB-SMF holds it no more */
+    deletion_answer(mbs_sess);
+    CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+}
+
+/*
+- TS 29.532 V19.3.0 Table 6.2.3.2.3.1-3: “ExtProblemDetails | O | 0..1 | 403 Forbidden | When used to represent an unsuccessful MBS session creation, the "cause" attribute of the "ProblemDetails" may be used to include one of the following application error codes: - MBS_SESSION_ALREADY_CREATED, if MBS session to be created has already been created in the MB-SMF. - OVERLAPPING_MBS_SERVICE_AREA, if the new MBS service area overlaps with the service area of any MBS session with the same MBS session identifier. - MBS_SERVICE_INFO_NOT_AUTHORIZED, if the provided MBS Service Information is not authorized to perform MBS policy authorization, e.g. if the PCF rejected the creation or update of an MBS Policy Association with the same error (see 3GPP TS 29.537 [23]) - MBS_POLICY_CONTEXT_DENIED, if the request is rejected due to operator policies and/or local configuration, e.g. if the PCF rejected the creation or update of an MBS Policy Association with the same error (see 3GPP TS 29.537 [23])”
+ * Each of the causes of a 403 that this MB-SMF can find by itself: the TMGI is held by a session (MBS_SESSION_ALREADY_CREATED), a
+ * part with an area that overlaps the area of another part (OVERLAPPING_MBS_SERVICE_AREA) and a broadcast session that is given
+ * no area while the MB-SMF has none (MBS_POLICY_CONTEXT_DENIED, the case of operator policies and/or local configuration).
+ */
+static void test_6b49d9e7a973_the_create_refusals_are_403_with_their_application_errors(void)
+{
+    char tmgi[160], expiration[64], *members, *second;
+    smf_mbs_sess_t *a;
+    int before = ogs_list_count(&smf_self()->smf_mbs_sess_list);
+
+    /* the TMGI of a session that exists */
+    CHECK(allocate_one(tmgi, sizeof(tmgi), expiration, sizeof(expiration)));
+    members = ogs_msprintf("\"mbsSessionId\":{\"tmgi\":%s}", tmgi);
+    a = create_waiting(members);
+    CHECK(a != NULL);
+    post_create("MULTICAST", members);
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK_STR("MBS_SESSION_ALREADY_CREATED", json_cause());
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before + 1);
+    ogs_free(members);
+    if (a) release_quietly(a);
+    cleanup_tmgis();
+
+    /* two parts of one TMGI whose areas share a TAI */
+    CHECK(allocate_one(tmgi, sizeof(tmgi), expiration, sizeof(expiration)));
+    members = ogs_msprintf("\"mbsSessionId\":{\"tmgi\":%s},\"locationDependent\":true,\"mbsServiceArea\":{\"taiList\":["
+            "{" PLMN_MEMBER ",\"tac\":\"1\"},{" PLMN_MEMBER ",\"tac\":\"2\"}]}", tmgi);
+    second = ogs_msprintf("\"mbsSessionId\":{\"tmgi\":%s},\"locationDependent\":true,\"mbsServiceArea\":{\"taiList\":["
+            "{" PLMN_MEMBER ",\"tac\":\"2\"},{" PLMN_MEMBER ",\"tac\":\"9\"}]}", tmgi);
+    a = create_waiting(members);
+    CHECK(a != NULL);
+    post_create("MULTICAST", second);
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK_STR("OVERLAPPING_MBS_SERVICE_AREA", json_cause());
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before + 1);
+    ogs_free(members);
+    ogs_free(second);
+    if (a) release_quietly(a);
+    cleanup_tmgis();
+
+    /* a broadcast session with no area, and no area of the MB-SMF to give it */
+    {
+        ogs_mbs_service_area_t *own = smf_mbs_own_service_area();
+
+        CHECK(own == NULL);
+        if (own) ogs_mbs_service_area_free(own);
+    }
+    post_create("BROADCAST", "\"tmgiAllocReq\":true");
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK_STR("MBS_POLICY_CONTEXT_DENIED", json_cause());
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before);
+    cleanup_tmgis();
+}
+
+/*
+- TS 29.532 V19.3.0 Table 6.2.3.2.3.1-3: “ProblemDetails | O | 0..1 | 400 Bad Request | When used to represent an unsuccessful MBS session creation, the "cause" attribute of the "ProblemDetails" may be used to include one of the following application error codes: - INVALID_MBS_SERVICE_INFO, if the provided MBS Service Information is invalid (e.g. invalid QoS reference), incorrect or insufficient to perform MBS policy authorization, e.g. if the PCF rejected the creation or update of an MBS Policy Association with the same error (see 3GPP TS 29.537 [23]) - FILTER_RESTRICTIONS_NOT_RESPECTED, if the MBS IP flow(s) description provided within the MBS Service Information cannot be handled due to the restrictions defined in clause 5.3.8 of 3GPP TS 29.214 [24] not being respected, e.g. if the PCF rejected the creation or update of an MBS Policy Association with the same error (see 3GPP TS 29.537 [23]) - ERROR_INPUT_PARAMETERS, if the provided set of input parameters are incomplete, erroneous or missing necessary information to perform MBS policy control, e.g. if the PCF rejected the creation or update of an MBS Policy Association with the same error (see 3GPP TS 29.537 [23])”
+ * Two of the causes of a 400: the set of input parameters is erroneous (ERROR_INPUT_PARAMETERS: neither a MBS session ID nor a
+ * TMGI to allocate) and the MBS Service Information is invalid (INVALID_MBS_SERVICE_INFO: a QoS reference when the MB-SMF gets no
+ * policy decision from a PCF to resolve it by). No session is left.
+ */
+static void test_7cf746a7f434_the_create_refusals_are_400_with_their_application_errors(void)
+{
+    int before = ogs_list_count(&smf_self()->smf_mbs_sess_list);
+
+    post_create("MULTICAST", "\"snssai\":{\"sst\":1}");
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR("ERROR_INPUT_PARAMETERS", json_cause());
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before);
+
+    post_create("MULTICAST", "\"tmgiAllocReq\":true,\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"qosRef\":\"q1\"}}}");
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR("INVALID_MBS_SERVICE_INFO", json_cause());
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before);
+    cleanup_tmgis();
+}
+
+static char *context_update_body(const char *service_id, const char *extra)
+{
+    return ogs_msprintf("{\"nfcInstanceId\":\"" CONSUMER_INSTANCE_ID "\",\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\"," PLMN_MEMBER "}}%s}",
+            service_id, extra ? extra : "");
+}
+
+/*
+- TS 29.532 V19.3.0 Table 6.2.3.2.4.1-1: "update | /mbs-sessions/contexts/update | POST | ContextUpdate service operation"
+- TS 29.532 V19.3.0 Table 6.2.3.1-1: "MBS sessions collection | /mbs-sessions/contexts/update | update (POST) | ContextUpdate"
+- TS 29.532 V19.3.0 clause 5.3.2.5.1: “2b. Otherwise, the MB-SMF shall return a "204 No Content" response if no additional information needs to be returned in the response”
+- TS 29.532 V19.3.0 Table 6.2.3.2.4.2.2-2: "n/a | | | 204 No Content |"
+ * The custom operation update on /mbs-sessions/contexts/update is the ContextUpdate. A request that carries the Leave indication
+ * for a multicast session is answered 204 No Content, with no body, and the session stays.
+ */
+static void test_8e8bffff2aac_a4fa3da2a0c4_aa6a4edb0678_f8c1c7fb23ff_the_context_update_of_a_leave_is_answered_204(void)
+{
+    smf_mbs_sess_t *mbs_sess = create_answered("\"tmgiAllocReq\":true");
+    ogs_pool_id_t id;
+    char *body;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    body = context_update_body(mbs_sess->tmgi->mbs_service_id, ",\"leaveInd\":true");
+    drive("POST", CONTEXT_UPDATE_PATH, NULL, body, NULL, NULL);
+    ogs_free(body);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT && answer.body == NULL);
+    CHECK(smf_mbs_sess_find_by_id(id) == mbs_sess);
+    release_quietly(mbs_sess);
+}
+
+/*
+- TS 29.532 V19.3.0 Table 6.2.3.2.4.2.2-2: "ContextUpdateRspData | M | 1 | 200 OK | Data in the ContextUpdate Response"
+ * A ContextUpdate that starts the data reception of a multicast session is answered 200 OK with the ContextUpdateRspData: the
+ * multicast transport address of the MB-UPF and its C-TEID (implementation choice, the specification is silent on the values).
+ */
+static void test_7acd78ec831c_the_context_update_that_starts_the_reception_is_answered_200_with_the_context_update_rsp_data(void)
+{
+    smf_mbs_sess_t *mbs_sess = create_answered("\"tmgiAllocReq\":true");
+    char *body;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->ll_ssm.dest_ip_addr.addr = inet_addr("232.1.1.1");
+    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->ll_ssm.src_ip_addr.addr = inet_addr("10.20.30.1");
+    mbs_sess->c_teid = 0x1234;
+    body = context_update_body(mbs_sess->tmgi->mbs_service_id, NULL);
+    drive("POST", CONTEXT_UPDATE_PATH, NULL, body, NULL, NULL);
+    ogs_free(body);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(answer.body != NULL && strstr(answer.body, "\"cTeid\":4660") != NULL);
+    CHECK(answer.body != NULL && strstr(answer.body, "232.1.1.1") != NULL);
+    release_quietly(mbs_sess);
+}
+
+/*
+- TS 29.532 V19.3.0 Table 6.2.3.2.4.2.2-1: "ContextUpdateReqData | M | 1 | Data within the ContextUpdate Request"
+- TS 29.532 V19.3.0 Table 6.2.3.2.4.2.2-2: “ProblemDetails | O | 0..1 | 404 Not Found | When used to represent an unsuccessful MBS session context update, the "cause" attribute of the "ProblemDetails" may be used to include one of the following application error codes: - UNKNOWN_TMGI, if the TMGI provided in the request does not exist in the MB-SMF. - UNKNOWN_MBS_SESSION, if the indicated MBS session is not found in the MB-SMF. - UNKNOWN_MBS_SERVICE_AREA, if the MBS Area Session ID in the request cannot be found for a location dependent MBS session.”
+ * The ContextUpdateReqData holds the NF instance ID and the MBS session ID; the 404 causes are UNKNOWN_TMGI (a TMGI that the
+ * MB-SMF does not hold), UNKNOWN_MBS_SESSION (a session that is not a multicast one) and UNKNOWN_MBS_SERVICE_AREA (an Area
+ * Session ID that is no part of a location dependent session).
+ */
+static void test_f92c5d534902_235fc6215c7d_the_context_update_names_its_session_and_its_failures_are_the_404_causes(void)
+{
+    smf_mbs_sess_t *broadcast = new_session(), *part;
+    ogs_tmgi_t *tmgi;
+    smf_mbs_sess_create_result_e result;
+    char *expiration, *body;
+
+    /* no NF instance ID, no MBS session ID: the mandatory members are asked for */
+    drive("POST", CONTEXT_UPDATE_PATH, NULL, "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"123456\"," PLMN_MEMBER "}}}", NULL, NULL);
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    drive("POST", CONTEXT_UPDATE_PATH, NULL, "{\"nfcInstanceId\":\"" CONSUMER_INSTANCE_ID "\"}", NULL, NULL);
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+
+    /* a TMGI that the MB-SMF does not hold */
+    body = context_update_body("ABCDEF", NULL);
+    drive("POST", CONTEXT_UPDATE_PATH, NULL, body, NULL, NULL);
+    ogs_free(body);
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK_STR("UNKNOWN_TMGI", json_cause());
+
+    /* a broadcast session is no multicast MBS session */
+    CHECK(broadcast != NULL);
+    if (broadcast) {
+        body = context_update_body(broadcast->tmgi->mbs_service_id, NULL);
+        drive("POST", CONTEXT_UPDATE_PATH, NULL, body, NULL, NULL);
+        ogs_free(body);
+        CHECK(answer.status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+        CHECK_STR("UNKNOWN_MBS_SESSION", json_cause());
+    }
+
+    /* a location dependent session: its parts are found by their Area Session ID */
+    expiration = smf_tmgi_gen_expiration_time(60);
+    tmgi = smf_tmgi_allocate(expiration);
+    ogs_free(expiration);
+    CHECK(tmgi != NULL);
+    part = tmgi ? smf_mbs_sess_create(tmgi, true, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, true, &result) : NULL;
+    CHECK(part != NULL);
+    if (part) {
+        body = context_update_body(part->tmgi->mbs_service_id, ",\"areaSessionId\":77");
+        drive("POST", CONTEXT_UPDATE_PATH, NULL, body, NULL, NULL);
+        ogs_free(body);
+        CHECK(answer.status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+        CHECK_STR("UNKNOWN_MBS_SERVICE_AREA", json_cause());
+        smf_mbs_sess_release(part);
+    }
+}
+
+/*
+- TS 29.532 V19.3.0 clause 5.3.2.8.1: "The StatusNotify service operation shall be used by the MB-SMF to notify a subscribed NF Service Consumer (e.g. NEF, MBSF or AF) about the change in the status of the MBS session, or for a location dependent MBS session, of the part of an MBS session within an MBS service area."
+- TS 29.532 V19.3.0 clause 5.3.2.8.1: "The MB-SMF shall notify the NF Service Consumer (e.g. NEF, MBSF or AF) by using the HTTP POST method to the callback URI received earlier in the subscription as shown in Figure 5.3.2.8.1-1."
+- TS 29.532 V19.3.0 Table 6.2.5.1-1: "Status Notification | {notifUri} | POST | StatusNotify"
+ * The MB-SMF waits for every AMF that holds a context of the broadcast session to complete the start (it "may wait"): the
+ * subscriber is told STARTED when the last of them has, and TERMINATED when the MB-SMF releases the session itself, in an HTTP
+ * POST to the notification URI of the subscription.
+ */
+static void test_48a6db73fa96_ad77f011a24f_881568fd6692_61e58b95976d_0b8089d1d446_the_subscriber_is_notified_by_post_when_the_start_is_complete(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_session();
+    smf_mbs_subsc_t *subsc;
+    smf_mbs_amf_t *amf1, *amf2;
+    ogs_sbi_message_t msg;
+    cJSON *json, *list, *reports, *report, *type, *status;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    subsc = subscribe_ok(mbs_sess);
+    CHECK(subsc != NULL);
+    amf1 = smf_mbs_sess_amf_add(mbs_sess);
+    amf2 = smf_mbs_sess_amf_add(mbs_sess);
+    amf1->mbs_context_ref = ogs_strdup("1");
+    amf2->mbs_context_ref = ogs_strdup("2");
+    sent_clear();
+
+    memset(&msg, 0, sizeof(msg));
+    smf_mbs_sess_take_amf_answer(mbs_sess, amf1, OpenAPI_operation_status_MBS_SESSION_START_COMPLETE, NULL, &msg, NULL);
+    CHECK(num_notified == 0 && !mbs_sess->started);
+    smf_mbs_sess_take_amf_answer(mbs_sess, amf2, OpenAPI_operation_status_MBS_SESSION_START_COMPLETE, NULL, &msg, NULL);
+    CHECK(mbs_sess->started && num_notified == 1);
+    if (num_notified >= 1) {
+        CHECK_STR("POST", notified[0].method);
+        CHECK_STR(NOTIFY_URI, notified[0].uri);
+        json = notified[0].content ? cJSON_Parse(notified[0].content) : NULL;
+        list = json ? cJSON_GetObjectItemCaseSensitive(json, "eventList") : NULL;
+        reports = list ? cJSON_GetObjectItemCaseSensitive(list, "eventReportList") : NULL;
+        report = reports ? cJSON_GetArrayItem(reports, 0) : NULL;
+        type = report ? cJSON_GetObjectItemCaseSensitive(report, "eventType") : NULL;
+        status = report ? cJSON_GetObjectItemCaseSensitive(report, "broadcastDelStatus") : NULL;
+        CHECK(type && cJSON_IsString(type) && strcmp(type->valuestring, "BROADCAST_DELIVERY_STATUS") == 0);
+        CHECK(status && cJSON_IsString(status) && strcmp(status->valuestring, "STARTED") == 0);
+        if (json) cJSON_Delete(json);
+    }
+
+    /* the MB-SMF detects the end itself: the release of the session */
+    smf_mbs_sess_report_broadcast_delivery_status(mbs_sess, OpenAPI_broadcast_delivery_status_TERMINATED);
+    CHECK(num_notified == 2);
+    if (num_notified >= 2) {
+        CHECK_STR("POST", notified[1].method);
+        CHECK_STR(NOTIFY_URI, notified[1].uri);
+        CHECK(notified[1].content != NULL && strstr(notified[1].content, "\"TERMINATED\"") != NULL);
+    }
+}
+
+/* ---- the MBS FSA IDs of a broadcast session ---- */
+
+static void add_fsa_ids(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_fsa_id_t *a = ogs_calloc(1, sizeof(*a)), *b = ogs_calloc(1, sizeof(*b));
+
+    a->id = ogs_uint24_from_string_hexadecimal((char *)"00abcd");
+    ogs_list_add(&mbs_sess->mbs_fsa_id_list, a);
+    b->id = ogs_uint24_from_string_hexadecimal((char *)"7");
+    ogs_list_add(&mbs_sess->mbs_fsa_id_list, b);
+}
+
+/*
+- TS 23.247 V19.3.0 clause 7.1.1.2: "MB-SMF indicates the possibly allocated ingress address to the NEF/MBSF. MB-SMF may include TMGI if it is allocated in step 11. For broadcast communication, the MB-SMF includes any MBS FSA ID(s) selected in step 11."
+ * The Create response of a broadcast session carries the MBS FSA IDs of the session (any MBS FSA ID(s) selected in step 11):
+ * the representation that the 201 holds lists them, each as the six hexadecimal digits of the MbsFsaId.
+ */
+static void test_16cb4311803f_the_create_response_of_a_broadcast_session_carries_its_fsa_ids(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_session();
+    OpenAPI_ext_mbs_session_t *rep;
+    cJSON *json, *list;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    add_fsa_ids(mbs_sess);
+    rep = smf_mbs_sess_build_representation(mbs_sess, NULL, NULL);
+    json = rep ? OpenAPI_ext_mbs_session_convertToJSON(rep) : NULL;
+    list = json ? cJSON_GetObjectItemCaseSensitive(json, "mbsFsaIdList") : NULL;
+    CHECK(list != NULL && cJSON_GetArraySize(list) == 2);
+    if (list && cJSON_GetArraySize(list) == 2) {
+        CHECK_STR("00abcd", cJSON_GetArrayItem(list, 0)->valuestring);
+        CHECK_STR("000007", cJSON_GetArrayItem(list, 1)->valuestring);
+    }
+    if (json) cJSON_Delete(json);
+    if (rep) OpenAPI_ext_mbs_session_free(rep);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* The number of MBS FSA IDs in the MBS Session FSA ID List of the N2 information \p pkbuf, -1 when it has none */
+static int fsa_ids_of_n2_information(ogs_pkbuf_t *pkbuf)
+{
+    NGAP_MBSSessionSetupOrModRequestTransfer_t message;
+    int i, count = -1;
+
+    CHECK(pkbuf != NULL);
+    if (!pkbuf) return -2;
+    memset(&message, 0, sizeof(message));
+    CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &message, sizeof(message), pkbuf) == OGS_OK);
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_MBSSessionSetupOrModRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+
+        if (ie->id == NGAP_ProtocolIE_ID_id_MBS_SessionFSAIDList)
+            count = ie->value.choice.MBS_SessionFSAIDList->list.count;
+    }
+    ogs_asn_free(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &message);
+    ogs_pkbuf_free(pkbuf);
+    return count;
+}
+
+/*
+- TS 23.247 V19.3.0 clause 6.5.4: "During MBS Session Start for Broadcast in clause 7.3.1 and MBS Session Update for Broadcast in clause 7.3.3, the MB-SMF may include the MBS FSA ID(s) for the MBS session and send them to the NG-RAN nodes via the AMF. The NG-RAN nodes may then use those MBS FSA ID(s) to determine cells/frequencies within the MBS service area to broadcast MBS session data. For details, see TS 38.300 [9] and TS 38.413 [15]."
+ * The N2 information that the MB-SMF sends to the NG-RAN nodes via the AMF carries the MBS FSA IDs of the session, in the MBS
+ * Session Start (the setup) and in the MBS Session Update (the modification); a session with none sends no list.
+ */
+static void test_335e311d4284_the_n2_information_of_the_start_and_of_the_update_carries_the_fsa_ids(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_session();
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(fsa_ids_of_n2_information(ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess)) == -1);
+    add_fsa_ids(mbs_sess);
+    CHECK(fsa_ids_of_n2_information(ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess)) == 2);
+    CHECK(fsa_ids_of_n2_information(ngap_build_mbs_session_modification_request_transfer(mbs_sess, false)) == 2);
+    smf_mbs_sess_release(mbs_sess);
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -1418,6 +2023,18 @@ int main(void)
     test_8ee660519cdc_the_mb_smf_info_carries_the_mbs_session_list_as_a_map();
     test_5a253f8c93da_a_patch_of_the_subscription_has_no_query_parameter();
     test_1a50400e1f3b_a_delete_of_the_mbs_session_has_no_query_parameter();
+
+    test_5596d8ebb298_a1ac0917e7e8_f2cf537d4c53_b208c1987cdc_the_create_is_answered_201_with_the_location_and_the_create_rsp_data();
+    test_6b75e72e0e84_668e01d4f477_a_delete_releases_the_n4mb_session_and_answers_204();
+    test_6b49d9e7a973_the_create_refusals_are_403_with_their_application_errors();
+    test_7cf746a7f434_the_create_refusals_are_400_with_their_application_errors();
+    test_8e8bffff2aac_a4fa3da2a0c4_aa6a4edb0678_f8c1c7fb23ff_the_context_update_of_a_leave_is_answered_204();
+    test_7acd78ec831c_the_context_update_that_starts_the_reception_is_answered_200_with_the_context_update_rsp_data();
+    test_f92c5d534902_235fc6215c7d_the_context_update_names_its_session_and_its_failures_are_the_404_causes();
+    test_48a6db73fa96_ad77f011a24f_881568fd6692_61e58b95976d_0b8089d1d446_the_subscriber_is_notified_by_post_when_the_start_is_complete();
+
+    test_16cb4311803f_the_create_response_of_a_broadcast_session_carries_its_fsa_ids();
+    test_335e311d4284_the_n2_information_of_the_start_and_of_the_update_carries_the_fsa_ids();
 
     answer_clear();
     printf("smf-mbs-nmbsmf-api: %d checks, %d failures\n", checks, failures);
