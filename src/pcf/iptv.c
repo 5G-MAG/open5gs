@@ -287,6 +287,10 @@ pcf_iptv_query_e pcf_iptv_sess_next_query(pcf_sess_t *sess)
         return PCF_IPTV_QUERY_NONE;
     if (!sess->iptv.supi_fetched) {
         sess->iptv.supi_fetched = true;
+        /* Why: a session whose first query goes while the subscription is active is told of every change after that; one that
+         * is queried without it has to be queried again once the subscription is made.
+         * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1. */
+        sess->iptv.watched = pcf_iptv_subs_is_active();
         return PCF_IPTV_QUERY_SUPI;
     }
     if (!sess->iptv.group_fetched && sess->iptv.inter_grp_ids) {
@@ -358,16 +362,10 @@ static bool config_applies(const pcf_sess_t *sess, const OpenAPI_iptv_config_dat
 
 static bool apply_change(pcf_sess_t *sess, const char *supi, const OpenAPI_application_data_change_notif_t *notif);
 
-/*
- * The Multicast Access Control information of the configurations for the SUPI and the Internal Group Ids of the PDU session is
- * authorized when the session is established; a configuration that names a DNN or an S-NSSAI is for the sessions of that one only.
- * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1.
- */
-void pcf_iptv_sess_make_rules(pcf_sess_t *sess)
+/* The configurations that the queries returned and that apply to the session become the ones it keeps; the others are freed */
+static void take_configs(pcf_sess_t *sess)
 {
     OpenAPI_lnode_t *node = NULL;
-
-    ogs_assert(sess);
 
     if (!sess->iptv.kept) {
         sess->iptv.kept = OpenAPI_list_create();
@@ -384,22 +382,43 @@ void pcf_iptv_sess_make_rules(pcf_sess_t *sess)
     if (sess->iptv.configs)
         OpenAPI_list_free(sess->iptv.configs);
     sess->iptv.configs = NULL;
+}
+
+/* The changes that the UDR notified while the configurations were fetched go over what is kept, in the order they came */
+static void apply_pending(pcf_sess_t *sess)
+{
+    OpenAPI_lnode_t *node = NULL;
+    pcf_ue_sm_t *pcf_ue_sm = NULL;
+
+    if (!sess->iptv.pending)
+        return;
+    pcf_ue_sm = pcf_ue_sm_find_by_id(sess->pcf_ue_sm_id);
+
+    OpenAPI_list_for_each(sess->iptv.pending, node) {
+        if (pcf_ue_sm)
+            apply_change(sess, pcf_ue_sm->supi, node->data);
+        OpenAPI_application_data_change_notif_free(node->data);
+    }
+    OpenAPI_list_free(sess->iptv.pending);
+    sess->iptv.pending = NULL;
+}
+
+/*
+ * The Multicast Access Control information of the configurations for the SUPI and the Internal Group Ids of the PDU session is
+ * authorized when the session is established; a configuration that names a DNN or an S-NSSAI is for the sessions of that one only.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1.
+ */
+void pcf_iptv_sess_make_rules(pcf_sess_t *sess)
+{
+    ogs_assert(sess);
+
+    take_configs(sess);
 
     /* Why: a change that the UDR notified while the configurations were fetched is newer than, or the same as, what the fetch returned,
      * so it goes over the fetched information before the rules are made; the response to the creation then has the rules of now.
      * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1. */
     sess->iptv.rules_made = true;
-    if (sess->iptv.pending) {
-        pcf_ue_sm_t *pcf_ue_sm = pcf_ue_sm_find_by_id(sess->pcf_ue_sm_id);
-
-        OpenAPI_list_for_each(sess->iptv.pending, node) {
-            if (pcf_ue_sm)
-                apply_change(sess, pcf_ue_sm->supi, node->data);
-            OpenAPI_application_data_change_notif_free(node->data);
-        }
-        OpenAPI_list_free(sess->iptv.pending);
-        sess->iptv.pending = NULL;
-    }
+    apply_pending(sess);
     pcf_iptv_rules_from_config(&sess->iptv.rules, sess->iptv.kept);
 }
 
@@ -561,6 +580,12 @@ bool pcf_iptv_sess_change(pcf_sess_t *sess, const OpenAPI_application_data_chang
     if (!pcf_ue_sm)
         return false;
 
+    /* a change while the configurations are fetched again is kept, as at the establishment, and goes over what the fetch returns */
+    if (sess->iptv.refreshing) {
+        keep_change(sess, notif);
+        return false;
+    }
+
     if (!sess->iptv.established) {
         if (!sess->iptv.rules_made) {
             keep_change(sess, notif);
@@ -583,26 +608,104 @@ bool pcf_iptv_sess_change(pcf_sess_t *sess, const OpenAPI_application_data_chang
     return true;
 }
 
+/* ---- the configurations fetched again for a session that had no subscription --------------------------------------------------- */
+
+bool pcf_iptv_sess_needs_refresh(const pcf_sess_t *sess)
+{
+    ogs_assert(sess);
+
+    return pcf_iptv_is_wanted(sess) && sess->iptv.established && !sess->iptv.watched && !sess->iptv.refreshing &&
+        pcf_iptv_subs_is_active();
+}
+
+bool pcf_iptv_sess_waits_for_subscription(const pcf_sess_t *sess)
+{
+    ogs_assert(sess);
+
+    return pcf_iptv_is_wanted(sess) && sess->iptv.established && !sess->iptv.watched;
+}
+
+/*
+ * Why: a session whose configurations were fetched while the PCF had no subscription to the changes at the UDR could have missed
+ * changes, so once the subscription is made they are fetched again and authorized again; the queries go as at the establishment.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1.
+ */
+void pcf_iptv_sess_refresh_begin(pcf_sess_t *sess)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    ogs_assert(sess);
+
+    OpenAPI_list_for_each(sess->iptv.configs, node)
+        OpenAPI_iptv_config_data_free(node->data);
+    if (sess->iptv.configs)
+        OpenAPI_list_free(sess->iptv.configs);
+    sess->iptv.configs = NULL;
+    sess->iptv.supi_fetched = false;
+    sess->iptv.group_fetched = false;
+    sess->iptv.refreshing = true;
+}
+
+/*
+ * The fetch is over: with its configurations (\p fetched) they replace the ones that the session keeps, without them (the UDR did not
+ * answer) the session keeps its own; the changes that came in the meantime go over either, and the rules that result are those of the
+ * information of now. True when they are not the rules the session had (\p old then has them, to be freed with pcf_iptv_rules_clear()).
+ */
+bool pcf_iptv_sess_refresh_end(pcf_sess_t *sess, bool fetched, pcf_iptv_rules_t *old)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(old);
+    memset(old, 0, sizeof(*old));
+
+    if (fetched) {
+        OpenAPI_list_for_each(sess->iptv.kept, node)
+            OpenAPI_iptv_config_data_free(node->data);
+        if (sess->iptv.kept)
+            OpenAPI_list_free(sess->iptv.kept);
+        sess->iptv.kept = NULL;
+        take_configs(sess);
+    } else {
+        OpenAPI_list_for_each(sess->iptv.configs, node)
+            OpenAPI_iptv_config_data_free(node->data);
+        if (sess->iptv.configs)
+            OpenAPI_list_free(sess->iptv.configs);
+        sess->iptv.configs = NULL;
+        sess->iptv.watched = false;
+    }
+    sess->iptv.refreshing = false;
+    apply_pending(sess);
+
+    *old = sess->iptv.rules;
+    memset(&sess->iptv.rules, 0, sizeof(sess->iptv.rules));
+    pcf_iptv_rules_from_config(&sess->iptv.rules, sess->iptv.kept);
+    if (rules_equal(old, &sess->iptv.rules)) {
+        pcf_iptv_rules_clear(old);
+        return false;
+    }
+    return true;
+}
+
 /* ---- the subscription of the PCF to the changes ----------------------------------------------------------------------------- */
 
 static struct {
     enum { SUBS_NONE = 0, SUBS_PENDING, SUBS_ACTIVE } state;
     ogs_time_t since;
     char *location;
+    int failures;               /* the refusals and the silences since the subscription was last active */
 } subs;
 
 /*
  * Why: the PCF learns of the changes of the Multicast Access Control information of the UDR from one subscription of its own, for the
  * IPTV configuration data, made before the first configurations are queried so that no change is missed; a subscription that did not
- * come (the UDR did not answer) is made again by the next association.
+ * come (the UDR did not answer) is made again by the next association, and by the PCF itself after a wait.
  * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1.
  */
-bool pcf_iptv_subs_needed(const pcf_sess_t *sess)
+bool pcf_iptv_subs_begin(void)
 {
     ogs_time_t now = ogs_get_monotonic_time();
 
-    if (!pcf_iptv_is_wanted(sess))
-        return false;
     if (subs.state == SUBS_ACTIVE)
         return false;
     if (subs.state == SUBS_PENDING && now - subs.since < ogs_local_conf()->time.message.duration)
@@ -612,17 +715,36 @@ bool pcf_iptv_subs_needed(const pcf_sess_t *sess)
     return true;
 }
 
+bool pcf_iptv_subs_needed(const pcf_sess_t *sess)
+{
+    if (!pcf_iptv_is_wanted(sess))
+        return false;
+    return pcf_iptv_subs_begin();
+}
+
 void pcf_iptv_subs_done(const char *location)
 {
     if (subs.location)
         ogs_free(subs.location);
     subs.location = location ? ogs_strdup(location) : NULL;
     subs.state = SUBS_ACTIVE;
+    subs.failures = 0;
 }
 
 void pcf_iptv_subs_failed(void)
 {
     subs.state = SUBS_NONE;
+    subs.failures++;
+}
+
+/* No clause gives the wait: it doubles from the first value up to the last, as the wait after an overload answer of the BSF does */
+int pcf_iptv_subs_retry_delay(void)
+{
+    int delay = PCF_IPTV_SUBS_RETRY_FIRST_SECONDS, i;
+
+    for (i = 1; i < subs.failures && delay < PCF_IPTV_SUBS_RETRY_MAX_SECONDS; i++)
+        delay *= 2;
+    return delay > PCF_IPTV_SUBS_RETRY_MAX_SECONDS ? PCF_IPTV_SUBS_RETRY_MAX_SECONDS : delay;
 }
 
 bool pcf_iptv_subs_is_active(void)

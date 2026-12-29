@@ -195,12 +195,18 @@ static int next_step_of_the_establishment(pcf_sess_t *sess, ogs_sbi_stream_t *st
 {
     pcf_iptv_query_e query;
 
-    /* the subscription to the changes comes before the first query, so that no change is missed */
-    if (pcf_iptv_subs_needed(sess))
+    /*
+     * the subscription to the changes comes before the first query, so that no change is missed; an association asks once, and when
+     * the UDR refuses it the association goes on with the query (the PCF itself asks again later), and not with a new request that
+     * the UDR would refuse again
+     */
+    if (!sess->iptv.subs_asked && pcf_iptv_subs_needed(sess)) {
+        sess->iptv.subs_asked = true;
         return pcf_sess_sbi_discover_and_send(
                 OpenAPI_service_name_nudr_dr, NULL,
                 pcf_nudr_dr_build_subscribe_iptv_config,
                 sess, stream, NULL);
+    }
 
     query = pcf_iptv_sess_next_query(sess);
 
@@ -256,11 +262,14 @@ bool pcf_nudr_dr_handle_subscribe_iptv_config(
 
     if (recvmsg->res_status == OGS_SBI_HTTP_STATUS_CREATED && recvmsg->http.location) {
         pcf_iptv_subs_done(recvmsg->http.location);
+        /* the sessions that were fetched while there was no subscription are fetched again */
+        pcf_iptv_sbi_subs_done();
     } else {
-        /* the association goes on: it has the information of the UDR as it is now, and not its changes */
+        /* the association goes on: it has the information of the UDR as it is now, and not its changes; the PCF asks again after a wait */
         ogs_warn("[%s:%d] The UDR did not create the subscription to the IPTV configurations [%d]",
                 pcf_ue_sm->supi, sess->psi, recvmsg->res_status);
         pcf_iptv_subs_failed();
+        pcf_iptv_sbi_subs_failed();
     }
 
     r = next_step_of_the_establishment(sess, stream);
@@ -271,7 +280,7 @@ bool pcf_nudr_dr_handle_subscribe_iptv_config(
 }
 
 /* The decision that tells the SMF of the rules of a session after a change: those that are new or changed, and the removal of those that went */
-static void send_iptv_change(pcf_sess_t *sess, const pcf_iptv_rules_t *old)
+void pcf_nudr_dr_send_iptv_change(pcf_sess_t *sess, const pcf_iptv_rules_t *old)
 {
     OpenAPI_sm_policy_decision_t SmPolicyDecision;
     OpenAPI_list_t *PccRuleList = OpenAPI_list_create();
@@ -341,7 +350,7 @@ bool pcf_nudr_dr_handle_application_data_notify(
                 pcf_iptv_rules_t old;
 
                 if (pcf_iptv_sess_change(sess, notif, &old)) {
-                    send_iptv_change(sess, &old);
+                    pcf_nudr_dr_send_iptv_change(sess, &old);
                     pcf_iptv_rules_clear(&old);
                 }
             }

@@ -792,3 +792,20 @@ pcf_iptv_unit_exe = executable('pcf-iptv',
     dependencies : libpcf_dep)
 
 test('pcf-iptv', pcf_iptv_unit_exe, is_parallel : false, suite: 'unit')
+
+pcf_iptv_refresh_unit_exe = executable('pcf-iptv-refresh',
+    sources : files('pcf-iptv-refresh-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_discover_and_send',
+                 '-Wl,--wrap=ogs_timer_add',
+                 '-Wl,--wrap=ogs_timer_start_debug',
+                 '-Wl,--wrap=ogs_timer_delete_debug',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=ogs_sbi_server_from_stream',
+                 '-Wl,--wrap=pcf_nudr_dr_handle_query_iptv_config'],
+    dependencies : libpcf_dep)
+
+test('pcf-iptv-refresh', pcf_iptv_refresh_unit_exe, is_parallel : false, suite: 'unit')

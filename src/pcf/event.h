@@ -29,6 +29,7 @@ extern "C" {
 typedef enum {
     PCF_EVT_BASE = OGS_MAX_NUM_OF_PROTO_EVENT,
     PCF_EVT_MBS_BSF_DELETE_RETRY,       /* the wait before the DELETE of a binding is sent again is over */
+    PCF_EVT_IPTV_RETRY,                 /* the wait before an exchange of the IPTV service with the UDR is tried again is over */
 
     PCF_EVT_TOP,
 

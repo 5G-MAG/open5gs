@@ -41,6 +41,10 @@ bool pcf_nudr_dr_handle_query_iptv_config(
 bool pcf_nudr_dr_handle_subscribe_iptv_config(
     pcf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
+/* The decision that tells the SMF of the rules of a session after they changed: those that are new or changed, and the removal of those that went
+ * (\p old has the rules that the session had) */
+void pcf_nudr_dr_send_iptv_change(pcf_sess_t *sess, const pcf_iptv_rules_t *old);
+
 /* The notification of the UDR that IPTV configurations changed (TS 29.519 V19.9.0 clause 6.3.4): answers 204 and tells the SMF of each
  * PDU session whose Multicast Access Control rules changed */
 bool pcf_nudr_dr_handle_application_data_notify(

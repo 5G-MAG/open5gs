@@ -26,6 +26,7 @@
 #include "mbs-policy.h"
 #include "mbs-sbi.h"
 #include "iptv.h"
+#include "iptv-sbi.h"
 #include "ogs-dbi.h"
 
 #include "pcf-sm.h"
@@ -219,6 +220,9 @@ struct pcf_sess_s {
         OpenAPI_list_t *configs;
         OpenAPI_list_t *kept;       /* the IptvConfigData that apply to the session, with their resUri, which a change of the UDR replaces */
         bool established;           /* the response to the creation was sent: the session can be told of a change */
+        bool watched;               /* the subscription to the changes was active when the configurations were queried */
+        bool refreshing;            /* the configurations are fetched again (the changes that come meanwhile are kept) */
+        bool subs_asked;            /* the association asked the UDR for the subscription: it does so once, and goes on without it when it is refused */
         bool rules_made;            /* the configurations were fetched and the rules made, the response to the creation is not sent yet */
         OpenAPI_list_t *pending;    /* the changes (ApplicationDataChangeNotif) that the UDR notified while the configurations were fetched */
         char *inter_grp_ids;

@@ -122,8 +122,15 @@ void pcf_iptv_sess_change_triggers(const struct pcf_sess_s *sess, OpenAPI_list_t
  * PCF, made when the first SM policy association that needs it is established, before the configurations are queried.
  */
 bool pcf_iptv_subs_needed(const struct pcf_sess_s *sess);    /* true: the PCF has to subscribe now (and notes that it is doing so) */
+bool pcf_iptv_subs_begin(void);                              /* the same without a session: true when the PCF has to subscribe now */
 void pcf_iptv_subs_done(const char *location);               /* the UDR created the subscription: its resource URI (copied) */
-void pcf_iptv_subs_failed(void);                             /* the UDR did not create it: the next association tries again */
+void pcf_iptv_subs_failed(void);                             /* the UDR did not create it: the next association, or the wait below, tries again */
+
+/* The wait before the PCF subscribes again after a failure: PCF_IPTV_SUBS_RETRY_FIRST_SECONDS, doubled with each failure after the first
+ * up to PCF_IPTV_SUBS_RETRY_MAX_SECONDS. No clause gives these two values. */
+#define PCF_IPTV_SUBS_RETRY_FIRST_SECONDS   5
+#define PCF_IPTV_SUBS_RETRY_MAX_SECONDS     60
+int pcf_iptv_subs_retry_delay(void);
 bool pcf_iptv_subs_is_active(void);
 char *pcf_iptv_subs_notification_uri(void);                  /* the URI at which the PCF receives the notifications (free it) */
 void pcf_iptv_subs_final(void);
@@ -144,6 +151,19 @@ pcf_iptv_report_e pcf_iptv_sess_report(struct pcf_sess_s *sess, const OpenAPI_sm
 
 /* The 5G-RG has joined the IP multicast group (the source is NULL for a group of any source) */
 bool pcf_iptv_sess_has_joined(const struct pcf_sess_s *sess, const char *src, const char *group);
+
+/*
+ * A session whose configurations were fetched while the PCF had no subscription to the changes (the UDR refused it or did not answer)
+ * could have missed a change. When the subscription is made the configurations of such a session are fetched again, in the queries of
+ * the establishment, and the rules that result are authorized again: pcf_iptv_sess_needs_refresh() says that a session is one of them,
+ * pcf_iptv_sess_refresh_begin() starts the fetch (the queries are asked with pcf_iptv_sess_next_query() again) and
+ * pcf_iptv_sess_refresh_end() ends it: \p fetched is false when the UDR did not answer. A change that the UDR notifies in between is kept
+ * and goes over the result. True when the rules of the session changed, and \p old has the rules that it had.
+ */
+bool pcf_iptv_sess_needs_refresh(const struct pcf_sess_s *sess);
+bool pcf_iptv_sess_waits_for_subscription(const struct pcf_sess_s *sess);   /* an established session of the IPTV service that no subscription covers */
+void pcf_iptv_sess_refresh_begin(struct pcf_sess_s *sess);
+bool pcf_iptv_sess_refresh_end(struct pcf_sess_s *sess, bool fetched, pcf_iptv_rules_t *old);
 
 void pcf_iptv_sess_clear(struct pcf_sess_s *sess);
 

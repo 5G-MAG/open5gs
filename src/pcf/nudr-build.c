@@ -132,7 +132,7 @@ ogs_sbi_request_t *pcf_nudr_dr_build_subscribe_iptv_config(
     OpenAPI_list_t *filters = NULL;
     char *notification_uri = pcf_iptv_subs_notification_uri();
 
-    ogs_assert(sess);
+    /* the subscription is the PCF's own, so it is made with no session as well (sess is not used) */
     ogs_assert(notification_uri);
 
     filter = OpenAPI_data_filter_create(OpenAPI_data_ind_IPTV, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,

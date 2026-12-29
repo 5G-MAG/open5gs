@@ -59,18 +59,24 @@ void pcf_nnrf_handle_nf_discover(
         ogs_error("No SearchResult with validity period and NF instances");
         if (sbi_object->type == PCF_MBS_SBI_OBJ_TYPE)
             pcf_mbs_ex_handle_discovered(xact, false);
+        else if (sbi_object->type == PCF_IPTV_SBI_OBJ_TYPE)
+            pcf_iptv_ex_handle_discovered(xact, false);
         return;
     }
 
-    if (sbi_object->type == PCF_MBS_SBI_OBJ_TYPE) {
-        /* An MBS policy exchange with the BSF or the UDR: no instance found means that the PCF does without it */
+    if (sbi_object->type == PCF_MBS_SBI_OBJ_TYPE || sbi_object->type == PCF_IPTV_SBI_OBJ_TYPE) {
+        /* An exchange with the BSF or the UDR that no stream waits for: no instance found means that the PCF does without it (MBS
+         * policy), or tries again later (IPTV service) */
         ogs_sbi_nf_instance_t *found;
 
         ogs_nnrf_disc_handle_nf_discover_search_result(SearchResult);
         found = ogs_sbi_nf_instance_find_by_discovery_param(target_nf_type, requester_nf_type, discovery_option);
         if (!found) {
-            ogs_warn("(NF discover) No [%s] for an MBS policy exchange", OpenAPI_service_name_ToString(service_name));
-            pcf_mbs_ex_handle_discovered(xact, false);
+            ogs_warn("(NF discover) No [%s] for an exchange without a stream", OpenAPI_service_name_ToString(service_name));
+            if (sbi_object->type == PCF_MBS_SBI_OBJ_TYPE)
+                pcf_mbs_ex_handle_discovered(xact, false);
+            else
+                pcf_iptv_ex_handle_discovered(xact, false);
             return;
         }
         OGS_SBI_SETUP_NF_INSTANCE(sbi_object->service_name_array[service_name], found);

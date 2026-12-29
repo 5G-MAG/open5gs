@@ -52,6 +52,8 @@ const char *pcf_event_get_name(pcf_event_t *e)
 
     case PCF_EVT_MBS_BSF_DELETE_RETRY:
         return "PCF_EVT_MBS_BSF_DELETE_RETRY";
+    case PCF_EVT_IPTV_RETRY:
+        return "PCF_EVT_IPTV_RETRY";
 
     default:
         break;

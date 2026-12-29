@@ -547,6 +547,8 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                         /* an MBS policy exchange does without the BSF or the UDR that the NRF does not give */
                         if (sbi_xact->sbi_object->type == PCF_MBS_SBI_OBJ_TYPE)
                             pcf_mbs_ex_handle_discovered(sbi_xact, false);
+                        else if (sbi_xact->sbi_object->type == PCF_IPTV_SBI_OBJ_TYPE)
+                            pcf_iptv_ex_handle_discovered(sbi_xact, false);
                     }
                     break;
 
@@ -675,6 +677,57 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                             message.h.resource.component[3]);
                     ogs_assert_if_reached();
                 END
+                break;
+
+            CASE(OGS_SBI_RESOURCE_NAME_APPLICATION_DATA)
+                /*
+                 * The IPTV configurations that the UDR returns, and its answer to the subscription to their changes: for the SM policy
+                 * association that waits for them, or for an exchange that no association waits for.
+                 * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1.
+                 */
+                sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+                ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
+                        sbi_xact_id <= OGS_MAX_POOL_ID);
+
+                sbi_xact = ogs_sbi_xact_find_by_id(sbi_xact_id);
+                if (!sbi_xact) {
+                    /* CLIENT_WAIT timer could remove SBI transaction before receiving SBI message */
+                    ogs_error("SBI transaction has already been removed [%d]", sbi_xact_id);
+                    break;
+                }
+
+                if (sbi_xact->sbi_object->type == PCF_IPTV_SBI_OBJ_TYPE) {
+                    pcf_iptv_ex_handle_response(sbi_xact, &message);
+                    break;
+                }
+
+                sess_id = sbi_xact->sbi_object_id;
+                ogs_assert(sess_id >= OGS_MIN_POOL_ID &&
+                        sess_id <= OGS_MAX_POOL_ID);
+
+                if (sbi_xact->assoc_stream_id >= OGS_MIN_POOL_ID &&
+                    sbi_xact->assoc_stream_id <= OGS_MAX_POOL_ID)
+                    e->h.sbi.data = OGS_UINT_TO_POINTER(sbi_xact->assoc_stream_id);
+
+                ogs_sbi_xact_remove(sbi_xact);
+
+                sess = pcf_sess_find_by_id(sess_id);
+                if (!sess) {
+                    ogs_error("Session has already been removed");
+                    break;
+                }
+
+                pcf_ue_sm = pcf_ue_sm_find_by_id(sess->pcf_ue_sm_id);
+                ogs_assert(pcf_ue_sm);
+
+                e->sess_id = sess->id;
+                e->h.sbi.message = &message;
+
+                ogs_fsm_dispatch(&sess->sm, e);
+                if (OGS_FSM_CHECK(&sess->sm, pcf_sm_state_exception)) {
+                    ogs_error("[%s:%d] State machine exception", pcf_ue_sm->supi, sess->psi);
+                    PCF_SESS_CLEAR(sess);
+                }
                 break;
 
             DEFAULT
@@ -862,6 +915,12 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                 pcf_mbs_ex_handle_timeout(sbi_xact);
                 break;
             }
+            if (sbi_object->type == PCF_IPTV_SBI_OBJ_TYPE) {
+                /* The UDR did not answer an exchange of the IPTV service in time: no association waits for it, the PCF tries again later */
+                ogs_error("Cannot receive SBI message");
+                pcf_iptv_ex_handle_timeout(sbi_xact);
+                break;
+            }
 
             ogs_assert(sbi_xact->assoc_stream_id >= OGS_MIN_POOL_ID &&
                     sbi_xact->assoc_stream_id <= OGS_MAX_POOL_ID);
@@ -929,6 +988,10 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
 
     case PCF_EVT_MBS_BSF_DELETE_RETRY:
         pcf_mbs_ex_handle_retry(OGS_POINTER_TO_UINT(e->h.sbi.data));
+        break;
+
+    case PCF_EVT_IPTV_RETRY:
+        pcf_iptv_ex_handle_retry(OGS_POINTER_TO_UINT(e->h.sbi.data));
         break;
 
     default:

@@ -79,6 +79,7 @@ void pcf_context_init(void)
     ogs_pool_init(&pcf_app_pool, ogs_app()->pool.sess);
     pcf_mbs_policy_init();
     pcf_mbs_sbi_init();
+    pcf_iptv_sbi_init();
 
     ogs_list_init(&self.pcf_ue_am_list);
     ogs_list_init(&self.pcf_ue_sm_list);
@@ -104,6 +105,7 @@ void pcf_context_final(void)
 
     pcf_qos_profile_clear();
     pcf_bdt_final();
+    pcf_iptv_sbi_final();
     pcf_mbs_sbi_final();
     pcf_mbs_policy_final();
     pcf_iptv_subs_final();
