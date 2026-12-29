@@ -21,6 +21,7 @@
 
 #include "context.h"
 #include "nrf-sm.h"
+#include "bounded.h"
 #include "sbi-peer.h"
 
 /* === The other NFs === */
@@ -173,6 +174,23 @@ static void test_new_recovery_time(void)
     de_register('1');
 }
 
+static bool heartbeat_of_a_nested_profile(void)
+{
+    char *attributes = ogs_msprintf("\"customInfo\":%s", nested(60));
+
+    CHECK(put('1', attributes) == 201);
+    request_with_query("PATCH", "nnrf-nfm/v1/nf-instances/" AMF_ID "1", NULL, OGS_SBI_CONTENT_PATCH_TYPE,
+            "[{\"op\":\"replace\",\"path\":\"/nfStatus\",\"value\":\"REGISTERED\"}]");
+    CHECK(answer.status == 204);
+    CHECK(put('1', attributes) == 200);
+    return !failures;
+}
+
+static void test_nested_profile(void)
+{
+    CHECK(is_bounded(heartbeat_of_a_nested_profile));
+}
+
 int main(void)
 {
     static const char config[] =
@@ -192,6 +210,7 @@ int main(void)
 
     test_backup_amf();
     test_new_recovery_time();
+    test_nested_profile();
 
     printf("%s: %d checks, %d failures\n", failures ? "FAILED" : "OK", checks, failures);
     return failures ? 1 : 0;

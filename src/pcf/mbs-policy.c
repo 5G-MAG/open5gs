@@ -550,7 +550,7 @@ static bool is_own_address(const cJSON *problem)
     add_own_address(self);
     own = (fqdn && ogs_sbi_json_get_string(self, "pcfFqdn") && !ogs_strcasecmp(fqdn, ogs_sbi_json_get_string(self, "pcfFqdn"))) ||
         (!fqdn && ogs_sbi_json_get(problem, "pcfIpEndPoints") &&
-         cJSON_Compare(ogs_sbi_json_get(problem, "pcfIpEndPoints"), ogs_sbi_json_get(self, "pcfIpEndPoints"), 1));
+         ogs_sbi_json_is_equal(ogs_sbi_json_get(problem, "pcfIpEndPoints"), ogs_sbi_json_get(self, "pcfIpEndPoints")));
     cJSON_Delete(self);
     return own;
 }
@@ -1189,7 +1189,7 @@ static void execute_update_app(mbs_operation_t *op, ogs_sbi_stream_t *stream)
             pcf_mbs_reject_clear(&reject);
             return;
         }
-        changed = !app->decision || !cJSON_Compare(app->decision, decision, 1);
+        changed = !app->decision || !ogs_sbi_json_is_equal(app->decision, decision);
         cJSON_Delete(app->decision);
         app->decision = decision;
         ogs_sbi_json_set(app->doc, "mbsServInfo", serv_info);

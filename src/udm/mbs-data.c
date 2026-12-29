@@ -303,7 +303,7 @@ static cJSON *changes_create(const cJSON *before, const cJSON *after)
         const cJSON *x = ogs_sbi_json_get(before, members[i]), *y = ogs_sbi_json_get(after, members[i]);
         char path[32];
 
-        if ((!x && !y) || (x && y && cJSON_Compare(x, y, 1)))
+        if ((!x && !y) || (x && y && ogs_sbi_json_is_equal(x, y)))
             continue;
         ogs_snprintf(path, sizeof(path), "/%s", members[i]);
         cJSON_AddItemToArray(changes, change_create(!x ? "ADD" : y ? "REPLACE" : "REMOVE", path, x, y));

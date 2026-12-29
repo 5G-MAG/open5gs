@@ -19,6 +19,7 @@
 
 /* Nnef_MBSSession: the sessions, their policy authorization and the events (TS 29.522 clause 5.20) */
 
+#include "bounded.h"
 #include "nef-fixture.h"
 
 #define SESSIONS "/3gpp-mbs-session/v1/mbs-sessions"
@@ -978,6 +979,27 @@ static void test_mb_smf_with_the_features_of_the_session(void)
     ogs_sbi_self()->nrf_instance = nrf;
 }
 
+static bool update_of_a_nested_session(void)
+{
+    ogs_pool_id_t s;
+    char *path;
+
+    nef_self()->policy_authorization = false;
+    path = have_session(fmt("'mbsSessionId':{'tmgi':" TMGI("0000d3") "},'serviceType':'MULTICAST','mbsServInfo':{"
+                "'mbsMediaComps':{'1':{'mbsMedCompNum':1}},'unknown':%s}", nested(60)));
+    s = patch(path, "[{'op':'add','path':'/activityStatus','value':'INACTIVE'}]");
+    answer(next_request(), 204, NULL, NULL);
+    CHECK(status_of(s) == 204);
+    s = patch(path, fmt("[{'op':'test','path':'/mbsServInfo/unknown','value':%s}]", nested(60)));
+    CHECK(status_of(s) == 204);
+    return !failures;
+}
+
+static void test_nested_values(void)
+{
+    CHECK(is_bounded(update_of_a_nested_session));
+}
+
 int main(void)
 {
     fixture_setup(config);
@@ -1001,6 +1023,7 @@ int main(void)
     test_routing_to_the_pcf_of_the_bsf();
     test_registered_pcf_of_the_bsf();
     test_without_policy_authorization();
+    test_nested_values();
 
     test_subscription_with_the_session();
     test_subscription();

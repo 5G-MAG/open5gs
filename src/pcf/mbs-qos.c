@@ -1217,7 +1217,7 @@ cJSON *pcf_mbs_decision_derive(const cJSON *serv_info, const cJSON *mbs_session_
 
 static bool same(const cJSON *a, const cJSON *b)
 {
-    return a && b && cJSON_Compare(a, b, 1);
+    return a && b && ogs_sbi_json_is_equal(a, b);
 }
 
 static const char *qos_ref(const cJSON *rule)

@@ -77,6 +77,31 @@ static int compare_names(const void *a, const void *b)
     return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
+bool ogs_sbi_json_is_equal(const cJSON *a, const cJSON *b)
+{
+    const cJSON *item = NULL, *other = NULL;
+
+    if (cJSON_IsObject(a) && cJSON_IsObject(b)) {
+        cJSON_ArrayForEach(item, a)
+            if (!ogs_sbi_json_is_equal(item, ogs_sbi_json_get(b, item->string)))
+                return false;
+        cJSON_ArrayForEach(item, b)
+            if (!ogs_sbi_json_get(a, item->string))
+                return false;
+        return true;
+    }
+    if (cJSON_IsArray(a) && cJSON_IsArray(b)) {
+        other = b->child;
+        cJSON_ArrayForEach(item, a) {
+            if (!ogs_sbi_json_is_equal(item, other))
+                return false;
+            other = other->next;
+        }
+        return !other;
+    }
+    return cJSON_Compare(a, b, true);
+}
+
 void ogs_sbi_json_merge_patch(cJSON *target, const cJSON *patch)
 {
     const cJSON *item = NULL;
@@ -196,7 +221,7 @@ const char *ogs_sbi_json_patch(cJSON *target, const cJSON *item)
     existing = pointer_get(target, path);
 
     if (!strcmp(op, "test")) {
-        return value && existing && cJSON_Compare(existing, value, 1) ? NULL : "The value is another one";
+        return value && existing && ogs_sbi_json_is_equal(existing, value) ? NULL : "The value is another one";
     } else if (!strcmp(op, "add") || !strcmp(op, "copy")) {
         const cJSON *added = !strcmp(op, "add") ? value : from ? pointer_get(target, from) : NULL;
 

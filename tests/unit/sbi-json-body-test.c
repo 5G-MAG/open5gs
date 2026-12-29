@@ -20,6 +20,7 @@
 
 /* The helpers of the services whose bodies are handled as JSON */
 #include "ogs-sbi.h"
+#include "bounded.h"
 
 static int failures = 0;
 static int checks = 0;
@@ -92,6 +93,37 @@ static void test_json_patch(void)
     CHECK(is_refused("{\"op\":\"move\",\"from\":\"/a\",\"path\":\"/a/b\"}"));
 }
 
+static bool are_equal(const char *a, const char *b)
+{
+    cJSON *x = cJSON_Parse(a), *y = cJSON_Parse(b);
+    bool equal;
+
+    ogs_assert(x && y);
+    equal = ogs_sbi_json_is_equal(x, y);
+    CHECK(ogs_sbi_json_is_equal(y, x) == equal);
+    cJSON_Delete(x);
+    cJSON_Delete(y);
+    return equal;
+}
+
+static bool nested_are_equal(void)
+{
+    return are_equal(nested(900), nested(900));
+}
+
+static void test_comparison(void)
+{
+    CHECK(are_equal(DOCUMENT, "{\"c/d\":\"x\",\"a\":{\"b\":[1,2]}}"));
+    CHECK(!are_equal(DOCUMENT, "{\"c/d\":\"x\",\"a\":{\"b\":[2,1]}}"));
+    CHECK(!are_equal(DOCUMENT, "{\"c/d\":\"x\",\"a\":{\"b\":[1,2,3]}}"));
+    CHECK(!are_equal(DOCUMENT, "{\"c/d\":\"x\",\"a\":{\"b\":[1,2]},\"e\":null}"));
+    CHECK(!are_equal(DOCUMENT, "{\"C/D\":\"x\",\"a\":{\"b\":[1,2]}}"));
+    CHECK(!are_equal("{}", "[]") && !are_equal("[{}]", "[[]]") && !are_equal("null", "false"));
+    CHECK(are_equal("[1,true,\"x\",null,{}]", "[1.0,true,\"x\",null,{}]"));
+    CHECK(!ogs_sbi_json_is_equal(NULL, NULL));
+    CHECK(is_bounded(nested_are_equal));
+}
+
 static void test_bitrate(void)
 {
     static const char *const wrong[] = { "", "5", "5 Mbit", "5Mbps", "-5 bps", "5. Kbps", ".5 Kbps", "5 Mbps " };
@@ -149,6 +181,7 @@ int main(void)
 
     test_merge_patch();
     test_json_patch();
+    test_comparison();
     test_bitrate();
     test_mbs_session_id();
 

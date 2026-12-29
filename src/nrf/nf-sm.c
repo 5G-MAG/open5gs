@@ -109,7 +109,7 @@ static bool is_same_profile(const cJSON *a, const cJSON *b)
     cJSON_DeleteItemFromObjectCaseSensitive(i, "loadTimeStamp");
     cJSON_DeleteItemFromObjectCaseSensitive(j, "load");
     cJSON_DeleteItemFromObjectCaseSensitive(j, "loadTimeStamp");
-    is_same = cJSON_Compare(i, j, 1);
+    is_same = ogs_sbi_json_is_equal(i, j);
     cJSON_Delete(i);
     cJSON_Delete(j);
     return is_same;

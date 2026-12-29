@@ -24,6 +24,7 @@
 #include "sbi-path.h"
 #include "udr-sm.h"
 
+#include "bounded.h"
 #include "sbi-peer.h"
 #include "udr-database.h"
 
@@ -154,6 +155,16 @@ static void test_configuration(void)
     CHECK(answer.status == 405);
     request("GET", "nudr-dr/v1/application-data/pfds", NULL);
     CHECK(answer.status == 404);
+}
+
+static bool put_the_same_nested_data(void)
+{
+    char *data = ogs_msprintf("{\"unknown\":%s,%s", nested(60), DATA(UE_1, NEWS) + 1);
+
+    database_set("{}");
+    put("a", data, 201);
+    put("a", data, 200);
+    return !failures;
 }
 
 static void test_configuration_not_valid(void)
@@ -360,6 +371,7 @@ int main(void)
     peer_init("127.0.0.20", (ogs_fsm_handler_t)udr_state_operational);
 
     test_configuration();
+    CHECK(is_bounded(put_the_same_nested_data));
     test_configuration_not_valid();
     test_query();
     test_subscription();

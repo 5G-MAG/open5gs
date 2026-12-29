@@ -96,7 +96,7 @@ cJSON *nef_json_merge_diff(const cJSON *from, const cJSON *to)
     cJSON_ArrayForEach(member, to) {
         cJSON *old = cJSON_GetObjectItemCaseSensitive(from, member->string);
 
-        if (!cJSON_Compare(old, member, true))
+        if (!ogs_sbi_json_is_equal(old, member))
             nef_json_set(patch, member->string,
                     nef_json_merge_diff(old, member));
     }
@@ -129,9 +129,9 @@ bool nef_json_patch(cJSON **document, const cJSON *item)
     if (!op || !path) return false;
 
     if (!strcmp(op, "test"))
-        return !*path ? cJSON_Compare(*document, value, true) :
+        return !*path ? ogs_sbi_json_is_equal(*document, value) :
             resolve(*document, path, &parent, token) &&
-                cJSON_Compare(get(parent, token), value, true);
+                ogs_sbi_json_is_equal(get(parent, token), value);
 
     work = cJSON_Duplicate(*document, true);
     ogs_assert(work);

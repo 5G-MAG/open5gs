@@ -764,8 +764,8 @@ void nef_handle_mbs_session_update(nef_txn_t *txn)
     cJSON_Delete(old);
 
     if (nef_resource_upstream(resource, "pcf") &&
-        !cJSON_Compare(get(resource->body, "mbsServInfo"),
-            get(body, "mbsServInfo"), true))
+        !ogs_sbi_json_is_equal(get(resource->body, "mbsServInfo"),
+            get(body, "mbsServInfo")))
         update_policy(txn);
     else
         update_session(txn);
@@ -816,7 +816,7 @@ static void add_patch_item(cJSON *patch, const char *name,
     cJSON *item = NULL;
     char path[64];
 
-    if ((!old && !new) || (old && new && cJSON_Compare(old, new, true)))
+    if ((!old && !new) || (old && new && ogs_sbi_json_is_equal(old, new)))
         return;
 
     item = cJSON_CreateObject();
@@ -1045,12 +1045,12 @@ nef_resource_t *nef_mbs_session_find(
             resource = nef_resource_next(resource)) {
         const cJSON *id = get(resource->body, "mbsSessionId");
 
-        if (area_session_id && !cJSON_Compare(area_session_id,
-                    get(resource->body, "areaSessionId"), true))
+        if (area_session_id && !ogs_sbi_json_is_equal(area_session_id,
+                    get(resource->body, "areaSessionId")))
             continue;
         if (tmgi ? nef_tmgi_is_equal(tmgi, get(id, "tmgi")) :
-                cJSON_Compare(get(mbs_session_id, "ssm"),
-                    get(id, "ssm"), true))
+                ogs_sbi_json_is_equal(get(mbs_session_id, "ssm"),
+                    get(id, "ssm")))
             return resource;
     }
 

@@ -63,7 +63,7 @@ bool nrf_mbs_info_patch(ogs_sbi_nf_instance_t *nf_instance, OpenAPI_list_t *patc
     *error = ogs_sbi_json_patch_apply(document, operations);
     if (!*error)
         *error = document_error(nf_instance, document);
-    if (!*error && !cJSON_Compare(document, previous, true)) {
+    if (!*error && !ogs_sbi_json_is_equal(document, previous)) {
         take_document(nf_instance, document);
         changed = true;
     }

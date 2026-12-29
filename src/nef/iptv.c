@@ -375,7 +375,7 @@ static void handle_replace(nef_txn_t *txn)
     for (i = 0; i < OGS_ARRAY_SIZE(names); i++) {
         const cJSON *x = get(old, names[i]), *y = get(txn->body, names[i]);
 
-        if ((x || y) && !cJSON_Compare(x, y, true)) {
+        if ((x || y) && !ogs_sbi_json_is_equal(x, y)) {
             char pointer[32];
 
             ogs_snprintf(pointer, sizeof(pointer), "/%s", names[i]);

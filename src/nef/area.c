@@ -511,7 +511,7 @@ static void append_unique(cJSON *area, const char *name, const cJSON *from)
         bool is_there = false;
 
         cJSON_ArrayForEach(other, list)
-            if (cJSON_Compare(other, item, true)) is_there = true;
+            if (ogs_sbi_json_is_equal(other, item)) is_there = true;
         if (!is_there)
             cJSON_AddItemToArray(list, cJSON_Duplicate(item, true));
     }
@@ -609,9 +609,9 @@ static bool cell_is_in(const cJSON *ncgi, const cJSON *area)
                 cJSON_GetObjectItemCaseSensitive(item, "cellList")) {
             const char *other = nef_json_string(cell, "nrCellId");
 
-            if (id && other && !ogs_strcasecmp(id, other) && cJSON_Compare(
+            if (id && other && !ogs_strcasecmp(id, other) && ogs_sbi_json_is_equal(
                         cJSON_GetObjectItemCaseSensitive(ncgi, "plmnId"),
-                        cJSON_GetObjectItemCaseSensitive(cell, "plmnId"), true))
+                        cJSON_GetObjectItemCaseSensitive(cell, "plmnId")))
                 return true;
         }
 
@@ -649,7 +649,7 @@ bool nef_tai_is_equal(const cJSON *a, const cJSON *b)
     const char *nid_a = nef_json_string(a, "nid");
     const char *nid_b = nef_json_string(b, "nid");
 
-    return cJSON_Compare(plmn_a, plmn_b, true) &&
+    return ogs_sbi_json_is_equal(plmn_a, plmn_b) &&
         !ogs_strcasecmp(nid_a ? nid_a : "", nid_b ? nid_b : "") &&
         !ogs_strcasecmp(nef_json_string(a, "tac"), nef_json_string(b, "tac"));
 }

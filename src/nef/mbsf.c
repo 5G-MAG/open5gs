@@ -415,7 +415,7 @@ static cJSON *patch_of_attributes(const cJSON *from, const cJSON *to)
         cJSON *copy = NULL;
 
         old = get(from, item->string);
-        if (old && cJSON_Compare(old, item, true))
+        if (old && ogs_sbi_json_is_equal(old, item))
             continue;
         copy = cJSON_Duplicate(item, true);
         ogs_assert(copy);
@@ -624,7 +624,7 @@ cJSON *nef_ingest_session_patch(const cJSON *from, const cJSON *to)
     int i;
 
     remove_attribute(patch, "mbsDisSessInfos");
-    if (cJSON_Compare(old, new, true))
+    if (ogs_sbi_json_is_equal(old, new))
         return patch;
 
     sessions = cJSON_AddObjectToObject(patch, "mbsDisSessInfos");
@@ -632,7 +632,7 @@ cJSON *nef_ingest_session_patch(const cJSON *from, const cJSON *to)
     cJSON_ArrayForEach(item, new) {
         cJSON *session = NULL;
 
-        if (cJSON_Compare(get(old, item->string), item, true))
+        if (ogs_sbi_json_is_equal(get(old, item->string), item))
             continue;
         session = patch_of_attributes(get(old, item->string), item);
         for (i = 0; i < OGS_ARRAY_SIZE(mandatory); i++)

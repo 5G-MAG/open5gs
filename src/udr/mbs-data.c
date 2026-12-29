@@ -578,7 +578,7 @@ static void pp_data_patch(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, 
         ogs_assert(members);
         before = ogs_sbi_json_get(stored, "mbsAssistanceInfo");
         after = ogs_sbi_json_get(pp_data, "mbsAssistanceInfo");
-        if (after ? !cJSON_Compare(before, after, 1) : before != NULL)
+        if (after ? !ogs_sbi_json_is_equal(before, after) : before != NULL)
             cJSON_AddItemToObject(members, "mbs_assistance", updated_assistance(target->doc, pp_data));
         cJSON_AddItemToObject(members, "pp_data", cJSON_Duplicate(pp_data, 1));
         result = document_set(target->collection, cJSON_Duplicate(target->query, 1), members);

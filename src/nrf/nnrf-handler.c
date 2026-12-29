@@ -373,7 +373,7 @@ static const char *patch_profile(ogs_sbi_nf_instance_t *nf_instance,
         cJSON_DeleteItemFromObjectCaseSensitive(rest_old, simple[i]);
         cJSON_DeleteItemFromObjectCaseSensitive(rest_new, simple[i]);
     }
-    if (!cJSON_Compare(rest_old, rest_new, 1)) {
+    if (!ogs_sbi_json_is_equal(rest_old, rest_new)) {
         error = take_profile(nf_instance, document);
         *changed = true;
     } else {
@@ -405,7 +405,7 @@ static bool is_same_member(
 {
     const cJSON *i = ogs_sbi_json_get(a, name), *j = ogs_sbi_json_get(b, name);
 
-    return (!i && !j) || (i && j && cJSON_Compare(i, j, 1));
+    return (!i && !j) || (i && j && ogs_sbi_json_is_equal(i, j));
 }
 
 static const char *take_profile(ogs_sbi_nf_instance_t *nf_instance,

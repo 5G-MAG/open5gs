@@ -67,7 +67,7 @@ static bool has_ue(const cJSON *body, const cJSON *session_id, const char *gpsi)
     const cJSON *data = NULL, *item = NULL;
 
     cJSON_ArrayForEach(data, assistance_of(body)) {
-        if (!cJSON_Compare(get(data, "mbsSessionId"), session_id, true))
+        if (!ogs_sbi_json_is_equal(get(data, "mbsSessionId"), session_id))
             continue;
         cJSON_ArrayForEach(item, get(data, "assistanceInfo"))
             if (!strcmp(item->valuestring, gpsi))
@@ -119,7 +119,7 @@ static cJSON *authorization_of(const char *group)
         cJSON_ArrayForEach(item, get(get(auth_of(wanted(resource)),
                         "mbsSessionIdList"), "5mbsSessionIds")) {
             cJSON_ArrayForEach(old, list)
-                if (cJSON_Compare(old, item, true))
+                if (ogs_sbi_json_is_equal(old, item))
                     break;
             if (!old)
                 cJSON_AddItemToArray(list, cJSON_Duplicate(item, true));
@@ -260,12 +260,12 @@ static void start_steps(nef_txn_t *txn, void (*done)(nef_txn_t *txn))
     if (new_group) {
         const cJSON *members = get(auth_of(new), "gpsisList");
 
-        if (members && !(is_same_group && cJSON_Compare(
-                        members, get(auth_of(old), "gpsisList"), true)))
+        if (members && !(is_same_group && ogs_sbi_json_is_equal(
+                        members, get(auth_of(old), "gpsisList"))))
             add_step(steps, "members", new_group);
-        if (!is_same_group || !cJSON_Compare(
+        if (!is_same_group || !ogs_sbi_json_is_equal(
                     get(auth_of(old), "mbsSessionIdList"),
-                    get(auth_of(new), "mbsSessionIdList"), true))
+                    get(auth_of(new), "mbsSessionIdList")))
             add_step(steps, "authorization", new_group);
     }
     if (old_group && !is_same_group)
@@ -430,8 +430,8 @@ static void add_steps_of_kept_sessions(nef_txn_t *txn, const char *gpsi)
 
             if (!has_ue(wanted(resource), session_id, gpsi)) continue;
             for (i = txn->step + 1; i < position; i++)
-                if (cJSON_Compare(session_id, get(cJSON_GetArrayItem(
-                                    steps, i), "mbsSessionId"), true))
+                if (ogs_sbi_json_is_equal(session_id, get(cJSON_GetArrayItem(
+                                    steps, i), "mbsSessionId")))
                     break;
             if (i == position)
                 cJSON_InsertItemInArray(

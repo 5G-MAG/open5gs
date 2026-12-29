@@ -386,7 +386,7 @@ static bool serves_session(const cJSON *nf_instance, const cJSON *criteria)
 
             if (tmgi ? nef_tmgi_is_equal(tmgi,
                         cJSON_GetObjectItemCaseSensitive(id, "tmgi")) :
-                    cJSON_Compare(id, wanted, true))
+                    ogs_sbi_json_is_equal(id, wanted))
                 return true;
         }
     }
@@ -416,9 +416,9 @@ static bool serves_tai(const cJSON *tai, const void *data)
             if (nef_json_string(item, "tac") && nef_tai_is_equal(item, tai))
                 return true;
         cJSON_ArrayForEach(item, ranges) {
-            if (!cJSON_Compare(
+            if (!ogs_sbi_json_is_equal(
                     cJSON_GetObjectItemCaseSensitive(item, "plmnId"),
-                    cJSON_GetObjectItemCaseSensitive(tai, "plmnId"), true))
+                    cJSON_GetObjectItemCaseSensitive(tai, "plmnId")))
                 continue;
             cJSON_ArrayForEach(range, cJSON_GetObjectItemCaseSensitive(
                         item, "tacRangeList"))
@@ -494,8 +494,8 @@ static bool s_nssai_matches(const cJSON *s_nssai, const cJSON *served)
     const char *served_sd = nef_json_string(served, "sd");
     const cJSON *range = NULL;
 
-    if (!cJSON_Compare(cJSON_GetObjectItemCaseSensitive(s_nssai, "sst"),
-                cJSON_GetObjectItemCaseSensitive(served, "sst"), true))
+    if (!ogs_sbi_json_is_equal(cJSON_GetObjectItemCaseSensitive(s_nssai, "sst"),
+                cJSON_GetObjectItemCaseSensitive(served, "sst")))
         return false;
     if (nef_json_is_true(served, "wildcardSd"))
         return true;
@@ -528,9 +528,9 @@ static bool tmgi_is_served(const cJSON *info, const cJSON *tmgi)
         const char *start = nef_json_string(range, "mbsServiceIdStart");
         const char *end = nef_json_string(range, "mbsServiceIdEnd");
 
-        if (start && end && cJSON_Compare(
+        if (start && end && ogs_sbi_json_is_equal(
                     cJSON_GetObjectItemCaseSensitive(range, "plmnId"),
-                    cJSON_GetObjectItemCaseSensitive(tmgi, "plmnId"), true) &&
+                    cJSON_GetObjectItemCaseSensitive(tmgi, "plmnId")) &&
             ogs_strcasecmp(start, service_id) <= 0 &&
             ogs_strcasecmp(service_id, end) <= 0)
             return true;

@@ -45,6 +45,9 @@ void ogs_sbi_json_set(cJSON *object, const char *name, cJSON *item);
 /* An object of the document, or in it, has two members with the same name */
 bool ogs_sbi_json_has_repeated_name(const cJSON *item);
 
+/* The same value, whatever the order of the members of the objects. The time that cJSON_Compare() takes doubles with each level of nesting. */
+bool ogs_sbi_json_is_equal(const cJSON *a, const cJSON *b);
+
 /* RFC 7396 JSON Merge Patch of an object */
 void ogs_sbi_json_merge_patch(cJSON *target, const cJSON *patch);
 

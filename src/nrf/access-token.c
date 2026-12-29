@@ -553,7 +553,7 @@ static bool same_snssai(const cJSON *ext, const cJSON *snssai)
     const cJSON *sst_a = ogs_sbi_json_get(ext, "sst"), *sst_b = ogs_sbi_json_get(snssai, "sst"), *range;
     uint32_t sd = sd_of(snssai);
 
-    if (!ogs_sbi_json_is_integer(sst_a, 0, 255) || !cJSON_Compare(sst_a, sst_b, 1))
+    if (!ogs_sbi_json_is_integer(sst_a, 0, 255) || !ogs_sbi_json_is_equal(sst_a, sst_b))
         return false;
     if (cJSON_IsTrue(ogs_sbi_json_get(ext, "wildcardSd")))
         return true;

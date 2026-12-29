@@ -498,7 +498,7 @@ static void iptv_store(target_t *target, const cJSON *before, cJSON *data)
         /* the request and its stream end with the answer */
         uri = resource_uri(target, OGS_SBI_RESOURCE_NAME_IPTV_CONFIG_DATA, target->id);
         send_body(target, before ? OGS_SBI_HTTP_STATUS_OK : OGS_SBI_HTTP_STATUS_CREATED, before ? NULL : uri, data);
-        if (!before || !cJSON_Compare(before, data, true))
+        if (!before || !ogs_sbi_json_is_equal(before, data))
             iptv_changed(uri, before, data);
         ogs_free(uri);
     }
@@ -566,7 +566,7 @@ static bool filter_matches(const cJSON *entry, const cJSON *wanted)
 
     cJSON_ArrayForEach(member, wanted) {
         const cJSON *other = ogs_sbi_json_get(entry, member->string);
-        bool found = other && !cJSON_IsArray(member) && cJSON_Compare(member, other, true);
+        bool found = other && !cJSON_IsArray(member) && ogs_sbi_json_is_equal(member, other);
 
         if (cJSON_IsArray(member) && cJSON_IsArray(other))
             cJSON_ArrayForEach(item, member)

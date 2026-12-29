@@ -386,8 +386,8 @@ bool nef_tmgi_is_equal(const cJSON *a, const cJSON *b)
     const char *id_b = nef_json_string(b, "mbsServiceId");
 
     return id_a && id_b && !ogs_strcasecmp(id_a, id_b) &&
-        cJSON_Compare(cJSON_GetObjectItemCaseSensitive(a, "plmnId"),
-                cJSON_GetObjectItemCaseSensitive(b, "plmnId"), true);
+        ogs_sbi_json_is_equal(cJSON_GetObjectItemCaseSensitive(a, "plmnId"),
+                cJSON_GetObjectItemCaseSensitive(b, "plmnId"));
 }
 
 void nef_tmgi_store(const cJSON *json, const char *af_id,

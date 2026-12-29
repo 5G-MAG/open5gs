@@ -604,7 +604,7 @@ int amf_qmc_apply_change(OpenAPI_qmc_config_info_t **job, const OpenAPI_change_i
                 /* the same job again is no change */
                 cJSON *old_json = OpenAPI_qmc_config_info_convertToJSON(*job);
                 cJSON *new_json = OpenAPI_qmc_config_info_convertToJSON(new_job);
-                bool same = old_json && new_json && cJSON_Compare(old_json, new_json, true);
+                bool same = old_json && new_json && ogs_sbi_json_is_equal(old_json, new_json);
 
                 if (old_json)
                     cJSON_Delete(old_json);

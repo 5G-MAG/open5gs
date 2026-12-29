@@ -265,7 +265,7 @@ const char *ogs_sbi_json_patch_apply(cJSON *doc, OpenAPI_list_t *patch_items)
             break;
         case OpenAPI_patch_operation_test: {
             cJSON *target = json_pointer_get(doc, item->path);
-            bool equal = target && cJSON_Compare(target, value, true);
+            bool equal = target && ogs_sbi_json_is_equal(target, value);
             cJSON_Delete(value);
             if (!equal)
                 return "a test operation does not hold";

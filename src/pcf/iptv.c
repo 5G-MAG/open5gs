@@ -562,7 +562,7 @@ static cJSON *decision_changes(cJSON *before, cJSON *after)
         cJSON_ArrayForEach(item, new) {
             const cJSON *other = ogs_sbi_json_get(old, item->string);
 
-            if (!other || !cJSON_Compare(item, other, true))
+            if (!other || !ogs_sbi_json_is_equal(item, other))
                 cJSON_AddItemToObject(part_of(changes, i), item->string, cJSON_Duplicate(item, 1));
         }
         cJSON_ArrayForEach(item, old)
