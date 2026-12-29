@@ -34,7 +34,7 @@
 static bool amf_namf_parse_tai(ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool amf_namf_parse_ncgi(ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
 static void note_unreachable(amf_mbs_comm_result_t *result, const char *notify_uri, OpenAPI_global_ran_node_id_t *ran_id);
-static void notify_unreachable(amf_mbs_comm_result_t *result, const ogs_tmgi_t *tmgi, bool has_area_session_id,
+static void notify_unreachable(amf_mbs_comm_result_t *result, const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id,
         uint16_t area_session_id, const char *notify_uri, const char *notify_correlation_id);
 
 int amf_namf_comm_handle_n1_n2_message_transfer(
@@ -4771,7 +4771,7 @@ static void transfer_await(amf_mbs_comm_transfer_t *transfer, const amf_gnb_t *g
     transfer->awaited[transfer->num_of_awaited++] = gnb->id;
 }
 
-static void distribute_to(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+static void distribute_to(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         const char *notify_uri, const char *notify_correlation_id, ogs_pkbuf_t *pdu, amf_mbs_comm_result_t *result,
         amf_mbs_comm_transfer_t *transfer)
 {
@@ -4791,12 +4791,12 @@ static void distribute_to(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area_
     }
     result->sent++;
     if (notify_uri)
-        amf_mbs_comm_pending_set(tmgi, has_area_session_id, area_session_id, gnb, notify_uri, notify_correlation_id);
+        amf_mbs_comm_pending_set(tmgi, nid, has_area_session_id, area_session_id, gnb, notify_uri, notify_correlation_id);
     if (transfer)
         transfer_await(transfer, gnb);
 }
 
-void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         OpenAPI_list_t *ran_node_id_list, const char *notify_uri, const char *notify_correlation_id, ogs_pkbuf_t *pdu,
         amf_mbs_comm_result_t *result, amf_mbs_comm_transfer_t *transfer)
 {
@@ -4825,7 +4825,7 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
                 result->not_connected++;
                 note_unreachable(result, notify_uri, OpenAPI_global_ran_node_id_copy(NULL, ran_id));
             } else
-                distribute_to(gnb, tmgi, has_area_session_id, area_session_id, notify_uri, notify_correlation_id,
+                distribute_to(gnb, tmgi, nid, has_area_session_id, area_session_id, notify_uri, notify_correlation_id,
                         pdu, result, transfer);
         }
         /* The failures of the nodes the AMF cannot reach are the failureList of the 200 OK when it is configured so, and the
@@ -4841,7 +4841,7 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
             OpenAPI_list_free(result->failures);
             result->failures = NULL;
         } else {
-            notify_unreachable(result, tmgi, has_area_session_id, area_session_id, notify_uri, notify_correlation_id);
+            notify_unreachable(result, tmgi, nid, has_area_session_id, area_session_id, notify_uri, notify_correlation_id);
         }
         return;
     }
@@ -4850,6 +4850,7 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
         if (!ctx->established || !ctx->tmgi.mbs_service_id || !tmgi->mbs_service_id ||
                 strcmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0 ||
                 memcmp(&ctx->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0 ||
+                !amf_mbs_nid_same(ctx->nid, nid) ||
                 ctx->has_area_session_id != has_area_session_id ||
                 (has_area_session_id && ctx->area_session_id != area_session_id))
             continue;
@@ -4858,7 +4859,7 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
         if (!gnb)
             result->not_connected++;
         else
-            distribute_to(gnb, tmgi, has_area_session_id, area_session_id, notify_uri, notify_correlation_id, pdu,
+            distribute_to(gnb, tmgi, nid, has_area_session_id, area_session_id, notify_uri, notify_correlation_id, pdu,
                     result, transfer);
     }
 }
@@ -4889,7 +4890,7 @@ static void note_unreachable(amf_mbs_comm_result_t *result, const char *notify_u
 }
 
 /* One Notify request with the failures collected for the nodes of the list, then they are freed */
-static void notify_unreachable(amf_mbs_comm_result_t *result, const ogs_tmgi_t *tmgi, bool has_area_session_id,
+static void notify_unreachable(amf_mbs_comm_result_t *result, const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id,
         uint16_t area_session_id, const char *notify_uri, const char *notify_correlation_id)
 {
     OpenAPI_lnode_t *node = NULL;
@@ -4898,7 +4899,7 @@ static void notify_unreachable(amf_mbs_comm_result_t *result, const ogs_tmgi_t *
         return;
 
     if (notify_uri) {
-        ogs_sbi_request_t *request = amf_namf_build_mbs_comm_notify_failures(tmgi, has_area_session_id,
+        ogs_sbi_request_t *request = amf_namf_build_mbs_comm_notify_failures(tmgi, nid, has_area_session_id,
                 area_session_id, notify_uri, notify_correlation_id, result->failures);
 
         if (request) {
@@ -4921,10 +4922,10 @@ void amf_namf_mbs_comm_set_notify_sender(int (*sender)(const char *notify_uri, o
 }
 
 static amf_mbs_comm_transfer_t *transfer_awaiting(
-        const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
+        const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
 static void transfer_answered(amf_mbs_comm_transfer_t *transfer, ogs_pool_id_t gnb_id, bool success);
 
-bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
+bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid,
         OpenAPI_mbs_ngap_ie_type_e ngap_ie_type, const NGAP_Cause_t *cause)
 {
     amf_mbs_comm_pending_t *pending = NULL;
@@ -4936,8 +4937,8 @@ bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
     ogs_assert(gnb);
     ogs_assert(tmgi);
 
-    transfer = transfer_awaiting(gnb, tmgi, ngap_ie_type);
-    pending = amf_mbs_comm_pending_find(tmgi, gnb);
+    transfer = transfer_awaiting(gnb, tmgi, nid, ngap_ie_type);
+    pending = amf_mbs_comm_pending_find(tmgi, nid, gnb);
 
     /* A failure that comes before the 200 OK is sent is a failure of that response, when it is configured so.
      * Basis: 3GPP TS 29.518 V19.8.0, clause 5.7.2.2. */
@@ -4997,7 +4998,8 @@ static uint64_t distribute_request(const OpenAPI_mbs_n2_message_transfer_req_dat
      * such attributes "shall only be sent and such procedures shall only be applied if the corresponding feature is
      * supported." */
     features = amf_namf_mbs_comm_negotiate_features(request->supported_features);
-    amf_namf_mbs_comm_distribute(tmgi, request->is_area_session_id, (uint16_t)request->area_session_id,
+    amf_namf_mbs_comm_distribute(tmgi, request->mbs_session_id ? request->mbs_session_id->nid : NULL,
+            request->is_area_session_id, (uint16_t)request->area_session_id,
             OGS_SBI_FEATURES_IS_SET(features, AMF_NAMF_MBS_COMM_FEATURE_RAN_ID_LIST) ? request->ran_node_id_list : NULL,
             OGS_SBI_FEATURES_IS_SET(features, AMF_NAMF_MBS_COMM_FEATURE_RAN_ID_LIST) ? request->notify_uri : NULL,
             request->notify_correlation_id, pdu, result, transfer);
@@ -5078,7 +5080,8 @@ void amf_namf_mbs_comm_transfer(ogs_pool_id_t stream_id, const OpenAPI_mbs_n2_me
     ogs_assert(request->n2_mbs_sm_info);
     ogs_assert(tmgi);
 
-    transfer = amf_mbs_comm_transfer_add(stream_id, tmgi, request->n2_mbs_sm_info->ngap_ie_type);
+    transfer = amf_mbs_comm_transfer_add(stream_id, tmgi, request->mbs_session_id ? request->mbs_session_id->nid : NULL,
+            request->n2_mbs_sm_info->ngap_ie_type);
     transfer->features = distribute_request(request, tmgi, pdu, &result, transfer);
     transfer->result = amf_namf_mbs_comm_result_code(&result);
 
@@ -5106,7 +5109,7 @@ void amf_namf_mbs_comm_transfer(ogs_pool_id_t stream_id, const OpenAPI_mbs_n2_me
 
 /* The oldest transfer of the session for \p ngap_ie_type that waits for \p gnb, NULL for none */
 static amf_mbs_comm_transfer_t *transfer_awaiting(
-        const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
+        const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
 {
     amf_mbs_comm_transfer_t *transfer = NULL;
     int i;
@@ -5114,7 +5117,8 @@ static amf_mbs_comm_transfer_t *transfer_awaiting(
     ogs_list_for_each(&amf_self()->amf_mbs_comm_transfer_list, transfer) {
         if (transfer->ngap_ie_type != ngap_ie_type || !tmgi->mbs_service_id ||
                 strcmp(transfer->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0 ||
-                memcmp(&transfer->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0)
+                memcmp(&transfer->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0 ||
+                !amf_mbs_nid_same(transfer->nid, nid))
             continue;
         for (i = 0; i < transfer->num_of_awaited; i++)
             if (transfer->awaited[i] == gnb->id)
@@ -5190,6 +5194,7 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
     OpenAPI_ref_to_binary_data_t *n2_mbs_sm_info = NULL;
     ogs_pkbuf_t *n2mbssmbuf = NULL;
     ogs_pkbuf_t *n2msgreq = NULL;
+    const char *nid = NULL;
 
     ogs_tmgi_t tmgi;
 
@@ -5214,6 +5219,16 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
             recvmsg, "Bad Request",
             "Requested N2MessageTransfer failed, no mbsSessionId", NULL);
+        return OGS_ERROR;
+    }
+
+    /* the NID that goes with the TMGI to identify an MBS session in an SNPN is 11 hexadecimal digits
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.4.2. */
+    if (!amf_namf_nid_is_valid(MbsN2MessageTransferReqData->mbs_session_id->nid)) {
+        ogs_error("N2MessageTransfer: the nid of mbsSessionId is not 11 hexadecimal digits");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+            recvmsg, "Bad Request",
+            "Requested N2MessageTransfer failed, the nid of mbsSessionId is not valid", NULL);
         return OGS_ERROR;
     }
 
@@ -5246,16 +5261,17 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
     }
 
     ogs_sbi_parse_tmgi(&tmgi, MbsN2MessageTransferReqData->mbs_session_id->tmgi);
+    nid = MbsN2MessageTransferReqData->mbs_session_id->nid;
 
     switch (MbsN2MessageTransferReqData->n2_mbs_sm_info->ngap_ie_type) {
     case OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ:
-        n2msgreq = ngap_build_multicast_session_activation_request(&tmgi, n2mbssmbuf);
+        n2msgreq = ngap_build_multicast_session_activation_request(&tmgi, nid, n2mbssmbuf);
         break;
     case OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ:
-        n2msgreq = ngap_build_multicast_session_deactivation_request(&tmgi, n2mbssmbuf);
+        n2msgreq = ngap_build_multicast_session_deactivation_request(&tmgi, nid, n2mbssmbuf);
         break;
     case OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ:
-        n2msgreq = ngap_build_multicast_session_update_request(&tmgi,
+        n2msgreq = ngap_build_multicast_session_update_request(&tmgi, nid,
                 MbsN2MessageTransferReqData->is_area_session_id,
                 (uint16_t)MbsN2MessageTransferReqData->area_session_id, n2mbssmbuf);
         break;

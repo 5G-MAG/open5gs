@@ -4240,7 +4240,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
  * MBS-SessionID (M), MulticastSessionActivationRequestTransfer (M).
  */
 ogs_pkbuf_t *ngap_build_multicast_session_activation_request(
-        ogs_tmgi_t *tmgi, ogs_pkbuf_t *pkbuf)
+        ogs_tmgi_t *tmgi, const char *nid, ogs_pkbuf_t *pkbuf)
 {
     NGAP_NGAP_PDU_t pdu;
     NGAP_InitiatingMessage_t *initiatingMessage = NULL;
@@ -4292,7 +4292,7 @@ ogs_pkbuf_t *ngap_build_multicast_session_activation_request(
     ogs_assert(mBS_SessionID);
 
     ie->value.choice.MBS_SessionID = mBS_SessionID;
-    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN(tmgi, nid, mBS_SessionID);
 
     // Multicast Session Activation Request Transfer (M)
     ie = CALLOC(1, sizeof(NGAP_MulticastSessionActivationRequestIEs_t));
@@ -4321,7 +4321,7 @@ ogs_pkbuf_t *ngap_build_multicast_session_activation_request(
  * above.
  */
 ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request(
-        ogs_tmgi_t *tmgi, ogs_pkbuf_t *pkbuf)
+        ogs_tmgi_t *tmgi, const char *nid, ogs_pkbuf_t *pkbuf)
 {
     NGAP_NGAP_PDU_t pdu;
     NGAP_InitiatingMessage_t *initiatingMessage = NULL;
@@ -4373,7 +4373,7 @@ ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request(
     ogs_assert(mBS_SessionID);
 
     ie->value.choice.MBS_SessionID = mBS_SessionID;
-    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN(tmgi, nid, mBS_SessionID);
 
     // Multicast Session Deactivation Request Transfer (M)
     ie = CALLOC(1, sizeof(NGAP_MulticastSessionDeactivationRequestIEs_t));
@@ -4401,7 +4401,7 @@ ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request(
  * location-dependent multicast sessions only), MulticastSessionUpdateRequestTransfer (M).
  */
 ogs_pkbuf_t *ngap_build_multicast_session_update_request(
-        ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, ogs_pkbuf_t *pkbuf)
+        ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id, ogs_pkbuf_t *pkbuf)
 {
     NGAP_NGAP_PDU_t pdu;
     NGAP_InitiatingMessage_t *initiatingMessage = NULL;
@@ -4454,7 +4454,7 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request(
     ogs_assert(mBS_SessionID);
 
     ie->value.choice.MBS_SessionID = mBS_SessionID;
-    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN(tmgi, nid, mBS_SessionID);
 
     // MBS Area Session ID (O) -- location-dependent multicast sessions only
     if (has_area_session_id) {
@@ -4690,7 +4690,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_transport_failure(
  * it ("Mandatory fields are missing", observed with srsRAN on the Release 18 line), so the gNB never saw an answer.
  */
 ogs_pkbuf_t *ngap_build_distribution_setup_failure(
-        ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause)
+        ogs_tmgi_t *tmgi, const char *nid, NGAP_Cause_PR group, long cause)
 {
     NGAP_NGAP_PDU_t pdu;
     NGAP_UnsuccessfulOutcome_t *unsuccessfulOutcome = NULL;
@@ -4734,7 +4734,7 @@ ogs_pkbuf_t *ngap_build_distribution_setup_failure(
     ie->value.choice.MBS_SessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_SessionID));
     ogs_assert(ie->value.choice.MBS_SessionID);
     mBS_SessionID = ie->value.choice.MBS_SessionID;
-    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN(tmgi, nid, mBS_SessionID);
 
     // Cause (M)
     ie = CALLOC(1, sizeof(NGAP_DistributionSetupFailureIEs_t));
@@ -4776,7 +4776,7 @@ ogs_pkbuf_t *ngap_build_distribution_setup_failure(
     memset(&transfer, 0, sizeof(NGAP_MBS_DistributionSetupUnsuccessfulTransfer_t));
     transfer.mBS_SessionID = CALLOC(1, sizeof(*transfer.mBS_SessionID));
     ogs_assert(transfer.mBS_SessionID);
-    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &transfer.mBS_SessionID->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN(tmgi, nid, transfer.mBS_SessionID);
     transfer.cause = CALLOC(1, sizeof(*transfer.cause));
     ogs_assert(transfer.cause);
     transfer.cause->present = Cause->present;
@@ -4806,7 +4806,7 @@ ogs_pkbuf_t *ngap_build_distribution_setup_failure(
 }
 
 ogs_pkbuf_t *ngap_build_distribution_release_response(
-        ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
+        ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id)
 {
     NGAP_NGAP_PDU_t pdu;
     NGAP_SuccessfulOutcome_t *successfulOutcome = NULL;
@@ -4847,7 +4847,7 @@ ogs_pkbuf_t *ngap_build_distribution_release_response(
     ie->value.choice.MBS_SessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_SessionID));
     ogs_assert(ie->value.choice.MBS_SessionID);
     mBS_SessionID = ie->value.choice.MBS_SessionID;
-    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN(tmgi, nid, mBS_SessionID);
 
     /* MBS Area Session ID (O), TS 38.413 V19.4.0 clause 8.18.2.2: "the AMF shall provide the same value of the MBS
      * Area Session ID IE in the DISTRIBUTION RELEASE RESPONSE message." */
@@ -4868,7 +4868,7 @@ ogs_pkbuf_t *ngap_build_distribution_release_response(
 }
 
 ogs_pkbuf_t *ngap_build_distribution_setup_response(
-        ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         ogs_pkbuf_t *transfer_pkbuf)
 {
     NGAP_NGAP_PDU_t pdu;
@@ -4916,7 +4916,7 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response(
     ie->value.choice.MBS_SessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_SessionID));
     ogs_assert(ie->value.choice.MBS_SessionID);
     mBS_SessionID = ie->value.choice.MBS_SessionID;
-    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN(tmgi, nid, mBS_SessionID);
 
     // MBS Area Session ID (O) -- echoed back for location-dependent multicast sessions, per cl.8.18.1.2:
     // "the AMF shall provide the same value of the MBS Area Session ID IE in the DISTRIBUTION SETUP

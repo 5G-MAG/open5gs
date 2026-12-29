@@ -111,14 +111,14 @@ ogs_pkbuf_t *ngap_build_broadcast_session_transport_failure(
  * ngap_build_broadcast_session_modification_request()'s own OCTET-STRING-embedding pattern exactly.
  */
 ogs_pkbuf_t *ngap_build_multicast_session_activation_request(
-    ogs_tmgi_t *tmgi, ogs_pkbuf_t *pkbuf);
+    ogs_tmgi_t *tmgi, const char *nid, ogs_pkbuf_t *pkbuf);
 ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request(
-    ogs_tmgi_t *tmgi, ogs_pkbuf_t *pkbuf);
+    ogs_tmgi_t *tmgi, const char *nid, ogs_pkbuf_t *pkbuf);
 /* has_area_session_id/area_session_id: TS 38.413's own MulticastSessionUpdateRequestIEs marks
  * MBS-AreaSessionID Optional -- location-dependent multicast sessions carry it, non-location-dependent
  * ones omit it. */
 ogs_pkbuf_t *ngap_build_multicast_session_update_request(
-    ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, ogs_pkbuf_t *pkbuf);
+    ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id, ogs_pkbuf_t *pkbuf);
 
 /*
  * TS 38.413 V18.10.0 cl.8.18.1 (Distribution Setup): NG-RAN-initiated. This AMF has no
@@ -126,7 +126,7 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request(
  * the procedure -- an honest failure, not a fabricated success, per RULES.md S11.
  */
 ogs_pkbuf_t *ngap_build_distribution_setup_failure(
-    ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+    ogs_tmgi_t *tmgi, const char *nid, NGAP_Cause_PR group, long cause);
 
 /*
  * BUG FIX: an earlier version of this comment read the MBS Distribution Setup Response Transfer IE as
@@ -139,7 +139,7 @@ ogs_pkbuf_t *ngap_build_distribution_setup_failure(
  * handle_context_update()'s own extraction from the received multipart body.
  */
 ogs_pkbuf_t *ngap_build_distribution_setup_response(
-    ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+    ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
     ogs_pkbuf_t *transfer_pkbuf);
 
 /*
@@ -149,7 +149,7 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response(
  * built yet -- releasing nothing it never tracked is not a fabrication, it is vacuously correct).
  */
 ogs_pkbuf_t *ngap_build_distribution_release_response(
-        ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id);
+        ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id);
 
 /* One UE of the paging area of a MULTICAST GROUP PAGING: its UE Identity Index Value and the TAIs of the paging area that its
  * registration area contributes, as indexes into the TAI list of the message */

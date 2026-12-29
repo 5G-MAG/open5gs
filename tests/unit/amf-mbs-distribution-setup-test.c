@@ -188,12 +188,13 @@ int __wrap_ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
 /* The DISTRIBUTION SETUP FAILURE the AMF sends to the NG-RAN node: caught, there is no node to send it to */
 static int num_setup_failures;
 
-int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, const char *nid, NGAP_Cause_PR group, long cause);
 
-int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause)
+int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, const char *nid, NGAP_Cause_PR group, long cause)
 {
     (void)gnb;
     (void)tmgi;
+    (void)nid;
     (void)group;
     (void)cause;
     num_setup_failures++;
@@ -202,6 +203,9 @@ int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi
 
 /* The MBS Distribution Setup Request Transfer of the node, opaque to the AMF */
 static const uint8_t setup_transfer[] = { 0x00, 0x01, 0x02, 0x03, 0x0a };
+
+/* The NID of the MBS Session ID of the next DISTRIBUTION SETUP REQUEST, NULL for none */
+static const char *setup_request_nid;
 
 /* A DISTRIBUTION SETUP REQUEST of the NG-RAN node \p gnb as the AMF receives it: encoded and decoded, then handed to the
  * handler of the NGAP state machine */
@@ -233,7 +237,7 @@ static void receive_distribution_setup_request(
     ie->value.present = NGAP_DistributionSetupRequestIEs__value_PR_MBS_SessionID;
     session_id = ogs_calloc(1, sizeof(*session_id));
     ie->value.choice.MBS_SessionID = session_id;
-    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &session_id->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN((ogs_tmgi_t *)tmgi, setup_request_nid, session_id);
 
     if (has_area) {
         ie = ogs_calloc(1, sizeof(*ie));
@@ -330,6 +334,68 @@ static void test_100700fd9314_setup_container_is_relayed_to_the_mb_smf(void)
 }
 
 
+/* An MBS session in an SNPN is identified by the TMGI and the NID: the entry of the node for the session keeps the NID of the
+ * MBS Session ID, the MB-SMF is asked about the session with it, and the same TMGI without it is another session.
+ *
+ * TS 29.571 V19.8.0 clause 5.9.4.1: “Network Identity used together with the TMGI to identify an MBS session in an SNPN”
+ */
+static void test_0489ebda6ff7_the_setup_request_of_a_session_in_an_snpn_carries_its_nid_to_the_mb_smf(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    amf_gnb_t *a = add_gnb(0x100, 3001);
+    amf_mbs_multicast_gnb_context_t *with_nid, *without_nid;
+    ogs_sbi_nf_instance_t *instance;
+    ogs_sbi_request_t *request;
+    int i;
+
+    memset(asked, 0, sizeof(asked));
+    ogs_local_conf()->time.message.duration = ogs_time_from_sec(10);
+    instance = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_instance_set_id(instance, (char *)"11111111-2222-3333-4444-555555555555");
+    instance->nf_type = OpenAPI_nf_type_AMF;
+    ogs_sbi_self()->nf_instance = instance;
+    num_updated = 0;
+
+    setup_request_nid = "00000000001";
+    receive_distribution_setup_request(a, &t1, false, 0, false);
+    setup_request_nid = NULL;
+    CHECK(num_updated == 1);
+    with_nid = num_updated ? updated[0] : NULL;
+    CHECK(with_nid && with_nid->nid && strcmp(with_nid->nid, "00000000001") == 0);
+    /* the NRF is asked for the MB-SMF of the session with the NID in its MBS Session ID */
+    CHECK(asked[0].mbs_session_id_list && strstr(asked[0].mbs_session_id_list, "\"nid\":\"00000000001\"") != NULL);
+    if (with_nid) {
+        request = amf_nmbsmf_mbs_session_build_context_update(with_nid, NULL);
+        CHECK(request && request->http.content);
+        CHECK(body_has(request, "\"nid\":\"00000000001\"", 19));
+        if (request) ogs_sbi_request_free(request);
+    }
+
+    /* the same TMGI without a NID is another session: a second entry of the node, and no NID in the request */
+    receive_distribution_setup_request(a, &t1, false, 0, false);
+    CHECK(num_updated == 2);
+    without_nid = num_updated > 1 ? updated[1] : NULL;
+    CHECK(without_nid && without_nid != with_nid && without_nid->nid == NULL);
+    CHECK(asked[1].mbs_session_id_list && strstr(asked[1].mbs_session_id_list, "\"nid\"") == NULL);
+    if (without_nid) {
+        request = amf_nmbsmf_mbs_session_build_context_update(without_nid, NULL);
+        CHECK(request && request->http.content);
+        CHECK(!body_has(request, "\"nid\"", 5));
+        if (request) ogs_sbi_request_free(request);
+    }
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_multicast_gnb_context_list) == 2);
+
+    if (without_nid) amf_mbs_multicast_gnb_context_remove(without_nid);
+    if (with_nid) amf_mbs_multicast_gnb_context_remove(with_nid);
+    for (i = 0; i < 2; i++)
+        if (asked[i].mbs_session_id_list)
+            ogs_free(asked[i].mbs_session_id_list);
+    memset(asked, 0, sizeof(asked));
+    ogs_sbi_nf_instance_remove(instance);
+    ogs_sbi_self()->nf_instance = NULL;
+    amf_gnb_remove(a);
+}
+
 /* TS 23.247 V19.3.0 clause 7.1.2: "When the shared tunnel for shared delivery is established as described in clause 7.2.1.4,
  * the AMF may invoke the Nnrf_NFDiscovery_Request Request including MBS Session ID and Area Session ID (if received from the
  * NG-RAN), to query the NRF for the MB-SMF information." TS 29.510 V19.8.0 clause 6.2.3.2.3.1: "When present, the IE shall
@@ -409,7 +475,7 @@ static void test_4ca77455871f_empty_answer_for_the_area_session_is_not_repeated_
     instance->nf_type = OpenAPI_nf_type_AMF;
     ogs_sbi_self()->nf_instance = instance;
 
-    ctx = amf_mbs_multicast_gnb_context_create(&t1, true, 9, a);
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, true, 9, a);
     CHECK(ctx != NULL);
     if (!ctx)
         return;
@@ -458,6 +524,7 @@ int main(void)
     }
 
     test_100700fd9314_setup_container_is_relayed_to_the_mb_smf();
+    test_0489ebda6ff7_the_setup_request_of_a_session_in_an_snpn_carries_its_nid_to_the_mb_smf();
     test_4ca77455871f_discovery_names_the_mbs_session_and_the_area_session();
     test_4ca77455871f_empty_answer_for_the_area_session_is_not_repeated_without_it();
 

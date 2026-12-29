@@ -227,9 +227,9 @@ void amf_namf_mbs_comm_set_ngap_sender(int (*sender)(amf_gnb_t *gnb, ogs_pkbuf_t
  * when the feature is supported by the consumer and by the AMF (NULL or empty: none). Without it, the nodes of the
  * registry that have established shared delivery of the session (and area) are the targets. A NG-RAN node of a list that
  * has no association to the AMF is counted in not_connected and is sent nothing. The nodes handed the message are
- * awaited by \p transfer, if any.
+ * awaited by \p transfer, if any. The session is identified by the TMGI and the \p nid (NULL for none) that goes with it in an SNPN.
  */
-void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         OpenAPI_list_t *ran_node_id_list, const char *notify_uri, const char *notify_correlation_id, ogs_pkbuf_t *pdu,
         amf_mbs_comm_result_t *result, amf_mbs_comm_transfer_t *transfer);
 
@@ -245,7 +245,7 @@ void amf_namf_mbs_comm_set_notify_sender(int (*sender)(const char *notify_uri, o
  * RAN node towards the MB-SMF by sending an Namf_MBSCommunication_Notify request to the notification URI that was
  * received in the request."). Returns true when a notification was sent.
  */
-bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
+bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid,
         OpenAPI_mbs_ngap_ie_type_e ngap_ie_type, const NGAP_Cause_t *cause);
 
 /* The result of the response of the AMF (N2InformationTransferResult) for a distribution that came to \p result */

@@ -128,8 +128,38 @@ static amf_gnb_t *make_gnb(uint32_t gnb_id)
 static amf_gnb_t *sent_to[8];
 static int num_sent_to;
 
+/* The NID of the MBS Session ID of the MULTICAST SESSION ACTIVATION REQUEST that was sent to each node: empty when it has none */
+static char sent_nid[8][16];
+
 static int record_sender(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf)
 {
+    ogs_ngap_message_t decoded;
+    int i;
+
+    memset(&decoded, 0, sizeof(decoded));
+    if (num_sent_to < (int)OGS_ARRAY_SIZE(sent_to))
+        sent_nid[num_sent_to][0] = '\0';
+    if (ogs_ngap_decode(&decoded, pkbuf) == OGS_OK &&
+            decoded.present == NGAP_NGAP_PDU_PR_initiatingMessage &&
+            decoded.choice.initiatingMessage->value.present == NGAP_InitiatingMessage__value_PR_MulticastSessionActivationRequest) {
+        NGAP_MulticastSessionActivationRequest_t *m =
+            decoded.choice.initiatingMessage->value.choice.MulticastSessionActivationRequest;
+
+        for (i = 0; m && i < OGS_ASN_LIST_COUNT(m->protocolIEs); i++) {
+            NGAP_MulticastSessionActivationRequestIEs_t *ie = OGS_ASN_LIST_GET(m->protocolIEs, i);
+
+            if (ie->value.present == NGAP_MulticastSessionActivationRequestIEs__value_PR_MBS_SessionID &&
+                    num_sent_to < (int)OGS_ARRAY_SIZE(sent_to)) {
+                char *nid = ogs_ngap_ASN_to_mbs_session_nid(ie->value.choice.MBS_SessionID);
+
+                if (nid) {
+                    snprintf(sent_nid[num_sent_to], sizeof(sent_nid[0]), "%s", nid);
+                    ogs_free(nid);
+                }
+            }
+        }
+    }
+    ogs_ngap_free(&decoded);
     ogs_pkbuf_free(pkbuf);
     if (num_sent_to < (int)OGS_ARRAY_SIZE(sent_to))
         sent_to[num_sent_to++] = gnb;
@@ -185,19 +215,25 @@ bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_respo
 
 #define RAN_ID_JSON(value) "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"gNbId\":{\"bitLength\":22,\"gNBValue\":\"" value "\"}}"
 
+/* The NID of the MBS Session ID of the next N2MessageTransfer request, NULL for none */
+static const char *request_nid;
+
 /* An N2MessageTransfer request as the AMF receives it, from its JSON: the session TMGI 000001, an activation, with the
  * RAN-ID-LIST feature and a list of nodes if they are given */
 static OpenAPI_mbs_n2_message_transfer_req_data_t *n2_message_transfer_request(
         const char *ran_ids_json, int area_session_id)
 {
-    char text[1200];
+    char text[1200], nid_json[64] = "";
     cJSON *json;
     OpenAPI_mbs_n2_message_transfer_req_data_t *request;
 
+    if (request_nid)
+        snprintf(nid_json, sizeof(nid_json), ",\"nid\":\"%s\"", request_nid);
     snprintf(text, sizeof(text),
-            "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},"
+            "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}%s},"
             "\"n2MbsSmInfo\":{\"ngapIeType\":\"MBS_SES_ACT_REQ\",\"ngapData\":{\"contentId\":\"c\"}},"
             "\"supportedFeatures\":\"1\"%s%s}",
+            nid_json,
             area_session_id >= 0 ? ",\"areaSessionId\":5" : "",
             "");
     if (ran_ids_json) {
@@ -263,13 +299,13 @@ static void test_fbd4116fba2f_3bf53004b2f1_n2_message_transfer_of_an_unknown_ses
     OpenAPI_mbs_n2_message_transfer_req_data_free(request);
 
     /* the node has established shared delivery of the session: the message is sent, and the 200 OK is for the answer of the node */
-    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, a);
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, a);
     ctx->established = true;
     request = n2_message_transfer_request(NULL, -1);
     CHECK(post_n2_message_transfer(request) == OGS_OK);
     CHECK(num_sent_to == 1 && was_sent_to(a));
     CHECK(num_answers == 0 && !ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
-    amf_namf_mbs_comm_ran_answered(a, &t1, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
+    amf_namf_mbs_comm_ran_answered(a, &t1, NULL, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
     CHECK(num_answers == 1 && answered_status == 200 && answered_cause[0] == '\0');
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
     OpenAPI_mbs_n2_message_transfer_req_data_free(request);
@@ -283,7 +319,7 @@ static void test_fbd4116fba2f_3bf53004b2f1_n2_message_transfer_of_an_unknown_ses
     CHECK(num_sent_to == 0);
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
     OpenAPI_mbs_n2_message_transfer_req_data_free(request);
-    amf_mbs_multicast_gnb_context_release(&t1, false, 0, a);
+    amf_mbs_multicast_gnb_context_release(&t1, NULL, false, 0, a);
 
     /* a list of nodes of the MB-SMF names the nodes to send to; the table does not ask for the session to be stored: the
      * message is sent and the 200 OK is for the answer of the node */
@@ -293,7 +329,7 @@ static void test_fbd4116fba2f_3bf53004b2f1_n2_message_transfer_of_an_unknown_ses
     CHECK(post_n2_message_transfer(request) == OGS_OK);
     CHECK(num_sent_to == 1 && was_sent_to(a));
     CHECK(num_answers == 0);
-    amf_namf_mbs_comm_ran_answered(a, &t1, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
+    amf_namf_mbs_comm_ran_answered(a, &t1, NULL, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
     CHECK(num_answers == 1 && answered_status == 200);
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
     OpenAPI_mbs_n2_message_transfer_req_data_free(request);
@@ -301,6 +337,96 @@ static void test_fbd4116fba2f_3bf53004b2f1_n2_message_transfer_of_an_unknown_ses
     amf_namf_mbs_comm_set_ngap_sender(NULL);
     ogs_list_remove(&amf_self()->gnb_list, a);
     ogs_free(a);
+}
+
+/* The N2 message of an N2MessageTransfer is for the NG-RAN nodes that have the session of the TMGI and the NID of the MBS Session
+ * ID: an MBS session in an SNPN is identified by both, so a node that holds the TMGI under another NID, or under none, is not a
+ * node of the session; a NID that is not eleven hexadecimal digits is a bad request.
+ *
+ * TS 29.518 V19.8.0 clause 5.7.2.2: “MBS Session ID (i.e. TMGI, or TMGI and NID for an MBS session in an SNPN);”
+ * TS 29.571 V19.8.0 clause 5.9.4.1: “Network Identity used together with the TMGI to identify an MBS session in an SNPN”
+ */
+static void test_0489ebda6ff7_the_n2_message_transfer_goes_to_the_nodes_of_the_session_of_its_nid(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    amf_gnb_t *a = make_gnb(0x100), *b = make_gnb(0x200);
+    amf_mbs_multicast_gnb_context_t *ctx_a, *ctx_b;
+    OpenAPI_mbs_n2_message_transfer_req_data_t *request;
+
+    amf_namf_mbs_comm_set_ngap_sender(record_sender);
+    ogs_list_add(&amf_self()->gnb_list, a);
+    ogs_list_add(&amf_self()->gnb_list, b);
+    ctx_a = amf_mbs_multicast_gnb_context_create(&t1, "00000000001", false, 0, a);
+    ctx_b = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, b);
+    ctx_a->established = true;
+    ctx_b->established = true;
+
+    /* the NID of the request is that of the node A: the message is for A, and the answer of A is the success; the answer of the
+     * node B for the session without a NID is not an answer to this request */
+    request_nid = "00000000001";
+    num_sent_to = 0;
+    request = n2_message_transfer_request(NULL, -1);
+    CHECK(request && request->mbs_session_id && request->mbs_session_id->nid);
+    CHECK(post_n2_message_transfer(request) == OGS_OK);
+    CHECK(num_sent_to == 1 && was_sent_to(a) && !was_sent_to(b));
+    CHECK(strcmp(sent_nid[0], "00000000001") == 0);     /* the message names the NID of the session */
+    CHECK(num_answers == 0 && !ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    amf_namf_mbs_comm_ran_answered(b, &t1, NULL, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
+    amf_namf_mbs_comm_ran_answered(a, &t1, "00000000002", OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
+    CHECK(num_answers == 0 && !ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    amf_namf_mbs_comm_ran_answered(a, &t1, "00000000001", OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
+    CHECK(num_answers == 1 && answered_status == 200);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* the digits of a NID are the same in either case */
+    ctx_a->nid[10] = 'A';
+    request_nid = "0000000000a";
+    num_sent_to = 0;
+    request = n2_message_transfer_request(NULL, -1);
+    CHECK(post_n2_message_transfer(request) == OGS_OK);
+    CHECK(num_sent_to == 1 && was_sent_to(a) && !was_sent_to(b));
+    amf_namf_mbs_comm_ran_answered(a, &t1, "0000000000A", OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
+    CHECK(num_answers == 1 && answered_status == 200);
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* a request without a NID is for the session without one: B */
+    request_nid = NULL;
+    num_sent_to = 0;
+    request = n2_message_transfer_request(NULL, -1);
+    CHECK(post_n2_message_transfer(request) == OGS_OK);
+    CHECK(num_sent_to == 1 && was_sent_to(b) && !was_sent_to(a));
+    CHECK(sent_nid[0][0] == '\0');                      /* a session without a NID has none in the message */
+    amf_namf_mbs_comm_ran_answered(b, &t1, NULL, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
+    CHECK(num_answers == 1 && answered_status == 200);
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* a NID that no node holds the session under is a session that the AMF does not know: 404 at once, nothing is sent */
+    request_nid = "00000000002";
+    num_sent_to = 0;
+    request = n2_message_transfer_request(NULL, -1);
+    CHECK(post_n2_message_transfer(request) == OGS_OK);
+    CHECK(num_answers == 1 && answered_status == 404 && strcmp(answered_cause, "MBS_SESSION_NOT_FOUND") == 0);
+    CHECK(num_sent_to == 0 && ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* a NID that is not eleven hexadecimal digits is a bad request */
+    request_nid = "123";
+    request = n2_message_transfer_request(NULL, -1);
+    CHECK(request != NULL);
+    CHECK(post_n2_message_transfer(request) == OGS_ERROR);
+    CHECK(num_answers == 1 && answered_status == 400);
+    CHECK(num_sent_to == 0);
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+    request_nid = NULL;
+
+    amf_mbs_multicast_gnb_context_release(&t1, "0000000000A", false, 0, a);
+    amf_mbs_multicast_gnb_context_release(&t1, NULL, false, 0, b);
+    amf_namf_mbs_comm_set_ngap_sender(NULL);
+    ogs_list_remove(&amf_self()->gnb_list, a);
+    ogs_list_remove(&amf_self()->gnb_list, b);
+    ogs_free(a);
+    ogs_free(b);
 }
 
 int main(void)
@@ -311,6 +437,7 @@ int main(void)
     }
 
     test_fbd4116fba2f_3bf53004b2f1_n2_message_transfer_of_an_unknown_session();
+    test_0489ebda6ff7_the_n2_message_transfer_goes_to_the_nodes_of_the_session_of_its_nid();
 
     amf_context_final();
     ogs_sbi_context_final();

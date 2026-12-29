@@ -1393,6 +1393,9 @@ typedef struct amf_mbs_multicast_gnb_context_s {
      * merge of that struct: the two track genuinely different shapes (RULES.md rule 6).
      */
     ogs_tmgi_t tmgi;
+    /* The NID that identifies the MBS session together with the TMGI in an SNPN, as 11 hexadecimal digits; NULL for none (a PLMN).
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.1. */
+    char *nid;
     bool has_area_session_id;
     uint16_t area_session_id;
 
@@ -1434,6 +1437,7 @@ typedef struct amf_mbs_comm_pending_s {
     ogs_lnode_t lnode;
 
     ogs_tmgi_t tmgi;
+    char *nid;          /* the NID of the MBS session in an SNPN; NULL for none */
     bool has_area_session_id;
     uint16_t area_session_id;
 
@@ -1456,6 +1460,7 @@ typedef struct amf_mbs_comm_transfer_s {
 
     ogs_pool_id_t stream_id;
     ogs_tmgi_t tmgi;
+    char *nid;          /* the NID of the MBS session in an SNPN; NULL for none */
     OpenAPI_mbs_ngap_ie_type_e ngap_ie_type;    /* the N2 message the answers are to */
 
     /* what the response says once it is sent */
@@ -1748,17 +1753,19 @@ void amf_mbs_n2_info_remove_all(ogs_list_t *n2_info_list);
 /* Moves the items of \p n2_info_list after its first \p keep to \p rest, in order (\p rest is appended to) */
 void amf_mbs_n2_info_split(ogs_list_t *n2_info_list, ogs_list_t *rest, int keep);
 /* The entry of \p gnb (the node, not the association: found again when the node connects anew) for the session */
+/* Whether two NIDs of an MBS session in an SNPN (NULL for none) are the same: both absent, or the same hexadecimal digits in either case */
+bool amf_mbs_nid_same(const char *a, const char *b);
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         const amf_gnb_t *gnb);
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         const amf_gnb_t *gnb);
 /* TS 23.247 V19.3.0 clause 7.2.2.4 step 6: "The AMF removes the information of the RAN node from the context of the multicast
  * MBS session (or location dependent part of the multicast MBS session if an Area Session ID was received)." Returns
  * false when the node had no entry for the session (or area). */
 bool amf_mbs_multicast_gnb_context_release(
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb);
+        const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb);
 /* Whether no other entry of the AMF, but those leaving, is for the session (and area) of \p ctx */
 bool amf_mbs_multicast_gnb_context_is_last(const amf_mbs_multicast_gnb_context_t *ctx);
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find_by_id(ogs_pool_id_t id);
@@ -1770,14 +1777,14 @@ void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx);
 
 /* Records that an N2 message of the session (and area) was handed to \p gnb for a request with \p notify_uri (and the
  * correlation ID, NULL for none); replaces the record the node has for the session and area. */
-void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         const amf_gnb_t *gnb, const char *notify_uri, const char *notify_correlation_id);
 /* The record of \p gnb for the session, the latest set when the node has several areas of it; NULL for none */
-amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const amf_gnb_t *gnb);
+amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const char *nid, const amf_gnb_t *gnb);
 void amf_mbs_comm_pending_remove(amf_mbs_comm_pending_t *pending);
 /* A transfer for the request on \p stream_id that can wait for each NG-RAN node connected now */
 amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(
-        ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
+        ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi, const char *nid, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
 void amf_mbs_comm_transfer_remove(amf_mbs_comm_transfer_t *transfer);
 
 #ifdef __cplusplus

@@ -324,7 +324,7 @@ ogs_sbi_discovery_option_t *amf_mbs_multicast_gnb_context_discovery_option(
     tmgi = ogs_sbi_build_tmgi((ogs_tmgi_t *)&mc_ctx->tmgi);
     if (!tmgi)
         return NULL;
-    mbs_session_id = OpenAPI_mbs_session_id_create(tmgi, NULL, NULL);
+    mbs_session_id = OpenAPI_mbs_session_id_create(tmgi, NULL, mc_ctx->nid ? ogs_strdup(mc_ctx->nid) : NULL);
     if (!mbs_session_id) {
         OpenAPI_tmgi_free(tmgi);
         return NULL;

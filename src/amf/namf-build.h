@@ -79,10 +79,10 @@ ogs_sbi_request_t *amf_namf_build_mbs_comm_notify(
 
 /*
  * The Namf_MBSCommunication_Notify request for NG-RAN nodes that the AMF could not reach (TS 29.518 V19.8.0 clause 5.7.2.3
- * and table 6.6.6.2.5-1): the TMGI, the Area Session ID if \p has_area_session_id, the \p failure_list of RanFailure (not
+ * and table 6.6.6.2.5-1): the TMGI and the NID (NULL for none), the Area Session ID if \p has_area_session_id, the \p failure_list of RanFailure (not
  * taken over) and the \p notify_correlation_id if not NULL, for \p notify_uri.
  */
-ogs_sbi_request_t *amf_namf_build_mbs_comm_notify_failures(const ogs_tmgi_t *tmgi, bool has_area_session_id,
+ogs_sbi_request_t *amf_namf_build_mbs_comm_notify_failures(const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id,
         uint16_t area_session_id, const char *notify_uri, const char *notify_correlation_id,
         OpenAPI_list_t *failure_list);
 

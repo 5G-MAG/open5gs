@@ -305,7 +305,7 @@ static void test_2751a174933e_amf_failures_are_notified(void)
 
     /* a node of the registry that fails is not a node "in this list" of the request: no report, with the feature and the URI */
     {
-        amf_mbs_multicast_gnb_context_t *ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, a);
+        amf_mbs_multicast_gnb_context_t *ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, a);
 
         ctx->established = true;
         fail_sending = true;
@@ -314,7 +314,7 @@ static void test_2751a174933e_amf_failures_are_notified(void)
         CHECK(result.known && result.send_failed == 1 && num_notification == 0 && result.failures == NULL);
         OpenAPI_mbs_n2_message_transfer_req_data_free(request);
         fail_sending = false;
-        amf_mbs_multicast_gnb_context_release(&t1, false, 0, a);
+        amf_mbs_multicast_gnb_context_release(&t1, NULL, false, 0, a);
     }
 
     ogs_list_remove(&amf_self()->gnb_list, a);

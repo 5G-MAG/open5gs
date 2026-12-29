@@ -51,7 +51,9 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     Tmgi = ogs_sbi_build_tmgi(&mc_ctx->tmgi);
     ogs_assert(Tmgi);
 
-    MbsSessionId = OpenAPI_mbs_session_id_create(Tmgi, NULL /* ssm */, NULL /* nid */);
+    /* the NID goes with the TMGI to identify an MBS session in an SNPN
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.1. */
+    MbsSessionId = OpenAPI_mbs_session_id_create(Tmgi, NULL /* ssm */, mc_ctx->nid ? ogs_strdup(mc_ctx->nid) : NULL);
     ogs_assert(MbsSessionId);
 
     memset(&ContextUpdateReqData, 0, sizeof(ContextUpdateReqData));

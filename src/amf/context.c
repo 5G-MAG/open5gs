@@ -4783,13 +4783,24 @@ amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
  * services..." sentence); has_area_session_id false means a non-location-dependent session, matched only
  * against other non-location-dependent entries for the same TMGI.
  */
+/* Whether two NIDs (NULL for none) are the same: both absent, or the same hexadecimal digits in either case.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.1. */
+bool amf_mbs_nid_same(const char *a, const char *b)
+{
+    if (!a || !b)
+        return !a && !b;
+    return strcasecmp(a, b) == 0;
+}
+
 static bool __multicast_gnb_context_is_session(
         const amf_mbs_multicast_gnb_context_t *ctx,
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
+        const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id)
 {
     if (!ctx->tmgi.mbs_service_id) return false;
     if (strcmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0) return false;
     if (memcmp(&ctx->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0) return false;
+    /* the NID is part of the identity of an MBS session in an SNPN: the same TMGI of another SNPN is another session */
+    if (!amf_mbs_nid_same(ctx->nid, nid)) return false;
     if (ctx->has_area_session_id != has_area_session_id) return false;
     if (has_area_session_id && ctx->area_session_id != area_session_id) return false;
     return true;
@@ -4797,9 +4808,9 @@ static bool __multicast_gnb_context_is_session(
 
 static bool __multicast_gnb_context_matches(
         const amf_mbs_multicast_gnb_context_t *ctx,
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
+        const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
 {
-    if (!__multicast_gnb_context_is_session(ctx, tmgi, has_area_session_id, area_session_id)) return false;
+    if (!__multicast_gnb_context_is_session(ctx, tmgi, nid, has_area_session_id, area_session_id)) return false;
     /* the node by its Global RAN Node ID, as for the records of a Broadcast context (amf_mbs_gnb_has_ran_id()) */
     if (ctx->ran_gnb_id_bit_length != gnb->gnb_id_bit_length) return false;
     if (memcmp(&ctx->ran_plmn_id, &gnb->plmn_id, sizeof(ogs_plmn_id_t)) != 0) return false;
@@ -4808,7 +4819,7 @@ static bool __multicast_gnb_context_matches(
 }
 
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
+        const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
 {
     amf_mbs_multicast_gnb_context_t *ctx = NULL;
 
@@ -4817,7 +4828,7 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
     ogs_assert(gnb);
 
     ogs_list_for_each(&self.amf_mbs_multicast_gnb_context_list, ctx) {
-        if (__multicast_gnb_context_matches(ctx, tmgi, has_area_session_id, area_session_id, gnb))
+        if (__multicast_gnb_context_matches(ctx, tmgi, nid, has_area_session_id, area_session_id, gnb))
             return ctx;
     }
 
@@ -4825,7 +4836,7 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
 }
 
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
+        const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
 {
     amf_mbs_multicast_gnb_context_t *ctx = NULL;
 
@@ -4836,7 +4847,7 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
     // Same dedup reasoning as amf_mbs_context_create()'s own TMGI check above: a retried Distribution
     // Setup Request for the same (session, gNB, area) must not leak a second pool slot. The node that connects
     // anew sets the session up again over its new association.
-    ctx = amf_mbs_multicast_gnb_context_find(tmgi, has_area_session_id, area_session_id, gnb);
+    ctx = amf_mbs_multicast_gnb_context_find(tmgi, nid, has_area_session_id, area_session_id, gnb);
     if (ctx && ctx->leaving) {
         ogs_error("MBS Multicast gNB Context[%s]: the node is still leaving the shared delivery",
                 tmgi->mbs_service_id);
@@ -4859,6 +4870,7 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
     ctx->sbi.type = OGS_SBI_OBJ_MBS_MULTICAST_GNB_TYPE;
     ctx->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
     ctx->tmgi.plmn_id = tmgi->plmn_id;
+    ctx->nid = nid ? ogs_strdup(nid) : NULL;
     ctx->has_area_session_id = has_area_session_id;
     ctx->area_session_id = area_session_id;
     ctx->gnb_id = gnb->id;
@@ -4875,7 +4887,7 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
 }
 
 bool amf_mbs_multicast_gnb_context_release(
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
+        const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
 {
     amf_mbs_multicast_gnb_context_t *ctx = NULL;
 
@@ -4884,7 +4896,7 @@ bool amf_mbs_multicast_gnb_context_release(
 
     if (!tmgi->mbs_service_id)
         return false;
-    ctx = amf_mbs_multicast_gnb_context_find(tmgi, has_area_session_id, area_session_id, gnb);
+    ctx = amf_mbs_multicast_gnb_context_find(tmgi, nid, has_area_session_id, area_session_id, gnb);
     if (!ctx)
         return false;
 
@@ -4906,7 +4918,7 @@ bool amf_mbs_multicast_gnb_context_is_last(const amf_mbs_multicast_gnb_context_t
         if (other == ctx || other->leaving)
             continue;
         if (__multicast_gnb_context_is_session(
-                    other, &ctx->tmgi, ctx->has_area_session_id, ctx->area_session_id))
+                    other, &ctx->tmgi, ctx->nid, ctx->has_area_session_id, ctx->area_session_id))
             return false;
     }
     return true;
@@ -4932,7 +4944,7 @@ void amf_mbs_multicast_gnb_context_fail_update(amf_mbs_multicast_gnb_context_t *
     gnb = amf_gnb_find_by_id(ctx->gnb_id);
     if (gnb)
         ngap_send_distribution_setup_failure(
-                gnb, &ctx->tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+                gnb, &ctx->tmgi, ctx->nid, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
     else
         ogs_warn("MBS Multicast gNB Context: gNB already gone, no Distribution Setup Failure sent");
 
@@ -4948,7 +4960,7 @@ void amf_mbs_multicast_gnb_context_end_release(amf_mbs_multicast_gnb_context_t *
 
     gnb = amf_gnb_find_by_id(ctx->gnb_id);
     if (gnb)
-        ngap_send_distribution_release_response(gnb, &ctx->tmgi, ctx->has_area_session_id, ctx->area_session_id);
+        ngap_send_distribution_release_response(gnb, &ctx->tmgi, ctx->nid, ctx->has_area_session_id, ctx->area_session_id);
     else
         ogs_warn("MBS Multicast gNB Context[%s]: gNB already gone, no Distribution Release Response sent",
                 ctx->tmgi.mbs_service_id);
@@ -4971,6 +4983,8 @@ void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx)
         ogs_free(ctx->tmgi.mbs_service_id);
     if (ctx->tmgi.expiration_time)
         ogs_free(ctx->tmgi.expiration_time);
+    if (ctx->nid)
+        ogs_free(ctx->nid);
     if (ctx->n2_transfer)
         ogs_pkbuf_free(ctx->n2_transfer);
 
@@ -5001,11 +5015,12 @@ static bool pending_is_node(const amf_mbs_comm_pending_t *pending, const amf_gnb
         memcmp(pending->ran_gnb_id_buf, gnb->gnb_id_buf, sizeof(gnb->gnb_id_buf)) == 0;
 }
 
-static bool pending_is_session(const amf_mbs_comm_pending_t *pending, const ogs_tmgi_t *tmgi)
+static bool pending_is_session(const amf_mbs_comm_pending_t *pending, const ogs_tmgi_t *tmgi, const char *nid)
 {
     return pending->tmgi.mbs_service_id && tmgi->mbs_service_id &&
         strcmp(pending->tmgi.mbs_service_id, tmgi->mbs_service_id) == 0 &&
-        memcmp(&pending->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) == 0;
+        memcmp(&pending->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) == 0 &&
+        amf_mbs_nid_same(pending->nid, nid);
 }
 
 void amf_mbs_comm_pending_remove(amf_mbs_comm_pending_t *pending)
@@ -5017,6 +5032,8 @@ void amf_mbs_comm_pending_remove(amf_mbs_comm_pending_t *pending)
         ogs_free(pending->tmgi.mbs_service_id);
     if (pending->tmgi.expiration_time)
         ogs_free(pending->tmgi.expiration_time);
+    if (pending->nid)
+        ogs_free(pending->nid);
     if (pending->notify_uri)
         ogs_free(pending->notify_uri);
     if (pending->notify_correlation_id)
@@ -5032,7 +5049,7 @@ static void amf_mbs_comm_pending_remove_all(void)
         amf_mbs_comm_pending_remove(pending);
 }
 
-void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         const amf_gnb_t *gnb, const char *notify_uri, const char *notify_correlation_id)
 {
     amf_mbs_comm_pending_t *pending = NULL, *next = NULL;
@@ -5043,7 +5060,7 @@ void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, bool has_area_session_id, 
     ogs_assert(notify_uri);
 
     ogs_list_for_each_safe(&self.amf_mbs_comm_pending_list, next, pending)
-        if (pending_is_session(pending, tmgi) && pending_is_node(pending, gnb) &&
+        if (pending_is_session(pending, tmgi, nid) && pending_is_node(pending, gnb) &&
                 pending->has_area_session_id == has_area_session_id &&
                 (!has_area_session_id || pending->area_session_id == area_session_id))
             amf_mbs_comm_pending_remove(pending);
@@ -5052,6 +5069,7 @@ void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, bool has_area_session_id, 
     ogs_assert(pending);
     pending->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
     pending->tmgi.plmn_id = tmgi->plmn_id;
+    pending->nid = nid ? ogs_strdup(nid) : NULL;
     pending->has_area_session_id = has_area_session_id;
     pending->area_session_id = area_session_id;
     pending->ran_plmn_id = gnb->plmn_id;
@@ -5063,7 +5081,7 @@ void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, bool has_area_session_id, 
     ogs_list_add(&self.amf_mbs_comm_pending_list, pending);
 }
 
-amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const amf_gnb_t *gnb)
+amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const char *nid, const amf_gnb_t *gnb)
 {
     amf_mbs_comm_pending_t *pending = NULL, *found = NULL;
 
@@ -5072,14 +5090,14 @@ amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const 
 
     /* the list is in the order of the requests: the last one that matches is the latest */
     ogs_list_for_each(&self.amf_mbs_comm_pending_list, pending)
-        if (pending_is_session(pending, tmgi) && pending_is_node(pending, gnb))
+        if (pending_is_session(pending, tmgi, nid) && pending_is_node(pending, gnb))
             found = pending;
 
     return found;
 }
 
 amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(
-        ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
+        ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi, const char *nid, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
 {
     amf_mbs_comm_transfer_t *transfer = NULL;
 
@@ -5092,6 +5110,7 @@ amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(
     transfer->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
     ogs_assert(transfer->tmgi.mbs_service_id);
     transfer->tmgi.plmn_id = tmgi->plmn_id;
+    transfer->nid = nid ? ogs_strdup(nid) : NULL;
     transfer->ngap_ie_type = ngap_ie_type;
     transfer->max_num_of_awaited = ogs_list_count(&self.gnb_list);
     if (transfer->max_num_of_awaited) {
@@ -5108,6 +5127,8 @@ void amf_mbs_comm_transfer_remove(amf_mbs_comm_transfer_t *transfer)
 
     ogs_list_remove(&self.amf_mbs_comm_transfer_list, transfer);
     ogs_free(transfer->tmgi.mbs_service_id);
+    if (transfer->nid)
+        ogs_free(transfer->nid);
     if (transfer->awaited)
         ogs_free(transfer->awaited);
     if (transfer->failures) {
