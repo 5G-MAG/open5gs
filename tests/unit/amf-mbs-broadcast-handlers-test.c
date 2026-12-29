@@ -4734,6 +4734,60 @@ static void test_ad3948f80ae7_a8027e94f3a3_c42b662810b6_the_nodes_are_answered_f
     amf_mbs_multicast_gnb_context_release(&tmgi, true, 7, b);
 }
 
+/*
+ * The digits of the MBS Service ID of a request are of either case: the session is the same session, and the nodes of it are
+ * sent the message and their answers answer the request, whichever case the consumer wrote. The record that a node has made
+ * of the session has the digits in upper case (the NGAP message has the number, and the AMF writes it so).
+ *
+ * TS 29.571 V19.8.0 Table 5.9.4.2-1: "mbsServiceId | string | M | 1 | MBS Service ID consisting of a 6-digit fixed-length hexadecimal number between 000000 and FFFFFF. Each character in the string shall take a value of"
+ * TS 29.571 V19.8.0 Table 5.9.4.2-1: "Pattern: '^[A-Fa-f0-9]{6}$'"
+ * TS 29.518 V19.8.0 clause 5.7.2.2: "The AMF should respond success when it receives the first successful response from the NG-RAN(s)."
+ * TS 29.518 V19.8.0 clause 5.7.2.3: "The AMF shall notify a failure of an MBS related N2 procedure with an NG RAN node to the NF Service Consumer (e.g. MB-SMF) by using the HTTP POST method as shown in Figure 5.7.2.3-1."
+ */
+static void test_the_digits_of_the_mbs_service_id_of_a_request_are_of_either_case(void)
+{
+    const uint32_t tacs[] = { TAC_A };
+    ogs_tmgi_t tmgi = multicast_tmgi("00A00B");
+    amf_gnb_t *a, *b;
+    sent_t sent[NUM_SENT];
+    fake_stream_t *stream;
+    char *json, *ran_b, *extra;
+
+    reset();
+    a = add_gnb(tacs, 1);
+    b = add_gnb(tacs, 1);
+    shared_delivery(&tmgi, false, 0, a);
+
+    /* the nodes the AMF stores: the request names the session in lower case, and the answer of the node answers it */
+    json = transfer_json("00a00b", "MBS_SES_ACT_REQ", NULL);
+    stream = transfer_posted(json, true);
+    ogs_free(json);
+    CHECK(stream->open);
+    CHECK(take_sent(a, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_MulticastSessionActivation);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "00A00B") == 0);
+    gnb_confirms_multicast(a, "00A00B", MC_ACTIVATION_RESPONSE);
+    CHECK(transfer_succeeded(stream, "N2_INFO_TRANSFER_INITIATED"));
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+
+    /* the nodes of the list of the request, with a notification URI: the failure of the node is notified */
+    ran_b = ran_id_json(b);
+    extra = ogs_msprintf(",\"supportedFeatures\":\"1\",\"ranNodeIdList\":[%s],\"notifyUri\":\"http://127.0.0.9:7777/n2-notify\"", ran_b);
+    json = transfer_json("00a00b", "MBS_SES_ACT_REQ", extra);
+    stream = transfer_posted(json, true);
+    ogs_free(json);
+    ogs_free(extra);
+    ogs_free(ran_b);
+    CHECK(take_sent(b, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_MulticastSessionActivation);
+    gnb_answers_multicast(b, "00A00B", MC_ACTIVATION_FAILURE, NGAP_Cause_PR_radioNetwork, NGAP_CauseRadioNetwork_unspecified);
+    CHECK(num_notified == 1 && notified_uri[0] && strcmp(notified_uri[0], "http://127.0.0.9:7777/n2-notify") == 0);
+    CHECK(!stream->open);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_pending_list));
+
+    reset();
+    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, a);
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -4801,6 +4855,7 @@ int main(void)
     test_f3a838c0cc0c_bf5893da4238_1fcf7575d802_fe94fbfb96b2_544b7390d61d_2a9323d27f67_f10210f3c524_94d32f8129a8_c6b6d6673121_c12040827a2c_62d86edfebf6_0d854ac0fdf1_d93cdc5e3cc4_ccd60ac3795a_73f9d951904c_3fd69cf55b18_d1b3e714c74f_6deb8b25df09_032440246b42_a_node_of_the_list_that_fails_is_notified_to_the_notify_uri_with_its_cause();
     test_8d7d114136fc_c7c90d7c25a8_f6b6f3659b54_5dc8a5834853_8ebdaa284ae2_fca02ad2df82_the_connected_ues_are_answered_and_the_idle_ones_are_paged_in_their_area();
     test_ad3948f80ae7_a8027e94f3a3_c42b662810b6_the_nodes_are_answered_for_the_setup_and_the_release_of_the_shared_delivery();
+    test_the_digits_of_the_mbs_service_id_of_a_request_are_of_either_case();
 
     reset();
     amf_context_final();
