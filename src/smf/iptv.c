@@ -805,7 +805,8 @@ ogs_pkbuf_t *smf_iptv_build_n4_request(uint8_t type, smf_sess_t *sess, ogs_pfcp_
         }
         entry->state = ENTRY_CREATING;
         ogs_list_add(&iptv->entry_list, entry);
-        ogs_pfcp_build_create_pdr(&req->create_pdr[num_of_create], num_of_create, entry->pdr);
+        /* the buffers of the new PDRs follow those of the PDRs that change */
+        ogs_pfcp_build_create_pdr(&req->create_pdr[num_of_create], num_of_update + num_of_create, entry->pdr);
         num_of_create++;
     }
     if (num_of_create && !iptv->fars_installed) {

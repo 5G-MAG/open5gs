@@ -570,6 +570,28 @@ static void test_rules_of_a_decision(void)
     end(sess);
 }
 
+/* A PDR that changes and new ones in the same message: each has its own channels, also with another address family */
+static void test_change_and_addition(void)
+{
+    smf_sess_t *sess = pdu_session(OGS_PDU_SESSION_TYPE_IPV4V6);
+
+    decide(sess, "{'pccRules':{" RULE("one", "allow", "20", FLOW("any", "239.1.1.1")) "},'traffContDecs':{" ALLOW "," DENY "}}");
+    upf_answers(sess, 0, ACCEPTED);
+    forget_messages();
+
+    decide(sess, "{'pccRules':{"
+            RULE("one", "allow", "20", FLOW("any", "239.1.1.1") "," FLOW("any", "239.1.1.7")) ","
+            RULE("two", "deny", "10", FLOW("any", "239.1.1.3")) ","
+            RULE("three", "deny", "30", FLOW("any", "ff1e::3")) "}}");
+    CHECK(num_of_n4 == 1);
+    IS(rules(sess, 0),
+            "+igmp deny 10: 239.1.1.3\n"
+            "+mld deny 30: ff1e::3\n"
+            "=: 239.1.1.1 239.1.1.7\n"
+            "=: 239.1.1.1 239.1.1.7\n");
+    end(sess);
+}
+
 /* Only the rules for the address family of the PDU session, and none for what is not a multicast channel */
 static void test_ipv4_only(void)
 {
@@ -1153,6 +1175,7 @@ int main(void)
     stream.common.id = OGS_MIN_POOL_ID;
 
     test_rules_of_a_decision();
+    test_change_and_addition();
     test_ipv4_only();
     test_memory();
     test_crossing_and_refusal();
