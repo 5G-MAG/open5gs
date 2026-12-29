@@ -367,8 +367,8 @@ static void test_the_resources_are_on_the_wire(void)
 
 int main(void)
 {
-    char dir[] = "/tmp/udr-identity-test-XXXXXX";
-    char path[64];
+    char dir[96] = "/tmp/udr-identity-test-XXXXXX";
+    char path[128];
     FILE *fp;
     const char *argv[] = { "udr-identity", "-c", path, NULL };
     const char *tmp = getenv("TMPDIR");
