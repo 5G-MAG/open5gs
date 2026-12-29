@@ -879,6 +879,35 @@ static void test_subscription_0687bfce040f(void)
     pcf_iptv_subs_final();
 }
 
+/*
+ * TS 29.513 V19.7.0 clause 5.2.1: “the PCF invokes the Nudr_DataRepository_Query service operation to retrieve the stored IPTV configuration from the UDR” (case e33c72f39aa5)
+ * The PCF of a PDU session whose SMF supports the WWC feature queries the UDR for the IPTV configuration: a GET on the IPTV
+ * configuration data of the Nudr_DataRepository service, by the SUPI; without the feature it does not query. (The Multicast
+ * Access Control information that the answer gives is turned into PCC rules by the tests above.)
+ */
+static void test_e33c72f39aa5_the_pcf_queries_the_udr_for_the_iptv_configuration_with_the_wwc_feature(void)
+{
+    pcf_sess_t *sess = make_session("imsi-001010000000003", true);
+    ogs_sbi_request_t *request;
+
+    CHECK(pcf_iptv_is_wanted(sess));
+    CHECK_INT(PCF_IPTV_QUERY_SUPI, pcf_iptv_sess_next_query(sess));
+    request = pcf_nudr_dr_build_query_iptv_config(sess, (void *)(intptr_t)PCF_IPTV_QUERY_SUPI);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("GET", request->h.method);
+        CHECK_STR("nudr-dr", request->h.service.name);
+        CHECK_STR("iptvConfigData", request->h.resource.component[1]);
+        CHECK_STR("imsi-001010000000003", ogs_sbi_header_get(request->http.params, "supis"));
+        ogs_sbi_request_free(request);
+    }
+    pcf_sess_remove(sess);
+
+    sess = make_session("imsi-001010000000004", false);
+    CHECK(!pcf_iptv_is_wanted(sess));
+    pcf_sess_remove(sess);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/pcf-iptv-test-XXXXXX";
@@ -921,6 +950,7 @@ int main(void)
     test_many_channels();
     test_removed_rules();
     test_fetch_09df40b7b66a();
+    test_e33c72f39aa5_the_pcf_queries_the_udr_for_the_iptv_configuration_with_the_wwc_feature();
     test_rules_of_the_session_619770dd815c();
     test_reports_30970a21aa0e_a3215d6fdbca_24e8a3c3fc24_609d84cfb49f_0ea970d349a4();
     test_refused_reports_dbe478b01730();
