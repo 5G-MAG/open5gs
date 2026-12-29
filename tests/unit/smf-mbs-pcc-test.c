@@ -889,6 +889,32 @@ static void test_the_policy_is_applied_when_the_mb_upf_is_back(void)
     release_session();
 }
 
+/* An MB-UPF that restarts while the PCF is asked is not told of the new flows: the Update is refused, and the session stays as it was */
+static void test_an_update_while_the_mb_upf_restarts(void)
+{
+    sent_request_t *request = NULL;
+    smf_mbs_qos_flow_t *flow = NULL;
+
+    create_session(TWO_RULES);
+    session_established();
+    CHECK(receive_request("PATCH", session_uri(), UPDATE_5QI("8"), OGS_SBI_CONTENT_PATCH_TYPE) == 0);
+    request = find_sent("POST", POLICIES "/42/update");
+    CHECK(request != NULL);
+    ogs_assert(request);
+    CHECK(smf_mbs_sess_restore_n4mb(the_session()->upf) == OGS_OK && num_of_pfcp_sent == 1);
+    answer_sent(request, OGS_SBI_HTTP_STATUS_OK, NULL,
+            DECISION("\"mbsPccRules\":{" RULE("r3", "30", "5003", "data") "}"));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR && strstr(answer.body, "SYSTEM_FAILURE"));
+    CHECK(ogs_list_count(&the_session()->mbs_qos_flow_list) == 2 && num_of_pfcp_sent == 1);
+    check_report("r3", "INACTIVE", "NF_RESOURCES_UNAVAILABLE");
+
+    mb_upf_accept_all();
+    CHECK(num_of_pfcp_sent == 0);
+    flow = ogs_list_first(&the_session()->mbs_qos_flow_list);
+    CHECK(flow && flow->five_qi == 2);
+    release_session();
+}
+
 /* TS 29.513 V19.7.0 clause 8.6.1: “In addition, PCF information may also be locally configured in the MB-SMF.” */
 static void test_the_pcf_of_the_configuration(void)
 {
@@ -965,6 +991,7 @@ int main(void)
     test_another_pcf_serves_the_session();
     test_the_policy_is_read_after_an_update_without_answer();
     test_the_policy_is_applied_when_the_mb_upf_is_back();
+    test_an_update_while_the_mb_upf_restarts();
     test_the_pcf_of_the_configuration();
     test_nothing_is_left_of_a_session();
     test_usage_of_the_rating_groups();

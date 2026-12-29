@@ -1941,6 +1941,20 @@ static smf_mbs_update_result_e patch_add_upfs(smf_mbs_sess_t *mbs_sess, ogs_sbi_
     return SMF_MBS_UPDATE_OK;
 }
 
+/* The PFCP session of the MBS session is being restored at an MB-UPF after its restart (TS 23.527 V19.5.0 clause
+ * 8.2.2) and is not there to be told of a change of the QoS flows: the update is refused instead of being applied
+ * to the MB-SMF alone. No clause names a cause for this case; the one of the answer is SYSTEM_FAILURE:
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected due to generic error condition in the NF.” */
+static bool patch_refused_by_pending_upfs(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
+{
+    if (!smf_mbs_sess_upfs_are_pending(mbs_sess))
+        return false;
+    ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, message,
+            "Internal Server Error", "Requested MBS Session Update failed, the MBS session is being restored at "
+            "the MB-UPF", NMBSMF_MBSSESSION_SYSTEM_FAILURE);
+    return true;
+}
+
 void smf_nmbsmf_mbs_session_patch_resume(smf_mbs_sess_t *mbs_sess, bool served)
 {
     ogs_sbi_stream_t *stream = NULL;
@@ -1988,6 +2002,10 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
     const char *update_detail = NULL;
 
     memset(&sendmsg, 0, sizeof(sendmsg));
+
+    /* an MB-UPF may have restarted while the PCF, or another MB-UPF, was asked */
+    if (patch_refused_by_pending_upfs(mbs_sess, stream, message))
+        return false;
 
     /* The attributes of the Update are applied together: all or none (TS 29.500 V19.7.1 cl. 5.2.7.2: a request
      * that cannot be fulfilled is rejected with the most similar status code, "400 Bad Request" for what the
@@ -2088,16 +2106,8 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
         return false;
     }
 
-    /* The PFCP session of the MBS session is being restored at the MB-UPF after its restart (TS 23.527 V19.5.0 clause
-     * 8.2.2) and is not there to be told of a change of the QoS flows: the update is refused instead of being applied
-     * to the MB-SMF alone. TS 29.500 V19.7.1 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error": "The
-     * request is rejected due to generic error condition in the NF." (no clause names a cause for this case) */
-    if (smf_mbs_sess_upfs_are_pending(mbs_sess)) {
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, message,
-                "Internal Server Error", "Requested MBS Session Update failed, the MBS session is being restored at "
-                "the MB-UPF", NMBSMF_MBSSESSION_SYSTEM_FAILURE);
+    if (patch_refused_by_pending_upfs(mbs_sess, stream, message))
         return false;
-    }
 
     if (!message->PatchItemList) {
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
