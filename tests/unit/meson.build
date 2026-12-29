@@ -885,3 +885,12 @@ udr_mbs_allowed_sessions_unit_exe = executable('udr-mbs-allowed-sessions',
 
 test('udr-mbs-allowed-sessions', udr_mbs_allowed_sessions_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_status_notify_answer_unit_exe = executable('smf-mbs-status-notify-answer',
+    sources : files('smf-mbs-status-notify-answer-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-status-notify-answer', smf_mbs_status_notify_answer_unit_exe, is_parallel : false, suite: 'unit')

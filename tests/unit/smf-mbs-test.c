@@ -3310,7 +3310,10 @@ static void check_n2_transfer_request(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap
     ogs_sbi_request_free(request);
 }
 
-static void test_multicast_n2_message_transfer(void)
+/* The N2MessageTransfer request of the MB-SMF names the optional features it supports, RAN-ID-LIST (check_n2_transfer_request()).
+ * TS 29.518 V19.8.0 clause 6.6.8: "The NF Service Consumer shall indicate the optional features it supports for the Namf_MBSCommunication service, if any, by including the supportedFeatures attribute in content of the HTTP Request Message for following service operations:"
+ * TS 29.518 V19.8.0 clause 6.6.8: "- N2MessageTransfer, as specified in clause 5.7.2.2." */
+static void test_cb80855b9e2a_multicast_n2_message_transfer(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
     smf_namf_n2_transfer_param_t param;
@@ -14772,7 +14775,7 @@ int main(void)
     test_context_update_takes_the_part_of_its_area_session_id();
     test_a0bc91b02cfd_the_distribution_setup_response_gives_the_areas_of_the_session();
     test_context_update_answer_keeps_a_c_teid_of_32_bits();
-    test_multicast_n2_message_transfer();
+    test_cb80855b9e2a_multicast_n2_message_transfer();
     test_multicast_qos_update_transfer();
     test_multicast_area_update_goes_to_the_amfs();
     test_activity_status_is_taken_with_the_update();
