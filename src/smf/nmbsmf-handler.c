@@ -2536,12 +2536,11 @@ void smf_nmbsmf_dl_tunnel_removed(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t 
             "Requested ContextUpdate failed, the DL tunnel has been removed meanwhile", "UNSPECIFIED_NF_FAILURE");
 }
 
-void smf_nmbsmf_mbs_upf_removed(smf_mbs_upf_t *upf)
+/* The ContextUpdates that wait for a PFCP request to the MB-UPF are answered now: \p error, 0 for none */
+static void answer_tunnel_changes(smf_mbs_upf_t *upf, int error)
 {
     ogs_pfcp_node_t *node = NULL;
     ogs_pfcp_xact_t *xact = NULL, *next = NULL;
-
-    ogs_assert(upf);
 
     /* of every node: the MBS session may have had another one for this MB-UPF before */
     ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node) {
@@ -2549,12 +2548,28 @@ void smf_nmbsmf_mbs_upf_removed(smf_mbs_upf_t *upf)
             if (xact->local_seid != upf->smf_n4mb_seid ||
                     !(xact->modify_flags & (OGS_PFCP_MODIFY_MBS_SHARED_SETUP | OGS_PFCP_MODIFY_MBS_SHARED_RELEASE)))
                 continue;
-            /* its DL tunnels end with it, as a release asks for */
-            smf_nmbsmf_shared_tunnel_answered(
-                    upf, xact->modify_flags, xact->assoc_stream_id, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+            smf_nmbsmf_shared_tunnel_answered(upf, xact->modify_flags, xact->assoc_stream_id, error);
             xact->assoc_stream_id = OGS_INVALID_POOL_ID;
         }
     }
+}
+
+void smf_nmbsmf_mbs_upf_removed(smf_mbs_upf_t *upf)
+{
+    ogs_assert(upf);
+
+    /* its DL tunnels end with it, as a release asks for */
+    answer_tunnel_changes(upf, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+}
+
+/* [Implementation-defined] Jaime (UPV): TS 29.532 V19.3.0 clause 5.3.2.5 does not tell the answer of a ContextUpdate whose MB-UPF fails
+ * meanwhile. It is a success, as the one of a ContextUpdate that comes during the restoration: the N4mb Session Establishment Request has the
+ * change, and the MBS session is released if the MB-UPF refuses it. */
+void smf_nmbsmf_mbs_upf_established_again(smf_mbs_upf_t *upf)
+{
+    ogs_assert(upf);
+
+    answer_tunnel_changes(upf, 0);
 }
 
 void smf_nmbsmf_mbs_session_removed(smf_mbs_sess_t *mbs_sess)

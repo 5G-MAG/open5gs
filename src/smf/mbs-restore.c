@@ -1049,6 +1049,7 @@ int smf_mbs_sess_restore_n4mb(smf_mbs_upf_t *upf)
         upf->restoring = false;
         return OGS_ERROR;
     }
+    smf_nmbsmf_mbs_upf_established_again(upf);
     return OGS_OK;
 }
 
@@ -1113,6 +1114,7 @@ int smf_mbs_sess_relocate_n4mb(smf_mbs_upf_t *upf, ogs_pfcp_node_t *alternative)
         upf->relocating = false;
         return OGS_ERROR;
     }
+    smf_nmbsmf_mbs_upf_established_again(upf);
     return OGS_OK;
 }
 

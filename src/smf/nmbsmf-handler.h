@@ -199,6 +199,8 @@ void smf_nmbsmf_shared_tunnel_answered(
  * MB-UPF leaves the MBS session, or the MBS session is released. To be called before the removal. */
 void smf_nmbsmf_dl_tunnel_removed(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunnel);
 void smf_nmbsmf_mbs_upf_removed(smf_mbs_upf_t *upf);
+/* The same when the MBS session gets another PFCP session for \p upf, established with the DL tunnels that it has now */
+void smf_nmbsmf_mbs_upf_established_again(smf_mbs_upf_t *upf);
 void smf_nmbsmf_mbs_session_removed(smf_mbs_sess_t *mbs_sess);
 
 /* The N19mb DL tunnel of a UPF starts (\p start) or ends to receive the MBS session, and the ContextUpdate of \p stream is

@@ -807,6 +807,41 @@ static void test_mb_upf_that_changes_meanwhile(void)
     release_session();
 }
 
+/* The MB-UPF fails, or restarts, with a tunnel on its way: the PFCP session that comes instead has the tunnel from its establishment, and
+ * the end of the first request is not its end */
+static void test_mb_upf_that_fails_meanwhile(void)
+{
+    ogs_pfcp_xact_t *xact = NULL;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    int count, i, from, to;
+
+    for (i = 0; i < 2; i++) {
+        create_session("MULTICAST", AREA(TAI("3")));
+        mbs_sess = ogs_list_first(&smf_self()->smf_mbs_sess_list);
+        from = smf_mbs_sess_upf_of_node(mbs_sess, node_of(8)) ? 8 : 9;
+        to = i ? from : 17 - from;
+        CHECK(distribution_setup(AMF_ID("1"), RAN("000001"), 0x11) == 0 && added_teid(MODIFICATION(from)) == 0x11);
+        xact = ogs_list_last(&node_of(from)->local_list);
+        ogs_assert(xact && xact->cb);
+        count = answer.count;
+
+        if (i)
+            CHECK(smf_mbs_sess_restore_n4mb(mbs_sess->upf) == OGS_OK);
+        else
+            CHECK(smf_mbs_node_failed(node_of(from)) == 1);
+        CHECK(ESTABLISHMENT(to) && ESTABLISHMENT(to)->message->pfcp_session_establishment_request.create_far[0].
+                add_mbs_unicast_parameters[0].presence);
+        if (ESTABLISHMENT(to))
+            ACCEPTS(ESTABLISHMENT(to));
+        xact->cb(xact, xact->data);
+        ogs_pfcp_xact_delete(xact);
+        CHECK(answer.count == count + 1 && answer.status == OGS_SBI_HTTP_STATUS_OK);
+        CHECK(ogs_list_count(&mbs_sess->dl_tunnel_list) == 1);
+        forget_pfcp_sent();
+        release_session();
+    }
+}
+
 /* === What goes to all the MB-UPFs === */
 
 static void test_updates_of_all(void)
@@ -1390,6 +1425,7 @@ int main(void)
     test_mb_upf_that_does_not_answer();
     test_same_tunnel_that_one_leaves();
     test_mb_upf_that_changes_meanwhile();
+    test_mb_upf_that_fails_meanwhile();
     test_updates_of_all();
     test_session_ambr();
     test_reports();
