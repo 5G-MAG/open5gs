@@ -12,6 +12,7 @@ TS 23.316 V19.3.0 clause 7.7.1.1.3: the protocol used on N6 is defined by local 
 import importlib.util
 import os
 import socket
+import subprocess
 import struct
 import sys
 import time
@@ -43,6 +44,11 @@ ALL_PIM_ROUTERS6 = 'ff02::d'
 HELLO, JOIN_PRUNE = 0, 3
 
 BASE = "  ip_multicast:\n    n6:\n      dev: v0\n      upstream: %s\n" % NEIGHBOR
+
+
+def n6_config(upstream, rp=None):
+    text = "  ip_multicast:\n    n6:\n      dev: v0\n      upstream: %s\n" % upstream
+    return text + ("      rp: %s\n" % rp if rp else "")
 
 
 def test(f):
@@ -101,8 +107,10 @@ class Pim:
             return {'src': src, 'dst': dst, 'ttl': ttl, 'pim': pim, 'sum_ok': sum_ok}
         return None
 
-    def send_hello(self):
-        options = struct.pack('>HHH', 1, 2, 105)
+    def send_hello(self, holdtime=105, generation=None):
+        options = struct.pack('>HHH', 1, 2, holdtime)
+        if generation is not None:
+            options += struct.pack('>HHI', 20, 4, generation)
         msg = bytes([0x20, 0, 0, 0]) + options
         msg = msg[:2] + struct.pack('>H', 0xffff - inet_sum(msg)) + msg[4:]
         # a raw socket of protocol 103 sends the PIM message, the kernel builds the IP header
@@ -320,7 +328,7 @@ def t_pim_an_mld_request_for_a_source_specific_flow_is_joined_on_n6_with_pim_for
     for line in os.popen('ip -6 -o addr show dev v1 scope link').read().splitlines():
         nb = line.split()[3].split('/')[0]
     assert nb, 'no link-local address on v1'
-    H.U.restart(extra_upf="  ip_multicast:\n    n6:\n      dev: v0\n      upstream: %s\n" % nb)
+    H.U.restart(extra_upf=n6_config(nb))
     a = I.Ue(0xc009, '127.0.0.41', 0x4101, proto=58)
     try:
         I.from_ue(a.teid, I.mld_v2_report((1, GROUP6, [SOURCE6])))
@@ -332,6 +340,417 @@ def t_pim_an_mld_request_for_a_source_specific_flow_is_joined_on_n6_with_pim_for
         assert g['group'] == GROUP6 and g['mask'] == 128 and g['join'] == [(SOURCE6, S_FLAG, 128)], g
     finally:
         a.close()
+        pim.close()
+
+# ---- the traffic of the flows that are joined, and the neighbors ---------------------------------------------------------------
+
+N6_SENDER = NEIGHBOR            # the host on the N6 link (the veth end v1): the source of the IP multicast traffic that the router receives
+N6_OTHER = '10.99.0.4'          # another host of that link, whose traffic the flow of the test does not name
+N6_SENDER6 = 'fd99::2'
+PAYLOAD = b'iptv-n6'
+
+
+def n6_send(group=GROUP, src=N6_SENDER, payload=PAYLOAD):
+    """An IP multicast packet that comes from the N6 link: sent out of v1, it is received on v0, the N6 interface of the UPF."""
+    sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sk.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 8)
+    sk.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(src))
+    sk.bind((src, 0))
+    sk.sendto(payload, (group, 5000))
+    sk.close()
+    time.sleep(0.2)
+
+
+def n6_send6(group=GROUP6, src=N6_SENDER6, payload=PAYLOAD):
+    sk = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+    sk.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 8)
+    sk.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, socket.if_nametoindex('v1'))
+    sk.bind((src, 0))
+    sk.sendto(payload, (group, 5000))
+    sk.close()
+    time.sleep(0.2)
+
+
+def seen(peer, payload=PAYLOAD):
+    return any(payload in p for p in H.GtpuPeer.packets(peer))
+
+
+def other_host():
+    os.system('ip addr add %s/24 dev v1 > /dev/null 2>&1' % N6_OTHER)
+
+
+# TS 29.561 V19.7.0 clause 15.2: “UPF acts as the PIM router which is closest to UE and receives multicast packets originated from multicast source via perform PIM function.”
+@test
+def t_bfa20e3622ec_the_traffic_of_a_joined_flow_from_n6_reaches_the_pdu_session():
+    pim = with_config(BASE)
+    other_host()
+    a = I.Ue(0xc101, '127.0.0.41', 0x4101)
+    try:
+        n6_send()
+        assert not seen(a.peer), 'the flow is not joined yet and the PDU session receives its traffic'
+        I.from_ue(a.teid, ssm_report(N6_SENDER))
+        m = join_prune_of(pim)
+        assert m is not None and m['jp']['groups'][0]['join'] == [(N6_SENDER, S_FLAG, 32)], 'no Join of the flow: %s' % m
+        n6_send()
+        assert seen(a.peer), 'the traffic of the flow that is joined, received on the N6 interface, does not reach the PDU session'
+        n6_send(src=N6_OTHER)
+        assert not seen(a.peer), 'the traffic of a source that the Join does not name reaches the PDU session'
+        I.from_ue(a.teid, I.igmp_v3_report((3, GROUP, [])))
+        assert join_prune_of(pim) is not None, 'no Prune of the flow'
+        n6_send()
+        assert not seen(a.peer), 'the flow is left and its traffic still reaches the PDU session'
+    finally:
+        a.close()
+        pim.close()
+
+
+# TS 29.561 V19.7.0 clause 15.2: “UPF acts as the PIM router which is closest to UE and receives multicast packets originated from multicast source via perform PIM function.”
+@test
+def t_bfa20e3622ec_the_traffic_of_a_flow_for_any_source_reaches_the_pdu_session():
+    pim = with_config(BASE + "      rp: %s\n" % RP)
+    other_host()
+    a = I.Ue(0xc102, '127.0.0.41', 0x4101)
+    try:
+        n6_send()
+        assert not seen(a.peer), 'the flow is not joined yet and the PDU session receives its traffic'
+        I.from_ue(a.teid, I.igmp_v2_report(GROUP))
+        assert join_prune_of(pim) is not None, 'no Join of the flow at the rendezvous point'
+        n6_send()
+        n6_send(src=N6_OTHER)
+        assert len([p for p in H.GtpuPeer.packets(a.peer) if PAYLOAD in p]) >= 1, 'the traffic of the (*,G) flow does not reach the PDU session'
+        I.from_ue(a.teid, I.igmp_v2_leave(GROUP))
+        assert join_prune_of(pim) is not None, 'no Prune of the flow'
+        n6_send()
+        assert not seen(a.peer), 'the flow is left and its traffic still reaches the PDU session'
+    finally:
+        a.close()
+        pim.close()
+
+
+# TS 29.561 V19.7.0 clause 15.2: “UPF acts as the PIM router which is closest to UE and receives multicast packets originated from multicast source via perform PIM function.”
+@test
+def t_bfa20e3622ec_the_traffic_of_an_ipv6_flow_from_n6_reaches_the_pdu_session():
+    pim = Pim(v6=True)
+    for cmd in (['ip', 'addr', 'add', 'fd99::1/64', 'dev', 'v0', 'nodad'], ['ip', 'addr', 'add', 'fd99::2/64', 'dev', 'v1', 'nodad'],
+                ['ip', 'route', 'add', 'ff3e::/16', 'dev', 'v1'],
+                ['sysctl', '-q', '-w', 'net.ipv6.conf.all.accept_local=1', 'net.ipv6.conf.v0.accept_local=1',
+                 'net.ipv6.conf.all.forwarding=1']):
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1.5)                 # the link-local addresses of the veth pair leave the tentative state
+    nb = None
+    for line in os.popen('ip -6 -o addr show dev v1 scope link').read().splitlines():
+        nb = line.split()[3].split('/')[0]
+    assert nb, 'no link-local address on v1'
+    H.U.restart(extra_upf=n6_config(nb))
+    a = I.Ue(0xc103, '127.0.0.41', 0x4101, proto=58)
+    try:
+        I.from_ue(a.teid, I.mld_v2_report((1, GROUP6, [N6_SENDER6])))
+        assert join_prune_of(pim, v6=True) is not None, 'no PIM Join for the IPv6 flow'
+        n6_send6()
+        assert seen(a.peer), 'the traffic of the IPv6 flow that is joined does not reach the PDU session'
+        I.from_ue(a.teid, I.mld_v2_report((3, GROUP6, [])))
+        assert join_prune_of(pim, v6=True) is not None, 'no PIM Prune for the IPv6 flow'
+        n6_send6()
+        assert not seen(a.peer), 'the IPv6 flow is left and its traffic still reaches the PDU session'
+    finally:
+        a.close()
+        pim.close()
+
+
+NO_UPSTREAM = "  ip_multicast:\n    n6:\n      dev: v0\n"
+
+
+# TS 29.561 V19.7.0 clause 15.2: “PIM function in UPF shall interacts with PIM routers in IP network.”
+@test
+def t_fca9111d93c5_a_neighbor_whose_holdtime_has_ended_is_not_sent_the_joins():
+    pim = with_config(NO_UPSTREAM)
+    a = I.Ue(0xc111, '127.0.0.41', 0x4101)
+    try:
+        pim.send_hello(holdtime=3)
+        time.sleep(0.5)
+        I.from_ue(a.teid, ssm_report(SOURCE_1))
+        m = join_prune_of(pim)
+        assert m is not None and m['jp']['neighbor'] == NEIGHBOR, 'the neighbor that said Hello gets no Join: %s' % m
+        time.sleep(3.5)             # the holdtime of the neighbor ends, no Hello has come since
+        I.from_ue(a.teid, I.igmp_v3_report((5, GROUP, [SOURCE_2])))     # a source is allowed in addition
+        assert join_prune_of(pim, timeout=1.5) is None, 'a Join goes to a neighbor whose holdtime has ended'
+        pim.send_hello(holdtime=105)
+        m = join_prune_of(pim)
+        assert m is not None, 'the neighbor is back and the Joins that are held do not go to it'
+        assert sorted(e[0] for e in m['jp']['groups'][0]['join']) == [SOURCE_1, SOURCE_2], m['jp']['groups']
+    finally:
+        a.close()
+        pim.close()
+
+
+# TS 29.561 V19.7.0 clause 15.2: “PIM function in UPF shall interacts with PIM routers in IP network.”
+@test
+def t_fca9111d93c5_a_hello_with_a_holdtime_of_zero_removes_the_neighbor():
+    pim = with_config(NO_UPSTREAM)
+    a = I.Ue(0xc112, '127.0.0.41', 0x4101)
+    try:
+        pim.send_hello(holdtime=105)
+        time.sleep(0.5)
+        pim.send_hello(holdtime=0)
+        time.sleep(0.5)
+        I.from_ue(a.teid, ssm_report(SOURCE_1))
+        assert join_prune_of(pim, timeout=1.5) is None, 'a Join goes to a neighbor that said that it is gone'
+    finally:
+        a.close()
+        pim.close()
+
+
+# TS 29.561 V19.7.0 clause 15.2: “PIM function in UPF shall interacts with PIM routers in IP network.”
+@test
+def t_fca9111d93c5_a_neighbor_with_a_new_generation_id_gets_the_joins_again():
+    pim = with_config(BASE)
+    a = I.Ue(0xc113, '127.0.0.41', 0x4101)
+    try:
+        pim.send_hello(generation=7)
+        time.sleep(0.5)
+        I.from_ue(a.teid, ssm_report(SOURCE_1))
+        assert join_prune_of(pim) is not None, 'no Join'
+        pim.send_hello(generation=7)
+        assert join_prune_of(pim, timeout=1.5) is None, 'the same Generation ID makes the Joins go again'
+        pim.send_hello(generation=8)
+        m = join_prune_of(pim, timeout=2.0)
+        assert m is not None, 'the neighbor restarted (a new Generation ID) and the Joins that are held do not go to it'
+        assert m['jp']['groups'][0]['join'] == [(SOURCE_1, S_FLAG, 32)], m['jp']['groups']
+    finally:
+        a.close()
+        pim.close()
+
+# ---- the Register messages of the designated router ----------------------------------------------------------------------------
+
+REGISTER, REGISTER_STOP = 1, 2
+UE_ADDR, UE_ADDR6 = '10.46.0.31', 'fd46::31'
+ASM_GROUP, ASM_GROUP6 = '239.5.5.5', 'ff0e::5:5'
+RP6 = 'fd99::3'
+T_FTEID, T_UE_IP, T_PDN_TYPE, T_DST_IF_TYPE = 21, 93, 113, 160
+APPLY_FORW = 0x0200
+SRC_ACCESS, SRC_CORE, DST_CORE = 0, 1, 1
+IFT_N3, IFT_N6 = 11, 17
+# the Register-Stop timer is a random 0.5 to 1.5 times the suppression time, less the probe time: 2 to 8 seconds here, so it never ends within a second of the stop
+REGISTER_CONFIG = "      register_suppression_time: 6\n      register_probe_time: 1\n"
+
+
+def udp(src, dst, data):
+    payload = struct.pack('>HHHH', 4000, 5000, 8 + len(data), 0) + data
+    if ':' in src:
+        return I.ipv6(17, src, dst, payload)
+    return I.ipv4(17, src, dst, payload)
+
+
+class UlSession:
+    """A PFCP session of a PDU session whose uplink PDR goes to N6 (the UE is the PIM designated router's directly connected source)."""
+    def __init__(self, cp_seid, v6=False):
+        ue_ie = b'\x01' + socket.inet_pton(socket.AF_INET6, UE_ADDR6) if v6 else b'\x02' + socket.inet_aton(UE_ADDR)
+        ie = H.ie
+        ul = [ie(H.T_PDR_ID, struct.pack('>H', 1)), ie(H.T_PRECEDENCE, struct.pack('>I', 100)),
+              ie(H.T_PDI, [ie(H.T_SRC_IF, bytes([SRC_ACCESS])), ie(T_FTEID, b'\x05'), ie(T_DST_IF_TYPE, bytes([IFT_N3]))]),
+              ie(H.T_FAR_ID, struct.pack('>I', 1))]
+        dl = [ie(H.T_PDR_ID, struct.pack('>H', 2)), ie(H.T_PRECEDENCE, struct.pack('>I', 100)),
+              ie(H.T_PDI, [ie(H.T_SRC_IF, bytes([SRC_CORE])), ie(T_UE_IP, ue_ie)]), ie(H.T_FAR_ID, struct.pack('>I', 2))]
+        far_ul = ie(H.T_CREATE_FAR, [ie(H.T_FAR_ID, struct.pack('>I', 1)), ie(H.T_APPLY, struct.pack('>H', APPLY_FORW)),
+                                     ie(I.T_FWD_PARAMS, [ie(H.T_DST_IF, bytes([DST_CORE])), ie(T_DST_IF_TYPE, bytes([IFT_N6]))])])
+        rules = [ie(H.T_CREATE_PDR, ul), ie(H.T_CREATE_PDR, dl), far_ul, I.fwd_far(2, '127.0.0.41', 0x4101),
+                 ie(T_PDN_TYPE, b'\x02' if v6 else b'\x01')]
+        self.r = H.U.establish(I.request(cp_seid, *rules))
+        self.s = H.accepted(self.r, 'the PFCP session of the UE')
+        self.teid = I.uplink_teid(self.r)
+        self.v6 = v6
+
+    def send(self, group, data=b'ue-multicast'):
+        I.from_ue(self.teid, udp(UE_ADDR6 if self.v6 else UE_ADDR, group, data))
+
+    def close(self):
+        H.U.delete(self.s)
+
+
+class Rp:
+    """The rendezvous point of the test: the address RP (RP6) of the veth end v1, where the Register messages of the UPF arrive, and
+    from where the Register-Stop goes back."""
+    def __init__(self, v6=False):
+        self.v6 = v6
+        if v6:
+            os.system('ip addr add %s/64 dev v1 nodad > /dev/null 2>&1' % RP6)
+            self.sk = socket.socket(socket.AF_INET6, socket.SOCK_RAW, 103)
+            self.sk.bind((RP6, 0))
+        else:
+            os.system('ip addr add %s/24 dev v1 > /dev/null 2>&1' % RP)
+            self.sk = socket.socket(socket.AF_INET, socket.SOCK_RAW, 103)
+            self.sk.bind((RP, 0))
+        self.sk.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'v1')
+
+    def close(self):
+        self.sk.close()
+
+    def receive(self, timeout=3.0):
+        """The next Register message: its fields, or None when none comes in \\p timeout."""
+        end = time.time() + timeout
+        while time.time() < end:
+            self.sk.settimeout(max(0.05, end - time.time()))
+            try:
+                data, addr = self.sk.recvfrom(4096)
+            except socket.timeout:
+                return None
+            if self.v6:
+                src, pim = addr[0].split('%')[0], data
+                pseudo = socket.inet_pton(socket.AF_INET6, src) + socket.inet_pton(socket.AF_INET6, RP6) + struct.pack('>IBBBB', 8, 0, 0, 0, 103)
+                sum_ok = inet_sum(pseudo + pim[:8]) == 0xffff
+            else:
+                ihl = (data[0] & 15) * 4
+                src, pim = socket.inet_ntoa(data[12:16]), data[ihl:]
+                sum_ok = inet_sum(pim[:8]) == 0xffff
+            if len(pim) < 8 or pim[0] >> 4 != 2 or pim[0] & 15 != REGISTER:
+                continue
+            return {'src': src, 'sum_ok': sum_ok, 'border': bool(pim[4] & 0x80), 'null': bool(pim[4] & 0x40), 'data': pim[8:]}
+        return None
+
+    def send_stop(self, group, source):
+        """A Register-Stop for (source, group)"""
+        fam = socket.AF_INET6 if self.v6 else socket.AF_INET
+        alen = 16 if self.v6 else 4
+        body = bytes([2 if self.v6 else 1, 0, 0, alen * 8]) + socket.inet_pton(fam, group) + bytes([2 if self.v6 else 1, 0]) + socket.inet_pton(fam, source)
+        msg = bytes([0x22, 0, 0, 0]) + body
+        if self.v6:
+            pseudo = socket.inet_pton(fam, RP6) + socket.inet_pton(fam, '%s' % UPF_N6_V6) + struct.pack('>IBBBB', len(msg), 0, 0, 0, 103)
+            csum = 0xffff - inet_sum(pseudo + msg)
+        else:
+            csum = 0xffff - inet_sum(msg)
+        msg = msg[:2] + struct.pack('>H', csum) + msg[4:]
+        self.sk.sendto(msg, (UPF_N6_V6 if self.v6 else '10.99.0.1', 0))
+        time.sleep(0.3)
+
+
+UPF_N6_V6 = 'fd99::1'
+
+
+def register_setup_v6():
+    for cmd in (['ip', 'addr', 'add', 'fd99::1/64', 'dev', 'v0', 'nodad'], ['ip', 'addr', 'add', 'fd99::2/64', 'dev', 'v1', 'nodad'],
+                ['sysctl', '-q', '-w', 'net.ipv6.conf.all.accept_local=1', 'net.ipv6.conf.v0.accept_local=1', 'net.ipv6.conf.v1.accept_local=1',
+                 'net.ipv6.conf.all.forwarding=1']):
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1.0)
+
+
+def restart_with_ipv6_subnet(extra):
+    """The UPF with the subnet of the IPv6 PDU sessions of the test in its configuration."""
+    H.U.stop()
+    H.U.write_config('0', extra)
+    text = open(H.U.cfg).read().replace('      dev: ogstunt\n', '      dev: ogstunt\n    - subnet: fd46::/48\n      gateway: fd46::1\n      dev: ogstunt\n', 1)
+    open(H.U.cfg, 'w').write(text)
+    H.U.start()
+
+
+# TS 29.561 V19.7.0 clause 15.2: “In case of PIM-SM, PIM router in UPF acts as DR (Designated Router) which is closest to UE and send register message to RP (Rendezvous Point).”
+@test
+def t_fca9111d93c5_a_multicast_packet_of_a_ue_goes_to_the_rendezvous_point_in_a_register_message():
+    pim = with_config(BASE + "      rp: %s\n" % RP)
+    rp = Rp()
+    ue = UlSession(0xc201)
+    try:
+        ue.send(ASM_GROUP, b'ue-multicast-1')
+        m = rp.receive()
+        assert m is not None, 'what the UE multicasts does not go to the rendezvous point'
+        assert m['src'] == '10.99.0.1' and m['sum_ok'] and not m['border'] and not m['null'], 'the Register message: %s' % {k: m[k] for k in ('src', 'sum_ok', 'border', 'null')}
+        pkt = m['data']
+        assert socket.inet_ntoa(pkt[12:16]) == UE_ADDR and socket.inet_ntoa(pkt[16:20]) == ASM_GROUP and b'ue-multicast-1' in pkt, 'the packet in the Register message: %r' % pkt
+        ue.send(ASM_GROUP, b'ue-multicast-2')
+        m = rp.receive()
+        assert m is not None and b'ue-multicast-2' in m['data'], 'the next packet does not go in a Register message'
+    finally:
+        ue.close()
+        rp.close()
+        pim.close()
+
+
+# TS 29.561 V19.7.0 clause 15.2: “In case of PIM-SM, PIM router in UPF acts as DR (Designated Router) which is closest to UE and send register message to RP (Rendezvous Point).”
+@test
+def t_fca9111d93c5_the_register_of_a_group_that_has_no_rendezvous_point_is_not_sent():
+    pim = with_config(BASE + "      rp: %s\n" % RP)
+    rp = Rp()
+    ue = UlSession(0xc202)
+    try:
+        ue.send('232.9.9.9')                    # a source specific group has no rendezvous point
+        ue.send('224.0.0.5')                    # a link-local group is not routed
+        assert rp.receive(1.5) is None, 'a Register message goes for a group that has no rendezvous point'
+        ue.send(ASM_GROUP)
+        assert rp.receive() is not None, 'no Register message for the group that has a rendezvous point'
+    finally:
+        ue.close()
+        rp.close()
+        pim.close()
+    pim = with_config(BASE)
+    rp = Rp()
+    ue = UlSession(0xc203)
+    try:
+        ue.send(ASM_GROUP)
+        assert rp.receive(1.5) is None, 'a Register message goes with no rendezvous point configured'
+    finally:
+        ue.close()
+        rp.close()
+        pim.close()
+
+
+# TS 29.561 V19.7.0 clause 15.2: “In case of PIM-SM, PIM router in UPF acts as DR (Designated Router) which is closest to UE and send register message to RP (Rendezvous Point).”
+@test
+def t_fca9111d93c5_a_register_stop_ends_the_register_messages_and_a_null_register_probes():
+    pim = with_config(BASE + "      rp: %s\n%s" % (RP, REGISTER_CONFIG))
+    rp = Rp()
+    ue = UlSession(0xc204)
+    try:
+        ue.send(ASM_GROUP, b'before-stop')
+        assert rp.receive() is not None, 'no Register message'
+        rp.send_stop(ASM_GROUP, UE_ADDR)
+        ue.send(ASM_GROUP, b'after-stop')
+        assert rp.receive(1.0) is None, 'a Register message goes after the Register-Stop'
+        # the Register-Stop timer ends: a Null-Register, the dummy IP header only
+        m = rp.receive(9.0)
+        assert m is not None and m['null'] and m['sum_ok'], 'no Null-Register after the Register-Stop timer: %s' % m
+        assert socket.inet_ntoa(m['data'][12:16]) == UE_ADDR and socket.inet_ntoa(m['data'][16:20]) == ASM_GROUP and len(m['data']) == 20, m['data']
+        # the probe time: the packets go in Register messages again
+        ue.send(ASM_GROUP, b'during-probe')
+        m = rp.receive()
+        assert m is not None and not m['null'] and b'during-probe' in m['data'], 'the packet of the probe time is not registered: %s' % m
+        # a Register-Stop for another source does not end the Register messages of this one
+        time.sleep(1.2)
+        rp.send_stop(ASM_GROUP, '10.46.0.99')
+        ue.send(ASM_GROUP, b'other-source-stopped')
+        m = rp.receive()
+        assert m is not None and b'other-source-stopped' in m['data'], 'the Register-Stop of another source stopped this one'
+    finally:
+        ue.close()
+        rp.close()
+        pim.close()
+
+
+# TS 29.561 V19.7.0 clause 15.2: “In case of PIM-SM, PIM router in UPF acts as DR (Designated Router) which is closest to UE and send register message to RP (Rendezvous Point).”
+@test
+def t_fca9111d93c5_a_multicast_packet_of_an_ipv6_ue_goes_to_the_rendezvous_point_in_a_register_message():
+    register_setup_v6()
+    nb = None
+    for line in os.popen('ip -6 -o addr show dev v1 scope link').read().splitlines():
+        nb = line.split()[3].split('/')[0]
+    assert nb, 'no link-local address on v1'
+    pim = Pim(v6=True)
+    restart_with_ipv6_subnet(n6_config(nb, RP6))
+    rp = Rp(v6=True)
+    time.sleep(1.0)
+    ue = UlSession(0xc205, v6=True)
+    try:
+        ue.send(ASM_GROUP6, b'ue6-multicast')
+        m = rp.receive()
+        assert m is not None, 'what the IPv6 UE multicasts does not go to the rendezvous point'
+        assert m['sum_ok'] and not m['null'], 'the checksum with the pseudo-header of the Register message, or its flags: %s' % m
+        pkt = m['data']
+        assert socket.inet_ntop(socket.AF_INET6, pkt[8:24]) == UE_ADDR6 and socket.inet_ntop(socket.AF_INET6, pkt[24:40]) == ASM_GROUP6 and b'ue6-multicast' in pkt, pkt
+        rp.send_stop(ASM_GROUP6, UE_ADDR6)
+        ue.send(ASM_GROUP6, b'after-stop6')
+        assert rp.receive(1.0) is None, 'a Register message goes after the Register-Stop'
+    finally:
+        ue.close()
+        rp.close()
         pim.close()
 
 

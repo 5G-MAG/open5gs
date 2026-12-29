@@ -61,6 +61,7 @@
 #include "rule-match.h"
 #include "mbs-n19mb.h"
 #include "ip-multicast.h"
+#include "pim.h"
 
 #define UPF_GTP_HANDLED     1
 
@@ -1365,6 +1366,16 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
                     return;
                 }
                 /* No matching downlink PDR - fall through to TUN */
+            }
+
+            /*
+             * The UPF is the PIM designated router closest to the UE: what a UE multicasts to a group that has a rendezvous point goes to
+             * the rendezvous point in a PIM Register message, and is not sent on N6.
+             * Basis: 3GPP TS 29.561 V19.7.0, clause 15.2.
+             */
+            if (!dev->is_tap && upf_pim_register_uplink(pkbuf->data, pkbuf->len)) {
+                ogs_pkbuf_free(pkbuf);
+                return;
             }
 
             if (dev->is_tap) {

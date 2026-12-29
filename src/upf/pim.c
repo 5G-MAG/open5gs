@@ -5,6 +5,8 @@
 #include "pim.h"
 #include "gtp-path.h"
 
+#include "multicastrouter/multicastrouter.h"
+
 #include <net/if.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -12,6 +14,8 @@
 #define PIM_PROTOCOL            103
 #define PIM_VERSION             2
 #define PIM_HELLO               0
+#define PIM_REGISTER            1
+#define PIM_REGISTER_STOP       2
 #define PIM_JOIN_PRUNE          3
 #define PIM_OPTION_HOLDTIME     1
 #define PIM_OPTION_DR_PRIORITY  19
@@ -23,6 +27,10 @@
 #define PIM_SOURCE_R            0x01
 #define PIM_DEFAULT_HELLO       30      /* RFC 7761 clause 4.11, Hello_Period */
 #define PIM_DEFAULT_JOIN_PRUNE  60      /* RFC 7761 clause 4.11, t_periodic */
+#define PIM_DEFAULT_REGISTER_SUPPRESSION    60  /* RFC 7761 clause 4.11, Register_Suppression_Time */
+#define PIM_DEFAULT_REGISTER_PROBE          5   /* RFC 7761 clause 4.11, Register_Probe_Time */
+#define PIM_KEEPALIVE_PERIOD    210     /* RFC 7761 clause 4.11, Keepalive_Period */
+#define PIM_MAX_REGISTERS       256
 #define PIM_MAX_MESSAGE         2048
 
 /* A family: the index of the arrays of the state */
@@ -37,6 +45,7 @@ typedef struct pim_entry_s {
     ogs_ip_t    source;     /* the source of an (S,G) entry; the rendezvous point of a (*,G) entry */
     bool        marked;
     bool        to_session; /* the source is the address of a PDU session: the Join goes down that PDU session and not to N6 */
+    bool        routed;     /* the kernel multicast route from N6 to the TUN device of the entry is there */
 } pim_entry_t;
 
 static struct {
@@ -46,6 +55,8 @@ static struct {
     char        dev[IF_NAMESIZE];
     int         hello_interval;
     int         join_prune_interval;
+    int         register_suppression;
+    int         register_probe;
     bool        has_upstream[2];
     ogs_ip_t    upstream[2];
     bool        has_rp[2];
@@ -57,9 +68,20 @@ static struct {
     ogs_poll_t  *poll[2];
     bool        has_neighbor[2];
     ogs_ip_t    neighbor[2];
+    bool        has_neighbor_generation[2];     /* the Generation ID of the neighbor that the Joins go to, as its last Hello gave it */
+    uint32_t    neighbor_generation[2];
+    ogs_timer_t *t_neighbor[2];                 /* the holdtime of the neighbor that was learned from its Hello */
     uint32_t    generation_id;
     ogs_timer_t *t_hello;
     ogs_timer_t *t_refresh;
+
+    ogs_socket_t fd_register6;                  /* the raw socket that sends the Register messages of IPv6: the checksum is made here */
+    bool        has_register6_source;
+    struct in6_addr register6_source;           /* the address that the Register messages of IPv6 are sent from */
+
+    bool        has_input;                      /* the N6 interface is an input of the kernel multicast router */
+    int         input;
+    bool        router_owner;                   /* the kernel multicast router was started by the PIM function */
 } pim;
 
 static ogs_list_t entry_list;
@@ -129,7 +151,8 @@ void upf_pim_final(void)
  * upf.ip_multicast.n6: dev (the N6 interface of the router), protocol (pim, the default, the one that is known), upstream (the address
  * of the PIM neighbor that the Joins go to, one for IPv4 and one for IPv6; absent: the neighbor that says Hello on N6), rp (the
  * rendezvous point of the flows for any source, one for each family; absent: such a flow is not signalled), hello_interval and
- * join_prune_interval (seconds; 30 and 60 as RFC 7761 clause 4.11 gives them). upf.ip_multicast.pdu_session_pim (default false): the PIM of
+ * join_prune_interval (seconds; 30 and 60 as RFC 7761 clause 4.11 gives them), register_suppression_time and register_probe_time (seconds;
+ * 60 and 5 as RFC 7761 clause 4.11 gives them: the Register messages that the UPF sends to the rendezvous point for the multicast traffic of a UE). upf.ip_multicast.pdu_session_pim (default false): the PIM of
  * a source specific flow goes down the PDU session whose address is the source, and not to N6.
  */
 int upf_pim_parse_config(ogs_yaml_iter_t *iter)
@@ -180,6 +203,12 @@ int upf_pim_parse_config(ogs_yaml_iter_t *iter)
                 } else if (!strcmp(k, "join_prune_interval")) {
                     v = ogs_yaml_iter_value(&n6_iter);
                     pim.join_prune_interval = v ? atoi(v) : 0;
+                } else if (!strcmp(k, "register_suppression_time")) {
+                    v = ogs_yaml_iter_value(&n6_iter);
+                    pim.register_suppression = v ? atoi(v) : 0;
+                } else if (!strcmp(k, "register_probe_time")) {
+                    v = ogs_yaml_iter_value(&n6_iter);
+                    pim.register_probe = v ? atoi(v) : 0;
                 } else {
                     ogs_warn("unknown key `upf.ip_multicast.n6.%s`", k);
                 }
@@ -200,6 +229,10 @@ int upf_pim_parse_config(ogs_yaml_iter_t *iter)
         pim.hello_interval = PIM_DEFAULT_HELLO;
     if (!pim.join_prune_interval)
         pim.join_prune_interval = PIM_DEFAULT_JOIN_PRUNE;
+    if (!pim.register_suppression)
+        pim.register_suppression = PIM_DEFAULT_REGISTER_SUPPRESSION;
+    if (!pim.register_probe)
+        pim.register_probe = PIM_DEFAULT_REGISTER_PROBE;
 
     return OGS_OK;
 }
@@ -237,6 +270,12 @@ static const uint8_t *address_octets(const ogs_ip_t *ip)
 static uint16_t holdtime(int period)
 {
     return (uint16_t)(period * 7 / 2);
+}
+
+/* The holdtime of a neighbor whose Hello has no Holdtime option: 3.5 times the Hello period of RFC 7761 clause 4.11 */
+static uint16_t holdtime_default(void)
+{
+    return holdtime(PIM_DEFAULT_HELLO);
 }
 
 /* The Encoded-Unicast, Encoded-Group and Encoded-Source address formats of RFC 7761 clause 4.9.1 */
@@ -479,6 +518,70 @@ static pim_entry_t *entry_find(const ogs_ip_t *group, bool any, const ogs_ip_t *
     return NULL;
 }
 
+/* The TUN device that the UPF reads the traffic of the PDU sessions from: where the multicast route of a flow ends */
+static const char *tun_device(void)
+{
+    ogs_pfcp_dev_t *dev = NULL;
+
+    if (upf_self()->mbs_multicastrouter_output_interface[0])
+        return upf_self()->mbs_multicastrouter_output_interface;
+    ogs_list_for_each(&ogs_pfcp_self()->dev_list, dev)
+        if (!dev->is_tap)
+            return dev->ifname;
+    return "ogstun";
+}
+
+/*
+ * The N6 interface is an input of the kernel multicast router (the one of the MBS sessions when they started it, or one that the PIM
+ * function starts), and the TUN device is its output: what the PIM function joins on N6 is routed to the TUN device, which is where
+ * the UPF reads the traffic that it replicates to the PDU sessions.
+ */
+static bool router_input(void)
+{
+    if (pim.has_input)
+        return true;
+    if (!pim.configured)
+        return false;
+    if (!multicastrouter_ready()) {
+        if (multicastrouter_init(pim.dev, tun_device()) != OGS_OK) {
+            ogs_error("PIM: the multicast router for the traffic of N6 did not start");
+            return false;
+        }
+        pim.router_owner = true;
+    }
+    pim.input = multicastrouter_input_add(pim.dev);
+    if (pim.input < 0) {
+        ogs_error("PIM: %s is not an input of the multicast router", pim.dev);
+        return false;
+    }
+    pim.has_input = true;
+    return true;
+}
+
+/*
+ * The UPF is the PIM router closest to the UE and receives the multicast packets of a flow that it has joined: the kernel multicast
+ * route of the flow, from the N6 interface to the TUN device, is there as long as the entry is. A flow for any source is the route
+ * for the group from any source (the entry is the (*,G) one of the rendezvous point), a flow of a source is the (S,G) route.
+ * Basis: 3GPP TS 29.561 V19.7.0, clause 15.2.
+ */
+static void entry_route(pim_entry_t *entry, bool add)
+{
+    int family = entry->group.ipv6 ? AF_INET6 : AF_INET;
+    const void *source = entry->any ? NULL : address_octets(&entry->source);
+
+    if (add) {
+        if (entry->routed || entry->to_session || !router_input())
+            return;
+        if (multicastrouter_route(pim.input, family, source, address_octets(&entry->group)) == OGS_OK)
+            entry->routed = true;
+        else
+            ogs_warn("PIM: the multicast route of the flow was not made, its traffic does not reach the UPF");
+    } else if (entry->routed) {
+        multicastrouter_unroute(pim.input, family, source, address_octets(&entry->group));
+        entry->routed = false;
+    }
+}
+
 /*
  * The flows of the group changed: the entries that are new are joined, the ones that went are pruned, in one Join/Prune message.
  * The (*,G) entry of a flow for any source needs the rendezvous point of the family; without it nothing is signalled for the flow.
@@ -527,6 +630,7 @@ void upf_pim_group_changed(const ogs_ip_t *group, const upf_pim_flows_t *wanted)
         entry->marked = true;
         entry->to_session = !wanted_any && session_of_source(&source[i]) != NULL;
         ogs_list_add(&entry_list, entry);
+        entry_route(entry, true);
         join[num_join++] = entry;
     }
     ogs_list_for_each_safe(&entry_list, next, entry)
@@ -549,6 +653,7 @@ void upf_pim_group_changed(const ogs_ip_t *group, const upf_pim_flows_t *wanted)
     send_join_prune(family, group, n6_join, n6_num_join, n6_prune, n6_num_prune);
 
     for (i = 0; i < num_prune; i++) {
+        entry_route(prune[i], false);
         ogs_list_remove(&entry_list, prune[i]);
         ogs_free(prune[i]);
     }
@@ -586,12 +691,304 @@ static void refresh_all(void)
     }
 }
 
+/* ---- the Register messages of the designated router ---------------------------------------------------------------------- */
+
+/*
+ * The UPF is the designated router of the PDU sessions: the multicast traffic that a UE sends for a group that has a rendezvous point
+ * (not a link-local or a source specific group) goes to the rendezvous point in Register messages, a unicast PIM message that holds the
+ * packet. The state of each (S,G) is the one of the register state machine of RFC 7761 clause 4.4.1: Join (the packets are
+ * sent in Register messages), Prune (a Register-Stop came: nothing is sent until the Register-Stop timer ends, then a Null-Register
+ * is sent to probe) and Join-Pending (the probe is out: the packets are sent in Register messages again until the probe time ends or a
+ * Register-Stop comes). An (S,G) that sends nothing for the keepalive period is forgotten.
+ * Basis: 3GPP TS 29.561 V19.7.0, clause 15.2.
+ */
+enum { REG_JOIN, REG_PRUNE, REG_JOIN_PENDING };
+
+typedef struct register_entry_s {
+    ogs_lnode_t lnode;
+    int         family;
+    ogs_ip_t    source;
+    ogs_ip_t    group;
+    int         state;
+    ogs_timer_t *t_stop;        /* the Register-Stop timer */
+    ogs_timer_t *t_keepalive;
+} register_entry_t;
+
+static ogs_list_t register_list;
+static int num_register;
+
+/* The group of a packet that the rendezvous point takes: not the link-local control groups, nor an interface-local one, nor a
+ * source specific group (232.0.0.0/8, ff3x::/32) */
+static bool register_group(int family, const uint8_t *dst)
+{
+    if (family == V4) {
+        if ((dst[0] & 0xf0) != 0xe0)
+            return false;
+        if (dst[0] == 224 && dst[1] == 0 && dst[2] == 0)
+            return false;
+        return dst[0] != 232;
+    }
+    if (dst[0] != 0xff || (dst[1] & 0x0f) <= 2)
+        return false;
+    return !((dst[1] >> 4) == 3 && dst[2] == 0 && dst[3] == 0);
+}
+
+static void register_remove(register_entry_t *entry)
+{
+    ogs_timer_delete(entry->t_stop);
+    ogs_timer_delete(entry->t_keepalive);
+    ogs_list_remove(&register_list, entry);
+    num_register--;
+    ogs_free(entry);
+}
+
+static void register_keepalive_cb(void *data)
+{
+    register_remove(data);
+}
+
+/* The PIM header of a Register message and its flags: the Border bit is 0, the Null-Register bit is set for a probe */
+static void register_header(uint8_t *msg, bool null)
+{
+    msg[0] = (PIM_VERSION << 4) | PIM_REGISTER;
+    msg[1] = 0;
+    put16(msg + 2, 0);
+    msg[4] = null ? 0x40 : 0;
+    msg[5] = msg[6] = msg[7] = 0;
+}
+
+/* The address that the Register messages of IPv6 are sent from: the one that the route to the rendezvous point selects. Their checksum has
+ * the pseudo-header and the first 8 octets only (RFC 7761 clause 4.9), and the kernel cannot make it. */
+static bool register6_source(void)
+{
+    struct sockaddr_in6 to, from;
+    socklen_t len = sizeof(from);
+    int fd;
+
+    if (pim.has_register6_source)
+        return true;
+    fd = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (fd < 0)
+        return false;
+    setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, pim.dev, strlen(pim.dev) + 1);
+    memset(&to, 0, sizeof(to));
+    to.sin6_family = AF_INET6;
+    to.sin6_port = htons(9);
+    memcpy(&to.sin6_addr, pim.rp[V6].addr6, OGS_IPV6_LEN);
+    if (connect(fd, (struct sockaddr *)&to, sizeof(to)) < 0 || getsockname(fd, (struct sockaddr *)&from, &len) < 0) {
+        ogs_closesocket(fd);
+        return false;
+    }
+    ogs_closesocket(fd);
+    pim.register6_source = from.sin6_addr;
+    pim.has_register6_source = true;
+    return true;
+}
+
+/* A Register message for \p entry that holds the packet of the UE; a Null-Register holds the dummy IP header of the (S,G) */
+static void register_send(const register_entry_t *entry, const uint8_t *packet, size_t len, bool null)
+{
+    uint8_t msg[8 + PIM_MAX_MESSAGE], dummy[40];
+    ssize_t sent;
+
+    if (null) {
+        if (entry->family == V4) {
+            memset(dummy, 0, 20);
+            dummy[0] = 0x45;
+            put16(dummy + 2, 20);
+            dummy[8] = 1;
+            dummy[9] = PIM_PROTOCOL;
+            memcpy(dummy + 12, address_octets(&entry->source), 4);
+            memcpy(dummy + 16, address_octets(&entry->group), 4);
+            put16(dummy + 10, checksum(dummy, 20));
+            len = 20;
+        } else {
+            memset(dummy, 0, 40);
+            dummy[0] = 0x60;
+            dummy[6] = 59;      /* no next header */
+            dummy[7] = 1;
+            memcpy(dummy + 8, address_octets(&entry->source), 16);
+            memcpy(dummy + 24, address_octets(&entry->group), 16);
+            len = 40;
+        }
+        packet = dummy;
+    }
+    if (len > PIM_MAX_MESSAGE) {
+        ogs_debug("PIM: the packet of %d octets is too long for a Register message", (int)len);
+        return;
+    }
+    register_header(msg, null);
+    memcpy(msg + 8, packet, len);
+
+    if (entry->family == V4) {
+        struct sockaddr_in to;
+
+        put16(msg + 2, checksum(msg, 8));
+        memset(&to, 0, sizeof(to));
+        to.sin_family = AF_INET;
+        to.sin_addr.s_addr = pim.rp[V4].addr;
+        sent = sendto(pim.fd[V4], msg, 8 + len, 0, (struct sockaddr *)&to, sizeof(to));
+    } else {
+        struct sockaddr_in6 to;
+        uint8_t pseudo[40 + 8];
+
+        if (pim.fd_register6 < 0 || !register6_source())
+            return;
+        memset(pseudo, 0, sizeof(pseudo));
+        memcpy(pseudo, &pim.register6_source, 16);
+        memcpy(pseudo + 16, pim.rp[V6].addr6, 16);
+        put32(pseudo + 32, 8);
+        pseudo[39] = PIM_PROTOCOL;
+        memcpy(pseudo + 40, msg, 8);
+        put16(msg + 2, checksum(pseudo, sizeof(pseudo)));
+        memset(&to, 0, sizeof(to));
+        to.sin6_family = AF_INET6;
+        memcpy(&to.sin6_addr, pim.rp[V6].addr6, OGS_IPV6_LEN);
+        sent = sendto(pim.fd_register6, msg, 8 + len, 0, (struct sockaddr *)&to, sizeof(to));
+    }
+    if (sent < 0)
+        ogs_warn("PIM Register of %d octets to the rendezvous point failed: %s", (int)len, strerror(errno));
+}
+
+/* The Register-Stop timer of RFC 7761 clause 4.4.1 after a Register-Stop: a random time of 0.5 to 1.5 times the suppression time,
+ * less the probe time, so that the Null-Register goes the probe time before the suppression ends */
+static void register_start_stop_timer(register_entry_t *entry)
+{
+    uint32_t r;
+    int ms;
+
+    ogs_random(&r, sizeof(r));
+    ms = (int)((500 + r % 1000) * (int64_t)pim.register_suppression) - pim.register_probe * 1000;
+    if (ms < 1000)
+        ms = 1000;
+    ogs_timer_start(entry->t_stop, ogs_time_from_msec(ms));
+}
+
+static void register_stop_timer_cb(void *data)
+{
+    register_entry_t *entry = data;
+
+    if (entry->state == REG_PRUNE) {
+        register_send(entry, NULL, 0, true);
+        entry->state = REG_JOIN_PENDING;
+        ogs_timer_start(entry->t_stop, ogs_time_from_sec(pim.register_probe));
+    } else if (entry->state == REG_JOIN_PENDING) {
+        entry->state = REG_JOIN;
+    }
+}
+
+static register_entry_t *register_find(int family, const uint8_t *source, const uint8_t *group)
+{
+    register_entry_t *entry = NULL;
+    size_t len = address_len(family);
+
+    ogs_list_for_each(&register_list, entry)
+        if (entry->family == family && !memcmp(address_octets(&entry->source), source, len) &&
+                !memcmp(address_octets(&entry->group), group, len))
+            return entry;
+    return NULL;
+}
+
+/*
+ * The multicast packet of a UE that goes to N6: for a group that has a rendezvous point it goes to the rendezvous point in a Register message
+ * while the (S,G) is in the state Join or Join-Pending, and it is not sent on N6 itself. Returns true when the packet is taken.
+ * Basis: 3GPP TS 29.561 V19.7.0, clause 15.2.
+ */
+bool upf_pim_register_uplink(const uint8_t *packet, size_t len)
+{
+    register_entry_t *entry;
+    const uint8_t *source, *group;
+    int family;
+
+    if (!pim.open || len < 20)
+        return false;
+    if ((packet[0] >> 4) == 4) {
+        family = V4;
+        source = packet + 12;
+        group = packet + 16;
+    } else if ((packet[0] >> 4) == 6 && len >= 40) {
+        family = V6;
+        source = packet + 8;
+        group = packet + 24;
+    } else {
+        return false;
+    }
+    if (!pim.has_rp[family] || !register_group(family, group))
+        return false;
+
+    entry = register_find(family, source, group);
+    if (!entry) {
+        if (num_register >= PIM_MAX_REGISTERS)
+            return false;
+        entry = ogs_calloc(1, sizeof(*entry));
+        ogs_assert(entry);
+        entry->family = family;
+        entry->source.ipv4 = family == V4;
+        entry->source.ipv6 = family == V6;
+        entry->source.len = address_len(family);
+        memcpy(family == V4 ? (void *)&entry->source.addr : (void *)entry->source.addr6, source, address_len(family));
+        entry->group = entry->source;
+        memcpy(family == V4 ? (void *)&entry->group.addr : (void *)entry->group.addr6, group, address_len(family));
+        entry->state = REG_JOIN;
+        entry->t_stop = ogs_timer_add(ogs_app()->timer_mgr, register_stop_timer_cb, entry);
+        entry->t_keepalive = ogs_timer_add(ogs_app()->timer_mgr, register_keepalive_cb, entry);
+        ogs_assert(entry->t_stop && entry->t_keepalive);
+        ogs_list_add(&register_list, entry);
+        num_register++;
+    }
+    ogs_timer_start(entry->t_keepalive, ogs_time_from_sec(PIM_KEEPALIVE_PERIOD));
+
+    if (entry->state != REG_PRUNE)
+        register_send(entry, packet, len, false);
+    return true;
+}
+
+/* A Register-Stop for (S,G), or for (*,G) with the source 0: the entries of the group stop sending Register messages for a time */
+static void register_stop_received(int family, const uint8_t *msg, size_t len, const ogs_ip_t *from)
+{
+    register_entry_t *entry = NULL, *next = NULL;
+    size_t alen = address_len(family);
+    const uint8_t *group, *source;
+    bool wildcard = true;
+    size_t i;
+
+    /* the Encoded-Group address, then the Encoded-Unicast address of the source */
+    if (len < 4 + 4 + alen + 2 + alen || !pim.has_rp[family] || !ip_equal(from, &pim.rp[family]))
+        return;
+    group = msg + 4 + 4;
+    source = msg + 4 + 4 + alen + 2;
+    for (i = 0; i < alen; i++)
+        if (source[i])
+            wildcard = false;
+
+    ogs_list_for_each_safe(&register_list, next, entry) {
+        if (entry->family != family || memcmp(address_octets(&entry->group), group, alen))
+            continue;
+        if (!wildcard && memcmp(address_octets(&entry->source), source, alen))
+            continue;
+        if (entry->state == REG_PRUNE)
+            ogs_timer_stop(entry->t_stop);
+        entry->state = REG_PRUNE;
+        register_start_stop_timer(entry);
+    }
+}
+
 /* ---- the neighbors and the timers ---------------------------------------------------------------------------------------- */
 
 static void refresh_timer_cb(void *data)
 {
     refresh_all();
     ogs_timer_start(pim.t_refresh, ogs_time_from_sec(pim.join_prune_interval));
+}
+
+/* The holdtime of the neighbor that was learned from its Hello ended without another Hello: the neighbor is gone */
+static void neighbor_timer_cb(void *data)
+{
+    int family = (int)(intptr_t)data;
+
+    ogs_info("PIM: the holdtime of the neighbor on %s ended", pim.dev);
+    pim.has_neighbor[family] = false;
+    pim.has_neighbor_generation[family] = false;
 }
 
 static void hello_timer_cb(void *data)
@@ -603,7 +1000,36 @@ static void hello_timer_cb(void *data)
     ogs_timer_start(pim.t_hello, ogs_time_from_sec(pim.hello_interval));
 }
 
-/* The Hello of a neighbor: the neighbor that the Joins go to, when the configuration does not give one */
+/* The options of a Hello message (RFC 7761 clause 4.9.2) that the UPF reads: the holdtime and the Generation ID, when they are there */
+static void parse_hello(const uint8_t *msg, size_t len, bool *has_holdtime, uint16_t *hold, bool *has_generation, uint32_t *generation)
+{
+    size_t off = 4;
+
+    *has_holdtime = *has_generation = false;
+    while (off + 4 <= len) {
+        uint16_t type = (msg[off] << 8) | msg[off + 1], olen = (msg[off + 2] << 8) | msg[off + 3];
+
+        if (off + 4 + olen > len)
+            break;
+        if (type == PIM_OPTION_HOLDTIME && olen == 2) {
+            *has_holdtime = true;
+            *hold = (msg[off + 4] << 8) | msg[off + 5];
+        } else if (type == PIM_OPTION_GENERATION && olen == 4) {
+            *has_generation = true;
+            *generation = ((uint32_t)msg[off + 4] << 24) | (msg[off + 5] << 16) | (msg[off + 6] << 8) | msg[off + 7];
+        }
+        off += 4 + olen;
+    }
+}
+
+/*
+ * The Hello of a neighbor: the neighbor that the Joins go to, when the configuration does not give one. The first router that says
+ * Hello is the neighbor, as long as its holdtime has not ended (a Hello with the holdtime 0xffff does not end, one with 0 ends it) and its
+ * Generation ID is the same; the Joins that are held go to the neighbor again when it is new or when its Generation ID has changed,
+ * because the neighbor started again and has lost them. The neighbor of the configuration keeps its place and gets the Joins again
+ * when its Generation ID has changed.
+ * Basis: 3GPP TS 29.561 V19.7.0, clause 15.2.
+ */
 static void recv_cb(short when, ogs_socket_t fd, void *data)
 {
     uint8_t buf[PIM_MAX_MESSAGE];
@@ -613,7 +1039,10 @@ static void recv_cb(short when, ogs_socket_t fd, void *data)
     int family = (int)(intptr_t)data;
     const uint8_t *pim_msg = buf;
     ogs_ip_t source;
-    bool learned = false;
+    bool learned = false, changed = false;
+    bool has_holdtime, has_generation;
+    uint16_t hold = 0;
+    uint32_t generation = 0;
 
     n = recvfrom(fd, buf, sizeof(buf), 0, (struct sockaddr *)&from, &fromlen);
     if (n < 4)
@@ -634,14 +1063,49 @@ static void recv_cb(short when, ogs_socket_t fd, void *data)
         source.len = OGS_IPV6_LEN;
         memcpy(source.addr6, &((struct sockaddr_in6 *)&from)->sin6_addr, OGS_IPV6_LEN);
     }
-    if ((pim_msg[0] >> 4) != PIM_VERSION || (pim_msg[0] & 0x0f) != PIM_HELLO)
+    if ((pim_msg[0] >> 4) != PIM_VERSION)
         return;
-    if (!pim.has_upstream[family] && (!pim.has_neighbor[family] || !ip_equal(&pim.neighbor[family], &source))) {
-        pim.neighbor[family] = source;
-        pim.has_neighbor[family] = true;
-        learned = true;
+    if ((pim_msg[0] & 0x0f) == PIM_REGISTER_STOP) {
+        register_stop_received(family, pim_msg, n, &source);
+        return;
     }
-    if (learned)
+    if ((pim_msg[0] & 0x0f) != PIM_HELLO)
+        return;
+    parse_hello(pim_msg, n, &has_holdtime, &hold, &has_generation, &generation);
+
+    if (pim.has_upstream[family]) {
+        if (!ip_equal(&pim.upstream[family], &source))
+            return;                         /* another router of the link: the Joins go to the one of the configuration */
+    } else {
+        if (!pim.has_neighbor[family]) {
+            pim.neighbor[family] = source;
+            pim.has_neighbor[family] = true;
+            pim.has_neighbor_generation[family] = false;
+            learned = true;
+        } else if (!ip_equal(&pim.neighbor[family], &source)) {
+            return;                         /* another router of the link: the neighbor that is there keeps its place */
+        }
+        if (has_holdtime && hold == 0) {
+            /* RFC 7761 clause 4.3.1: a Hello with the holdtime 0 says that the neighbor is going down */
+            ogs_timer_stop(pim.t_neighbor[family]);
+            pim.has_neighbor[family] = false;
+            pim.has_neighbor_generation[family] = false;
+            return;
+        }
+        if (!has_holdtime)
+            hold = holdtime_default();
+        if (hold == 0xffff)
+            ogs_timer_stop(pim.t_neighbor[family]);
+        else
+            ogs_timer_start(pim.t_neighbor[family], ogs_time_from_sec(hold));
+    }
+
+    if (has_generation) {
+        changed = pim.has_neighbor_generation[family] && pim.neighbor_generation[family] != generation;
+        pim.neighbor_generation[family] = generation;
+        pim.has_neighbor_generation[family] = true;
+    }
+    if (learned || changed)
         refresh_all();
 }
 
@@ -702,6 +1166,16 @@ int upf_pim_open(void)
 
     pim.ifindex = if_nametoindex(pim.dev);
     ogs_random(&pim.generation_id, sizeof(pim.generation_id));
+    ogs_list_init(&register_list);
+    num_register = 0;
+    pim.fd_register6 = -1;
+    if (pim.has_rp[V6]) {
+        pim.fd_register6 = socket(AF_INET6, SOCK_RAW, PIM_PROTOCOL);
+        if (pim.fd_register6 < 0)
+            ogs_warn("PIM: socket for the Register messages of IPv6: %s", strerror(errno));
+        else
+            setsockopt(pim.fd_register6, SOL_SOCKET, SO_BINDTODEVICE, pim.dev, strlen(pim.dev) + 1);
+    }
 
     for (family = V4; family <= V6; family++) {
         pim.fd[family] = open_socket(family);
@@ -715,6 +1189,10 @@ int upf_pim_open(void)
 
     pim.t_hello = ogs_timer_add(ogs_app()->timer_mgr, hello_timer_cb, NULL);
     ogs_assert(pim.t_hello);
+    for (family = V4; family <= V6; family++) {
+        pim.t_neighbor[family] = ogs_timer_add(ogs_app()->timer_mgr, neighbor_timer_cb, (void *)(intptr_t)family);
+        ogs_assert(pim.t_neighbor[family]);
+    }
     pim.open = true;
 
     /* the Hello that says the router is there goes when the UPF starts, then every hello_interval */
@@ -736,6 +1214,8 @@ void upf_pim_close(void)
     if (pim.open) {
         pim.open = false;
         ogs_timer_delete(pim.t_hello);
+        ogs_timer_delete(pim.t_neighbor[V4]);
+        ogs_timer_delete(pim.t_neighbor[V6]);
         for (family = V4; family <= V6; family++) {
             if (pim.fd[family] < 0)
                 continue;
@@ -744,8 +1224,25 @@ void upf_pim_close(void)
             ogs_closesocket(pim.fd[family]);
         }
     }
+    {
+        register_entry_t *reg = NULL, *reg_next = NULL;
+
+        ogs_list_for_each_safe(&register_list, reg_next, reg)
+            register_remove(reg);
+    }
+    if (pim.fd_register6 > 0) {
+        ogs_closesocket(pim.fd_register6);
+        pim.fd_register6 = -1;
+    }
+    pim.has_register6_source = false;
     ogs_list_for_each_safe(&entry_list, next, entry) {
+        entry_route(entry, false);
         ogs_list_remove(&entry_list, entry);
         ogs_free(entry);
     }
+    if (pim.router_owner) {
+        pim.router_owner = false;
+        multicastrouter_final();
+    }
+    pim.has_input = false;
 }

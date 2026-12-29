@@ -35,6 +35,13 @@ void upf_pim_close(void);
 
 bool upf_pim_enabled(void);
 
+/*
+ * The IP packet of a UE that goes to N6 (\p packet, \p len octets): the UPF is the designated router of the PDU sessions, and sends what
+ * a UE multicasts to a group that has a rendezvous point to the rendezvous point in a PIM Register message (RFC 7761 clause 4.4).
+ * Returns true when the packet is taken and is not to be sent on N6.
+ */
+bool upf_pim_register_uplink(const uint8_t *packet, size_t len);
+
 /* The flows that the PFCP sessions receive of \p group are now \p wanted: the Join and the Prune of PIM for what changed. */
 void upf_pim_group_changed(const ogs_ip_t *group, const upf_pim_flows_t *wanted);
 

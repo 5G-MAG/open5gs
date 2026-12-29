@@ -1,6 +1,7 @@
 // This module allows setting up multicast routers in the kernel and join multicast groups.
 // The implementation is based on what smcroute does.
-// It only supports routes from one input interface to one output interface (defined when initializing the module).
+// It routes to one output interface (defined when initializing the module), from the input interface that is defined when initializing
+// it, or from the other input interfaces that are added later (multicastrouter_input_add()).
 //
 // References:
 // https://github.com/troglobit/smcroute
@@ -40,17 +41,30 @@ static const int interface_output_vifi = 1;
 static int interface_input_index;
 static int interface_output_index;
 
+// The input interfaces: the one of multicastrouter_init() has the virtual interface 0, the ones added later have the next ones (the
+// output interface has 1)
+#define MAX_INPUTS 16
+static struct {
+    int ifindex;
+    int vifi;
+} inputs[MAX_INPUTS];
+static int num_inputs;
+static int next_vifi;
+
 // the same for IPv6: a second routing socket, with its own multicast interfaces (MIFs)
 static int sockfd6 = -1;
 
 // The channels joined, with the number of users of each
 typedef struct channel_s {
     ogs_lnode_t lnode;
+    int input;              // the virtual interface the channel is received on
     int family;
     bool has_source;
     uint8_t source[16];
     uint8_t group[16];
-    int users;
+    int joiners;            // the users that joined the group on the input interface and have the route
+    int routers;            // the users that have the route only
+    bool joined;            // the group is joined on the input interface
 } channel_t;
 static OGS_LIST(channel_list);
 
@@ -156,6 +170,12 @@ int multicastrouter_init(const char *interface_input, const char *interface_outp
             }
         }
 
+        // the input interface of the module is the first of the table; the next virtual interface is free
+        inputs[0].ifindex = interface_input_index;
+        inputs[0].vifi = interface_input_vifi;
+        num_inputs = 1;
+        next_vifi = interface_output_vifi + 1;
+
         // MULTICAST ROUTER INITIALIZED
         initialized = 1;
     }
@@ -164,6 +184,9 @@ int multicastrouter_init(const char *interface_input, const char *interface_outp
 
 void multicastrouter_final(void){
     channel_t *channel = NULL, *next = NULL;
+
+    if (!initialized)
+        return;
 
     ogs_list_for_each_safe(&channel_list, next, channel) {
         ogs_list_remove(&channel_list, channel);
@@ -178,15 +201,81 @@ void multicastrouter_final(void){
     if(error != 0){
         ogs_error("Could not close the multicast router socket, errno %d", errno);
     }
+    num_inputs = 0;
+    initialized = 0;
 }
 
-static channel_t *channel_find(int family, const void *source, const void *group)
+// The input interface (virtual interface) of the module for the interface \p interface: it is added to the router when it is
+// not one of them yet. Returns the virtual interface, or -1.
+int multicastrouter_input_add(const char *interface)
+{
+    unsigned int ifindex;
+    int i, vifi;
+    struct vifctl vifctl;
+
+    if (!initialized || !interface)
+        return -1;
+    ifindex = if_nametoindex(interface);
+    if (ifindex == 0) {
+        ogs_error("Could not find the input interface %s (errno %d)", interface, errno);
+        return -1;
+    }
+    for (i = 0; i < num_inputs; i++)
+        if (inputs[i].ifindex == (int)ifindex)
+            return inputs[i].vifi;
+    if (num_inputs >= MAX_INPUTS) {
+        ogs_error("No room for the input interface %s", interface);
+        return -1;
+    }
+
+    vifi = next_vifi;
+    memset(&vifctl, 0, sizeof vifctl);
+    vifctl.vifc_vifi = vifi;
+    vifctl.vifc_flags = VIFF_USE_IFINDEX;
+    vifctl.vifc_lcl_ifindex = ifindex;
+    vifctl.vifc_threshold = 1;
+    if (setsockopt(sockfd, IPPROTO_IP, MRT_ADD_VIF, &vifctl, sizeof vifctl) != 0) {
+        ogs_error("The virtual interface of %s was not created (errno %d)", interface, errno);
+        return -1;
+    }
+    if (sockfd6 != -1) {
+        struct mif6ctl mif;
+
+        memset(&mif, 0, sizeof mif);
+        mif.mif6c_mifi = vifi;
+        mif.mif6c_pifi = ifindex;
+        if (setsockopt(sockfd6, IPPROTO_IPV6, MRT6_ADD_MIF, &mif, sizeof mif) != 0)
+            ogs_warn("The IPv6 multicast interface of %s was not created (errno %d)", interface, errno);
+    }
+    next_vifi++;
+    inputs[num_inputs].ifindex = ifindex;
+    inputs[num_inputs].vifi = vifi;
+    num_inputs++;
+    return vifi;
+}
+
+bool multicastrouter_ready(void)
+{
+    return initialized != 0;
+}
+
+static int input_ifindex(int input)
+{
+    int i;
+
+    for (i = 0; i < num_inputs; i++)
+        if (inputs[i].vifi == input)
+            return inputs[i].ifindex;
+    return interface_input_index;
+}
+
+static channel_t *channel_find(int input, int family, const void *source, const void *group)
 {
     channel_t *channel = NULL;
     size_t len = family == AF_INET ? 4 : 16;
 
     ogs_list_for_each(&channel_list, channel) {
-        if (channel->family == family && memcmp(channel->group, group, len) == 0 &&
+        if (channel->input == input && channel->family == family && memcmp(channel->group, group, len) == 0 &&
                 channel->has_source == (source != NULL) &&
                 (source == NULL || memcmp(channel->source, source, len) == 0))
             return channel;
@@ -196,7 +285,7 @@ static channel_t *channel_find(int family, const void *source, const void *group
 
 // Joins (source, group) or (*, group) on the input interface, with the protocol independent options
 // (MCAST_JOIN_SOURCE_GROUP, MCAST_JOIN_GROUP) of RFC 3678, which take an interface index.
-static int channel_join(int fd, int level, int family, const void *source, const void *group)
+static int channel_join(int fd, int level, int input, int family, const void *source, const void *group)
 {
     struct sockaddr_storage grp, src;
     memset(&grp, 0, sizeof grp);
@@ -219,20 +308,20 @@ static int channel_join(int fd, int level, int family, const void *source, const
     if (source) {
         struct group_source_req req;
         memset(&req, 0, sizeof req);
-        req.gsr_interface = interface_input_index;
+        req.gsr_interface = input_ifindex(input);
         memcpy(&req.gsr_group, &grp, sizeof grp);
         memcpy(&req.gsr_source, &src, sizeof src);
         return setsockopt(fd, level, MCAST_JOIN_SOURCE_GROUP, &req, sizeof req);
     } else {
         struct group_req req;
         memset(&req, 0, sizeof req);
-        req.gr_interface = interface_input_index;
+        req.gr_interface = input_ifindex(input);
         memcpy(&req.gr_group, &grp, sizeof grp);
         return setsockopt(fd, level, MCAST_JOIN_GROUP, &req, sizeof req);
     }
 }
 
-static int channel_leave(int fd, int level, int family, const void *source, const void *group)
+static int channel_leave(int fd, int level, int input, int family, const void *source, const void *group)
 {
     struct sockaddr_storage grp, src;
     memset(&grp, 0, sizeof grp);
@@ -255,14 +344,14 @@ static int channel_leave(int fd, int level, int family, const void *source, cons
     if (source) {
         struct group_source_req req;
         memset(&req, 0, sizeof req);
-        req.gsr_interface = interface_input_index;
+        req.gsr_interface = input_ifindex(input);
         memcpy(&req.gsr_group, &grp, sizeof grp);
         memcpy(&req.gsr_source, &src, sizeof src);
         return setsockopt(fd, level, MCAST_LEAVE_SOURCE_GROUP, &req, sizeof req);
     } else {
         struct group_req req;
         memset(&req, 0, sizeof req);
-        req.gr_interface = interface_input_index;
+        req.gr_interface = input_ifindex(input);
         memcpy(&req.gr_group, &grp, sizeof grp);
         return setsockopt(fd, level, MCAST_LEAVE_GROUP, &req, sizeof req);
     }
@@ -270,7 +359,7 @@ static int channel_leave(int fd, int level, int family, const void *source, cons
 
 // Adds (add) or deletes the multicast route of the channel, from the input to the output interface.
 // A channel for any source has the unspecified address as the origin.
-static int channel_route(int family, const void *source, const void *group, bool add)
+static int channel_route(int input, int family, const void *source, const void *group, bool add)
 {
     if (family == AF_INET) {
         struct mfcctl route;
@@ -278,13 +367,13 @@ static int channel_route(int family, const void *source, const void *group, bool
         if (source)
             memcpy(&route.mfcc_origin.s_addr, source, 4);
         memcpy(&route.mfcc_mcastgrp.s_addr, group, 4);
-        route.mfcc_parent = interface_input_vifi;       // inbound interface
+        route.mfcc_parent = input;                      // inbound interface
         route.mfcc_ttls[interface_output_vifi] = 1;     // outbound interface
         // A (*,G) entry, with no origin, is a proxy entry for the kernel. The kernel matches the interface a packet
         // arrives on against the outgoing interfaces of a (*,G) entry (and never forwards to the arrival interface),
         // so the input interface is listed as one; without it the packets of the group are not routed at all.
         if (!source) {
-            route.mfcc_ttls[interface_input_vifi] = 1;
+            route.mfcc_ttls[input] = 1;
             return setsockopt(sockfd, IPPROTO_IP, add ? MRT_ADD_MFC_PROXY : MRT_DEL_MFC_PROXY, &route, sizeof route);
         }
         return setsockopt(sockfd, IPPROTO_IP, add ? MRT_ADD_MFC : MRT_DEL_MFC, &route, sizeof route);
@@ -296,19 +385,22 @@ static int channel_route(int family, const void *source, const void *group, bool
             memcpy(&route.mf6cc_origin.sin6_addr, source, 16);
         route.mf6cc_mcastgrp.sin6_family = AF_INET6;
         memcpy(&route.mf6cc_mcastgrp.sin6_addr, group, 16);
-        route.mf6cc_parent = interface_input_vifi;
+        route.mf6cc_parent = input;
         IF_SET(interface_output_vifi, &route.mf6cc_ifset);
         if (!source)    // as for IPv4: a (*,G) entry lists the arrival interface among its outgoing ones
-            IF_SET(interface_input_vifi, &route.mf6cc_ifset);
+            IF_SET(input, &route.mf6cc_ifset);
         return setsockopt(sockfd6, IPPROTO_IPV6, add ? MRT6_ADD_MFC : MRT6_DEL_MFC, &route, sizeof route);
     }
 }
 
-int multicastrouter_join(int family, const void *source, const void *group)
+// The channel of the input interface: with its route in the kernel. \p join says whether the group is joined on the input interface
+// as well (a host of the link), or the route only (a router that receives the group by its multicast routing protocol).
+static int channel_acquire(int input, int family, const void *source, const void *group, bool join)
 {
     channel_t *channel = NULL;
     int fd = family == AF_INET ? sockfd : sockfd6;
     int level = family == AF_INET ? IPPROTO_IP : IPPROTO_IPV6;
+    bool created = false;
 
     ogs_assert(family == AF_INET || family == AF_INET6);
     ogs_assert(group);
@@ -318,53 +410,90 @@ int multicastrouter_join(int family, const void *source, const void *group)
         return MULTICASTROUTER_UNSUPPORTED;
     }
 
-    channel = channel_find(family, source, group);
-    if (channel) {
-        channel->users++;
-        return OGS_OK;
-    }
-
-    // ADD MULTICAST ROUTE: the origin (source or any), the group, the input interface(IIF), the output interface (OIF)
-    if (channel_route(family, source, group, true) != 0) {
-        ogs_error("Multicast route not created, errno %d", errno);
-        return OGS_ERROR;
+    channel = channel_find(input, family, source, group);
+    if (!channel) {
+        // ADD MULTICAST ROUTE: the origin (source or any), the group, the input interface(IIF), the output interface (OIF)
+        if (channel_route(input, family, source, group, true) != 0) {
+            ogs_error("Multicast route not created, errno %d", errno);
+            return OGS_ERROR;
+        }
+        channel = ogs_calloc(1, sizeof *channel);
+        ogs_assert(channel);
+        channel->input = input;
+        channel->family = family;
+        channel->has_source = source != NULL;
+        if (source)
+            memcpy(channel->source, source, family == AF_INET ? 4 : 16);
+        memcpy(channel->group, group, family == AF_INET ? 4 : 16);
+        ogs_list_add(&channel_list, channel);
+        created = true;
     }
 
     // JOIN MULTICAST GROUP
-    if (channel_join(fd, level, family, source, group) != 0) {
-        ogs_error("Error joining the multicast channel, errno %d", errno);
-        channel_route(family, source, group, false);
-        return OGS_ERROR;
+    if (join && !channel->joined) {
+        if (channel_join(fd, level, input, family, source, group) != 0) {
+            ogs_error("Error joining the multicast channel, errno %d", errno);
+            if (created) {
+                channel_route(input, family, source, group, false);
+                ogs_list_remove(&channel_list, channel);
+                ogs_free(channel);
+            }
+            return OGS_ERROR;
+        }
+        channel->joined = true;
     }
-
-    channel = ogs_calloc(1, sizeof *channel);
-    ogs_assert(channel);
-    channel->family = family;
-    channel->has_source = source != NULL;
-    if (source)
-        memcpy(channel->source, source, family == AF_INET ? 4 : 16);
-    memcpy(channel->group, group, family == AF_INET ? 4 : 16);
-    channel->users = 1;
-    ogs_list_add(&channel_list, channel);
-
+    if (join)
+        channel->joiners++;
+    else
+        channel->routers++;
     return OGS_OK;
 }
 
-void multicastrouter_leave(int family, const void *source, const void *group)
+static void channel_release(int input, int family, const void *source, const void *group, bool join)
 {
-    channel_t *channel = channel_find(family, source, group);
+    channel_t *channel = channel_find(input, family, source, group);
     int fd = family == AF_INET ? sockfd : sockfd6;
     int level = family == AF_INET ? IPPROTO_IP : IPPROTO_IPV6;
 
     if (!channel)
         return;
-    if (--channel->users > 0)
+    if (join) {
+        if (channel->joiners > 0)
+            channel->joiners--;
+    } else if (channel->routers > 0) {
+        channel->routers--;
+    }
+
+    if (channel->joined && channel->joiners == 0) {
+        if (channel_leave(fd, level, input, family, source, group) != 0)
+            ogs_error("Error leaving the multicast channel, errno %d", errno);
+        channel->joined = false;
+    }
+    if (channel->joiners > 0 || channel->routers > 0)
         return;
 
-    if (channel_leave(fd, level, family, source, group) != 0)
-        ogs_error("Error leaving the multicast channel, errno %d", errno);
-    if (channel_route(family, source, group, false) != 0)
+    if (channel_route(input, family, source, group, false) != 0)
         ogs_error("Multicast route not deleted, errno %d", errno);
     ogs_list_remove(&channel_list, channel);
     ogs_free(channel);
+}
+
+int multicastrouter_join(int family, const void *source, const void *group)
+{
+    return channel_acquire(interface_input_vifi, family, source, group, true);
+}
+
+void multicastrouter_leave(int family, const void *source, const void *group)
+{
+    channel_release(interface_input_vifi, family, source, group, true);
+}
+
+int multicastrouter_route(int input, int family, const void *source, const void *group)
+{
+    return channel_acquire(input, family, source, group, false);
+}
+
+void multicastrouter_unroute(int input, int family, const void *source, const void *group)
+{
+    channel_release(input, family, source, group, false);
 }

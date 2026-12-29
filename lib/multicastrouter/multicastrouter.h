@@ -1,6 +1,8 @@
 #ifndef MULTICASTROUTER
 #define MULTICASTROUTER
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -20,6 +22,18 @@ void multicastrouter_final(void);
  */
 int multicastrouter_join(int family, const void *source, const void *group);
 void multicastrouter_leave(int family, const void *source, const void *group);
+
+/*
+ * The input interfaces. The interface of multicastrouter_init() is the first one, and the one of multicastrouter_join(); an interface that
+ * a router receives from by its multicast routing protocol (PIM) is added with multicastrouter_input_add(), which returns its
+ * identifier (-1 on error; the one of an interface that is known already comes back). The routes of such an interface are added with
+ * multicastrouter_route(): the multicast route of the channel from that input to the output interface, without joining the group on the
+ * link as a host does, as many users as calls of multicastrouter_unroute() leave it again.
+ */
+int multicastrouter_input_add(const char *interface);
+bool multicastrouter_ready(void);
+int multicastrouter_route(int input, int family, const void *source, const void *group);
+void multicastrouter_unroute(int input, int family, const void *source, const void *group);
 
 #ifdef __cplusplus
 }
