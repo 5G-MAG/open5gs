@@ -172,6 +172,9 @@ typedef struct ogs_tlv_octet_s {
     uint32_t len;
 } ogs_tlv_octet_t;
 
+/* The data of an octet string that is sent with a null length, as PFCP does to remove an IE. Without it a null length is an error. */
+extern char ogs_tlv_null_length[];
+
 /* No value */
 typedef struct ogs_tlv_null_s {
     ogs_tlv_presence_t presence;

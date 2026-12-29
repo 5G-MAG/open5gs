@@ -61,6 +61,8 @@ void ogs_pfcp_build_create_qer(
 void ogs_pfcp_build_update_qer(
     ogs_pfcp_tlv_update_qer_t *message, int i,
     ogs_pfcp_qer_t *qer, uint64_t modify_flags);
+/* The Update QER removes the Maximum Bitrate and the Guaranteed Bitrate that the QER had and has no more */
+void ogs_pfcp_build_remove_qer_bitrates(ogs_pfcp_tlv_update_qer_t *message, const ogs_pfcp_qer_t *qer);
 
 void ogs_pfcp_build_create_srr(
         ogs_pfcp_tlv_create_srr_t *message, ogs_pfcp_srr_t *srr, void *buf, int buf_len);

@@ -1178,6 +1178,27 @@ void ogs_pfcp_build_update_qer(
     }
 }
 
+/*
+ * TS 29.244 V19.6.0 clause 5.6.3: “updating the Rule including the IEs to be removed with a null length, e.g. by including the Update URR IE
+ * in the PFCP Session Modification Request with the IE(s) to be removed with a null length”
+ */
+void ogs_pfcp_build_remove_qer_bitrates(ogs_pfcp_tlv_update_qer_t *message, const ogs_pfcp_qer_t *qer)
+{
+    ogs_assert(message);
+    ogs_assert(qer);
+
+    if (!qer->mbr.uplink && !qer->mbr.downlink) {
+        message->maximum_bitrate.presence = 1;
+        message->maximum_bitrate.data = ogs_tlv_null_length;
+        message->maximum_bitrate.len = 0;
+    }
+    if (!qer->gbr.uplink && !qer->gbr.downlink) {
+        message->guaranteed_bitrate.presence = 1;
+        message->guaranteed_bitrate.data = ogs_tlv_null_length;
+        message->guaranteed_bitrate.len = 0;
+    }
+}
+
 void ogs_pfcp_build_create_bar(
     ogs_pfcp_tlv_create_bar_t *message, ogs_pfcp_bar_t *bar)
 {

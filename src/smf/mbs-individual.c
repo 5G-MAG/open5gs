@@ -889,10 +889,14 @@ ogs_pkbuf_t *smf_mbs_individual_build_n4_request(uint8_t type, smf_sess_t *sess,
                         flow->far_refused = true;
                 }
                 if (rules_are_of(flow, mbs_sess) && flow->changed_in_upf && num_of_update < OGS_ARRAY_SIZE(req->update_qer)) {
+                    bool was_gbr = flow->qer->mbr.downlink || flow->qer->gbr.downlink;
+
                     flow->qer->mbr.downlink = flow->mbs.gbr ? flow->mbs.mfbr : 0;
                     flow->qer->gbr.downlink = flow->mbs.gbr ? flow->mbs.gfbr : 0;
                     ogs_pfcp_build_update_qer(
                             &req->update_qer[num_of_update], num_of_update, flow->qer, OGS_PFCP_MODIFY_QOS_MODIFY);
+                    if (was_gbr)
+                        ogs_pfcp_build_remove_qer_bitrates(&req->update_qer[num_of_update], flow->qer);
                     num_of_update++;
                     flow->changed_in_upf = false;
                 }

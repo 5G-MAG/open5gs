@@ -1007,6 +1007,7 @@ static void upf_answers(smf_sess_t *sess, uint8_t cause, tunnel_e tunnel, uint32
 typedef struct n4_content_s {
     bool sent;
     int num_of_create, num_of_remove, num_of_update;
+    int num_of_mbr_removed, num_of_gbr_removed;     /* the Update QERs with a null length */
     uint8_t mbs_qfi[MAX_FLOWS], qfi[MAX_FLOWS];     /* of the PDRs and of their QERs, in the order of the message */
     uint64_t mbr[MAX_FLOWS], gbr[MAX_FLOWS];
     bool choose, urr, same_far;
@@ -1072,6 +1073,11 @@ static n4_content_t rules_sent(smf_sess_t *sess)
         ogs_pfcp_bitrate_t bitrate;
 
         content.num_of_update++;
+        content.num_of_mbr_removed += req->update_qer[i].maximum_bitrate.presence && !req->update_qer[i].maximum_bitrate.len;
+        if (req->update_qer[i].guaranteed_bitrate.presence && !req->update_qer[i].guaranteed_bitrate.len) {
+            content.num_of_gbr_removed++;
+            continue;
+        }
         ogs_pfcp_parse_bitrate(&bitrate, &req->update_qer[i].guaranteed_bitrate);
         content.gbr[i] = bitrate.downlink;
     }
@@ -2100,12 +2106,22 @@ static void test_change_of_the_qos_of_the_mbs_session(void)
     CHECK(n2.released.num == 1 && n2.released.qfi[0] == qfi[1] && n2.released_mbs.num == 1 && n2.released_mbs.qfi[0] == 2);
     rules = rules_sent(sess);
     CHECK(rules.num_of_update == 1 && rules.gbr[0] == 2 * GFBR && rules.num_of_remove == 1 && rules.num_of_create == 0);
+    CHECK(!rules.num_of_mbr_removed && !rules.num_of_gbr_removed);
     upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
 
     qfi[1] = new_qfi;
     ran_modifies(sess, WITHOUT_MBS, qfi, 2, NULL, 0);
     rules = rules_sent(sess);
     CHECK(rules.num_of_create == 1 && rules.mbs_qfi[0] == 3 && rules.qfi[0] == new_qfi && rules.teid == N19MB_TEID);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+
+    /* the GBR flow is non-GBR now: the UPF does not keep its bit rates */
+    flow = ogs_list_first(&mbs_sess->mbs_qos_flow_list);
+    flow->gbr = false;
+    flow->five_qi = 9;
+    smf_mbs_individual_session_changed(mbs_sess);
+    rules = rules_sent(sess);
+    CHECK(rules.num_of_update == 1 && rules.num_of_mbr_removed == 1 && rules.num_of_gbr_removed == 1);
 
     remove_pdu_session(sess);
     end();

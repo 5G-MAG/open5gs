@@ -2115,6 +2115,19 @@ static void test_enforced_bit_rates(void)
     CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
             "/mbsServInfo/mbsSessionAmbr", "\"3000 Kbps\"") == SMF_MBS_UPDATE_OK);
     CHECK(update.flow_change.num_updated == 0 && !update.flow_change.ambr_qer_updated);
+
+    /* the GBR flow is non-GBR now: its bit rates go with a null length (TS 29.244 V19.6.0 clause 5.6.3) */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsMediaComps/1/mbsQoSReq", "{\"5qi\":8}") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_updated == 1);
+    {
+        ogs_pfcp_message_t *msg = build_and_parse_modification(mbs_sess, &update.flow_change);
+        ogs_pfcp_tlv_update_qer_t *qer = msg ? &msg->pfcp_session_modification_request.update_qer[0] : NULL;
+
+        CHECK(qer && qer->presence && qer->qer_id.u32 == flow_of(mbs_sess, "1")->pdr->qer->id);
+        CHECK(qer && qer->maximum_bitrate.presence && !qer->maximum_bitrate.len);
+        CHECK(qer && qer->guaranteed_bitrate.presence && !qer->guaranteed_bitrate.len);
+    }
     smf_mbs_sess_release(mbs_sess);
 
     /* two non-GBR flows: the PDRs of both have the QER of the Session-AMBR */

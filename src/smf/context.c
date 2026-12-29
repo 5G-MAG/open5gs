@@ -6322,8 +6322,6 @@ static bool smf_mbs_qos_flow_set_qer_bit_rates(const smf_mbs_qos_flow_t *flow, o
     uint64_t gbr = flow->gbr ? flow->gfbr : 0;
     bool changed = qer->mbr.downlink != mbr || qer->gbr.downlink != gbr;
 
-    if (qer->mbr.downlink && !mbr)
-        ogs_warn("QER[%d]: the MB-UPF keeps its Maximum Bitrate, a PFCP Update QER cannot take it away", qer->id);
     qer->mbr.downlink = mbr;
     qer->gbr.downlink = gbr;
     return changed;

@@ -20,6 +20,8 @@
 
 #include "ogs-core.h"
 
+char ogs_tlv_null_length[1];
+
 ogs_tlv_desc_t ogs_tlv_desc_more1 = {
     OGS_TLV_MORE, "More", 0, 1, 0, 0, { NULL } };
 ogs_tlv_desc_t ogs_tlv_desc_more2 = {
@@ -231,7 +233,7 @@ static ogs_tlv_t *tlv_add_leaf(
     {
         ogs_tlv_octet_t *v = (ogs_tlv_octet_t *)msg;
 
-        if (v->len == 0) {
+        if (v->len == 0 && v->data != ogs_tlv_null_length) {
             ogs_error("No TLV length - [%s] T:%d I:%d (vsz=%d)",
                     desc->name, desc->type, desc->instance, desc->vsize);
             return NULL;
