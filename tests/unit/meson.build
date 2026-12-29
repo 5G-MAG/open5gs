@@ -860,3 +860,15 @@ bsf_mbs_rows_unit_exe = executable('bsf-mbs-rows',
     dependencies : libbsf_dep)
 
 test('bsf-mbs-rows', bsf_mbs_rows_unit_exe, is_parallel : false, suite: 'unit')
+
+pcf_mbs_rows_unit_exe = executable('pcf-mbs-rows',
+    sources : files('pcf-mbs-rows-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_from_stream',
+                 '-Wl,--wrap=ogs_sbi_server_uri'],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs-rows', pcf_mbs_rows_unit_exe, is_parallel : false, suite: 'unit')
