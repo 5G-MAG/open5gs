@@ -67,7 +67,7 @@ static bool session_key(const smf_mbs_sess_t *mbs_sess, char *key, size_t size)
         if (n < 0 || n >= (int)sizeof(text))
             return false;
         if (n <= KEY_MAX)
-            snprintf(key, size, "%s", text);
+            ogs_cpystrn(key, text, size);
         else
             snprintf(key, size, "tmgi-h%016llx", (unsigned long long)fnv1a(14695981039346656037ULL, text, n));
         return true;
