@@ -29,7 +29,8 @@ void smf_vn_config_final(void)
 
 /*
  * smf.vn_group: a list of 5G VN groups, each with an id, the dnn of its PDU sessions, optionally their s_nssai (sst and sd), and
- * optionally the network_instance that represents the group in the N4 rules (default: the id).
+ * optionally the network_instance that represents the group in the N4 rules (default: the id), and optionally the max_latency_ms that
+ * its members need (the latency of the 5QI of the default QoS flow, in ms; e.g. 180).
  */
 int smf_vn_parse_config(ogs_yaml_iter_t *iter)
 {
@@ -39,7 +40,7 @@ int smf_vn_parse_config(ogs_yaml_iter_t *iter)
 
     ogs_yaml_iter_recurse(iter, &array);
     do {
-        const char *id = NULL, *dnn = NULL, *ni = NULL, *sst = NULL, *sd = NULL;
+        const char *id = NULL, *dnn = NULL, *ni = NULL, *sst = NULL, *sd = NULL, *latency = NULL;
         smf_vn_group_t *group = NULL;
 
         OGS_YAML_ARRAY_NEXT(&array, &item);
@@ -53,6 +54,8 @@ int smf_vn_parse_config(ogs_yaml_iter_t *iter)
                 dnn = ogs_yaml_iter_value(&item);
             } else if (!strcmp(key, "network_instance")) {
                 ni = ogs_yaml_iter_value(&item);
+            } else if (!strcmp(key, "max_latency_ms")) {
+                latency = ogs_yaml_iter_value(&item);
             } else if (!strcmp(key, "s_nssai")) {
                 ogs_yaml_iter_t s_nssai_iter;
 
@@ -83,7 +86,13 @@ int smf_vn_parse_config(ogs_yaml_iter_t *iter)
             return OGS_ERROR;
         }
 
+        if (latency && (atoi(latency) < 1 || atoi(latency) > 65535)) {
+            ogs_error("`smf.vn_group.max_latency_ms` [%s] in '%s' is not 1 to 65535", latency, ogs_app()->file);
+            return OGS_ERROR;
+        }
+
         group = &config.group[config.num_of_group++];
+        group->max_latency_ms = latency ? atoi(latency) : 0;
         group->id = ogs_strdup(id);
         group->dnn = ogs_strdup(dnn);
         group->network_instance = ogs_strdup(ni && *ni ? ni : id);
@@ -119,6 +128,81 @@ const smf_vn_group_t *smf_vn_group_of(smf_sess_t *sess)
         return group;
     }
     return NULL;
+}
+
+/*
+ * The standardised 5QIs and their packet delay budgets (the GBR and the Delay-critical GBR ones too: the default QoS flow of a session
+ * is Non-GBR, but the 5QI that the policy gives it has to be told whatever it is). "general" is for the Non-GBR 5QIs that a
+ * group traffic may be given: the others are for a service of their own (IMS signalling, mission critical, V2X).
+ * Basis: 3GPP TS 23.501 V19.9.0, clause 5.7.4.
+ */
+static const struct {
+    uint8_t     qi;
+    uint16_t    pdb;
+    uint8_t     priority;
+    bool        general;
+} qi_table[] = {
+    { 1, 100, 20, false }, { 2, 150, 40, false }, { 3, 50, 30, false }, { 4, 300, 50, false },
+    { 65, 75, 7, false }, { 66, 100, 20, false }, { 67, 100, 15, false }, { 75, 50, 25, false },
+    { 71, 150, 56, false }, { 72, 300, 56, false }, { 73, 300, 56, false }, { 74, 500, 56, false }, { 76, 500, 56, false },
+    { 5, 100, 10, false }, { 6, 300, 60, true }, { 7, 100, 70, true }, { 8, 300, 80, true }, { 9, 300, 90, true },
+    { 10, 1100, 90, true }, { 69, 60, 5, false }, { 70, 200, 55, false }, { 79, 50, 65, false }, { 80, 10, 68, true },
+    { 82, 10, 19, false }, { 83, 10, 22, false }, { 84, 30, 24, false }, { 85, 5, 21, false }, { 86, 5, 18, false },
+    { 87, 5, 25, false }, { 88, 10, 25, false }, { 89, 15, 25, false }, { 90, 20, 25, false },
+};
+
+uint32_t smf_vn_5qi_pdb(uint8_t qi)
+{
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(qi_table); i++)
+        if (qi_table[i].qi == qi)
+            return qi_table[i].pdb;
+    return 0;
+}
+
+uint8_t smf_vn_5qi_for_latency(uint32_t max_latency_ms)
+{
+    int i, best = -1;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(qi_table); i++) {
+        if (!qi_table[i].general || qi_table[i].pdb > max_latency_ms)
+            continue;
+        if (best < 0 || qi_table[i].pdb > qi_table[best].pdb ||
+                (qi_table[i].pdb == qi_table[best].pdb && qi_table[i].priority > qi_table[best].priority))
+            best = i;
+    }
+    return best < 0 ? 0 : qi_table[best].qi;
+}
+
+/*
+ * The 5G network shall enable member UEs of a 5G LAN-VN to communicate with the required latency: the QoS flow that carries the group
+ * traffic has a 5QI whose packet delay budget is not above it.
+ * Basis: 3GPP TS 22.261 V19.15.0, clause 6.26.2.2.
+ */
+void smf_vn_apply_latency(smf_sess_t *sess)
+{
+    const smf_vn_group_t *group = smf_vn_group_of(sess);
+    uint32_t pdb;
+    uint8_t qi;
+
+    if (!group || !group->max_latency_ms)
+        return;
+
+    pdb = smf_vn_5qi_pdb(sess->session.qos.index);
+    /* a 5QI that is not standardised has the characteristics that the policy gave it: they are not for the SMF to judge */
+    if (!pdb || pdb <= group->max_latency_ms)
+        return;
+
+    qi = smf_vn_5qi_for_latency(group->max_latency_ms);
+    if (!qi) {
+        ogs_warn("[%s] No standardised Non-GBR 5QI has a packet delay budget of %u ms: the 5QI [%d] of the 5G VN group [%s] stays",
+                sess->session.name, (unsigned)group->max_latency_ms, sess->session.qos.index, group->id);
+        return;
+    }
+    ogs_info("[%s] The 5QI [%d] (%u ms) of the 5G VN group [%s] is above %u ms: 5QI [%d] is used", sess->session.name,
+            sess->session.qos.index, (unsigned)pdb, group->id, (unsigned)group->max_latency_ms, qi);
+    sess->session.qos.index = qi;
 }
 
 /* ---- the N4 rules --------------------------------------------------------------------------------------------------------- */
@@ -324,6 +408,8 @@ bool smf_vn_provision(smf_sess_t *sess, smf_bearer_t *qos_flow)
         ogs_warn("[%s] 5G VN group communication is not provided for a home routed PDU session", sess->session.name);
         return false;
     }
+
+    smf_vn_apply_latency(sess);
 
     /*
      * The SMF instructs the UPF to forward the traffic of a 5G VN group if the UPF has indicated the support of it.

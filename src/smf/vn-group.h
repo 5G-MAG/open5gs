@@ -32,6 +32,7 @@ typedef struct smf_vn_group_s {
     char        *network_instance;      /* the value that represents the group in the Network Instance IE; default: the id */
     bool        has_s_nssai;
     ogs_s_nssai_t s_nssai;
+    uint32_t    max_latency_ms;         /* the latency the members need for the group communication (e.g. 180); 0: no requirement */
 } smf_vn_group_t;
 
 typedef struct smf_vn_config_s {
@@ -66,6 +67,21 @@ const smf_vn_group_t *smf_vn_group_of(struct smf_sess_s *sess);
  * member and its rules are in the PFCP session (for its Session Establishment Request).
  */
 bool smf_vn_provision(struct smf_sess_s *sess, struct smf_bearer_s *qos_flow);
+
+/* The packet delay budget (ms) of the standardised 5QI \p qi (Table 5.7.4-1 of TS 23.501), 0 if the 5QI is not standardised */
+uint32_t smf_vn_5qi_pdb(uint8_t qi);
+
+/*
+ * The Non-GBR 5QI with the longest packet delay budget that is not above \p max_latency_ms (the one that asks the least of the access
+ * network, and of the lowest priority when several have that budget), 0 if no standardised Non-GBR 5QI has a budget that short.
+ */
+uint8_t smf_vn_5qi_for_latency(uint32_t max_latency_ms);
+
+/*
+ * The default QoS flow of a member session carries the group traffic: a 5QI whose packet delay budget is longer than the latency that
+ * the group needs is replaced by the 5QI that meets it.
+ */
+void smf_vn_apply_latency(struct smf_sess_s *sess);
 
 /* The rules leave the PFCP session (the PFCP session is deleted or its QoS flows are rebuilt) */
 void smf_vn_remove(struct smf_sess_s *sess);

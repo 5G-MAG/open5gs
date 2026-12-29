@@ -64,12 +64,39 @@ static const char *test_config =
     "    - subnet: 10.46.0.0/16\n"
     "      gateway: 10.46.0.1\n"
     "      dnn: internet\n"
+    "    - subnet: 10.47.0.0/16\n"
+    "      gateway: 10.47.0.1\n"
+    "      dnn: vn2\n"
+    "    - subnet: 2001:db8:beef::/48\n"
+    "      gateway: 2001:db8:beef::1\n"
+    "      dnn: vn2\n"
+    "    - subnet: 10.48.0.0/16\n"
+    "      gateway: 10.48.0.1\n"
+    "      dnn: vn3\n"
+    "    - subnet: 2001:db8:f00d::/48\n"
+    "      gateway: 2001:db8:f00d::1\n"
+    "      dnn: vn3\n"
+    "    - subnet: 10.49.0.0/16\n"
+    "      gateway: 10.49.0.1\n"
+    "      dnn: vn4\n"
+    "    - subnet: 2001:db8:abba::/48\n"
+    "      gateway: 2001:db8:abba::1\n"
+    "      dnn: vn4\n"
     "  dns:\n"
     "    - 8.8.8.8\n"
     "  vn_group:\n"
     "    - id: group1\n"
     "      dnn: vn\n"
-    "      network_instance: vn.group1\n";
+    "      network_instance: vn.group1\n"
+    "      max_latency_ms: 180\n"
+    "    - id: group2\n"
+    "      dnn: vn2\n"
+    "    - id: group3\n"
+    "      dnn: vn3\n"
+    "      max_latency_ms: 5\n"
+    "    - id: group4\n"
+    "      dnn: vn4\n"
+    "      max_latency_ms: 300\n";
 
 static int smf_context_setup(void)
 {
@@ -423,6 +450,99 @@ static void test_2ece36a9c461_the_igmp_and_mld_messages_of_a_member_are_for_the_
     CHECK(ogs_list_count(&sess->pfcp.pdr_list) == before);
 }
 
+#define CHECK_INT(expected, actual) do { \
+    long e_ = (long)(expected), a_ = (long)(actual); \
+    checks++; \
+    if (e_ != a_) { \
+        failures++; \
+        fprintf(stderr, "FAIL %s:%d: expected %ld got %ld\n", __FILE__, __LINE__, e_, a_); \
+    } \
+} while (0)
+
+/* The 5QI that the default QoS flow of a session of \p dnn has after the rules of the group are provided, when the policy gave it \p qi */
+static int qi_after_provision(const char *dnn, int qi)
+{
+    smf_bearer_t *qos_flow = NULL;
+    smf_sess_t *sess = make_session(dnn, true, &qos_flow);
+
+    sess->session.qos.index = qi;
+    smf_vn_provision(sess, qos_flow);
+    return sess->session.qos.index;
+}
+
+/*
+ * TS 22.261 V19.15.0 clause 6.26.2.2: "The 5G network shall enable member UEs of a 5G LAN-VN to use multicast/broadcast over a 5G LAN-type service to communicate with required latency (e.g. 180 ms)."
+ * The group asks for 180 ms (smf.vn_group.max_latency_ms) and the QoS flow that carries its traffic has a 5QI whose packet delay budget is not
+ * above it: the 5QI that the policy gave is kept when it is, and replaced by the Non-GBR 5QI that meets it when it is not.
+ */
+static void test_c57b7d8083d1_a_5qi_slower_than_the_group_needs_is_replaced(void)
+{
+    /* the budgets of the 5QIs 9, 6, 8 and 10 (300 and 1100 ms) and of 4 (300 ms, GBR) are above 180 ms: 5QI 7 (100 ms) */
+    CHECK_INT(7, qi_after_provision("vn", 9));
+    CHECK_INT(7, qi_after_provision("vn", 6));
+    CHECK_INT(7, qi_after_provision("vn", 8));
+    CHECK_INT(7, qi_after_provision("vn", 10));
+    CHECK_INT(7, qi_after_provision("vn", 4));
+    /* 5QI 5 and 7 (100 ms), 3 (50 ms) and 80 (10 ms) meet it */
+    CHECK_INT(5, qi_after_provision("vn", 5));
+    CHECK_INT(7, qi_after_provision("vn", 7));
+    CHECK_INT(3, qi_after_provision("vn", 3));
+    CHECK_INT(80, qi_after_provision("vn", 80));
+    /* 150 ms of 5QI 2 meets it, 150 ms of 5QI 71 as well */
+    CHECK_INT(2, qi_after_provision("vn", 2));
+    /* a 5QI that is not standardised (the policy gave it its characteristics) and the one that is not set are left */
+    CHECK_INT(128, qi_after_provision("vn", 128));
+    CHECK_INT(0, qi_after_provision("vn", 0));
+
+    /* the group that asks for 300 ms: a budget of 300 ms meets it, 1100 ms does not (5QI 9, the 300 ms with the lowest priority) */
+    CHECK_INT(6, qi_after_provision("vn4", 6));
+    CHECK_INT(9, qi_after_provision("vn4", 9));
+    CHECK_INT(9, qi_after_provision("vn4", 10));
+    CHECK_INT(5, qi_after_provision("vn4", 5));
+
+    /* the group that asks for no latency leaves the 5QI as it is */
+    CHECK_INT(9, qi_after_provision("vn2", 9));
+    /* the group that asks for 5 ms has no 5QI: the 5QI stays (and the SMF tells it in its log) */
+    CHECK_INT(9, qi_after_provision("vn3", 9));
+    /* a session that is no member of a group has its 5QI */
+    CHECK_INT(9, qi_after_provision("internet", 9));
+}
+
+/*
+ * The Non-GBR 5QI with the longest packet delay budget that is not above the latency (TS 23.501 V19.9.0 Table 5.7.4-1: 5QI 6, 8 and 9
+ * have 300 ms, 7 has 100 ms, 10 has 1100 ms, 80 has 10 ms), the one of the lowest priority of those that have the same budget.
+ */
+static void test_c57b7d8083d1_the_5qi_for_a_latency(void)
+{
+    CHECK_INT(7, smf_vn_5qi_for_latency(180));
+    CHECK_INT(7, smf_vn_5qi_for_latency(100));
+    CHECK_INT(80, smf_vn_5qi_for_latency(99));
+    CHECK_INT(9, smf_vn_5qi_for_latency(300));
+    CHECK_INT(7, smf_vn_5qi_for_latency(299));
+    CHECK_INT(10, smf_vn_5qi_for_latency(1100));
+    CHECK_INT(9, smf_vn_5qi_for_latency(1099));
+    CHECK_INT(10, smf_vn_5qi_for_latency(65535));
+    CHECK_INT(80, smf_vn_5qi_for_latency(10));
+    CHECK_INT(0, smf_vn_5qi_for_latency(9));
+    CHECK_INT(0, smf_vn_5qi_for_latency(0));
+
+    CHECK_INT(300, smf_vn_5qi_pdb(9));
+    CHECK_INT(300, smf_vn_5qi_pdb(6));
+    CHECK_INT(100, smf_vn_5qi_pdb(7));
+    CHECK_INT(1100, smf_vn_5qi_pdb(10));
+    CHECK_INT(10, smf_vn_5qi_pdb(80));
+    CHECK_INT(100, smf_vn_5qi_pdb(1));
+    CHECK_INT(20, smf_vn_5qi_pdb(90));
+    CHECK_INT(0, smf_vn_5qi_pdb(128));
+    CHECK_INT(0, smf_vn_5qi_pdb(0));
+
+    /* what the configuration of the groups gave */
+    CHECK_INT(180, smf_vn_config()->group[0].max_latency_ms);
+    CHECK_INT(0, smf_vn_config()->group[1].max_latency_ms);
+    CHECK_INT(5, smf_vn_config()->group[2].max_latency_ms);
+    CHECK_INT(300, smf_vn_config()->group[3].max_latency_ms);
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -435,6 +555,8 @@ int main(void)
     test_no_rules_without_the_gcom_feature();
     test_rules_leave_with_the_session();
     test_2ece36a9c461_the_igmp_and_mld_messages_of_a_member_are_for_the_upf_to_terminate();
+    test_c57b7d8083d1_a_5qi_slower_than_the_group_needs_is_replaced();
+    test_c57b7d8083d1_the_5qi_for_a_latency();
 
     printf("smf-vn-group: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

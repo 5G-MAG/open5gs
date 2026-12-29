@@ -121,6 +121,9 @@ smf:
 #    - id: group1
 #      dnn: vn
 #      network_instance: vn.group1
+#      # The latency (ms) that the members need for the communication of the group (e.g. 180): a default QoS flow whose 5QI has a
+#      # longer packet delay budget gets the Non-GBR 5QI that meets it. Off when absent.
+#      max_latency_ms: 180
 #      s_nssai:
 #        sst: 1
 #        sd: 000001
