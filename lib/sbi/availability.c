@@ -250,8 +250,8 @@ static char *peer_info_source(const ogs_sbi_request_t *request)
 static bool is_northbound(ogs_sbi_stream_t *stream);
 static bool is_listed(const service_list_t *list, OpenAPI_service_name_e service);
 static ogs_pool_id_t *find_free_pending(void);
-static bool is_over_the_rate(const ogs_sbi_request_t *request);
-static bool is_exempt(const ogs_sbi_request_t *request);
+static bool is_over_the_rate(const ogs_sbi_request_t *request, bool northbound);
+static bool is_exempt(const ogs_sbi_request_t *request, bool northbound);
 static void reject(ogs_sbi_stream_t *stream, int status, const char *title, const char *cause);
 
 bool ogs_sbi_availability_admit(ogs_sbi_request_t *request, ogs_sbi_stream_t *stream)
@@ -292,7 +292,7 @@ bool ogs_sbi_availability_admit(ogs_sbi_request_t *request, ogs_sbi_stream_t *st
      */
     if (config.pending_requests) {
         slot = find_free_pending();
-        if (!slot && !is_exempt(request)) {
+        if (!slot && !is_exempt(request, northbound)) {
             reject(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE, "Service Unavailable",
                     northbound ? NULL : of_service ? "NF_SERVICE_CONGESTION" : "NF_CONGESTION");
             return false;
@@ -303,7 +303,7 @@ bool ogs_sbi_availability_admit(ogs_sbi_request_t *request, ogs_sbi_stream_t *st
      * Service Consumers are sending excessive traffic which, if continued over time, may lead to (or may increase) an overload situation in the NF
      * Service Producer.”
      */
-    if (config.requests_per_second && is_over_the_rate(request) && !is_exempt(request)) {
+    if (config.requests_per_second && is_over_the_rate(request, northbound) && !is_exempt(request, northbound)) {
         reject(stream, OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS, "Too Many Requests",
                 northbound ? NULL : of_service ? "NF_SERVICE_CONGESTION_RISK" : "NF_CONGESTION_RISK");
         return false;
@@ -344,12 +344,12 @@ static ogs_pool_id_t *find_free_pending(void)
     return NULL;
 }
 
-static consumer_t *consumer_of(const ogs_sbi_request_t *request);
+static consumer_t *consumer_of(const ogs_sbi_request_t *request, bool northbound);
 
 /* [Implementation-defined] Jaime (UPV): the limit is of each consumer, with the requests of one second at once at most. */
-static bool is_over_the_rate(const ogs_sbi_request_t *request)
+static bool is_over_the_rate(const ogs_sbi_request_t *request, bool northbound)
 {
-    consumer_t *consumer = consumer_of(request);
+    consumer_t *consumer = consumer_of(request, northbound);
     ogs_time_t now = ogs_get_monotonic_time();
 
     consumer->allowance += (double)(now - consumer->updated) * config.requests_per_second / OGS_USEC_PER_SEC;
@@ -364,27 +364,28 @@ static bool is_over_the_rate(const ogs_sbi_request_t *request)
 
 /*
  * [Implementation-defined] Jaime (UPV): the DELETEs, which release resources, and the requests with a priority over the default one are never
- * rejected by the limits, but they count.
+ * rejected by the limits, but they count. The priority that an AF gives is not taken.
  */
-static bool is_exempt(const ogs_sbi_request_t *request)
+static bool is_exempt(const ogs_sbi_request_t *request, bool northbound)
 {
-    const char *priority = ogs_sbi_header_find(request->http.headers, OGS_SBI_CUSTOM_MESSAGE_PRIORITY);
+    const char *priority = northbound ? NULL : ogs_sbi_header_find(request->http.headers, OGS_SBI_CUSTOM_MESSAGE_PRIORITY);
 
     return !strcmp(request->h.method, OGS_SBI_HTTP_METHOD_DELETE) ||
         (priority && isdigit((unsigned char)*priority) && atoi(priority) < DEFAULT_PRIORITY);
 }
 
 /*
- * By its NF instance, or else by the User-Agent. The least recent one goes out when there are too many. The list is from the least to the most recent.
+ * By its NF instance, or else by the User-Agent. An AF is not an NF, whatever it says. The least recent one goes out when there are too many. The list is from the least to the most recent.
  */
-static consumer_t *consumer_of(const ogs_sbi_request_t *request)
+static consumer_t *consumer_of(const ogs_sbi_request_t *request, bool northbound)
 {
-    char *name = peer_info_source(request);
+    char *name = northbound ? NULL : peer_info_source(request);
     const char *agent = ogs_sbi_header_find(request->http.headers, OGS_SBI_USER_AGENT);
     consumer_t *consumer = NULL;
 
     if (!name)
-        name = ogs_strdup(agent ? agent : "");
+        name = ogs_msprintf("%s%s", northbound ? "AF " : "", agent ? agent : "");
+    ogs_assert(name);
     ogs_list_for_each(&consumer_list, consumer)
         if (!strcmp(consumer->name, name))
             break;
