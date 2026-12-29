@@ -2680,7 +2680,7 @@ static void media_expect(const char *what, const char *api, const char *method, 
     }
     got = response ? ogs_sbi_oauth2_header_get(response->http.headers, "Accept-Patch") : NULL;
     checks++;
-    if ((got == NULL) != (accept_patch == NULL) || (got && strcmp(got, accept_patch) != 0)) {
+    if ((got == NULL) != (accept_patch == NULL) || (got && accept_patch && strcmp(got, accept_patch) != 0)) {
         failures++;
         fprintf(stderr, "FAIL [%s]: Accept-Patch [%s], expected [%s]\n", what, got ? got : "(none)", accept_patch ? accept_patch : "(none)");
     }
@@ -3393,7 +3393,7 @@ static void request_expect(const char *what, ogs_sbi_request_t *request, int64_t
         }
         got = ogs_sbi_oauth2_header_get(response->http.headers, "Retry-After");
         checks++;
-        if ((got == NULL) != (retry_after == NULL) || (got && strcmp(got, retry_after) != 0)) {
+        if ((got == NULL) != (retry_after == NULL) || (got && retry_after && strcmp(got, retry_after) != 0)) {
             failures++;
             fprintf(stderr, "FAIL [%s]: Retry-After [%s], expected [%s]\n", what, got ? got : "(none)", retry_after ? retry_after : "(none)");
         }
