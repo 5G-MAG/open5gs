@@ -277,7 +277,7 @@ static void test_notify_uri_is_replaced(void)
 /* TS 29.532 V19.3.0 table 6.2.6.2.5-1, ranNodeId: "This IE shall be included by the AMF. When present, it shall
  * indicate the RAN Node ID of the RAN having sent the N2 information." The node is the one of the entry, also after its
  * association ended (the entry holds the identity, not the association). */
-static void test_multicast_context_update_carries_ran_node_id(void)
+static void test_5b567e6e5bc5_multicast_context_update_carries_ran_node_id(void)
 {
     ogs_tmgi_t tmgi = make_tmgi("000001");
     amf_gnb_t *gnb = make_gnb(0x100);
@@ -381,7 +381,7 @@ static void receive_distribution_release_request(
 /* TS 23.247 V19.3.0 clause 7.2.2.4 step 6: "The AMF removes the information of the RAN node from the context of the multicast
  * MBS session (or location dependent part of the multicast MBS session if an Area Session ID was received)." The entry is
  * found by the node and the session (and area), not by the association. */
-static void test_multicast_release_removes_the_node(void)
+static void test_c42b662810b6_multicast_release_removes_the_node(void)
 {
     ogs_tmgi_t t1 = make_tmgi("000001"), t2 = make_tmgi("000002");
     amf_gnb_t *a = make_gnb(0x100), *b = make_gnb(0x200);
@@ -490,7 +490,7 @@ static amf_gnb_t *add_gnb(uint32_t gnb_id, uint16_t port)
  * identified by the MBS Session ID or both the MBS Session ID and Area Session ID (if exists), the leave indication is
  * included." In steps 5 to 7 the MB-SMF responds, then the AMF removes the node and answers it. The release has no
  * failure message, TS 38.413 V19.4.0 clause 8.18.2.3: "Not applicable." */
-static void test_release_of_the_last_node_waits_for_the_mb_smf(void)
+static void test_8a34310b7ca7_c42b662810b6_release_of_the_last_node_waits_for_the_mb_smf(void)
 {
     ogs_tmgi_t t1 = make_tmgi("000001");
     amf_gnb_t *a = add_gnb(0x100, 1001), *b = add_gnb(0x200, 1002);
@@ -1391,9 +1391,9 @@ int main(void)
     test_removed_context_leaves_nothing();
     test_find_by_tmgi_ignores_the_case_of_the_service_id();
     test_notify_uri_is_replaced();
-    test_multicast_context_update_carries_ran_node_id();
-    test_multicast_release_removes_the_node();
-    test_release_of_the_last_node_waits_for_the_mb_smf();
+    test_5b567e6e5bc5_multicast_context_update_carries_ran_node_id();
+    test_c42b662810b6_multicast_release_removes_the_node();
+    test_8a34310b7ca7_c42b662810b6_release_of_the_last_node_waits_for_the_mb_smf();
     test_distribution_release_response_carries_the_area();
     test_n2_message_transfer_distribution();
     test_notify_of_a_failure_of_the_ran_node();

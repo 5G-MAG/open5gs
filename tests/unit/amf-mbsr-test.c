@@ -345,7 +345,7 @@ static void test_259601cd2530_initial_registration_authorized_as_mbsr(void)
  * authorization indication IE in the REGISTRATION ACCEPT message and shall set the MBSRAI field to "not authorized to
  * operate as MBSR but allowed to operate as a UE".” Not authorized: no mbsrOperationAllowed, the indication false, and an
  * authorization that the location information restricts. */
-static void test_cadb3c2b08f1_initial_registration_not_authorized_as_mbsr(void)
+static void test_cadb3c2b08f1_78f831d92e43_37f8fc592f05_initial_registration_not_authorized_as_mbsr(void)
 {
     amf_gnb_t *gnb = add_gnb(0x100, 4002);
     OpenAPI_mbsr_operation_allowed_t *no = allowed(false, false), *located = allowed(true, true);
@@ -399,7 +399,7 @@ static void test_d3852e8d67f8_mobility_and_periodic_registration_authorized_as_m
  * Feature authorization indication IE in the REGISTRATION ACCEPT message and shall set the MBSRAI field to "not authorized
  * to operate as MBSR but allowed to operate as a UE".” A UE of an NG connection without the indication gets no IE, whatever
  * its subscription says. */
-static void test_62322189676f_mobility_and_periodic_registration_not_authorized_as_mbsr(void)
+static void test_62322189676f_37f8fc592f05_mobility_and_periodic_registration_not_authorized_as_mbsr(void)
 {
     amf_gnb_t *gnb = add_gnb(0x100, 4004);
     OpenAPI_mbsr_operation_allowed_t *a = allowed(true, false), *no = allowed(false, false);
@@ -476,7 +476,7 @@ static void change_mbsr_operation_allowed(amf_ue_t *amf_ue, const char *json_tex
  * not authorized for MBSR operation based on the UE subscription and local policy and the UE is allowed to operate as a UE,
  * then the AMF shall include the Feature authorization indication IE in the CONFIGURATION UPDATE COMMAND message and shall
  * set the MBSRAI field to "not authorized to operate as MBSR but allowed to operate as a UE"”. */
-static void test_499aa72e5b8f_authorization_withdrawn_is_sent_in_a_configuration_update_command(void)
+static void test_499aa72e5b8f_dec9c493d6f8_authorization_withdrawn_is_sent_in_a_configuration_update_command(void)
 {
     amf_gnb_t *gnb = add_gnb(0x100, 4005);
     OpenAPI_mbsr_operation_allowed_t *a = allowed(true, false);
@@ -508,7 +508,7 @@ static void test_499aa72e5b8f_authorization_withdrawn_is_sent_in_a_configuration
  * operation based on the UE subscription and local policy, then the AMF shall include the Feature authorization indication
  * IE in the CONFIGURATION UPDATE COMMAND message and shall set the MBSRAI field to "authorized to operate as MBSR"”. A UE
  * that did not indicate itself as an MBSR gets no command, and a command that could not be sent is sent again later. */
-static void test_e740ffd56e5e_authorization_granted_is_sent_in_a_configuration_update_command(void)
+static void test_e740ffd56e5e_dec9c493d6f8_authorization_granted_is_sent_in_a_configuration_update_command(void)
 {
     amf_gnb_t *gnb = add_gnb(0x100, 4006);
     amf_ue_t *amf_ue = register_ue(gnb, 51, true, OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL, NULL);
@@ -804,11 +804,11 @@ int main(void)
     }
 
     test_259601cd2530_initial_registration_authorized_as_mbsr();
-    test_cadb3c2b08f1_initial_registration_not_authorized_as_mbsr();
+    test_cadb3c2b08f1_78f831d92e43_37f8fc592f05_initial_registration_not_authorized_as_mbsr();
     test_d3852e8d67f8_mobility_and_periodic_registration_authorized_as_mbsr();
-    test_62322189676f_mobility_and_periodic_registration_not_authorized_as_mbsr();
-    test_499aa72e5b8f_authorization_withdrawn_is_sent_in_a_configuration_update_command();
-    test_e740ffd56e5e_authorization_granted_is_sent_in_a_configuration_update_command();
+    test_62322189676f_37f8fc592f05_mobility_and_periodic_registration_not_authorized_as_mbsr();
+    test_499aa72e5b8f_dec9c493d6f8_authorization_withdrawn_is_sent_in_a_configuration_update_command();
+    test_e740ffd56e5e_dec9c493d6f8_authorization_granted_is_sent_in_a_configuration_update_command();
     test_62a84df6b3d5_the_tai_list_restricts_the_mbsr_operation();
     test_62a84df6b3d5_the_time_windows_restrict_the_mbsr_operation();
     test_62a84df6b3d5_the_recurring_time_periods_restrict_the_mbsr_operation();

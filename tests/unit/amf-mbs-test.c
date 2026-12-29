@@ -353,7 +353,7 @@ static void test_gnb_value_is_right_aligned(void)
 /* TS 29.518 V18.14.0 Table 6.5.6.2.4-1: n2MbsSmInfoList is "array(N2MbsSmInfo)", cardinality "1..10" (the numbers below are
  * the table's, not the constant's). 1, 8, 9 and 10 containers are all carried, each by a part of its own that its entry
  * names; an 11th is not carried and is reported (the callers split their list before, amf_mbs_n2_info_split()). */
-static void test_n2_info_list_limit(void)
+static void test_bcf097f1c605_n2_info_list_limit(void)
 {
     static const uint8_t t[] = { 1 };
     static const int sizes[] = { 1, 8, 9, 10, 11 };
@@ -2505,7 +2505,7 @@ int main(int argc, const char *argv[])
     test_mbs_comm_notification_message();
     test_gnb_value_is_right_aligned();
     test_n2_mbs_sm_info_ran_id_key();
-    test_n2_info_list_limit();
+    test_bcf097f1c605_n2_info_list_limit();
     test_n2_info_split();
     test_transport_answers_up_to_ten();
     test_more_than_ten_containers_refused();
