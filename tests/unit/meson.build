@@ -873,3 +873,15 @@ pcf_mbs_rows_unit_exe = executable('pcf-mbs-rows',
     dependencies : libpcf_dep)
 
 test('pcf-mbs-rows', pcf_mbs_rows_unit_exe, is_parallel : false, suite: 'unit')
+
+udr_mbs_allowed_sessions_unit_exe = executable('udr-mbs-allowed-sessions',
+    sources : files('udr-mbs-allowed-sessions-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_dbi_subscription_data',
+                 '-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error'],
+    dependencies : [libudr_dep, libdbi_dep])
+
+test('udr-mbs-allowed-sessions', udr_mbs_allowed_sessions_unit_exe, is_parallel : false, suite: 'unit')
+
