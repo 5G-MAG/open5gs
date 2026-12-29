@@ -3892,6 +3892,20 @@ static void test_unavailable_c589b1b78d9e(void)
         ogs_free(cause);
 }
 
+/*
+ * TS 29.532 V19.3.0 clause 5.3.2.3.1: “If the "indication that the PCF has to be contacted" shall be conveyed in the update request as defined in 3GPP TS 23.247 [14], the NF service consumer shall include the corresponding "contactPcfInd" attribute within the set of requested modifications.” (case 37ff23ade4df)
+ * The NEF that has to convey the indication that the PCF has to be contacted adds it to the set of requested modifications that
+ * it sends to the MB-SMF, with the modifications of the AF kept and in their order; there is nothing to add it to when there are none.
+ */
+static void test_37ff23ade4df_the_indication_is_in_the_set_of_requested_modifications(void)
+{
+    CHECK(json_is(nef_session_patch_contact_pcf("[{\"op\":\"replace\",\"path\":\"/mbsServInfo\",\"value\":{}},"
+            "{\"op\":\"replace\",\"path\":\"/mbsServiceArea\",\"value\":{}}]"),
+            "[{\"op\":\"replace\",\"path\":\"/mbsServInfo\",\"value\":{}},{\"op\":\"replace\",\"path\":\"/mbsServiceArea\",\"value\":{}},"
+            "{\"op\":\"add\",\"path\":\"/contactPcfInd\",\"value\":true}]"));
+    CHECK(nef_session_patch_contact_pcf(NULL) == NULL);
+}
+
 int main(void)
 {
     if (nef_setup() != OGS_OK) {
@@ -3927,6 +3941,7 @@ int main(void)
     test_23d3c7b4fe01_the_part_of_an_element_in_the_tiles_that_the_reduced_area_holds_is_told();
     test_722c8f8947de_the_update_answer_names_the_reduced_area_in_the_external_form_of_the_update();
     test_session_policy_authorization();
+    test_37ff23ade4df_the_indication_is_in_the_set_of_requested_modifications();
     test_session_pcf_binding();
     test_session_pcf_routing_binding_d957f8104333();
     test_session_area_910069203cdd();
