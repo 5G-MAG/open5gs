@@ -876,7 +876,7 @@ static void expect_response_as(const char *method, const char *what, const char 
         fprintf(stderr, "FAIL [%s]: status %d, expected %d\n", what, response ? response->status : 0, status);
     }
     checks++;
-    if ((challenge == NULL) != (www_authenticate == NULL) || (challenge && strcmp(challenge, www_authenticate) != 0)) {
+    if ((challenge == NULL) != (www_authenticate == NULL) || (challenge && www_authenticate && strcmp(challenge, www_authenticate) != 0)) {
         failures++;
         fprintf(stderr, "FAIL [%s]: challenge [%s], expected [%s]\n", what, challenge ? challenge : "(none)",
                 www_authenticate ? www_authenticate : "(none)");
