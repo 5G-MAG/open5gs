@@ -7535,7 +7535,7 @@ static void test_fsa_ids_from_configuration(void)
  * policy, the MB-SMF shall accept a TMGI value allocated by another MB-SMF."; TS 23.247 V19.3.0 cl. 7.3.4: "an MB-SMF shall
  * accept TMGIs allocated by other MB-SMF." The policy is smf.mbsAcceptForeignTmgi; the test configuration has no such key,
  * so the MB-SMF accepts by default and the operator may refuse. */
-static void test_foreign_tmgi(void)
+static void test_7aa3b372431f_7ef87193ede2_foreign_tmgi(void)
 {
     static const char loc_dep[] = "{\"serviceType\":\"BROADCAST\",\"locationDependent\":true}";
     static const char not_loc_dep[] = "{\"serviceType\":\"BROADCAST\"}";
@@ -14732,7 +14732,7 @@ int main(void)
     test_context_status_notification_response_model();
     test_fsa_id_list();
     test_fsa_ids_from_configuration();
-    test_foreign_tmgi();
+    test_7aa3b372431f_7ef87193ede2_foreign_tmgi();
     test_24e53bf210ef_a_configured_tmgi_is_accepted_without_allocation();
     test_fsa_id_pattern();
     test_context_create_optional_ids();

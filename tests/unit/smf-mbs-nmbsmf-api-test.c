@@ -1194,6 +1194,166 @@ static void test_855f260f7699_ea6b2c080193_a_patch_beyond_the_mb_smf_service_are
     ogs_free(path);
 }
 
+/* ---- the NF profile of the MB-SMF (TS 29.510 NFProfile and MbSmfInfo) ---- */
+
+/*
+ * An NFProfile of an MB-SMF as TS29510_Nnrf_NFManagement.yaml (V19.8.0 cache) describes it: mbSmfInfoList is a map of
+ * MbSmfInfo (minProperties 1) whose members are sNssaiInfoList (map of SnssaiMbSmfInfoItem: sNssai and dnnInfoList
+ * required, dnnInfoList minItems 1), tmgiRangeList (map of TmgiRange: mbsServiceIdStart, mbsServiceIdEnd and plmnId
+ * required, ids of six hexadecimal digits) and mbsSessionList (map of MbsSession).
+ */
+static const char *const mb_smf_profile_text =
+    "{\"nfInstanceId\":\"4947a69a-f61b-4bc1-b9da-47c9c5d14b64\",\"nfType\":\"SMF\",\"nfStatus\":\"REGISTERED\","
+    "\"mbSmfInfoList\":{\"mbsmf-info-with-a-key-of-32-chars-1\":{"
+    "\"sNssaiInfoList\":{\"s1\":{\"sNssai\":{\"sst\":1,\"sd\":\"000001\"},\"dnnInfoList\":[{\"dnn\":\"internet\"},{\"dnn\":\"mbs\"}]}},"
+    "\"tmgiRangeList\":{\"r1\":{\"mbsServiceIdStart\":\"000000\",\"mbsServiceIdEnd\":\"0000FF\","
+    "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},"
+    "\"mbsSessionList\":{\"m1\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000010\","
+    "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}}}}}}";
+
+/* the profile of the text above, parsed by the SBI library and written again as the SMF would register it */
+static cJSON *profile_roundtrip(void)
+{
+    cJSON *json = cJSON_Parse(mb_smf_profile_text), *back = NULL;
+    OpenAPI_nf_profile_t *profile = json ? OpenAPI_nf_profile_parseFromJSON(json) : NULL;
+
+    if (json) cJSON_Delete(json);
+    if (!profile)
+        return NULL;
+    back = OpenAPI_nf_profile_convertToJSON(profile);
+    OpenAPI_nf_profile_free(profile);
+    return back;
+}
+
+static cJSON *first_mb_smf_info(cJSON *profile)
+{
+    cJSON *list = profile ? cJSON_GetObjectItem(profile, "mbSmfInfoList") : NULL;
+
+    return list ? list->child : NULL;
+}
+
+/*
+ * - TS 29.510 V19.8.0 Table 6.1.6.2.2-1: "mbSmfInfoList | map(MbSmfInfo) | O | 1..N | MB-SMF specific data. The key of the map shall be a (unique) valid JSON string per clause 7 of IETF RFC 8259 [22], with a maximum of 32 characters."
+ */
+static void test_18b88044d4ed_the_nf_profile_carries_the_mb_smf_info_list_as_a_map(void)
+{
+    cJSON *profile = profile_roundtrip(), *info = first_mb_smf_info(profile);
+
+    CHECK(profile != NULL && info != NULL);
+    if (info)
+        CHECK_STR("mbsmf-info-with-a-key-of-32-chars-1", info->string);
+    if (profile) cJSON_Delete(profile);
+}
+
+/*
+ * - TS 29.510 V19.8.0 Table 6.1.6.2.85-1: "sNssaiInfoList | map(SnssaiMbSmfInfoItem) | O | 1..N | S-NSSAIs and DNNs supported by the MB-SMF (NOTE 1) The key of the map shall be a (unique) valid JSON string per clause 7 of IETF RFC 8259 [22], with a maximum of 32 characters."
+ */
+static void test_3ae33a30dcd1_the_mb_smf_info_carries_the_snssai_info_list_as_a_map(void)
+{
+    cJSON *profile = profile_roundtrip(), *info = first_mb_smf_info(profile);
+    cJSON *list = info ? cJSON_GetObjectItem(info, "sNssaiInfoList") : NULL;
+    cJSON *item = list ? cJSON_GetObjectItem(list, "s1") : NULL;
+    cJSON *snssai = item ? cJSON_GetObjectItem(item, "sNssai") : NULL;
+
+    CHECK(item != NULL);
+    CHECK(snssai && cJSON_GetObjectItem(snssai, "sst") && cJSON_GetObjectItem(snssai, "sst")->valueint == 1);
+    CHECK(snssai && cJSON_GetObjectItem(snssai, "sd") && !strcmp(cJSON_GetObjectItem(snssai, "sd")->valuestring, "000001"));
+    if (profile) cJSON_Delete(profile);
+}
+
+/*
+ * - TS 29.510 V19.8.0 Table 6.1.6.2.88-1: "dnnInfoList | array(DnnMbSmfInfoItem) | M | 1..N | List of parameters supported by the MB-SMF per DNN"
+ */
+static void test_3739d58ec92c_the_snssai_item_carries_its_dnn_info_list(void)
+{
+    cJSON *profile = profile_roundtrip(), *info = first_mb_smf_info(profile);
+    cJSON *list = info ? cJSON_GetObjectItem(info, "sNssaiInfoList") : NULL;
+    cJSON *item = list ? cJSON_GetObjectItem(list, "s1") : NULL;
+    cJSON *dnns = item ? cJSON_GetObjectItem(item, "dnnInfoList") : NULL;
+
+    CHECK(dnns && cJSON_IsArray(dnns) && cJSON_GetArraySize(dnns) == 2);
+    CHECK(dnns && cJSON_GetArrayItem(dnns, 0) && !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(dnns, 0), "dnn")->valuestring, "internet"));
+    CHECK(dnns && cJSON_GetArrayItem(dnns, 1) && !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(dnns, 1), "dnn")->valuestring, "mbs"));
+    if (profile) cJSON_Delete(profile);
+}
+
+/*
+ * - TS 29.510 V19.8.0 Table 6.1.6.2.85-1: "tmgiRangeList | map(TmgiRange) | O | 1..N | TMGI range(s) supported by the MB-SMF The key of the map shall be a (unique) valid JSON string per clause 7 of IETF RFC 8259 [22], with a maximum of 32 characters."
+ */
+static void test_030b22e0e9f3_the_mb_smf_info_carries_the_tmgi_range_list_as_a_map(void)
+{
+    cJSON *profile = profile_roundtrip(), *info = first_mb_smf_info(profile);
+    cJSON *list = info ? cJSON_GetObjectItem(info, "tmgiRangeList") : NULL;
+    cJSON *range = list ? cJSON_GetObjectItem(list, "r1") : NULL;
+    cJSON *plmn = range ? cJSON_GetObjectItem(range, "plmnId") : NULL;
+
+    CHECK(range != NULL);
+    CHECK(range && !strcmp(cJSON_GetObjectItem(range, "mbsServiceIdStart")->valuestring, "000000"));
+    CHECK(range && !strcmp(cJSON_GetObjectItem(range, "mbsServiceIdEnd")->valuestring, "0000FF"));
+    CHECK(plmn && !strcmp(cJSON_GetObjectItem(plmn, "mcc")->valuestring, "001"));
+    if (profile) cJSON_Delete(profile);
+}
+
+/*
+ * - TS 29.510 V19.8.0 Table 6.1.6.2.85-1: "mbsSessionList | map(MbsSession) | O | 1..N | List of MBS sessions currently served by the MB-SMF The key of the map shall be a (unique) valid JSON string per clause 7 of IETF RFC 8259 [22], with a maximum of 32 characters."
+ */
+static void test_8ee660519cdc_the_mb_smf_info_carries_the_mbs_session_list_as_a_map(void)
+{
+    cJSON *profile = profile_roundtrip(), *info = first_mb_smf_info(profile);
+    cJSON *list = info ? cJSON_GetObjectItem(info, "mbsSessionList") : NULL;
+    cJSON *session = list ? cJSON_GetObjectItem(list, "m1") : NULL;
+    cJSON *id = session ? cJSON_GetObjectItem(session, "mbsSessionId") : NULL;
+    cJSON *tmgi = id ? cJSON_GetObjectItem(id, "tmgi") : NULL;
+
+    CHECK(tmgi && !strcmp(cJSON_GetObjectItem(tmgi, "mbsServiceId")->valuestring, "000010"));
+    if (profile) cJSON_Delete(profile);
+}
+
+/*
+ * - TS 29.532 V19.3.0 clause 6.2.3.5.3.1: "This method shall support the URI query parameters specified in table 6.2.3.5.3.1-1."
+ * The PATCH of a subscription has no query parameter: one that comes with it is refused and the subscription is not changed.
+ */
+static void test_5a253f8c93da_a_patch_of_the_subscription_has_no_query_parameter(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_session();
+    smf_mbs_subsc_t *subsc;
+    char *path;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    subsc = subscribe_ok(mbs_sess);
+    CHECK(subsc != NULL);
+    if (!subsc) return;
+    path = ogs_msprintf(SUBSCS_PATH "/%s", subsc->id);
+    drive("PATCH", path, "application/json-patch+json",
+            "[{\"op\":\"replace\",\"path\":\"/notifyUri\",\"value\":\"http://127.0.91.53:9300/x\"}]", "no-such-parameter", "1");
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR("INVALID_QUERY_PARAM", json_cause());
+    CHECK_STR(NOTIFY_URI, subsc->notify_uri);
+    ogs_free(path);
+}
+
+/*
+ * - TS 29.532 V19.3.0 clause 6.2.3.3.3.2: "This method shall support the URI query parameters specified in table 6.2.3.2.3.2-1."
+ * The DELETE of an MBS session has no query parameter: one that comes with it is refused and the session stays.
+ */
+static void test_1a50400e1f3b_a_delete_of_the_mbs_session_has_no_query_parameter(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_session();
+    ogs_pool_id_t id;
+    char *path;
+
+    CHECK(mbs_sess != NULL && mbs_sess->mbs_session_ref != NULL);
+    if (!mbs_sess || !mbs_sess->mbs_session_ref) return;
+    id = mbs_sess->id;
+    path = ogs_msprintf(SESSIONS_PATH "/%s", mbs_sess->mbs_session_ref);
+    drive("DELETE", path, NULL, NULL, "no-such-parameter", "1");
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR("INVALID_QUERY_PARAM", json_cause());
+    CHECK(smf_mbs_sess_find_by_id(id) == mbs_sess);
+    ogs_free(path);
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -1250,6 +1410,14 @@ int main(void)
 
     test_16cfdf186577_3f9afca02d84_289df3592153_66a656a5ba24_a_patch_of_the_session_updates_it_and_answers_204();
     test_855f260f7699_ea6b2c080193_a_patch_beyond_the_mb_smf_service_area_answers_200_with_the_reduced_area();
+
+    test_18b88044d4ed_the_nf_profile_carries_the_mb_smf_info_list_as_a_map();
+    test_3ae33a30dcd1_the_mb_smf_info_carries_the_snssai_info_list_as_a_map();
+    test_3739d58ec92c_the_snssai_item_carries_its_dnn_info_list();
+    test_030b22e0e9f3_the_mb_smf_info_carries_the_tmgi_range_list_as_a_map();
+    test_8ee660519cdc_the_mb_smf_info_carries_the_mbs_session_list_as_a_map();
+    test_5a253f8c93da_a_patch_of_the_subscription_has_no_query_parameter();
+    test_1a50400e1f3b_a_delete_of_the_mbs_session_has_no_query_parameter();
 
     answer_clear();
     printf("smf-mbs-nmbsmf-api: %d checks, %d failures\n", checks, failures);
