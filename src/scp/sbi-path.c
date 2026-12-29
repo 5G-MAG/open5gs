@@ -489,6 +489,7 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
                     ogs_assert(assoc->producer_id);
                     client = ogs_sbi_client_find_by_service(
                                 nf_instance, service_name);
+                    assoc->is_chosen = !headers.target_apiroot;
                     if (!client) {
                         ogs_error("[%s] Cannot find client "
                                 "[type:%s target_nf_type:%s service_name:%s]",
@@ -862,6 +863,16 @@ static int response_handler(
         ogs_sbi_header_replace(response->http.headers,
                 OGS_SBI_CUSTOM_PRODUCER_ID, assoc->producer_id);
     /*
+     * TS 29.500 V19.7.1 clause 6.10.4: “the SCP shall include a "3gpp-Sbi-Target-apiRoot" header with value set to the apiRoot of the
+     * target HTTP server when forwarding the 2xx HTTP response”, if the SCP has changed the target URI and there is no Location
+     */
+    if (assoc->is_chosen && !assoc->target_apiroot &&
+        response->status >= OGS_SBI_HTTP_STATUS_OK &&
+        response->status < 300 &&
+        !ogs_sbi_header_find(response->http.headers, OGS_SBI_LOCATION))
+        ogs_sbi_header_replace(response->http.headers,
+                OGS_SBI_CUSTOM_TARGET_APIROOT, assoc->sent_apiroot);
+    /*
      * TS 29.500 V19.7.1 clause 6.10.8.3: “the SCP or SEPP that forwards the
      * HTTP error response towards the HTTP client shall include a Via header”
      */
@@ -1043,6 +1054,8 @@ static int nf_discover_handler(
         ogs_free(assoc->producer_id);
     assoc->producer_id = ogs_strdup(nf_instance->id);
     ogs_assert(assoc->producer_id);
+
+    assoc->is_chosen = true;
 
     client = ogs_sbi_client_find_by_service(nf_instance, service_name);
     if (!client) {
@@ -1331,6 +1344,9 @@ static bool send_request(
     /* Client ApiRoot */
     uri_apiroot = ogs_sbi_client_apiroot(client);
     ogs_assert(uri_apiroot);
+    if (assoc->sent_apiroot)
+        ogs_free(assoc->sent_apiroot);
+    assoc->sent_apiroot = uri_apiroot;
 
     /* Setup New URI */
     scp_request.h.uri = ogs_msprintf("%s%s", uri_apiroot, request->h.uri);
@@ -1342,7 +1358,6 @@ static bool send_request(
 
     ogs_sbi_http_hash_free(scp_request.http.headers);
     ogs_free(scp_request.h.uri);
-    ogs_free(uri_apiroot);
 
     return rc;
 }

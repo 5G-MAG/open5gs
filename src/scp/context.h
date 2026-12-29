@@ -59,6 +59,10 @@ typedef struct scp_assoc_s {
 
     char *target_apiroot;
 
+    /* Where the request has gone, and whether the SCP has chosen it */
+    char *sent_apiroot;
+    bool is_chosen;
+
     /* The credentials that the SCP asks the NRF for, and what to do then */
     char *access_token;
     bool (*forward)(scp_assoc_t *assoc);
