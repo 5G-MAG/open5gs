@@ -930,3 +930,12 @@ nef_rows_tmgi_unit_exe = executable('nef-rows-tmgi',
 
 test('nef-rows-tmgi', nef_rows_tmgi_unit_exe, is_parallel : false, suite: 'unit')
 
+nef_rows_groupmsg_unit_exe = executable('nef-rows-groupmsg',
+    sources : files('nef-rows-groupmsg-test.c', 'nef-rows-harness.c'),
+    include_directories : include_directories('../../src/nef'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : nef_rows_link_args,
+    dependencies : libnef_dep)
+
+test('nef-rows-groupmsg', nef_rows_groupmsg_unit_exe, is_parallel : false, suite: 'unit')
+
