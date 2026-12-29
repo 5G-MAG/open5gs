@@ -340,6 +340,10 @@ amf:
 #        serves (a may of TS 23.501 clause 5.35A.6 and TS 23.502 clause D.1) when it determines the presence of the UE in
 #        an Area Of Interest: the UE is in the service area when its TAI or cell, or the TAI or cell of its Additional
 #        ULI, is one of the area. The AMF keeps the Additional ULI in either case.
+#      oam_dnn: the DNN of the PDU session that gives OAM access to an MBSR. When an MBSR that is registered stops being
+#        authorized and remains registered, the AMF asks the SMF to release the PDU sessions of that DNN with the cause
+#        REL_DUE_TO_MBSR_NOT_AUTHORIZED (TS 23.501 clause 5.35A.4); no document says how the AMF knows which PDU session
+#        gives OAM access. Default: none (no release).
 #      area_code: the Area Codes that the AMF interprets into TAIs, for the mbsrLocationAreas of the MBSR Operation
 #        allowed information (TS 23.502 clause 5.2.3.3.1; the clause does not say where the interpretation comes from).
 #        Each has a code and the TAIs (a plmn_id and a tac, or a list of them) that it stands for. An MBSR is authorized

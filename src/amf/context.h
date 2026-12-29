@@ -176,6 +176,10 @@ typedef struct amf_context_s {
          * UE in an Area Of Interest; the clause makes it optional, so true unless configured.
          * Basis: 3GPP TS 23.502 V19.10.0, clause D.1. */
         bool        additional_uli;
+        /* amf.mbsr.oam_dnn: the DNN of the PDU session that provides OAM access to an MBSR; empty (none) unless configured. No
+         * document says how the AMF knows which PDU session of an MBSR gives OAM access.
+         * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4. */
+        char        oam_dnn[OGS_MAX_DNN_LEN + 1];
     } mbsr;
 
     /* Generator for unique identification */

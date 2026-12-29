@@ -76,6 +76,9 @@ bool amf_sbi_send_request(
 #define AMF_REMOVE_S1_CONTEXT_BY_RESET_PARTIAL          53
 #define AMF_REMOVE_N2_CONTEXT_BY_ERROR_INDICATION       54
 
+/* The state of the Update SM Context that asks the SMF to release a PDU session (the release indication, with the cause) */
+#define AMF_UPDATE_SM_CONTEXT_AMF_REQUESTED_RELEASE     26
+
 /*
  * TS23.502
  * 4.3.2.2.3 SMF selection

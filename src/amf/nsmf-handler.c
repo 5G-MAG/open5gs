@@ -743,6 +743,11 @@ int amf_nsmf_pdusession_handle_update_sm_context(
                             amf_ue->supi);
                 }
 
+            } else if (state == AMF_UPDATE_SM_CONTEXT_AMF_REQUESTED_RELEASE) {
+
+                /* The SMF releases the PDU session the AMF asked it to release: nothing is left to do here */
+                ogs_info("[%s:%d] Receive Update SM context(AMF_REQUESTED_RELEASE)", amf_ue->supi, sess->psi);
+
             } else if (state == AMF_UPDATE_SM_CONTEXT_PATH_SWITCH_REQUEST) {
 
                 /* Not reached here */

@@ -2006,6 +2006,35 @@ int gmm_mbsr_deregister(amf_ue_t *amf_ue)
     return amf_namf_network_initiated_deregistration(amf_ue, reason, cause);
 }
 
+/*
+ * The PDU session that gives OAM access to an MBSR that is not authorized, and remains registered, is released: the AMF notifies the SMF
+ * that serves it with the release indication and the cause REL_DUE_TO_MBSR_NOT_AUTHORIZED. The PDU sessions of the DNN amf.mbsr.oam_dnn are
+ * the ones that give OAM access (assumption: no document says how the AMF knows which they are).
+ * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4.
+ */
+static void gmm_mbsr_release_oam_access(amf_ue_t *amf_ue)
+{
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    amf_sess_t *sess = NULL, *next = NULL;
+
+    if (!amf_self()->mbsr.oam_dnn[0])
+        return;
+
+    ogs_list_for_each_safe(&amf_ue->sess_list, next, sess) {
+        amf_nsmf_pdusession_sm_context_param_t param;
+        int r;
+
+        if (!sess->dnn || ogs_strcasecmp(sess->dnn, amf_self()->mbsr.oam_dnn) || !SESSION_CONTEXT_IN_SMF(sess))
+            continue;
+        memset(&param, 0, sizeof(param));
+        param.release = 1;
+        param.cause = OpenAPI_cause_REL_DUE_TO_MBSR_NOT_AUTHORIZED;
+        r = amf_sess_sbi_discover_and_send(OpenAPI_service_name_nsmf_pdusession, NULL,
+                amf_nsmf_pdusession_build_update_sm_context, ran_ue, sess, AMF_UPDATE_SM_CONTEXT_AMF_REQUESTED_RELEASE, &param);
+        ogs_expect(r == OGS_OK);
+    }
+}
+
 int gmm_update_mbsr_authorization(amf_ue_t *amf_ue)
 {
     gmm_configuration_update_command_param_t param;
@@ -2044,6 +2073,7 @@ int gmm_update_mbsr_authorization(amf_ue_t *amf_ue)
             amf_ue->mbsr.deregistering = true;
             ogs_timer_start(amf_ue->mbsr_deregistration.timer,
                     ogs_time_from_sec(amf_self()->mbsr.deregistration_delay));
+            gmm_mbsr_release_oam_access(amf_ue);
             return OGS_OK;
         }
         return gmm_mbsr_deregister(amf_ue);
@@ -2057,5 +2087,7 @@ int gmm_update_mbsr_authorization(amf_ue_t *amf_ue)
     if (r != OGS_OK)
         return r;
     amf_ue->mbsr.indicated = mbsrai;
+    if (mbsrai == AMF_MBSR_NOT_AUTHORIZED)
+        gmm_mbsr_release_oam_access(amf_ue);
     return OGS_OK;
 }

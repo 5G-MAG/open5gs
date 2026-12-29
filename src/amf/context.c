@@ -835,6 +835,13 @@ int amf_context_parse_config(void)
                                 return OGS_ERROR;
                         } else if (!strcmp(mbsr_key, "additional_uli")) {
                             self.mbsr.additional_uli = ogs_yaml_iter_bool(&mbsr_iter);
+                        } else if (!strcmp(mbsr_key, "oam_dnn")) {
+                            if (!v || !*v || strlen(v) > OGS_MAX_DNN_LEN) {
+                                ogs_error("Invalid amf.mbsr.oam_dnn `%s` in '%s': a DNN of at most %d characters",
+                                        v ? v : "", ogs_app()->file, OGS_MAX_DNN_LEN);
+                                return OGS_ERROR;
+                            }
+                            ogs_cpystrn(self.mbsr.oam_dnn, v, sizeof(self.mbsr.oam_dnn));
                         } else
                             ogs_warn("unknown key `%s`", mbsr_key);
                     }

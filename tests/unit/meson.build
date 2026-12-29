@@ -770,6 +770,7 @@ amf_mbsr_ran_update_unit_exe = executable('amf-mbsr-ran-update',
     sources : files('amf-mbsr-ran-update-test.c'),
     include_directories : include_directories('../../src/amf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=amf_sess_sbi_discover_and_send'],
     dependencies : libamf_dep)
 
 test('amf-mbsr-ran-update', amf_mbsr_ran_update_unit_exe, is_parallel : false, suite: 'unit')

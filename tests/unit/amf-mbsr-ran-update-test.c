@@ -6,6 +6,8 @@
  * (the UE Configuration Update Command carries the MBSR authorization information; may).
  * Cases of board 84 (card 368): 746a1d429dd8 (the context of the UE in the NG-RAN node carries the authorization of the
  * mobile IAB-node; shall).
+ * Case of board 84 (card 508): d8397ffe154d (the release indication of the Nsmf_PDUSession Update, with the cause of an MBSR that
+ * is not authorized and remains registered).
  * The NGAP messages are read from what the AMF queued for the NG-RAN node, or from what the builders of the AMF return.
  *
  * Self-contained (its own main): `meson test amf-mbsr-ran-update`.
@@ -22,6 +24,8 @@
 #include "ngap-handler.h"
 #include "ngap-build.h"
 #include "nas-path.h"
+#include "sbi-path.h"
+#include "nsmf-build.h"
 #include "metrics.h"
 
 static int checks, failures;
@@ -479,6 +483,139 @@ static void test_746a1d429dd8_the_context_of_an_mbsr_in_the_ng_ran_node_carries_
     }
 }
 
+/* What the AMF asks of the SMFs while the wrap records it: the releases (the requests with the release indication) */
+static struct {
+    int count;
+    int cause;
+    int state;
+    int psi[4];
+} released;
+
+int __wrap_amf_sess_sbi_discover_and_send(OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(amf_sess_t *sess, void *data), ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data);
+int __wrap_amf_sess_sbi_discover_and_send(OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(amf_sess_t *sess, void *data), ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data)
+{
+    const amf_nsmf_pdusession_sm_context_param_t *param = data;
+
+    (void)service_name;
+    (void)discovery_option;
+    (void)build;
+    (void)ran_ue;
+    if (param && param->release) {
+        if (released.count < 4)
+            released.psi[released.count] = sess->psi;
+        released.count++;
+        released.cause = param->cause;
+        released.state = state;
+    }
+    return OGS_OK;
+}
+
+/* A PDU session of \p amf_ue to the DNN \p dnn that an SMF holds the context of */
+static amf_sess_t *add_session(amf_ue_t *amf_ue, uint8_t psi, const char *dnn)
+{
+    amf_sess_t *sess = amf_sess_add(amf_ue, psi);
+
+    ogs_assert(sess);
+    sess->dnn = ogs_strdup(dnn);
+    sess->sm_context_ref = ogs_strdup("http://smf.test/nsmf-pdusession/v1/sm-contexts/1");
+    return sess;
+}
+
+/* TS 23.501 V19.9.0 clause 5.35A.4: “If a PDU session is used to provide OAM access for MBSR when it is not authorized but remains registered, the AMF of the MBSR (IAB-UE) may notify the SMF serving the PDU session for O&M access to trigger the release of the PDU Session.”
+ * TS 29.502 V19.8.0 clause 6.1.6.2.4: “This IE shall be used to indicate a network initiated PDU session release is requested.”
+ * Assumption: the PDU sessions of the DNN amf.mbsr.oam_dnn give the OAM access (no document says how the AMF knows). */
+static void test_d8397ffe154d_the_oam_access_of_an_mbsr_that_is_not_authorized_is_released(void)
+{
+    amf_gnb_t *gnb = add_gnb(0x102, 4303);
+    amf_ue_t *mbsr, *plain;
+    int values[4];
+
+    gnb->sctp.type = SOCK_STREAM;
+
+    /* an MBSR with two PDU sessions, one to the DNN of the OAM access */
+    mbsr = register_ue(gnb, 71, true, OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL, NULL);
+    CHECK(mbsr != NULL);
+    if (!mbsr)
+        return;
+    mbsr->sm.state = (ogs_fsm_handler_t)gmm_state_registered;
+    add_session(mbsr, 5, "internet");
+    add_session(mbsr, 6, "OAM");
+    add_session(mbsr, 7, "");
+    set_subscription(mbsr, true);
+    mbsr->mbsr.indicated = AMF_MBSR_AUTHORIZED;
+    dl_nas_transports(gnb, values, 4);
+
+    /* no DNN configured for the OAM access: nothing is released */
+    memset(&released, 0, sizeof(released));
+    set_subscription(mbsr, false);
+    CHECK(gmm_update_mbsr_authorization(mbsr) == OGS_OK);
+    CHECK(mbsr->mbsr.indicated == AMF_MBSR_NOT_AUTHORIZED);
+    CHECK(released.count == 0);
+
+    /* the DNN configured: the PDU session of the OAM access is released with the cause, the other is kept */
+    ogs_cpystrn(amf_self()->mbsr.oam_dnn, "oam", sizeof(amf_self()->mbsr.oam_dnn));
+    set_subscription(mbsr, true);
+    CHECK(gmm_update_mbsr_authorization(mbsr) == OGS_OK);
+    CHECK(released.count == 0);          /* authorized again: no release */
+    memset(&released, 0, sizeof(released));
+    set_subscription(mbsr, false);
+    CHECK(gmm_update_mbsr_authorization(mbsr) == OGS_OK);
+    CHECK(mbsr->mbsr.indicated == AMF_MBSR_NOT_AUTHORIZED);
+    CHECK(released.count == 1 && released.psi[0] == 6);
+    CHECK(released.cause == OpenAPI_cause_REL_DUE_TO_MBSR_NOT_AUTHORIZED);
+    CHECK(released.state == AMF_UPDATE_SM_CONTEXT_AMF_REQUESTED_RELEASE);
+
+    /* no change, no release again */
+    memset(&released, 0, sizeof(released));
+    CHECK(gmm_update_mbsr_authorization(mbsr) == OGS_OK);
+    CHECK(released.count == 0);
+
+    /* a session the SMF holds no context of is not released */
+    set_subscription(mbsr, true);
+    CHECK(gmm_update_mbsr_authorization(mbsr) == OGS_OK);
+    ogs_free(amf_sess_find_by_psi(mbsr, 6)->sm_context_ref);
+    amf_sess_find_by_psi(mbsr, 6)->sm_context_ref = NULL;
+    memset(&released, 0, sizeof(released));
+    set_subscription(mbsr, false);
+    CHECK(gmm_update_mbsr_authorization(mbsr) == OGS_OK);
+    CHECK(released.count == 0);
+
+    /* a UE that is no MBSR is not told, and its PDU sessions are not released */
+    plain = register_ue(gnb, 72, false, OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL, NULL);
+    CHECK(plain != NULL);
+    if (plain) {
+        plain->sm.state = (ogs_fsm_handler_t)gmm_state_registered;
+        add_session(plain, 5, "oam");
+        memset(&released, 0, sizeof(released));
+        CHECK(gmm_update_mbsr_authorization(plain) == OGS_OK);
+        CHECK(released.count == 0);
+    }
+
+    /* the MBSR that is told by the deregistration, after the time that the NG-RAN node has: it remains registered meanwhile, and the
+     * PDU session of the OAM access is released at once */
+    amf_self()->mbsr.update = AMF_MBSR_UPDATE_BY_DEREGISTRATION;
+    mbsr = register_ue(gnb, 73, true, OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL, NULL);
+    CHECK(mbsr != NULL);
+    if (mbsr) {
+        mbsr->sm.state = (ogs_fsm_handler_t)gmm_state_registered;
+        add_session(mbsr, 5, "internet");
+        add_session(mbsr, 6, "oam");
+        set_subscription(mbsr, true);
+        mbsr->mbsr.indicated = AMF_MBSR_AUTHORIZED;
+        memset(&released, 0, sizeof(released));
+        set_subscription(mbsr, false);
+        CHECK(gmm_update_mbsr_authorization(mbsr) == OGS_OK);
+        CHECK(mbsr->mbsr.deregistering);
+        CHECK(released.count == 1 && released.psi[0] == 6);
+        CHECK(released.cause == OpenAPI_cause_REL_DUE_TO_MBSR_NOT_AUTHORIZED);
+    }
+    amf_self()->mbsr.update = AMF_MBSR_UPDATE_BY_CONFIGURATION_UPDATE;
+
+    amf_self()->mbsr.oam_dnn[0] = '\0';
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -488,6 +625,7 @@ int main(void)
 
     test_bbda9a70cd0f_83ff2b0f5fad_the_ng_ran_node_is_told_of_the_change_with_the_configuration_update_command();
     test_746a1d429dd8_the_context_of_an_mbsr_in_the_ng_ran_node_carries_its_authorization();
+    test_d8397ffe154d_the_oam_access_of_an_mbsr_that_is_not_authorized_is_released();
 
     amf_context_final();
     ogs_sbi_context_final();
