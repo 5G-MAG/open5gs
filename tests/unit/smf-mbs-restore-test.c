@@ -509,6 +509,15 @@ static void test_n3mb_failures_broadcast(void)
     release_session(&session);
 }
 
+static void amf_2_starts_at(const char *time)
+{
+    static const char profile[] = AMF("2", "001");
+    char text[2048];
+
+    ogs_snprintf(text, sizeof(text), "{\"recoveryTime\":\"%s\",%s", time, profile + 1);
+    nf_status("NF_PROFILE_CHANGED", AMF_ID("2"), text);
+}
+
 static void amf_starts_at(const char *time)
 {
     static const char profile[] = AMF("1", "001");
@@ -557,6 +566,109 @@ static void test_amf_restart_broadcast(void)
     CHECK(find_sent("DELETE", CONTEXTS "/c2") && !find_sent("DELETE", CONTEXTS "/c1"));
     mb_upf_accept_all();
     forget_sent();
+}
+
+/* A broadcast session with a context, c1, in the AMF 1. Returns the notification URI of the context. */
+static void create_in_amf_1(test_session_t *session, char *notify_uri, size_t size)
+{
+    sent_request_t *context = NULL;
+    cJSON *json = NULL;
+    char body[512];
+
+    amfs_register();
+    nf_status("NF_REGISTERED", AMF_ID("4"), AMF("4", "001"));
+    create_session(session, "BROADCAST", ",\"mbsServiceArea\":{\"taiList\":[{" PLMN ",\"tac\":\"000001\"}]}");
+    context = find_sent("GET", "/nnrf-disc/v1/nf-instances");
+    if (context)
+        answer_sent(context, OGS_SBI_HTTP_STATUS_OK, NULL, "{\"validityPeriod\":3600,\"nfInstances\":[" AMF("1", "001") "]}");
+    context = find_sent("POST", CONTEXTS);
+    ogs_assert(context);
+    json = sent_json(context);
+    ogs_cpystrn(notify_uri, strstr(jpath(json, "notifyUri")->valuestring, "/namf-mbs-bc"), size);
+    cJSON_Delete(json);
+    ogs_snprintf(body, sizeof(body), "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"999\","
+            "\"mnc\":\"70\"}}},\"operationStatus\":\"MBS_SESSION_START_COMPLETE\"}", session->service_id);
+    answer_sent(context, OGS_SBI_HTTP_STATUS_CREATED, "http://127.0.1.1:7777" CONTEXTS "/c1", body);
+    mb_upf_accept_all();
+    forget_sent();
+}
+
+/* An AMF tells that it has the context */
+static int amf_takes(const test_session_t *session, const char *notify_uri, const char *amf_id)
+{
+    char body[512];
+
+    ogs_snprintf(body, sizeof(body), "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"999\","
+            "\"mnc\":\"70\"}}},\"operationEvents\":[{\"opEventType\":\"AMF_CHANGE\",\"amfId\":\"%s\"}]}", session->service_id, amf_id);
+    return receive_request("POST", notify_uri, body, NULL);
+}
+
+/* TS 23.527 V19.5.0 clause 8.3.2.4 step 5: “The MB-SMF acknowledges the notification and will send subsequent signalling message
+ * for this Broadcast MBS Session via the AMF2.” */
+static void test_amf_that_takes_the_context(void)
+{
+    test_session_t session;
+    sent_request_t *update = NULL;
+    char notify_uri[128], *between = NULL;
+    int i;
+
+    /* Another AMF than the one that the MB-SMF gives it to: what the latter answers does not matter any more */
+    for (i = 0; i < 3; i++) {
+        create_in_amf_1(&session, notify_uri, sizeof(notify_uri));
+        nf_status("NF_DEREGISTERED", AMF_ID("1"), NULL);
+        update = find_sent("POST", "127.0.1.2:7777" CONTEXTS "/c1/update");
+        CHECK(update && num_of_sent == 1);
+        if (!update)
+            return;
+        CHECK(amf_takes(&session, notify_uri, AMF_ID("4")) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        if (i == 0)
+            answer_sent(update, OGS_SBI_HTTP_STATUS_NOT_FOUND, NULL, NULL);
+        else if (i == 1)
+            answer_sent(update, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL, NULL);
+        else
+            time_out_sent(update);
+        CHECK(!find_sent("POST", CONTEXTS "/c1/update") && !find_sent("GET", "/nnrf-disc") && num_of_sent == 1);
+        if (i < 2) {
+            receive_request("DELETE", session.uri, NULL, NULL);
+            CHECK(find_sent("DELETE", "127.0.1.4:7777" CONTEXTS "/c1") != NULL);
+            mb_upf_accept_all();
+            forget_sent();
+            continue;
+        }
+        /* the answer about another one does */
+        nf_status("NF_DEREGISTERED", AMF_ID("4"), NULL);
+        update = find_sent("POST", "127.0.1.2:7777" CONTEXTS "/c1/update");
+        CHECK(update && num_of_sent == 2);
+        if (update)
+            answer_sent(update, OGS_SBI_HTTP_STATUS_NOT_FOUND, NULL, NULL);
+        CHECK(num_of_sent > 2);
+        release_session(&session);
+    }
+
+    /* The AMF started after the context was created, and it is not lost for that: that AMF has it since later */
+    for (i = 0; i < 2; i++) {
+        create_in_amf_1(&session, notify_uri, sizeof(notify_uri));
+        ogs_usleep(2000);
+        between = ogs_sbi_gmtime_string(ogs_time_now());
+        ogs_usleep(2000);
+        nf_status("NF_DEREGISTERED", AMF_ID("4"), NULL);
+        nf_status("NF_DEREGISTERED", AMF_ID("1"), NULL);
+        update = find_sent("POST", "127.0.1.2:7777" CONTEXTS "/c1/update");
+        CHECK(update != NULL);
+        if (i)
+            answer_sent(update, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+        else
+            CHECK(amf_takes(&session, notify_uri, AMF_ID("2")) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        forget_sent();
+        amf_2_starts_at(between);
+        CHECK(num_of_sent == 0);
+        amf_2_starts_at("2099-01-01T00:00:00Z");
+        CHECK(num_of_sent > 0);
+        ogs_free(between);
+        release_session(&session);
+        nf_status("NF_DEREGISTERED", AMF_ID("2"), NULL);
+    }
+    amfs_register();
 }
 
 /* TS 23.527 V19.5.0 clause 8.6 */
@@ -718,6 +830,7 @@ int main(void)
     test_error_indication_multicast();
     test_n3mb_failures_broadcast();
     test_amf_restart_broadcast();
+    test_amf_that_takes_the_context();
     test_path_failure_multicast();
     test_amf_failure_multicast();
     test_release_with_deactivation();

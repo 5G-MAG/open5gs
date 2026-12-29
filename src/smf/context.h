@@ -1098,7 +1098,7 @@ typedef struct smf_mbs_amf_s {
      * from the address. */
     char *nf_instance_id;
 
-    ogs_time_t created_at;  /* when the AMF answered with mbs_context_ref */
+    ogs_time_t created_at;  /* when the AMF nf_instance_id got the context: created, or taken over from another one */
 
     /* The AMF reported that the start of the broadcast MBS session is complete (TS 29.518 V18.14.0 table 6.5.6.2.3-1
      * operationStatus: MBS_SESSION_START_COMPLETE) */
@@ -1112,6 +1112,7 @@ typedef struct smf_mbs_amf_s {
     /* A ContextUpdate that hands the context to an alternative AMF (noNgapSignallingInd true) has been sent and is not
      * answered yet. */
     bool takeover;
+    bool takeover_overtaken;    /* another AMF told, before that answer, that it has the context */
 
     /* It serves no TAI of the MBS service area any more: its context is being released */
     bool leaving;
