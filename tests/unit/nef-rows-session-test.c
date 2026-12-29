@@ -1029,6 +1029,342 @@ static void test_63f6979fb23a_the_deletion_removes_the_context_at_the_pcf_and_th
     s_reset();
 }
 
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.4: “At the reception of this HTTP DELETE request for MBS session deletion”
+ * A deletion request makes the NEF request the deletion of the corresponding MBS session at the MB-SMF.
+ */
+static void test_754972f2bf93_the_deletion_removes_the_session_at_the_mbsmf(void)
+{
+    nef_res_t *res = NULL;
+
+    s_reset();
+    res = create_direct(AF_CREATE(""), MBSMF_ANSWER(""));
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_DELETE, res->res_id, NULL, NULL);
+    CHECK_INT(1, out.requests);
+    CHECK_STR("nmbsmf-mbssession", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_DELETE, out.method);
+    CHECK_STR("mbs-sessions", out.res0);
+    CHECK_STR("s-1", out.res1);
+    CHECK(out.body == NULL);
+    s_reset();
+}
+
+static void test_7debc6d233c1_the_deletion_of_the_context_is_a_delete_on_the_context_of_the_pcf(void)
+{
+    nef_res_t *res = NULL;
+
+    s_reset();
+    res = create_with_pcf();
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_DELETE, res->res_id, NULL, NULL);
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_DELETE, out.method);
+    CHECK_STR("contexts", out.res0);
+    CHECK_STR("ctx-1", out.res1);
+    CHECK(out.body == NULL);
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.4: “Upon success, the NEF shall return a Nnef_MBSSession_Delete response with an HTTP "204 No Content" status code.On failure or if the NEF receives an error responsefrom the PCF or the MB-SMF, the NEF shall take proper error handling actions, as specified in clause 5.20.7, and respond to the AF with an appropriate error status code.”
+ * On success the deletion is answered 204; an error response from the PCF or the MB-SMF is answered to the AF with its status code
+ * and the ProblemDetails (the cause the API of the NEF names differently is the API's), and the session stays.
+ */
+static void test_b2d8eb8409b0_the_deletion_is_answered_204_and_an_error_is_relayed(void)
+{
+    nef_res_t *res = NULL;
+    char *id = NULL;
+
+    s_reset();
+    res = create_direct(AF_CREATE(""), MBSMF_ANSWER(""));
+    id = ogs_strdup(res->res_id);
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    s_ans(404, NULL, "{\"status\":404,\"cause\":\"UNKNOWN_MBS_SESSION\"}");
+    CHECK_INT(404, sent.status);
+    CHECK_STR("MBS_SESSION_CONTEXT_NOT_FOUND", rows_json_string(sent.body, "cause"));
+    CHECK(nef_res_find(NEF_RES_MBS_SESSION, id) == res);
+
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    s_ans(204, NULL, NULL);
+    CHECK_INT(204, sent.status);
+    CHECK(sent.body == NULL);
+    CHECK(nef_res_find(NEF_RES_MBS_SESSION, id) == NULL);
+    ogs_free(id);
+
+    /* the PCF refuses the deletion of its context */
+    s_reset();
+    res = create_with_pcf();
+    id = ogs_strdup(res->res_id);
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    s_ans(404, NULL, "{\"status\":404,\"cause\":\"MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND\"}");
+    CHECK_INT(404, sent.status);
+    CHECK_STR("MBS_SESSION_CONTEXT_NOT_FOUND", rows_json_string(sent.body, "cause"));
+    CHECK(nef_res_find(NEF_RES_MBS_SESSION, id) == res);
+    ogs_free(id);
+    s_reset();
+}
+
+/* ---------------------------------------------------------------- the subscription */
+
+#define AF_SUBSC(extra) "{\"afId\":\"af-1\",\"subscription\":{" SESSION_ID "," SUBSC_EVENTS ",\"notifyUri\":\"" AF_URI "\"" extra "}}"
+
+/* A subscription created alone (sub-1 at the MB-SMF) */
+static nef_res_t *subscribe(void)
+{
+    nef_res_t *res = NULL;
+
+    rows_clear_out();
+    s_req(OGS_SBI_HTTP_METHOD_POST, SUBSCS, NULL, AF_SUBSC(""));
+    res = out.res;
+    s_ans(201, MBSMF_SUB_LOC, "{\"subscription\":{" SESSION_ID "," SUBSC_EVENTS ",\"expiryTime\":\"2030-02-01T00:00:00Z\"}}");
+
+    return res;
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.5: “On successful MBS session subscription creation, the NEF shall return a Nnef_MBSSession_StatusSubscribe response with an HTTP "201 Created" status code to the”
+ * On the creation of a subscription the NEF answers 201 with the Location of the 'Individual MBS Session Subscription' resource and
+ * the representation of it within the MbsSessionSubsc data structure (the AF's own notification URI is not returned).
+ */
+static void test_09e4be7355cd_the_subscription_is_answered_201_with_the_location_and_the_representation(void)
+{
+    nef_res_t *res = NULL;
+    char *location = NULL;
+
+    s_reset();
+    rows_clear_out();
+    s_req(OGS_SBI_HTTP_METHOD_POST, SUBSCS, NULL, AF_SUBSC(""));
+    res = out.res;
+    CHECK_INT(1, out.requests);
+    CHECK_STR("nmbsmf-mbssession", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_POST, out.method);
+    CHECK_STR("mbs-sessions", out.res0);
+    CHECK_STR("subscriptions", out.res1);
+    CHECK_HAS(out.body, "/nnef-callback/v1/mbs-session-status-notify/");
+    CHECK_LACKS(out.body, AF_URI);
+    CHECK_INT(0, sent.answers);
+
+    s_ans(201, MBSMF_SUB_LOC, "{\"subscription\":{" SESSION_ID "," SUBSC_EVENTS ",\"expiryTime\":\"2030-02-01T00:00:00Z\"}}");
+    CHECK_INT(201, sent.status);
+    location = res ? ogs_msprintf(NEF_SESSIONS_URI "subscriptions/%s", res->res_id) : NULL;
+    CHECK_STR(location ? location : "", sent.location);
+    CHECK_STR("af-1", rows_json_string(sent.body, "afId"));
+    CHECK_STR(res ? res->res_id : "", rows_json_string(sent.body, "subscriptionId"));
+    CHECK(jget(sent.body, "subscription", NULL) != NULL);
+    CHECK_STR("\"2030-02-01T00:00:00Z\"", jget(jget(sent.body, "subscription", NULL), "expiryTime", NULL));
+    CHECK_LACKS(sent.body, AF_URI);
+    if (location)
+        ogs_free(location);
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.6: “On successful deletion of the subscription, the NEF shall return a Nnef_MBSSession_StatusUnsubcribe response with an HTTP "204 No Content" status code.”
+ * On the deletion of the subscription the NEF requests it at the MB-SMF and, once the MB-SMF deleted it, answers 204 and no longer
+ * has the subscription.
+ */
+static void test_db0be086c147_the_deletion_of_the_subscription_is_answered_204(void)
+{
+    nef_res_t *res = NULL;
+    char *id = NULL;
+
+    s_reset();
+    res = subscribe();
+    id = ogs_strdup(res->res_id);
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_DELETE, SUBSCS, id, NULL);
+    CHECK_INT(1, out.requests);
+    CHECK_STR("nmbsmf-mbssession", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_DELETE, out.method);
+    CHECK_STR("mbs-sessions", out.res0);
+    CHECK_STR("subscriptions", out.res1);
+    CHECK_STR("sub-1", out.res2);
+    s_ans(204, NULL, NULL);
+    CHECK_INT(204, sent.status);
+    CHECK(sent.body == NULL);
+    CHECK(nef_res_find(NEF_RES_MBS_SESSION_SUBSC, id) == NULL);
+    ogs_free(id);
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.5: “On failure or if the NEF receives an error responsefrom the MB-SMF, the NEF shall take proper error handling actions, as specified in clause 5.20.7, and respond to the AF with an appropriate error status code.”
+ * An error response from the MB-SMF to the creation of a subscription is answered to the AF with its status code and ProblemDetails,
+ * and the subscription is not kept.
+ */
+static void test_e5e578de90ec_an_error_of_the_mbsmf_on_the_subscription_is_answered_to_the_af(void)
+{
+    nef_res_t *res = NULL;
+    char *id = NULL;
+
+    s_reset();
+    rows_clear_out();
+    s_req(OGS_SBI_HTTP_METHOD_POST, SUBSCS, NULL, AF_SUBSC(""));
+    res = out.res;
+    id = res ? ogs_strdup(res->res_id) : NULL;
+    s_ans(404, NULL, "{\"status\":404,\"cause\":\"UNKNOWN_MBS_SESSION\"}");
+    CHECK_INT(404, sent.status);
+    CHECK_STR("MBS_SESSION_CONTEXT_NOT_FOUND", rows_json_string(sent.body, "cause"));
+    CHECK(id && nef_res_find(NEF_RES_MBS_SESSION_SUBSC, id) == NULL);
+    if (id)
+        ogs_free(id);
+    s_reset();
+}
+
+/* ---------------------------------------------------------------- the notification */
+
+static const char status_notification[] = "{\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\","
+    "\"timeStamp\":\"2030-01-01T10:00:00Z\",\"broadcastDelStatus\":\"STARTED\"}]}}";
+
+/* A subscription of the AF, the notification of the MB-SMF for it; the report of the event list that the NEF posted to the AF (NULL: none) */
+static cJSON *notify_af(nef_res_t **subscription)
+{
+    nef_res_t *res = subscribe();
+    cJSON *doc = NULL;
+
+    rows_clear();
+    rows_notification(nef_session_handle_notification, NEF_CALLBACK_RESOURCE_SESSION_STATUS, res->res_id, status_notification);
+    doc = peer.body ? cJSON_Parse(peer.body) : NULL;
+    if (subscription)
+        *subscription = res;
+
+    return cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "eventList"), "eventReportList"), 0) ?
+            doc : (cJSON_Delete(doc), NULL);
+}
+
+static cJSON *first_report(cJSON *doc)
+{
+    return cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "eventList"), "eventReportList"), 0);
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.7: “This procedure is used by the NEF to send MBS session status event(s) notifications to a previously subscribed AF.”
+ * The NEF sends the MBS session status event notifications to a subscribed AF: the MB-SMF's notification for a subscription is a POST
+ * to the notification URI the AF gave at the creation of the subscription, and the MB-SMF is answered 204; the notification of a
+ * subscription the NEF does not hold, or without the list of events, is not passed on.
+ */
+static void test_0052e0874b08_the_nef_posts_the_status_notification_to_the_subscribed_af(void)
+{
+    nef_res_t *res = NULL;
+    cJSON *doc = NULL;
+
+    s_reset();
+    doc = notify_af(&res);
+    CHECK(doc != NULL);
+    CHECK_INT(1, peer.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_POST, peer.method);
+    CHECK_STR(AF_URI, peer.uri);
+    CHECK_STR(OGS_SBI_CONTENT_JSON_TYPE, peer.content_type);
+    CHECK_INT(204, sent.status);
+    cJSON_Delete(doc);
+
+    rows_clear();
+    rows_notification(nef_session_handle_notification, NEF_CALLBACK_RESOURCE_SESSION_STATUS, "unknown", status_notification);
+    CHECK_INT(0, peer.requests);
+    CHECK_INT(404, sent.status);
+    rows_clear();
+    rows_notification(nef_session_handle_notification, NEF_CALLBACK_RESOURCE_SESSION_STATUS, res->res_id, "{\"other\":1}");
+    CHECK_INT(0, peer.requests);
+    CHECK_INT(400, sent.status);
+    CHECK_STR("MANDATORY_IE_MISSING", sent.cause);
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.20.4.2.1: “The MBS Session Status Notification is used by the NEF to report MBS session status information to a subscribed AF.”
+ * The MBS Session Status Notification reports the MBS session status information to the subscribed AF, whatever the event: a report
+ * of another event type goes to the AF as well.
+ */
+static void test_300b34c799ce_the_status_notification_reports_the_session_status_to_the_subscribed_af(void)
+{
+    nef_res_t *res = NULL;
+
+    s_reset();
+    res = subscribe();
+    rows_clear();
+    rows_notification(nef_session_handle_notification, NEF_CALLBACK_RESOURCE_SESSION_STATUS, res->res_id,
+            "{\"eventList\":{\"eventReportList\":[{\"eventType\":\"MBS_REL_TMGI_EXPIRY\"}]}}");
+    CHECK_INT(1, peer.requests);
+    CHECK_STR(AF_URI, peer.uri);
+    CHECK_HAS(peer.body, "\"eventType\":\"MBS_REL_TMGI_EXPIRY\"");
+    CHECK_INT(204, sent.status);
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.7: “In order to send an MBS Session status event(s) notification, the NEF shall send a Nnef_MBSSession_StatusNotify request to the AF using the HTTP POST method”
+ * The MbsSessionStatusNotif has the eventList with the MbsSessionEventReportList, whose eventReportList has the reports of the
+ * events, each with its eventType.
+ */
+static void test_2f35d11b545a_the_notification_has_the_event_list_with_the_event_type_of_each_report(void)
+{
+    cJSON *doc = NULL;
+
+    s_reset();
+    doc = notify_af(NULL);
+    CHECK(doc != NULL);
+    CHECK_STR("BROADCAST_DELIVERY_STATUS", cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(first_report(doc), "eventType")));
+    CHECK_INT(1, cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "eventList"),
+            "eventReportList")));
+    cJSON_Delete(doc);
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.7: “In order to send an MBS Session status event(s) notification, the NEF shall send a Nnef_MBSSession_StatusNotify request to the AF using the HTTP POST method”
+ * A report of the event BROADCAST_DELIVERY_STATUS has the broadcast delivery status (STARTED or TERMINATED) within the
+ * 'broadcastDelStatus' attribute.
+ */
+static void test_5f50ee9059e5_the_report_has_the_broadcast_delivery_status(void)
+{
+    nef_res_t *res = NULL;
+    cJSON *doc = NULL;
+
+    s_reset();
+    doc = notify_af(NULL);
+    CHECK(doc != NULL);
+    CHECK_STR("STARTED", cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(first_report(doc), "broadcastDelStatus")));
+    cJSON_Delete(doc);
+
+    s_reset();
+    res = subscribe();
+    rows_clear();
+    rows_notification(nef_session_handle_notification, NEF_CALLBACK_RESOURCE_SESSION_STATUS, res->res_id,
+            "{\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\",\"broadcastDelStatus\":\"TERMINATED\"}]}}");
+    CHECK_HAS(peer.body, "\"broadcastDelStatus\":\"TERMINATED\"");
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.7: “In order to send an MBS Session status event(s) notification, the NEF shall send a Nnef_MBSSession_StatusNotify request to the AF using the HTTP POST method”
+ * The report has the time at which the event is generated within the "timeStamp" attribute, if available: the one the MB-SMF gave is
+ * passed on, and none is added where it gave none.
+ */
+static void test_7cc74584e10a_the_report_keeps_the_time_stamp_of_the_event(void)
+{
+    nef_res_t *res = NULL;
+    cJSON *doc = NULL;
+
+    s_reset();
+    doc = notify_af(NULL);
+    CHECK(doc != NULL);
+    CHECK_STR("2030-01-01T10:00:00Z", cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(first_report(doc), "timeStamp")));
+    cJSON_Delete(doc);
+
+    s_reset();
+    res = subscribe();
+    rows_clear();
+    rows_notification(nef_session_handle_notification, NEF_CALLBACK_RESOURCE_SESSION_STATUS, res->res_id,
+            "{\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\",\"broadcastDelStatus\":\"STARTED\"}]}}");
+    CHECK_INT(1, peer.requests);
+    CHECK_LACKS(peer.body, "timeStamp");
+    s_reset();
+}
+
 int main(void)
 {
     if (rows_setup() != OGS_OK) {
@@ -1076,7 +1412,18 @@ int main(void)
     test_fd59ec1a9ec9_the_partly_accepted_area_is_answered_200_with_the_update_response();
 
     test_63f6979fb23a_the_deletion_removes_the_context_at_the_pcf_and_then_the_session_at_the_mbsmf();
+    test_754972f2bf93_the_deletion_removes_the_session_at_the_mbsmf();
+    test_7debc6d233c1_the_deletion_of_the_context_is_a_delete_on_the_context_of_the_pcf();
+    test_b2d8eb8409b0_the_deletion_is_answered_204_and_an_error_is_relayed();
 
+    test_09e4be7355cd_the_subscription_is_answered_201_with_the_location_and_the_representation();
+    test_db0be086c147_the_deletion_of_the_subscription_is_answered_204();
+    test_e5e578de90ec_an_error_of_the_mbsmf_on_the_subscription_is_answered_to_the_af();
+    test_0052e0874b08_the_nef_posts_the_status_notification_to_the_subscribed_af();
+    test_300b34c799ce_the_status_notification_reports_the_session_status_to_the_subscribed_af();
+    test_2f35d11b545a_the_notification_has_the_event_list_with_the_event_type_of_each_report();
+    test_5f50ee9059e5_the_report_has_the_broadcast_delivery_status();
+    test_7cc74584e10a_the_report_keeps_the_time_stamp_of_the_event();
 
     rows_teardown();
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
