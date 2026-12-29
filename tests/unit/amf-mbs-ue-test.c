@@ -1007,6 +1007,47 @@ static void smf_fails(amf_ue_t *amf_ue, amf_sess_t *sess, int status)
             amf_ue, ran_ue_find_by_id(amf_ue->ran_ue_id), sess, state, &message);
 }
 
+/* TS 38.413 V19.4.0 clause 8.3.2.2: "The UE Context Release procedure should be initiated upon reception of a UE CONTEXT RELEASE
+ * REQUEST message with the Cause IE set to a value different than" with any answer of the SMFs to the deactivation, as that of
+ * one that has the PDU session under release, or with none. */
+static void test_ue_context_is_released_without_the_deactivation(amf_gnb_t *gnb)
+{
+    int answered;
+
+    for (answered = 0; answered <= 1; answered++) {
+        amf_ue_t *amf_ue = add_ue(gnb, 1);
+        ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+        amf_sess_t *first = amf_sess_find_by_psi(amf_ue, TEST_PSI), *second = amf_sess_add(amf_ue, TEST_PSI + 1);
+        ogs_ngap_message_t pdu;
+        ogs_pkbuf_t *pkbuf;
+
+        store_session_context(first);
+        store_session_context(second);
+        ran_ue->deactivation.group = NGAP_Cause_PR_radioNetwork;
+        ran_ue->deactivation.cause = NGAP_CauseRadioNetwork_release_due_to_ngran_generated_reason;
+        amf_sbi_send_deactivate_all_sessions(ran_ue, amf_ue, AMF_UPDATE_SM_CONTEXT_DEACTIVATED,
+                ran_ue->deactivation.group, ran_ue->deactivation.cause);
+        CHECK(amf_sess_xact_count(amf_ue) == 2);
+
+        smf_fails(amf_ue, first, OGS_SBI_HTTP_STATUS_FORBIDDEN);
+        CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+        if (answered)
+            smf_fails(amf_ue, second, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT);
+        else
+            amf_nnrf_handle_failed_amf_discovery(ogs_list_first(&second->sbi.xact_list));
+
+        pkbuf = sent_to_gnb(gnb);
+        CHECK(pkbuf && !ogs_list_first(&gnb->sctp.write_queue));
+        if (pkbuf) {
+            CHECK(ogs_ngap_decode(&pdu, pkbuf) == OGS_OK && pdu.present == NGAP_NGAP_PDU_PR_initiatingMessage &&
+                    pdu.choice.initiatingMessage->procedureCode == NGAP_ProcedureCode_id_UEContextRelease);
+            ogs_ngap_free(&pdu);
+            ogs_pkbuf_free(pkbuf);
+        }
+        remove_ue(amf_ue);
+    }
+}
+
 /* TS 24.501 V19.8.0 clause 5.6.1.4.1: "If the user-plane resources cannot be established for a PDU session, the AMF shall include
  * the PDU session reactivation result IE in the SERVICE ACCEPT message indicating that user-plane resources for the
  * corresponding PDU session cannot be re-established". The UE asks for the PDU sessions 5, that the SMF activates, 6, that the
@@ -1113,6 +1154,7 @@ int main(void)
     test_failed_modification_goes_to_the_smf(gnb);
     test_smf_is_told_where_the_ue_is(gnb);
     test_sessions_that_the_ue_does_not_have_are_released(gnb);
+    test_ue_context_is_released_without_the_deactivation(gnb);
     test_ue_is_told_of_the_sessions_that_are_not_activated(gnb);
     test_ma_pdu_request_is_sent_back(gnb);
     test_reachability_is_notified_at_the_service_accept(gnb);

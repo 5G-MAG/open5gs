@@ -276,6 +276,27 @@ static void accept_if_sessions_are_done(amf_ue_t *amf_ue, ran_ue_t *ran_ue, int 
     AMF_UE_CLEAR_N2_TRANSFER(amf_ue, pdu_session_resource_setup_request);
 }
 
+/* The UE CONTEXT RELEASE COMMAND that the NG-RAN node asked for, once every SMF has answered to the deactivation of its PDU
+ * session. */
+static void release_ue_context_if_sessions_are_done(amf_ue_t *amf_ue, ran_ue_t *ran_ue, int state)
+{
+    int r;
+
+    if (!AMF_SESSION_SYNC_DONE(amf_ue, state))
+        return;
+
+    if (!ran_ue) {
+        ogs_warn("[%s] RAN-NG Context has already been removed", amf_ue->supi);
+        return;
+    }
+
+    ogs_assert(ran_ue->deactivation.group);
+    r = ngap_send_ran_ue_context_release_command(ran_ue, ran_ue->deactivation.group, ran_ue->deactivation.cause,
+            NGAP_UE_CTX_REL_NG_REMOVE_AND_UNLINK, 0);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+}
+
 static void handover_preparation_fails(ran_ue_t *source_ue, ran_ue_t *target_ue)
 {
     int r;
@@ -742,21 +763,7 @@ int amf_nsmf_pdusession_handle_update_sm_context(
                  * 6. UEContextReleaseComplete
                  */
 
-                if (AMF_SESSION_SYNC_DONE(amf_ue, state)) {
-                    if (ran_ue) {
-                        ogs_assert(ran_ue->deactivation.group);
-
-                        r = ngap_send_ran_ue_context_release_command(ran_ue,
-                                ran_ue->deactivation.group,
-                                ran_ue->deactivation.cause,
-                                NGAP_UE_CTX_REL_NG_REMOVE_AND_UNLINK, 0);
-                        ogs_expect(r == OGS_OK);
-                        ogs_assert(r != OGS_ERROR);
-                    } else {
-                        ogs_warn("[%s] RAN-NG Context has already been removed",
-                                amf_ue->supi);
-                    }
-                }
+                release_ue_context_if_sessions_are_done(amf_ue, ran_ue, state);
 
             } else if (state == AMF_UPDATE_SM_CONTEXT_REGISTRATION_REQUEST) {
     /*
@@ -1146,6 +1153,15 @@ int amf_nsmf_pdusession_handle_update_sm_context(
             return OGS_OK;
         }
 
+        if (state == AMF_UPDATE_SM_CONTEXT_DEACTIVATED) {
+            /* The PDU session may be under release in the SMF. The NG-RAN node waits for the command all the same.
+             * Basis: 3GPP TS 38.413 V19.4.0, clause 8.3.2.2. */
+            ogs_warn("[%s:%d] DEACTIVATION FAILED [%d:%s]", amf_ue->supi, sess->psi, recvmsg->res_status,
+                    ProblemDetails && ProblemDetails->cause ? ProblemDetails->cause : "Unknown");
+            release_ue_context_if_sessions_are_done(amf_ue, ran_ue, state);
+            return OGS_OK;
+        }
+
         if (state == AMF_UPDATE_SM_CONTEXT_HANDOVER_REQUIRED || state == AMF_UPDATE_SM_CONTEXT_HANDOVER_REQ_ACK) {
             OpenAPI_ref_to_binary_data_t *n2SmInfo = SmContextUpdateError ? SmContextUpdateError->n2_sm_info : NULL;
 
@@ -1254,6 +1270,9 @@ bool amf_nsmf_pdusession_handle_no_answer(
     case AMF_UPDATE_SM_CONTEXT_REGISTRATION_REQUEST:
     case AMF_UPDATE_SM_CONTEXT_SERVICE_REQUEST:
         accept_if_sessions_are_done(amf_ue, ran_ue, state);
+        return true;
+    case AMF_UPDATE_SM_CONTEXT_DEACTIVATED:
+        release_ue_context_if_sessions_are_done(amf_ue, ran_ue, state);
         return true;
     case AMF_UPDATE_SM_CONTEXT_HANDOVER_REQUIRED:
     case AMF_UPDATE_SM_CONTEXT_HANDOVER_REQ_ACK:
