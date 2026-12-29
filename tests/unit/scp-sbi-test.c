@@ -69,6 +69,7 @@ static struct {
     char via[128];
     char user_agent[32];
     char peer_info[256];
+    char routing_binding[128];
     int status;
 } producer;
 
@@ -144,6 +145,7 @@ static int producer_cb(ogs_sbi_request_t *request, void *data)
     GET_HEADER(producer.via, request, OGS_SBI_VIA);
     GET_HEADER(producer.peer_info, request, OGS_SBI_CUSTOM_NF_PEER_INFO);
     GET_HEADER(producer.user_agent, request, OGS_SBI_USER_AGENT);
+    GET_HEADER(producer.routing_binding, request, OGS_SBI_CUSTOM_ROUTING_BINDING);
     if (producer.status == 401)
         answer(stream, 401, NULL, NULL, OGS_SBI_WWW_AUTHENTICATE, "Bearer realm=\"a\"");
     else
@@ -339,6 +341,27 @@ static void test_peer_info(void)
     ogs_free(own);
 }
 
+#define NF_SET "set1.smfset.5gc.mnc070.mcc999"
+#define ROUTING_BINDING OGS_SBI_CUSTOM_ROUTING_BINDING, "bl=nf-set; nfset=" NF_SET
+
+/* TS 29.500 V19.7.1 clause 6.12.1: “If an SCP receives a Routing Binding Indication within a service or notification request and decides to
+ * forward that request to a next-hop SCP, it shall include the Routing Binding Indication in the forwarded request.” */
+static void test_routing_binding(void)
+{
+    ogs_sockaddr_t *addr = NULL;
+
+    clear();
+    CHECK(ask(ROUTING_BINDING, NULL) == 200 && producer.num == 1 && !producer.routing_binding[0]);
+
+    ogs_assert(ogs_getaddrinfo(&addr, AF_INET, "127.0.0.1", PRODUCER_PORT, 0) == OGS_OK);
+    ogs_assert(ogs_sbi_self()->scp_instance && !NF_INSTANCE_CLIENT(ogs_sbi_self()->scp_instance));
+    OGS_SBI_SETUP_CLIENT(ogs_sbi_self()->scp_instance, ogs_sbi_client_add(OpenAPI_uri_scheme_http, NULL, 0, addr, NULL));
+    ogs_freeaddrinfo(addr);
+    CHECK(ask(ROUTING_BINDING, NULL) == 200 && !strcmp(producer.routing_binding, "bl=nf-set; nfset=" NF_SET));
+    ogs_sbi_client_remove(NF_INSTANCE_CLIENT(ogs_sbi_self()->scp_instance));
+    ogs_sbi_self()->scp_instance->client = NULL;
+}
+
 static void test_errors(ogs_sbi_server_t *nrf_server, ogs_sbi_server_t *producer_server)
 {
     clear();
@@ -516,6 +539,7 @@ int main(void)
     test_access_token();
     test_discovery_parameters();
     test_peer_info();
+    test_routing_binding();
     test_errors(nrf_server, producer_server);
     test_certificate_of_the_consumer();
 
