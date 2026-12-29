@@ -6462,6 +6462,67 @@ static void test_amf_change_event(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* TS 23.527 V19.5.0 clause 8.3.2.4: “The MB-SMF acknowledges the notification and will send subsequent signalling message for this Broadcast MBS Session via the AMF2.”
+ *
+ * TS 29.518 V19.8.0 clause 5.6.2.2: “There shall be only one broadcast MBS session context per MBS session, or per MBS session and Area Session ID for an MBS session with Location dependent Broadcast service.”
+ *
+ * The MB-SMF handed the context to the AMF 1, and the AMF 2 tells that it has it: what the AMF 1 answers, or does not, is not
+ * heeded, and the context is not created again. */
+static void test_amf_change_event_overtakes_a_takeover(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_broadcast_session();
+    smf_mbs_amf_t *amf;
+    OpenAPI_operation_event_t *event;
+    cJSON *json;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    amf = smf_mbs_sess_amf_add(mbs_sess);
+    CHECK(amf != NULL);
+    if (!amf) { smf_mbs_sess_release(mbs_sess); return; }
+    amf->mbs_context_ref = ogs_strdup("ctx-1");
+    amf->nf_instance_id = ogs_strdup("11111111-1111-1111-1111-111111111111");
+    amf->takeover = true;
+
+    json = cJSON_Parse("{\"opEventType\":\"AMF_CHANGE\",\"amfId\":\"22222222-2222-2222-2222-222222222222\"}");
+    event = OpenAPI_operation_event_parseFromJSON(json);
+    cJSON_Delete(json);
+    CHECK(event != NULL);
+    if (event) {
+        /* the same AMF that the context was handed to: that is its answer, and the hand over goes on */
+        ogs_free(event->amf_id);
+        event->amf_id = ogs_strdup("11111111-1111-1111-1111-111111111111");
+        CHECK(smf_mbs_sess_take_amf_change_event(amf, event));
+        CHECK(amf->takeover && !smf_mbs_amf_takeover_is_overtaken(amf));
+
+        /* another one: the hand over is over, once */
+        ogs_free(event->amf_id);
+        event->amf_id = ogs_strdup("22222222-2222-2222-2222-222222222222");
+        CHECK(smf_mbs_sess_take_amf_change_event(amf, event));
+        CHECK(!amf->takeover);
+        CHECK_STR("22222222-2222-2222-2222-222222222222", amf->nf_instance_id);
+        CHECK(smf_mbs_amf_takeover_is_overtaken(amf));
+        CHECK(!smf_mbs_amf_takeover_is_overtaken(amf));
+
+        /* no hand over was waiting for an answer: nothing to overtake */
+        CHECK(smf_mbs_sess_take_amf_change_event(amf, event));
+        CHECK(!smf_mbs_amf_takeover_is_overtaken(amf));
+
+        /* the timeout of the request to the AMF 1 is not a reason to create the context again, and it keeps the entry */
+        amf->takeover = true;
+        ogs_free(event->amf_id);
+        event->amf_id = ogs_strdup("33333333-3333-3333-3333-333333333333");
+        CHECK(smf_mbs_sess_take_amf_change_event(amf, event));
+        smf_mbs_namf_request_timed_out(mbs_sess, amf);
+        CHECK(!smf_mbs_amf_takeover_is_overtaken(amf));
+        CHECK(!mbs_sess->broadcast_context_pending);
+        CHECK(!ogs_list_empty(&mbs_sess->amf_list) && amf->mbs_context_ref != NULL);
+        OpenAPI_operation_event_free(event);
+    }
+
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 23.527 V18.6.0 clause 8.5, N3mb path failure: the PFCP Node Report Request of the MB-UPF with a User Plane
  * Path Failure Report (TS 29.244 V18.10.0 clauses 7.4.5.1.2 and 8.2.70) and the PFCP Node Report Response. */
 static void test_node_report(void)
@@ -24957,6 +25018,7 @@ int main(void)
     test_session_tnl_info_arms();
     test_64d18c7eeda2_ngran_failure_events();
     test_amf_change_event();
+    test_amf_change_event_overtakes_a_takeover();
     test_node_report();
     test_establishment_without_answer();
     test_sbi_transactions_go_with_the_session();

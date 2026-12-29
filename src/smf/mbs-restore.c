@@ -322,6 +322,17 @@ int smf_mbs_amf_instance_lost(const char *nf_instance_id)
     return lost;
 }
 
+bool smf_mbs_amf_takeover_is_overtaken(smf_mbs_amf_t *amf)
+{
+    bool is_overtaken = false;
+
+    ogs_assert(amf);
+
+    is_overtaken = amf->takeover_overtaken;
+    amf->takeover_overtaken = false;
+    return is_overtaken;
+}
+
 void smf_mbs_amf_takeover_answered(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, bool accepted)
 {
     ogs_assert(mbs_sess);
@@ -344,6 +355,9 @@ void smf_mbs_amf_takeover_answered(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf,
 void smf_mbs_namf_request_timed_out(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
 {
     ogs_assert(mbs_sess);
+
+    if (amf && smf_mbs_amf_takeover_is_overtaken(amf))
+        return;
 
     /* A hand over to an alternative AMF that nothing answered: that AMF holds no context of the session as far as is
      * known, so the context is created again in an AMF. */
@@ -459,6 +473,10 @@ bool smf_mbs_sess_take_amf_change_event(smf_mbs_amf_t *amf, const OpenAPI_operat
 
     if (!amf || !event->amf_id || !*event->amf_id)
         return false;
+    if (amf->takeover && (!amf->nf_instance_id || strcmp(amf->nf_instance_id, event->amf_id))) {
+        amf->takeover = false;
+        amf->takeover_overtaken = true;
+    }
     instance_id = ogs_strdup(event->amf_id);
     ogs_assert(instance_id);
     if (amf->nf_instance_id)

@@ -1123,6 +1123,7 @@ typedef struct smf_mbs_amf_s {
     /* A ContextUpdate that hands the context to an alternative AMF (noNgapSignallingInd true) has been sent and is not
      * answered yet. */
     bool takeover;
+    bool takeover_overtaken;    /* another AMF told, before that answer, that it has the context */
 
     /* The Create of the entry was sent to an AMF that serves this TAI of the MBS service area, one that no other AMF of
      * the session served (TS 23.247 V19.3.0 clause 7.3.1 step 2: the AMF(s) are discovered from the MBS service area). */

@@ -110,6 +110,10 @@ bool smf_mbs_amf_set_equal(const smf_mbs_amf_set_t *a, const smf_mbs_amf_set_t *
 /* Reads the AMF set of the instance the entry \p amf is bound to (while the NF profile is still known). */
 void smf_mbs_amf_note_set(smf_mbs_amf_t *amf);
 
+/* Whether the answer of a ContextUpdate, or its lack, is about a hand over of the entry \p amf to an AMF that does not have the
+ * context any more, as another one took it. True once. */
+bool smf_mbs_amf_takeover_is_overtaken(smf_mbs_amf_t *amf);
+
 /* The AMF of the entry \p amf answered the ContextUpdate that handed the context to it: \p accepted (200 or 204) ends
  * the hand over; otherwise the entry is dropped and the context created again, as for a 404. No effect when no hand over
  * of the entry is waiting for its answer. */

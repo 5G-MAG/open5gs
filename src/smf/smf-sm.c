@@ -1763,7 +1763,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     if (sbi_message.h.resource.component[1]) {
                         /* POST on the individual context: ContextUpdate. The context stays, whatever the answer,
                          * except that the AMF does not know it: it restarted (TS 23.527 V18.6.0 cl. 8.3.2.4) */
-                        if (sbi_message.res_status == OGS_SBI_HTTP_STATUS_NOT_FOUND)
+                        if (smf_mbs_amf_takeover_is_overtaken(mbs_amf))
+                            ogs_info("MBS Session mbsSessionRef[%s]: another AMF has the context already",
+                                    mbs_sess->mbs_session_ref);
+                        else if (sbi_message.res_status == OGS_SBI_HTTP_STATUS_NOT_FOUND)
                             smf_mbs_amf_context_lost(mbs_sess, mbs_amf);
                         else
                             smf_mbs_amf_takeover_answered(mbs_sess, mbs_amf,
