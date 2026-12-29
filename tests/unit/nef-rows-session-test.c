@@ -634,6 +634,401 @@ static void test_822883ab03a0_the_event_list_of_the_mbsmf_is_in_the_creation_res
     s_reset();
 }
 
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “Upon reception of a successful response from the MB-SMF and successful MBS session creation at the NEF, the NEF shall return a Nnef_MBSSession_Create response”
+ * With the ReducedMbsServArea feature supported and the service area reduced by the MB-SMF, the reduced MBS service area is within
+ * the 'redMbsServArea' or the 'extRedMbsServArea' attribute of the created session; an AF that did not negotiate the feature is not
+ * told.
+ */
+#define REDUCED_AREA ",\"redMbsServArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}]}"
+
+static void test_8cf3c0c9f43c_the_reduced_area_is_in_the_creation_response_with_the_feature(void)
+{
+    s_reset();
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL,
+            "{\"afId\":\"af-1\",\"suppFeat\":\"2\",\"mbsSession\":{\"serviceType\":\"BROADCAST\"," SESSION_ID "}}");
+    s_ans(201, MBSMF_LOC, MBSMF_ANSWER("") );
+    CHECK_INT(201, sent.status);
+    CHECK_STR("\"2\"", jget(sent.body, "suppFeat", NULL));
+    s_reset();
+
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL,
+            "{\"afId\":\"af-1\",\"suppFeat\":\"2\",\"mbsSession\":{\"serviceType\":\"BROADCAST\"," SESSION_ID "}}");
+    s_ans(201, MBSMF_LOC, "{\"mbsSession\":{\"serviceType\":\"BROADCAST\"," SESSION_ID REDUCED_AREA "}}");
+    CHECK_INT(201, sent.status);
+    CHECK(jget(sent.body, "mbsSession", "redMbsServArea") != NULL);
+    CHECK_HAS(jget(sent.body, "mbsSession", "redMbsServArea"), "\"tac\":\"000001\"");
+    s_reset();
+
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(""));
+    s_ans(201, MBSMF_LOC, "{\"mbsSession\":{\"serviceType\":\"BROADCAST\"," SESSION_ID REDUCED_AREA "}}");
+    CHECK_INT(201, sent.status);
+    CHECK(jget(sent.body, "mbsSession", "redMbsServArea") == NULL);
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “If the MBS session creation request contained a request to also create a subscription to MBS session status event(s) within the "mbsSessionSubsc" attribute”
+ * When the creation request contains a request for a subscription to the status events, the NEF creates the 'Individual MBS
+ * Session Subscription' resource as well and returns a representation of it within the 'mbsSessionSubsc' attribute of the MbsSession,
+ * naming the resource of the NEF.
+ */
+static void test_2a834d1fffa1_the_nef_creates_the_subscription_with_the_session(void)
+{
+    nef_res_t *res = NULL, *sub = NULL;
+    char *uri = NULL;
+
+    s_reset();
+    rows_clear_out();
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsSessionSubsc\":{" SUBSC_EVENTS ",\"notifyUri\":\"" AF_URI "\"}"));
+    res = out.res;
+    s_ans(201, MBSMF_LOC, MBSMF_ANSWER(",\"mbsSessionSubsc\":{" SUBSC_EVENTS ",\"mbsSessionSubscUri\":\"" MBSMF_SUB_LOC "\"}"));
+    CHECK_INT(201, sent.status);
+    sub = res && res->link_id ? nef_res_find_by_id(res->link_id) : NULL;
+    CHECK(sub != NULL);
+    uri = sub ? ogs_msprintf(NEF_SESSIONS_URI "subscriptions/%s", sub->res_id) : NULL;
+    CHECK_STR(uri ? uri : "", rows_json_string(jget(sent.body, "mbsSession", "mbsSessionSubsc"), "mbsSessionSubscUri"));
+    CHECK_STR(sub ? sub->res_id : "", rows_json_string(jget(sent.body, "mbsSession", "mbsSessionSubsc"), "subscriptionId"));
+    CHECK_LACKS(sent.body, AF_URI);
+    CHECK(sub && sub->producer_uri && !strcmp(sub->producer_uri, MBSMF_SUB_LOC));
+
+    /* the subscription is a resource of the NEF the AF can retrieve */
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_GET, SUBSCS, sub ? sub->res_id : "x", NULL);
+    CHECK_INT(200, sent.status);
+    CHECK_STR(sub ? sub->res_id : "", rows_json_string(sent.body, "subscriptionId"));
+    if (uri)
+        ogs_free(uri);
+    s_reset();
+}
+
+/* ---------------------------------------------------------------- the errors of the creation */
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.3: “On failure or if the NEF receives an error responsefrom the PCF or the MB-SMF, the NEF shall take proper error handling actions, as specified in clause 5.20.7, and respond to the AF with an appropriate error status code.”
+ * An error response of the PCF or the MB-SMF is answered to the AF with its status code and its ProblemDetails, where the cause is
+ * one the API of the NEF names differently it is the API's, and a session whose creation failed is not kept.
+ */
+static void test_662903c0caf3_an_error_of_the_pcf_or_the_mbsmf_is_answered_to_the_af(void)
+{
+    nef_res_t *res = NULL;
+    char *id = NULL;
+
+    s_reset();
+    nef_self()->mbs_policy_authorization = true;
+    rows_clear_out();
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsServInfo\":" SERV_INFO));
+    res = out.res;
+    id = res ? ogs_strdup(res->res_id) : NULL;
+    s_ans(403, NULL, "{\"status\":403,\"cause\":\"MBS_SERVICE_INFO_NOT_AUTHORIZED\"}");
+    CHECK_INT(403, sent.status);
+    CHECK_STR("MBS_SERVICE_INFO_NOT_AUTHORIZED", rows_json_string(sent.body, "cause"));
+    CHECK(id && nef_res_find(NEF_RES_MBS_SESSION, id) == NULL);
+    if (id)
+        ogs_free(id);
+
+    s_reset();
+    rows_clear_out();
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(""));
+    res = out.res;
+    id = res ? ogs_strdup(res->res_id) : NULL;
+    s_ans(400, NULL, "{\"status\":400,\"cause\":\"FILTER_RESTRICTIONS_NOT_RESPECTED\"}");
+    CHECK_INT(400, sent.status);
+    CHECK_STR("FILTER_RESTRICTIONS_NOT_OBSERVED", rows_json_string(sent.body, "cause"));
+    CHECK(id && nef_res_find(NEF_RES_MBS_SESSION, id) == NULL);
+    if (id)
+        ogs_free(id);
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “On failure or if the NEF receives an error code from the PCF, the NRF or the MB-SMF, the NEF shall take proper error handling actions, as specified in clause 5.20.7, and respond to the AF with an appropriate error status code.”
+ * When the MB-SMF refuses the creation after the PCF created the context and the NEF allocated the TMGI, the AF is answered with the
+ * error, and what the NEF did before is released: the context at the PCF is deleted and the TMGI is deallocated at the MB-SMF.
+ */
+static void test_949c4f0c0412_the_failed_creation_releases_the_context_and_the_tmgi(void)
+{
+    s_reset();
+    nef_self()->mbs_policy_authorization = true;
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsServInfo\":" SERV_INFO));
+    s_ans(201, PCF_LOC, "{" SESSION_ID ",\"mbsServInfo\":" SERV_INFO "}");
+    CHECK_INT(2, out.requests);
+    s_ans(500, NULL, "{\"status\":500,\"cause\":\"SYSTEM_FAILURE\"}");
+    CHECK_INT(500, sent.status);
+    CHECK_INT(3, out.requests);
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_DELETE, out.method);
+    CHECK_STR("contexts", out.res0);
+    CHECK_STR("ctx-1", out.res1);
+
+    s_reset();
+    nef_self()->mbs_policy_authorization = true;
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL,
+            "{\"afId\":\"af-1\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,\"mbsServInfo\":" SERV_INFO "}}");
+    s_ans(200, NULL, "{\"tmgiList\":[" TMGI "],\"expirationTime\":\"2030-01-01T00:00:00Z\"}");
+    s_ans(201, PCF_LOC, "{" SESSION_ID ",\"mbsServInfo\":" SERV_INFO "}");
+    CHECK_INT(3, out.requests);
+    s_ans(500, NULL, "{\"status\":500,\"cause\":\"SYSTEM_FAILURE\"}");
+    CHECK_INT(500, sent.status);
+    CHECK_INT(5, out.requests);
+    CHECK_STR("nmbsmf-tmgi", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_DELETE, out.method);
+    CHECK_HAS(out.query, "000001");
+    s_reset();
+}
+
+/* ---------------------------------------------------------------- the modification */
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.3: “At the reception of this HTTP PATCH request for MBS session modification”
+ * The modification of the session is requested at the MB-SMF with the Nmbsmf_MBSSession API, directly when the NEF did not
+ * interact with the PCF, and after the PCF has authorized the new service information when it did.
+ */
+static void test_c3c48420cd2e_the_nef_modifies_the_session_at_the_mbsmf(void)
+{
+    nef_res_t *res = NULL;
+    static const char patch[] = "[{\"op\":\"replace\",\"path\":\"/serviceType\",\"value\":\"BROADCAST\"}]";
+
+    s_reset();
+    res = create_direct(AF_CREATE(""), MBSMF_ANSWER(""));
+    CHECK(res != NULL);
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_PATCH, res->res_id, NULL, patch);
+    CHECK_INT(1, out.requests);
+    CHECK_STR("nmbsmf-mbssession", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PATCH, out.method);
+    CHECK_STR("mbs-sessions", out.res0);
+    CHECK_STR("s-1", out.res1);
+    CHECK_STR("application/json-patch+json", out.content_type);
+    CHECK_JSON(patch, out.body);
+
+    /* with the PCF: it authorizes the new service information first */
+    s_reset();
+    res = create_with_pcf();
+    CHECK(res != NULL);
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_PATCH, res->res_id, NULL,
+            "[{\"op\":\"replace\",\"path\":\"/mbsServInfo\",\"value\":" SERV_INFO_2 "}]");
+    CHECK_INT(1, out.requests);
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    s_ans(200, NULL, "{}");
+    CHECK_INT(2, out.requests);
+    CHECK_STR("nmbsmf-mbssession", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PATCH, out.method);
+    CHECK_STR("s-1", out.res1);
+    s_reset();
+}
+
+/*
+ * TS 29.513 V19.7.0 clause 5.7.3.1: “The MBS Policy Association Modification procedure may be initiated by the AF/NEF/MBSF.”
+ * TS 29.537 V19.3.0 clause 6.2.3.3.3.2: “This method enables an NF service consumer (e.g. NEF, MBSF, AF) to request the modification of an existing "Individual MBS Application Session Context" resource at the PCF.”
+ * The NEF initiates the modification of the MBS policy association at the PCF: the new service information of the AF goes to the
+ * PCF as a PATCH on the context the NEF created, as a merge patch with what changed in the service information (the attribute the
+ * AF changed, not the attributes that stay).
+ */
+static void test_346e2d486351_the_nef_modifies_the_application_session_context_at_the_pcf(void)
+{
+    nef_res_t *res = NULL;
+
+    s_reset();
+    res = create_with_pcf();
+    CHECK(res != NULL);
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_PATCH, res->res_id, NULL,
+            "[{\"op\":\"replace\",\"path\":\"/mbsServInfo\",\"value\":" SERV_INFO_2 "}]");
+    CHECK_INT(1, out.requests);
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PATCH, out.method);
+    CHECK_STR("contexts", out.res0);
+    CHECK_STR("ctx-1", out.res1);
+    CHECK_STR(OGS_SBI_CONTENT_MERGE_PATCH_TYPE, out.content_type);
+    CHECK_JSON("{\"mbsServInfo\":{\"mbsSessionAmbr\":\"2 Mbps\"}}", out.body);
+    CHECK_INT(0, sent.answers);
+    s_reset();
+}
+
+static void test_26f5f83298ca_the_modification_of_the_policy_association_is_initiated_by_the_nef(void)
+{
+    nef_res_t *res = NULL;
+
+    s_reset();
+    res = create_with_pcf();
+    rows_clear();
+    /* a modification that does not touch the service information is not one of the policy association */
+    s_req(OGS_SBI_HTTP_METHOD_PATCH, res->res_id, NULL, "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"ACTIVE\"}]");
+    CHECK_INT(1, out.requests);
+    CHECK_STR("nmbsmf-mbssession", out.service_name);
+
+    /* one that does is initiated by the NEF at the PCF */
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_PATCH, res->res_id, NULL,
+            "[{\"op\":\"replace\",\"path\":\"/mbsServInfo\",\"value\":" SERV_INFO_2 "}]");
+    CHECK_INT(1, out.requests);
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PATCH, out.method);
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.3: “At the reception of this HTTP PATCH request for MBS session modification”
+ * When the PCF returns the indication that it shall be contacted within 'contactPcfInd', the NEF relays the indication to the
+ * MB-SMF within the modification; without it the modification goes as the AF gave it.
+ */
+static void test_f087fe965549_the_contact_pcf_indication_is_relayed_to_the_mbsmf(void)
+{
+    nef_res_t *res = NULL;
+    static const char patch[] = "[{\"op\":\"replace\",\"path\":\"/mbsServInfo\",\"value\":" SERV_INFO_2 "}]";
+
+    s_reset();
+    res = create_with_pcf();
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_PATCH, res->res_id, NULL, patch);
+    s_ans(200, NULL, "{\"contactPcfInd\":true}");
+    CHECK_INT(2, out.requests);
+    CHECK_STR("nmbsmf-mbssession", out.service_name);
+    CHECK_HAS(out.body, "{\"op\":\"add\",\"path\":\"/contactPcfInd\",\"value\":true}");
+    CHECK_HAS(out.body, "/mbsServInfo");
+
+    s_ans(204, NULL, NULL);
+    CHECK_INT(204, sent.status);
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_PATCH, res->res_id, NULL, patch);
+    s_ans(200, NULL, "{}");
+    CHECK_LACKS(out.body, "contactPcfInd");
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.3: “For a multicast MBS session, the "activityStatus" attribute may also be modified.”
+ * For a multicast session the 'activityStatus' attribute may also be modified: the modification the AF requests reaches the MB-SMF.
+ */
+static void test_2c1a7ac00340_the_activity_status_of_a_multicast_session_is_modified_at_the_mbsmf(void)
+{
+    nef_res_t *res = NULL;
+    static const char patch[] = "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"ACTIVE\"}]";
+
+    s_reset();
+    res = create_direct("{\"afId\":\"af-1\",\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"mbsSessionId\":{\"ssm\":{\"destIpAddr\":"
+            "{\"ipv4Addr\":\"232.1.1.1\"}}},\"activityStatus\":\"INACTIVE\"}}",
+            "{\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"mbsSessionId\":{\"ssm\":{\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}}}}");
+    CHECK(res != NULL);
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_PATCH, res->res_id, NULL, patch);
+    CHECK_INT(1, out.requests);
+    CHECK_STR("nmbsmf-mbssession", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PATCH, out.method);
+    CHECK_STR("s-1", out.res1);
+    CHECK_JSON(patch, out.body);
+    s_ans(204, NULL, NULL);
+    CHECK_INT(204, sent.status);
+    s_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.3: “Upon reception of a successful response from the MB-SMF and successful MBS session modification, the NEF shall return a Nnef_MBSSession_Update response with an”
+ * After the MB-SMF modified the session the NEF answers 204; with the ReducedMbsServArea feature supported and the updated area
+ * only partially accepted (the MB-SMF reduced it) it answers 200 with the reduced area within the MbsSessionUpdateResp, and 204
+ * where the area was fully accepted or the AF did not negotiate the feature.
+ */
+static void test_c72bc0256457_the_update_is_answered_204_or_200_with_the_reduced_area(void)
+{
+    nef_res_t *res = NULL;
+    static const char patch[] = "[{\"op\":\"replace\",\"path\":\"/mbsServiceArea\",\"value\":{\"taiList\":"
+        "[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"},{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},"
+        "\"tac\":\"000002\"}]}}]";
+    static const char reduced[] = "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":"
+        "[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}]}}}";
+
+    /* the feature negotiated: fully accepted, 204; reduced, 200 with the area */
+    s_reset();
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL,
+            "{\"afId\":\"af-1\",\"suppFeat\":\"2\",\"mbsSession\":{\"serviceType\":\"BROADCAST\"," SESSION_ID "}}");
+    res = out.res;
+    s_ans(201, MBSMF_LOC, MBSMF_ANSWER(""));
+    CHECK(res != NULL);
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_PATCH, res->res_id, NULL, patch);
+    s_ans(204, NULL, NULL);
+    CHECK_INT(204, sent.status);
+    CHECK(sent.body == NULL);
+
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_PATCH, res->res_id, NULL, patch);
+    s_ans(200, NULL, reduced);
+    CHECK_INT(200, sent.status);
+    CHECK_JSON("{\"reducedMbsServArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}]}}", sent.body);
+
+    /* the feature not negotiated: the AF is not told */
+    s_reset();
+    res = create_direct(AF_CREATE(""), MBSMF_ANSWER(""));
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_PATCH, res->res_id, NULL, patch);
+    s_ans(200, NULL, reduced);
+    CHECK_INT(204, sent.status);
+    CHECK(sent.body == NULL);
+    s_reset();
+}
+
+static void test_fd59ec1a9ec9_the_partly_accepted_area_is_answered_200_with_the_update_response(void)
+{
+    nef_res_t *res = NULL;
+
+    s_reset();
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL,
+            "{\"afId\":\"af-1\",\"suppFeat\":\"2\",\"mbsSession\":{\"serviceType\":\"BROADCAST\"," SESSION_ID "}}");
+    res = out.res;
+    s_ans(201, MBSMF_LOC, MBSMF_ANSWER(""));
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_PATCH, res->res_id, NULL,
+            "[{\"op\":\"replace\",\"path\":\"/mbsServiceArea\",\"value\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},"
+            "\"tac\":\"000001\"},{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000002\"}]}}]");
+    s_ans(200, NULL, "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":"
+            "[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000002\"}]}}}");
+    CHECK_INT(200, sent.status);
+    CHECK_HAS(sent.body, "\"reducedMbsServArea\"");
+    CHECK_HAS(sent.body, "\"tac\":\"000002\"");
+    CHECK_LACKS(sent.body, "\"tac\":\"000001\"");
+    s_reset();
+}
+
+/* ---------------------------------------------------------------- the deletion */
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.3.4: “At the reception of this HTTP DELETE request for MBS session deletion”
+ * When the NEF interacted with the PCF at the creation, a deletion request makes the NEF delete the MBS Application Session Context
+ * at the PCF, and then request the deletion of the MBS session at the MB-SMF.
+ */
+static void test_63f6979fb23a_the_deletion_removes_the_context_at_the_pcf_and_then_the_session_at_the_mbsmf(void)
+{
+    nef_res_t *res = NULL;
+    char *id = NULL;
+
+    s_reset();
+    res = create_with_pcf();
+    id = ogs_strdup(res->res_id);
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    CHECK_INT(1, out.requests);
+    CHECK_STR("npcf-mbspolicyauth", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_DELETE, out.method);
+    CHECK_STR("contexts", out.res0);
+    CHECK_STR("ctx-1", out.res1);
+    CHECK_INT(0, sent.answers);
+
+    s_ans(204, NULL, NULL);
+    CHECK_INT(2, out.requests);
+    CHECK_STR("nmbsmf-mbssession", out.service_name);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_DELETE, out.method);
+    CHECK_STR("s-1", out.res1);
+    CHECK_INT(0, sent.answers);
+
+    s_ans(204, NULL, NULL);
+    CHECK_INT(204, sent.status);
+    CHECK(nef_res_find(NEF_RES_MBS_SESSION, id) == NULL);
+    ogs_free(id);
+    s_reset();
+}
+
 int main(void)
 {
     if (rows_setup() != OGS_OK) {
@@ -667,8 +1062,20 @@ int main(void)
     test_803b1102745b_the_area_session_id_of_the_mbsmf_is_in_the_created_session();
     test_f1cea8d69269_the_ingress_tunnel_address_of_the_mbsmf_is_in_the_created_session();
     test_822883ab03a0_the_event_list_of_the_mbsmf_is_in_the_creation_response();
+    test_8cf3c0c9f43c_the_reduced_area_is_in_the_creation_response_with_the_feature();
+    test_2a834d1fffa1_the_nef_creates_the_subscription_with_the_session();
+    test_662903c0caf3_an_error_of_the_pcf_or_the_mbsmf_is_answered_to_the_af();
+    test_949c4f0c0412_the_failed_creation_releases_the_context_and_the_tmgi();
 
+    test_c3c48420cd2e_the_nef_modifies_the_session_at_the_mbsmf();
+    test_346e2d486351_the_nef_modifies_the_application_session_context_at_the_pcf();
+    test_26f5f83298ca_the_modification_of_the_policy_association_is_initiated_by_the_nef();
+    test_f087fe965549_the_contact_pcf_indication_is_relayed_to_the_mbsmf();
+    test_2c1a7ac00340_the_activity_status_of_a_multicast_session_is_modified_at_the_mbsmf();
+    test_c72bc0256457_the_update_is_answered_204_or_200_with_the_reduced_area();
+    test_fd59ec1a9ec9_the_partly_accepted_area_is_answered_200_with_the_update_response();
 
+    test_63f6979fb23a_the_deletion_removes_the_context_at_the_pcf_and_then_the_session_at_the_mbsmf();
 
 
     rows_teardown();
