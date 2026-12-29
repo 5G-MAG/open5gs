@@ -1341,6 +1341,8 @@ static void test_fa10d034aa90_the_collection_takes_post_and_get_only(void)
 
     CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
     if (array) cJSON_Delete(array);
+    call(OGS_SBI_HTTP_METHOD_PATCH, NULL, "{\"pcfFqdn\":\"x.example\"}", NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, reply.status);
     call(OGS_SBI_HTTP_METHOD_DELETE, NULL, NULL, NULL, NULL);
     CHECK_INT(OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, reply.status);
 }

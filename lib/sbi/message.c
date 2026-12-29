@@ -4216,8 +4216,12 @@ static int parse_json(ogs_sbi_message_t *message,
                             OpenAPI_list_add(message->PcfMbsBindingList, binding);
                         }
                     }
-                } else if (message->res_status == 0 ||
+                } else if ((message->res_status == 0 && message->h.method &&
+                        !strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) ||
                         message->res_status == OGS_SBI_HTTP_STATUS_CREATED) {
+                    /* Only the POST request of the collection has the PcfMbsBinding as its body; the other methods are
+                     * not supported by the collection and are rejected with 405 Method Not Allowed by the BSF.
+                     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
                     message->PcfMbsBinding =
                         OpenAPI_pcf_mbs_binding_parseFromJSON(item);
                     if (!message->PcfMbsBinding) {
