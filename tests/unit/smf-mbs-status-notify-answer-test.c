@@ -33,6 +33,7 @@ bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_
 
 /* what the MB-SMF answered last: the status, whether the answer has a body, and the status of an error if it sent one */
 static int answered_status, error_status;
+static char error_cause[64];
 static bool answered_with_body;
 
 bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
@@ -51,7 +52,7 @@ bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_
     (void)message;
     (void)title;
     (void)detail;
-    (void)cause;
+    snprintf(error_cause, sizeof(error_cause), "%s", cause ? cause : "");
     error_status = status;
     return true;
 }
@@ -138,17 +139,20 @@ static int smf_context_setup(void)
     return OGS_OK;
 }
 
-/* The notification \p json of the AMF, handled by the MB-SMF as the server hands it over (the callback resource, entry of the AMF unknown) */
-static void smf_receives(const char *json)
+/* The notification \p json of the AMF, handled by the MB-SMF as the server hands it over (the callback resource; \p entry is the end of
+ * the notification URI, the entry of the AMF, NULL for none) */
+static void smf_receives_at(const char *json, char *entry)
 {
     ogs_sbi_message_t message;
     cJSON *item = cJSON_Parse(json);
 
     memset(&message, 0, sizeof(message));
+    message.h.resource.component[1] = entry;
     message.ContextStatusNotification = item ? OpenAPI_context_status_notification_parseFromJSON(item) : NULL;
     CHECK(message.ContextStatusNotification != NULL);
     answered_status = 0;
     error_status = 0;
+    error_cause[0] = '\0';
     answered_with_body = false;
     if (message.ContextStatusNotification)
         smf_namf_handle_mbs_broadcast_context_status_notify((ogs_sbi_stream_t *)&message, &message);
@@ -156,6 +160,11 @@ static void smf_receives(const char *json)
         OpenAPI_context_status_notification_free(message.ContextStatusNotification);
     if (item)
         cJSON_Delete(item);
+}
+
+static void smf_receives(const char *json)
+{
+    smf_receives_at(json, NULL);
 }
 
 /*
@@ -193,6 +202,56 @@ static void test_965d38b04050_d0b2666c06f2_a_notification_without_a_transport_re
     smf_mbs_sess_release(mbs_sess);
 }
 
+/*
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “The notification request is rejected because the callback URI still exists in the receiver of the notification, but the specific resource context identified within the notification content is not found in the NF service consumer.”
+ *
+ * An AMF that tells that it took a context over (AMF_CHANGE) is answered 400 RESOURCE_CONTEXT_NOT_FOUND when the MBS session has no
+ * entry for the context any more, as the MB-SMF replaced it; with the entry, 204.
+ */
+static void test_an_amf_change_about_a_replaced_context_is_refused(void)
+{
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    smf_mbs_sess_t *mbs_sess;
+    smf_mbs_amf_t *amf;
+    char json[400], entry[16];
+
+    CHECK(tmgi != NULL);
+    if (!tmgi)
+        return;
+    mbs_sess = smf_mbs_sess_create(tmgi, true, NULL, "BROADCAST", NULL, NULL, false, NULL);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    amf = smf_mbs_sess_amf_add(mbs_sess);
+    CHECK(amf != NULL);
+    snprintf(json, sizeof(json), "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},"
+            "\"operationEvents\":[{\"opEventType\":\"AMF_CHANGE\",\"amfId\":\"22222222-2222-2222-2222-222222222222\"}]}",
+            tmgi->mbs_service_id);
+
+    /* the entry that the notification URI names is not there any more */
+    snprintf(entry, sizeof(entry), "%u", amf ? amf->id + 1000 : 1000);
+    smf_receives_at(json, entry);
+    CHECK(answered_status == 0);
+    CHECK(error_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(!strcmp(error_cause, "RESOURCE_CONTEXT_NOT_FOUND"));
+
+    /* the entry is there */
+    if (amf) {
+        snprintf(entry, sizeof(entry), "%u", amf->id);
+        smf_receives_at(json, entry);
+        CHECK(answered_status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        CHECK(error_status == 0);
+    }
+
+    /* a notification that is not about an AMF change is no concern of the entry */
+    snprintf(json, sizeof(json), "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},"
+            "\"operationStatus\":\"MBS_SESSION_START_COMPLETE\"}", tmgi->mbs_service_id);
+    smf_receives_at(json, NULL);
+    CHECK(answered_status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+
+    smf_mbs_sess_release(mbs_sess);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -202,6 +261,7 @@ int main(void)
     }
 
     test_965d38b04050_d0b2666c06f2_a_notification_without_a_transport_request_is_answered_204_without_content();
+    test_an_amf_change_about_a_replaced_context_is_refused();
 
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

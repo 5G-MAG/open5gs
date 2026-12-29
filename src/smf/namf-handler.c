@@ -637,6 +637,16 @@ static void handle_ngran_failure_event(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *
     }
 }
 
+static bool tells_amf_change(const OpenAPI_context_status_notification_t *notification)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    OpenAPI_list_for_each(notification->operation_events, node)
+        if (node->data && ((OpenAPI_operation_event_t *)node->data)->op_event_type == OpenAPI_op_event_type_AMF_CHANGE)
+            return true;
+    return false;
+}
+
 /*
  * BUG FIX: this receiving-side handler and its own callback resource
  * (OGS_SBI_RESOURCE_NAME_MBS_CONTEXT_STATUS_NOTIFY, smf-sm.c's own dispatch case) did not previously exist
@@ -750,6 +760,18 @@ bool smf_namf_handle_mbs_broadcast_context_status_notify(
          * Namf_MBSBroadcast_ContextStatusNotify requests to the MB-SMF") */
         take_amf_answer(mbs_sess, amf, ContextStatusNotification->operation_status,
                 ContextStatusNotification->n2_mbs_sm_info_list, recvmsg);
+
+    /* An AMF took over a context that the MB-SMF had replaced in the meantime. TS 29.500 V19.7.1 table 5.2.7.2-1: “The notification request is rejected because the callback URI
+     * still exists in the receiver of the notification, but the specific resource context identified within the notification content
+     * is not found in the NF service consumer.” */
+    if (!amf && tells_amf_change(ContextStatusNotification)) {
+        ogs_warn("MBS Broadcast ContextStatusNotify: an AMF took over a context that the MBS session mbsSessionRef[%s] does not have "
+                "any more", mbs_sess->mbs_session_ref);
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                "The broadcast MBS session context has been replaced", NULL, "RESOURCE_CONTEXT_NOT_FOUND"));
+        return false;
+    }
 
     /* operationEvents (TS 29.518 V18.14.0 table 6.5.6.2.4-1): "This IE may be present to report a list of operation
      * events related to the Broadcast MBS Session, e.g., when the Broadcast MBS Session is released in one of
