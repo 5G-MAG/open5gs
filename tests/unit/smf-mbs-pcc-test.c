@@ -498,7 +498,7 @@ static const char *const rules_decision =
     "\"preemptVuln\":\"NOT_PREEMPTABLE\"}},"
     "\"qos-2\":{\"mbsQosId\":\"qos-2\",\"5qi\":5}}}";
 
-static void test_617fb3b6bdc9_f457b5b9e75d_85587a880cd0_rules_are_bound_to_qos_flows(void)
+static void test_617fb3b6bdc9_f457b5b9e75d_85587a880cd0_998b8f693769_rules_are_bound_to_qos_flows(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_mbs_pcc_result_t result;
@@ -2154,7 +2154,7 @@ int main(void)
         return 2;
     }
 
-    test_617fb3b6bdc9_f457b5b9e75d_85587a880cd0_rules_are_bound_to_qos_flows();
+    test_617fb3b6bdc9_f457b5b9e75d_85587a880cd0_998b8f693769_rules_are_bound_to_qos_flows();
     test_aa472398310e_d15bbecee33c_the_same_change_of_all_the_rules_of_a_flow_modifies_it();
     test_03368f7b5989_617fb3b6bdc9_a_rule_with_other_parameters_is_bound_again();
     test_63af1fff6a0b_ea1e84d47a45_a_removed_rule_leaves_its_flow_and_the_last_one_deletes_it();

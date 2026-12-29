@@ -467,6 +467,96 @@ static void test_c589b1b78d9e_the_504_for_a_pcf_that_does_not_answer_names_its_c
     sent_clear();
 }
 
+/* What the MB-SMF gave to ogs_sbi_server_send_response for the consumer of the MBS session */
+static struct {
+    int answers;
+    int status;
+    char *content;
+    char *content_type;
+} problem_reply;
+
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    const char *type = ogs_sbi_header_get(response->http.headers, OGS_SBI_CONTENT_TYPE);
+
+    (void)stream;
+    if (problem_reply.content) ogs_free(problem_reply.content);
+    if (problem_reply.content_type) ogs_free(problem_reply.content_type);
+    memset(&problem_reply, 0, sizeof(problem_reply));
+    problem_reply.answers = 1;
+    problem_reply.status = response->status;
+    if (response->http.content) problem_reply.content = ogs_strdup(response->http.content);
+    if (type) problem_reply.content_type = ogs_strdup(type);
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+/*
+ * TS 29.532 V19.3.0 Table 6.2.6.2.23-1: “accMbsServiceInfo | AcceptableMbsServInfo | O | 0..1 | MBS Service Information that can be accepted by the PCF |” (case cecd130bb1fb)
+ * The rejection that the MB-SMF sends to its consumer when the PCF did not authorize the service information carries what the PCF
+ * can accept: the ProblemDetails has the status and the cause and the accMbsServiceInfo member, with the AcceptableMbsServInfo of
+ * the PCF as it came, and the content type of a problem.
+ */
+static void test_cecd130bb1fb_the_rejection_carries_the_acceptable_service_information_of_the_pcf(void)
+{
+    smf_mbs_pcf_answer_t answer;
+    cJSON *acceptable = cJSON_Parse("{\"accMaxMbsBw\":\"1000000 bps\"}"), *json, *member;
+    int dummy_stream = 0;
+
+    memset(&answer, 0, sizeof(answer));
+    answer.outcome = SMF_MBS_PCF_OUTCOME_REJECT;
+    answer.status = OGS_SBI_HTTP_STATUS_FORBIDDEN;
+    answer.cause = "MBS_SERVICE_INFO_NOT_AUTHORIZED";
+    answer.title = "Forbidden";
+    memset(&problem_reply, 0, sizeof(problem_reply));
+    smf_mbs_pcf_send_error((ogs_sbi_stream_t *)&dummy_stream, &answer, "the PCF did not authorize it", acceptable);
+    CHECK(problem_reply.answers == 1);
+    CHECK(problem_reply.status == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK_STR(OGS_SBI_CONTENT_PROBLEM_TYPE, problem_reply.content_type);
+    json = problem_reply.content ? cJSON_Parse(problem_reply.content) : NULL;
+    CHECK(json != NULL);
+    member = json ? cJSON_GetObjectItemCaseSensitive(json, "cause") : NULL;
+    CHECK_STR("MBS_SERVICE_INFO_NOT_AUTHORIZED", cJSON_IsString(member) ? member->valuestring : NULL);
+    member = json ? cJSON_GetObjectItemCaseSensitive(json, "accMbsServiceInfo") : NULL;
+    CHECK(cJSON_IsObject(member));
+    CHECK_STR("1000000 bps", member && cJSON_GetObjectItemCaseSensitive(member, "accMaxMbsBw") ?
+            cJSON_GetObjectItemCaseSensitive(member, "accMaxMbsBw")->valuestring : NULL);
+    if (json) cJSON_Delete(json);
+    cJSON_Delete(acceptable);
+}
+
+/*
+ * TS 29.513 V19.7.0 clause 8.6.1: “PCF discovery and selection functionality is implemented in the MB-SMF and follows the principles described in 3GPP TS 23.501 [2], clause 6.3.1. The MB-SMF uses the PCF services for the handling of the MBS session.” (case eb983b9789dd)
+ * The MB-SMF selects the PCF of the MBS session by discovery at the NRF, the default, or by its configuration: with the PCF
+ * of the operator named, the request of the PCF operation goes to its apiRoot, and a selection that cannot be used is refused.
+ */
+static void test_eb983b9789dd_the_mb_smf_selects_the_pcf_by_discovery_or_by_configuration(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_with_policy();
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(!smf_mbs_pcf_configure_local("local", NULL));
+    CHECK(!smf_mbs_pcf_configure_local("elsewhere", "http://127.0.0.1:7791"));
+    CHECK(smf_mbs_pcf_configure_local("local", "http://127.0.0.1:7791"));
+    CHECK(send_report(mbs_sess));
+    CHECK_STR("npcf-mbspolicycontrol", sent[0].service);
+    CHECK(sent[0].port == 7791);
+    mbs_sess->pcf_pending = 0;
+    CHECK(smf_mbs_pcf_configure_local("nrf", NULL));
+    send_report(mbs_sess);
+    {
+        int i;
+
+        for (i = 0; i < num_sent; i++)
+            CHECK(sent[i].port != 7791);
+    }
+    sent_clear();
+    smf_mbs_sess_release(mbs_sess);
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -475,6 +565,8 @@ int main(void)
     }
 
     test_c9adc933e81e_the_pcf_is_locally_configured();
+    test_cecd130bb1fb_the_rejection_carries_the_acceptable_service_information_of_the_pcf();
+    test_eb983b9789dd_the_mb_smf_selects_the_pcf_by_discovery_or_by_configuration();
     test_c64f90fdfbb2_the_mb_smf_retrieves_the_individual_mbs_policy();
     test_c64f90fdfbb2_the_retrieval_after_a_timeout_is_configured();
     test_c589b1b78d9e_the_504_for_a_pcf_that_does_not_answer_names_its_cause();

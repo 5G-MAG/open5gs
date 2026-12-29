@@ -408,6 +408,7 @@ smf_mbs_pcf_local_unit_exe = executable('smf-mbs-pcf-local',
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
     link_args : ['-Wl,--wrap=ogs_sbi_send_request_to_client',
                  '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_response',
                  '-Wl,--wrap=ogs_sbi_id_from_stream',
                  '-Wl,--wrap=ogs_sbi_stream_find_by_id'],
     dependencies : libsmf_dep)

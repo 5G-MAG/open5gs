@@ -14506,6 +14506,199 @@ static void test_tmgi_expiry_releases_its_sessions(void)
     ogs_free(live_id.mbs_service_id);
 }
 
+/* The rows of the contact indication and of the Create of the MBS Policy Association, as the MB-SMF acts on them */
+
+/*
+ * TS 29.532 V19.3.0 Table 6.2.6.2.4-1: “contactPcfInd | boolean | O | 0..1 | Indicates whether the PCF shall be contacted or not, i.e.: - "true" means that the PCF shall be contacted; and - "false" means that the PCF shall not be contacted. When this attribute is not present, the default value is "false". This attribute may only be present in an MBS Session update request. |” (case 34b92d001c84)
+ * An Update with contactPcfInd false does not go to the PCF, also when it has new MBS service information; true does.
+ */
+static void test_34b92d001c84_a_false_indication_means_that_the_pcf_is_not_contacted(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    const char *new_info = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}";
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(smf_mbs_policy_control_configure("true", "reject"));
+    mbs_sess->pcf_policy_id = ogs_strdup("42");
+    CHECK(!wanted_with(mbs_sess, "/contactPcfInd", "false", NULL, NULL));
+    CHECK(!wanted_with(mbs_sess, "/mbsServInfo", new_info, "/contactPcfInd", "false"));
+    CHECK(wanted_with(mbs_sess, "/contactPcfInd", "true", NULL, NULL));
+    CHECK(smf_mbs_policy_control_configure(NULL, NULL));
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/*
+ * TS 29.532 V19.3.0 Table 6.2.6.2.4-1: “contactPcfInd | boolean | O | 0..1 | Indicates whether the PCF shall be contacted or not, i.e.: - "true" means that the PCF shall be contacted; and - "false" means that the PCF shall not be contacted. When this attribute is not present, the default value is "false". This attribute may only be present in an MBS Session update request. |” (case 6259e482cfad)
+ * The indication says whether the PCF is contacted: true gives the Update to the PCF, false does not, and an Update that has no
+ * indication and nothing for the PCF (the MBS service area only) does not either.
+ */
+static void test_6259e482cfad_the_indication_says_whether_the_pcf_is_contacted(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(smf_mbs_policy_control_configure("true", "reject"));
+    mbs_sess->pcf_policy_id = ogs_strdup("42");
+    CHECK(wanted_with(mbs_sess, "/contactPcfInd", "true", NULL, NULL));
+    CHECK(!wanted_with(mbs_sess, "/contactPcfInd", "false", NULL, NULL));
+    CHECK(!wanted_with(mbs_sess, "/mbsServiceArea", area_1_text, NULL, NULL));
+    CHECK(smf_mbs_policy_control_configure(NULL, NULL));
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/*
+ * TS 29.532 V19.3.0 Table 6.2.6.2.4-1: “contactPcfInd | boolean | O | 0..1 | Indicates whether the PCF shall be contacted or not, i.e.: - "true" means that the PCF shall be contacted; and - "false" means that the PCF shall not be contacted. When this attribute is not present, the default value is "false". This attribute may only be present in an MBS Session update request. |” (case c0e19bf8ed08)
+ * An Update with contactPcfInd true is given to the PCF when the session has an MBS Policy Association, and not when the MB-SMF has
+ * none or is not set to use a PCF.
+ */
+static void test_c0e19bf8ed08_a_true_indication_means_that_the_pcf_is_contacted(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(smf_mbs_policy_control_configure("true", "reject"));
+    CHECK(!wanted_with(mbs_sess, "/contactPcfInd", "true", NULL, NULL));
+    mbs_sess->pcf_policy_id = ogs_strdup("42");
+    CHECK(wanted_with(mbs_sess, "/contactPcfInd", "true", NULL, NULL));
+    CHECK(smf_mbs_policy_control_configure("false", NULL));
+    CHECK(!wanted_with(mbs_sess, "/contactPcfInd", "true", NULL, NULL));
+    CHECK(smf_mbs_policy_control_configure(NULL, NULL));
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/*
+ * TS 29.532 V19.3.0 Table 6.2.6.2.4-1: “contactPcfInd | boolean | O | 0..1 | Indicates whether the PCF shall be contacted or not, i.e.: - "true" means that the PCF shall be contacted; and - "false" means that the PCF shall not be contacted. When this attribute is not present, the default value is "false". This attribute may only be present in an MBS Session update request. |” (case 795ff514b9ad)
+ * TS 29.532 V19.3.0 Table 6.2.6.2.4-1: “contactPcfInd | boolean | O | 0..1 | Indicates whether the PCF shall be contacted or not, i.e.: - "true" means that the PCF shall be contacted; and - "false" means that the PCF shall not be contacted. When this attribute is not present, the default value is "false". This attribute may only be present in an MBS Session update request. |” (case 795ff514b9ad)
+ * The attribute is taken from the Update request of an MBS session: a boolean is applied, a value that is no boolean is an
+ * input error, and without the attribute the indication is false (the PCF is not contacted for it).
+ */
+static void test_795ff514b9ad_the_contact_indication_is_taken_from_the_update_request(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_update_t update;
+    const char *detail = NULL;
+    OpenAPI_list_t *items;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(smf_mbs_policy_control_configure("true", "reject"));
+    mbs_sess->pcf_policy_id = ogs_strdup("42");
+
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_add, "/contactPcfInd", NULL, "\"yes\""));
+    memset(&update, 0, sizeof(update));
+    CHECK(smf_mbs_sess_update_check(mbs_sess, items, &update, &detail, true) == SMF_MBS_UPDATE_ERROR_INPUT_PARAMETERS);
+    CHECK(detail != NULL && strstr(detail, "contactPcfInd") != NULL);
+    free_patch_items(items);
+
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_add, "/contactPcfInd", NULL, "true"));
+    memset(&update, 0, sizeof(update));
+    detail = NULL;
+    CHECK(smf_mbs_sess_update_check(mbs_sess, items, &update, &detail, false) == SMF_MBS_UPDATE_OK);
+    CHECK(mbs_sess->has_contact_pcf_ind && mbs_sess->contact_pcf_ind);
+    free_patch_items(items);
+
+    /* an Update without the attribute has no indication: the PCF is not contacted for the area */
+    CHECK(!wanted_with(mbs_sess, "/mbsServiceArea", area_1_text, NULL, NULL));
+    CHECK(smf_mbs_policy_control_configure(NULL, NULL));
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/*
+ * TS 23.247 V19.3.0 clause 7.1.1.7: “8. If the MB-SMF does not receive the indication that the PCF has to be contacted, the MB-SMF decides whether to interact with the PCF.” (case 90dd42edfd7e)
+ * The MB-SMF that received the indication contacts the PCF, and one that did not receive it decides to contact the PCF when the
+ * Update has new MBS service information; with neither, the PCF is not contacted.
+ */
+static void test_90dd42edfd7e_the_mb_smf_contacts_the_pcf_on_the_indication_or_on_its_own_decision(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    const char *new_info = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}";
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(smf_mbs_policy_control_configure("true", "reject"));
+    mbs_sess->pcf_policy_id = ogs_strdup("42");
+    CHECK(wanted_with(mbs_sess, "/contactPcfInd", "true", NULL, NULL));
+    CHECK(wanted_with(mbs_sess, "/mbsServInfo", new_info, NULL, NULL));
+    CHECK(!wanted_with(mbs_sess, "/mbsServiceArea", area_1_text, NULL, NULL));
+    CHECK(smf_mbs_policy_control_configure(NULL, NULL));
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/*
+ * TS 23.247 V19.3.0 clause 9.2.2.1: “At MBS Session establishment the NF Service Consumer, e.g. MB-SMF, requests the creation of a corresponding MBS Policy Association with the PCF by using Npcf_MBSPolicyControl_Create and provides relevant parameters about the MBS Session to the PCF.” (case 002302b75472)
+ * The MB-SMF asks for the MBS Policy Association of the session with a POST on the MBS Policies collection of the PCF; the request
+ * has the parameters of the session: the MBS session ID, and the MBS service information when the session has it.
+ */
+static void test_002302b75472_the_mb_smf_requests_the_creation_of_the_association_with_the_session_parameters(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_broadcast_session();
+    ogs_sbi_request_t *request;
+    cJSON *json;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    mbs_sess->mbs_serv_info_json = ogs_strdup("{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}");
+    request = smf_npcf_mbspolicycontrol_build_create(mbs_sess, NULL);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("POST", request->h.method);
+        CHECK_STR("npcf-mbspolicycontrol", request->h.service.name);
+        CHECK_STR("mbs-policies", request->h.resource.component[0]);
+        CHECK(request->h.resource.component[1] == NULL);
+        json = cJSON_Parse(request->http.content);
+        CHECK(json && cJSON_GetObjectItemCaseSensitive(json, "mbsSessionId") != NULL);
+        CHECK(json && cJSON_GetObjectItemCaseSensitive(json, "mbsServInfo") != NULL);
+        if (json) cJSON_Delete(json);
+        ogs_sbi_request_free(request);
+    }
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/*
+ * TS 29.532 V19.3.0 Table 6.2.6.2.4-1: “areaSessionPolicyId | AreaSessionPolicyId | C | 0..1 | This IE shall be present for a location-dependent MBS session if the AF/NEF/MBSF has obtained the Area Session Policy ID from the PCF (see clause 7.1.1.3 of 3GPP TS 23.247 [14]). When present, it shall contain the Area Session Policy ID assigned by the PCF to the location-dependent MBS session. |” (case 401ccc48f6c7)
+ * The Create of the association of a location-dependent MBS session has the Area Session Policy ID that the PCF assigned (and the
+ * feature that carries it); the one of a session that is not location-dependent has none.
+ */
+static void test_401ccc48f6c7_the_create_has_the_area_session_policy_id_of_a_location_dependent_session(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_broadcast_session();
+    ogs_sbi_request_t *request;
+    cJSON *json, *member;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    mbs_sess->location_dependent = true;
+    mbs_sess->area_session_id = 5;
+    mbs_sess->has_area_session_policy_id = true;
+    mbs_sess->area_session_policy_id = 7;
+    request = smf_npcf_mbspolicycontrol_build_create(mbs_sess, NULL);
+    CHECK(request != NULL);
+    if (request) {
+        json = cJSON_Parse(request->http.content);
+        member = json ? cJSON_GetObjectItemCaseSensitive(json, "areaSessPolId") : NULL;
+        CHECK(cJSON_IsNumber(member) && member->valueint == 7);
+        CHECK(json && cJSON_GetObjectItemCaseSensitive(json, "suppFeat") != NULL);
+        if (json) cJSON_Delete(json);
+        ogs_sbi_request_free(request);
+    }
+    mbs_sess->location_dependent = false;
+    mbs_sess->has_area_session_policy_id = false;
+    request = smf_npcf_mbspolicycontrol_build_create(mbs_sess, NULL);
+    CHECK(request != NULL);
+    if (request) {
+        json = cJSON_Parse(request->http.content);
+        CHECK(json && cJSON_GetObjectItemCaseSensitive(json, "areaSessPolId") == NULL);
+        if (json) cJSON_Delete(json);
+        ogs_sbi_request_free(request);
+    }
+    smf_mbs_sess_release(mbs_sess);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -14653,6 +14846,13 @@ int main(void)
     test_associated_session_id();
     test_intended_service_area();
     test_mbs_pcf_update();
+    test_34b92d001c84_a_false_indication_means_that_the_pcf_is_not_contacted();
+    test_6259e482cfad_the_indication_says_whether_the_pcf_is_contacted();
+    test_c0e19bf8ed08_a_true_indication_means_that_the_pcf_is_contacted();
+    test_795ff514b9ad_the_contact_indication_is_taken_from_the_update_request();
+    test_90dd42edfd7e_the_mb_smf_contacts_the_pcf_on_the_indication_or_on_its_own_decision();
+    test_002302b75472_the_mb_smf_requests_the_creation_of_the_association_with_the_session_parameters();
+    test_401ccc48f6c7_the_create_has_the_area_session_policy_id_of_a_location_dependent_session();
     test_mbs_pcf_release_continue();
     test_mbs_data_answer_in_every_session_state();
     test_mbs_data_answer_failed_or_late();
