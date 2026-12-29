@@ -29,6 +29,16 @@ extern "C" {
 int smf_gtp_open(void);
 void smf_gtp_close(void);
 
+/* An IPv6 packet that the UPF sent to the SMF for the session (a UE-to-CP flow): a Router Solicitation gets a Router Advertisement, an
+ * INFORMATION-REQUEST of DHCPv6 goes to the DHCPv6 relay agent. */
+void smf_gtp_handle_up2cp_packet(smf_sess_t *sess, ogs_pkbuf_t *pkbuf);
+
+/* The Router Advertisement for the Router Solicitation of a UE (source address ip6_dst), through the UPF of the session. */
+void smf_gtp_send_router_advertisement(smf_sess_t *sess, uint8_t *ip6_dst);
+
+/* An IPv6 packet of len bytes from the SMF to the UE of the session, through the UPF of the session (the CP-to-UP PDR). */
+int smf_gtp_send_ip6_packet_to_ue(smf_sess_t *sess, const uint8_t *ip6, size_t len);
+
 int smf_gtp1_send_create_pdp_context_response(
         smf_sess_t *sess, ogs_gtp_xact_t *xact);
 int smf_gtp1_send_delete_pdp_context_response(

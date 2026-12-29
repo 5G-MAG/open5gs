@@ -23,6 +23,7 @@
 #include "mbs-legs.h"
 #include "context.h"
 #include "gtp-path.h"
+#include "dhcp6-relay.h"
 #include "pfcp-path.h"
 #include "sbi-path.h"
 #include "mbs-nrf.h"
@@ -690,6 +691,35 @@ int smf_context_parse_config(void)
                             YAML_SCALAR_NODE);
                     self.mtu = atoi(ogs_yaml_iter_value(&smf_iter));
                     ogs_assert(self.mtu);
+                } else if (!strcmp(smf_key, "dhcp6")) {
+                    /* The external DHCPv6 server of the DN, to which the DHCP relay agent of the SMF forwards the INFORMATION-REQUEST
+                     * of a UE; `server` is required, `port` (547) is its port, `local` and `local_port` (547) the address and port from
+                     * which the relay talks to it. Without it the SMF does not relay.
+                     * Basis: 3GPP TS 29.561 V19.7.0, clause 10.2.4. */
+                    ogs_yaml_iter_t dhcp6_iter;
+                    const char *server = NULL, *local = NULL;
+                    uint16_t server_port = 0, local_port = 0;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &dhcp6_iter);
+                    while (ogs_yaml_iter_next(&dhcp6_iter)) {
+                        const char *dhcp6_key = ogs_yaml_iter_key(&dhcp6_iter);
+                        ogs_assert(dhcp6_key);
+                        if (!strcmp(dhcp6_key, "server")) {
+                            server = ogs_yaml_iter_value(&dhcp6_iter);
+                        } else if (!strcmp(dhcp6_key, "port")) {
+                            server_port = atoi(ogs_yaml_iter_value(&dhcp6_iter));
+                        } else if (!strcmp(dhcp6_key, "local")) {
+                            local = ogs_yaml_iter_value(&dhcp6_iter);
+                        } else if (!strcmp(dhcp6_key, "local_port")) {
+                            local_port = atoi(ogs_yaml_iter_value(&dhcp6_iter));
+                        } else
+                            ogs_warn("unknown key `%s`", dhcp6_key);
+                    }
+                    if (!server || !server[0]) {
+                        ogs_error("`smf.dhcp6` needs a `server`");
+                        return OGS_ERROR;
+                    }
+                    smf_dhcp6_relay_set_server(server, server_port, local, local_port);
                 } else if (!strcmp(smf_key, "p-cscf")) {
                     ogs_yaml_iter_t p_cscf_iter;
                     ogs_yaml_iter_recurse(&smf_iter, &p_cscf_iter);

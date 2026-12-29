@@ -214,6 +214,16 @@ smf:
     - 2001:4860:4860::8844
   mtu: 1400
 #
+#  DHCPv6 relay agent (TS 29.561 clause 10.2.4, IPv6 parameter configuration via stateless DHCPv6): the SMF forwards the
+#  INFORMATION-REQUEST of a UE to this external DHCPv6 server of the DN and gives the UE the REPLY of the server. Without it the
+#  SMF does not relay. `port` (547) is the port of the server; `local` and `local_port` (547) are the address and the port from
+#  which the SMF talks to the server (a port under 1024 needs the privilege to bind it).
+#  dhcp6:
+#    server: 2001:db8:cafe::53
+#    port: 547
+#    local: 2001:db8:cafe::1
+#    local_port: 547
+#
 #  The features of Npcf_SMPolicyControl (TS 29.512 table 5.8-1, by number) that the SMF offers to the PCF beyond the ones it acts on
 #  (AuthorizationWithRequiredQoS, number 25, and PDUSetHandling, number 94, are always offered). The user plane does not act on
 #  these; for tests and interoperability only, so leave it unset in a deployment:

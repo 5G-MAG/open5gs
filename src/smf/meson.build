@@ -40,6 +40,7 @@ libsmf_sources = files('''
     context.h
     smf-sm.h
     gtp-path.h
+    dhcp6-relay.h
     gn-build.h
     gn-handler.h
     s5c-build.h
@@ -109,6 +110,7 @@ libsmf_sources = files('''
     gsm-sm.c
     pfcp-sm.c
     gtp-path.c
+    dhcp6-relay.c
     gn-build.c
     gn-handler.c
     s5c-build.c

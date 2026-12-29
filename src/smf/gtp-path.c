@@ -40,9 +40,10 @@
 #include "pfcp-path.h"
 #include "s5c-build.h"
 #include "gn-build.h"
+#include "dhcp6-relay.h"
 
 static bool check_if_router_solicit(ogs_pkbuf_t *pkbuf);
-static void send_router_advertisement(smf_sess_t *sess, uint8_t *ip6_dst);
+static int send_ip6_pkbuf_to_ue(smf_sess_t *sess, ogs_pkbuf_t *pkbuf);
 
 static void bearer_timeout(ogs_gtp_xact_t *xact, void *data);
 
@@ -214,11 +215,7 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
         sess = SMF_SESS(far->sess);
         ogs_assert(sess);
 
-        if (sess->ipv6 && check_if_router_solicit(pkbuf) == true) {
-            struct ip6_hdr *ip6_h = (struct ip6_hdr *)pkbuf->data;
-            ogs_assert(ip6_h);
-            send_router_advertisement(sess, ip6_h->ip6_src.s6_addr);
-        }
+        smf_gtp_handle_up2cp_packet(sess, pkbuf);
     } else {
         ogs_error("[DROP] Invalid GTPU Type [%d]", header_desc.type);
         ogs_log_hexdump(OGS_LOG_ERROR, pkbuf->data, pkbuf->len);
@@ -226,6 +223,21 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
 
 cleanup:
     ogs_pkbuf_free(pkbuf);
+}
+
+void smf_gtp_handle_up2cp_packet(smf_sess_t *sess, ogs_pkbuf_t *pkbuf)
+{
+    ogs_assert(sess);
+    ogs_assert(pkbuf);
+
+    if (sess->ipv6 && check_if_router_solicit(pkbuf) == true) {
+        struct ip6_hdr *ip6_h = (struct ip6_hdr *)pkbuf->data;
+        ogs_assert(ip6_h);
+        smf_gtp_send_router_advertisement(sess, ip6_h->ip6_src.s6_addr);
+    } else if (sess->ipv6 && smf_dhcp6_relay_enabled() &&
+            smf_dhcp6_is_information_request(pkbuf->data, pkbuf->len)) {
+        smf_dhcp6_relay_from_ue(sess, pkbuf->data, pkbuf->len);
+    }
 }
 
 int smf_gtp_open(void)
@@ -271,6 +283,8 @@ int smf_gtp_open(void)
 
     OGS_SETUP_GTPU_SERVER;
 
+    if (smf_dhcp6_relay_open() != OGS_OK) return OGS_ERROR;
+
     /* Fetch link-local address for router advertisement */
     if (ogs_gtp_self()->link_local_addr)
         ogs_freeaddrinfo(ogs_gtp_self()->link_local_addr);
@@ -283,6 +297,8 @@ int smf_gtp_open(void)
 
 void smf_gtp_close(void)
 {
+    smf_dhcp6_relay_close();
+
     if (ogs_gtp_self()->link_local_addr)
         ogs_freeaddrinfo(ogs_gtp_self()->link_local_addr);
 
@@ -600,13 +616,12 @@ static bool check_if_router_solicit(ogs_pkbuf_t *pkbuf)
     return false;
 }
 
-static void send_router_advertisement(smf_sess_t *sess, uint8_t *ip6_dst)
+void smf_gtp_send_router_advertisement(smf_sess_t *sess, uint8_t *ip6_dst)
 {
     int rv;
 
     ogs_pkbuf_t *pkbuf = NULL;
 
-    ogs_pfcp_pdr_t *pdr = NULL;
     ogs_pfcp_ue_ip_t *ue_ip = NULL;
     ogs_pfcp_subnet_t *subnet = NULL;
     char ipstr[OGS_ADDRSTRLEN];
@@ -659,7 +674,9 @@ static void send_router_advertisement(smf_sess_t *sess, uint8_t *ip6_dst)
     advert_h->nd_ra_type = ND_ROUTER_ADVERT;
     advert_h->nd_ra_code = 0;
     advert_h->nd_ra_curhoplimit = 64;
-    advert_h->nd_ra_flags_reserved = 0;
+    /* The O-flag tells the UE to ask the SMF for other configuration information by DHCPv6 (the DHCP relay agent of the SMF).
+     * Basis: 3GPP TS 29.561 V19.7.0, clause 10.2.4. */
+    advert_h->nd_ra_flags_reserved = smf_dhcp6_relay_enabled() ? ND_RA_FLAG_OTHER : 0;
     advert_h->nd_ra_router_lifetime = htobe16(64800);  /* 64800s */
     advert_h->nd_ra_reachable = 0;
     advert_h->nd_ra_retransmit = 0;
@@ -707,6 +724,21 @@ static void send_router_advertisement(smf_sess_t *sess, uint8_t *ip6_dst)
     memcpy(ip6_h->ip6_src.s6_addr, src_ipsub.sub, sizeof src_ipsub.sub);
     memcpy(ip6_h->ip6_dst.s6_addr, ip6_dst, OGS_IPV6_LEN);
 
+    if (send_ip6_pkbuf_to_ue(sess, pkbuf) == OGS_OK)
+        ogs_debug("      Send Router Advertisement");
+
+    ogs_pkbuf_free(pkbuf);
+}
+
+/* An IPv6 packet from the SMF to the UE of the session goes in a G-PDU to the UPF, to the TEID of the CP-to-UP PDR of the session
+ * (pkbuf has OGS_GTPV1U_5GC_HEADER_LEN reserved in front of the packet). */
+static int send_ip6_pkbuf_to_ue(smf_sess_t *sess, ogs_pkbuf_t *pkbuf)
+{
+    ogs_pfcp_pdr_t *pdr = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(pkbuf);
+
     ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
         if (pdr->src_if == OGS_PFCP_INTERFACE_CP_FUNCTION && pdr->gnode) {
             ogs_gtp2_header_desc_t header_desc;
@@ -721,13 +753,28 @@ static void send_router_advertisement(smf_sess_t *sess, uint8_t *ip6_dst)
 
             ogs_gtp_send_with_teid(
                     gnode->sock, pkbuf, pdr->f_teid.teid, &gnode->addr);
-
-            ogs_debug("      Send Router Advertisement");
-            break;
+            return OGS_OK;
         }
     }
 
+    return OGS_ERROR;
+}
+
+int smf_gtp_send_ip6_packet_to_ue(smf_sess_t *sess, const uint8_t *ip6, size_t len)
+{
+    int rv;
+    ogs_pkbuf_t *pkbuf = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(ip6);
+
+    pkbuf = ogs_pkbuf_alloc(NULL, OGS_GTPV1U_5GC_HEADER_LEN + len);
+    ogs_assert(pkbuf);
+    ogs_pkbuf_reserve(pkbuf, OGS_GTPV1U_5GC_HEADER_LEN);
+    ogs_pkbuf_put_data(pkbuf, ip6, len);
+    rv = send_ip6_pkbuf_to_ue(sess, pkbuf);
     ogs_pkbuf_free(pkbuf);
+    return rv;
 }
 
 static void bearer_timeout(ogs_gtp_xact_t *xact, void *data)

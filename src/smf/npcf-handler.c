@@ -22,6 +22,7 @@
 #include "nas-path.h"
 #include "local-path.h"
 #include "binding.h"
+#include "dhcp6-relay.h"
 
 #include "npcf-handler.h"
 
@@ -996,6 +997,8 @@ bool smf_npcf_smpolicycontrol_handle_create(
     up2cp_pdr->flow[up2cp_pdr->num_of_flow].description =
         (char *)"permit out 58 from ff02::2/128 to assigned";
     up2cp_pdr->num_of_flow++;
+    /* The INFORMATION-REQUEST of a UE for the DHCPv6 relay of the SMF is a UE-to-CP flow too (TS 29.561 clause 10.2.4). */
+    smf_dhcp6_relay_add_up2cp_flow(up2cp_pdr);
 
     ogs_assert(OGS_OK ==
         ogs_pfcp_ip_to_outer_header_creation(
