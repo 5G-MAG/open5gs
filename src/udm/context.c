@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "identity.h"
+#include "nudm-pp.h"
 
 static udm_context_t self;
 
@@ -66,6 +67,7 @@ void udm_context_final(void)
     ogs_assert(context_initialized == 1);
 
     udm_ue_remove_all();
+    udm_nudm_pp_final();
 
     ogs_assert(self.suci_hash);
     ogs_hash_destroy(self.suci_hash);

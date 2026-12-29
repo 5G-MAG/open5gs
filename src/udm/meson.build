@@ -21,6 +21,7 @@ libudm_sources = files('''
 
     nnrf-handler.c
     nudm-handler.c
+    nudm-pp.c
 
     nudr-build.c
     identity.c

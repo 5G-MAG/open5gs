@@ -20,6 +20,7 @@
 #include "sbi-path.h"
 #include "nnrf-handler.h"
 #include "identity.h"
+#include "nudm-pp.h"
 
 void udm_state_initial(ogs_fsm_t *s, udm_event_t *e)
 {
@@ -81,6 +82,28 @@ void udm_state_operational(ogs_fsm_t *s, udm_event_t *e)
         stream = ogs_sbi_stream_find_by_id(stream_id);
         if (!stream) {
             ogs_error("STREAM has already been removed [%d]", stream_id);
+            break;
+        }
+
+        /* the PpData documents are JSON that the service keeps as they are: the body is not parsed into the message */
+        if (udm_nudm_pp_is_request(request->h.uri)) {
+            if (ogs_sbi_parse_header(&message, &request->h) != OGS_OK) {
+                ogs_error("cannot parse HTTP header");
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                        NULL, "cannot parse HTTP message", NULL, NULL));
+                break;
+            }
+            if (strcmp(message.h.api.version, OGS_SBI_API_V1) != 0) {
+                ogs_error("Not supported version [%s]", message.h.api.version);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                        &message, "Not supported version", NULL, NULL));
+                break;
+            }
+            udm_nudm_pp_handle_request(stream, &message, request);
             break;
         }
 

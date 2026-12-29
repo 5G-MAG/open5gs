@@ -69,6 +69,19 @@ int udm_sbi_open(void)
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_NEF);
     }
 
+    /*
+     * The NEF provisions the PpData of a UE and of the entries of an AF.
+     * Basis: 3GPP TS 29.503 V19.7.0, clause 5.6.2.2.
+     */
+    if (ogs_sbi_nf_service_is_available(OpenAPI_service_name_nudm_pp)) {
+        service = ogs_sbi_nf_service_build_default(
+                    nf_instance, OpenAPI_service_name_nudm_pp);
+        ogs_assert(service);
+        ogs_sbi_nf_service_add_version(
+                    service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_NEF);
+    }
+
     /* Initialize NRF NF Instance */
     nf_instance = ogs_sbi_self()->nrf_instance;
     if (nf_instance)

@@ -247,6 +247,18 @@ udm_identity_unit_exe = executable('udm-identity',
 
 test('udm-identity', udm_identity_unit_exe, is_parallel : false, suite: 'unit')
 
+udm_pp_unit_exe = executable('udm-pp',
+    sources : files('udm-pp-test.c'),
+    include_directories : include_directories('../../src/udm'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_from_stream',
+                 '-Wl,--wrap=ogs_sbi_server_uri'],
+    dependencies : libudm_dep)
+
+test('udm-pp', udm_pp_unit_exe, is_parallel : false, suite: 'unit')
+
 udr_app_subs_unit_exe = executable('udr-app-subs',
     sources : files('udr-app-subs-test.c'),
     include_directories : include_directories('../../src/udr'),
