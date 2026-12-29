@@ -116,6 +116,10 @@ int smf_mbs_sess_take_amf_answer(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf,
  * tunnel away clearing it. Returns the number of requests that could not be sent. */
 int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tunnel_changes_t *changes);
 
+/* The N4mb session is established: tells the MB-UPF of the DL tunnels that its Create FARs did not give, and of those that went or
+ * changed since then */
+void smf_mbs_upf_send_missing_tunnels(smf_mbs_upf_t *upf);
+
 /* Gives the FARs of the flows that \p flows added, or with NULL all of them, the DL tunnels of the MB-UPF that did not fit in the
  * request that gave them the others */
 void smf_mbs_upf_send_other_tunnels(smf_mbs_upf_t *upf, const smf_mbs_flow_change_t *flows);

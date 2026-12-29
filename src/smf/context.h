@@ -1210,6 +1210,10 @@ typedef struct smf_mbs_tunnel_changes_s {
     uint64_t modify_flags;
 } smf_mbs_tunnel_changes_t;
 
+/* Add MBS Unicast Parameters a Create FAR holds: the size of the array in lib/pfcp; the tunnels beyond them are given
+ * by the modification that follows */
+#define SMF_N4MB_MAX_UNICAST_PARAMS 8
+
 /* The MB-UPFs that an MBS session can have */
 #define SMF_MBS_MAX_NUM_OF_UPF 8
 
@@ -1248,9 +1252,10 @@ struct smf_mbs_upf_s {
     /* The PFCP session of the MBS session is being established at an alternative MB-UPF after the MB-UPF that served
      * it failed (TS 23.527 V19.5.0 clause 8.2.3): new addresses are asked for, and the DL tunnels are given. */
     bool relocating;
-    /* the N3mb DL tunnel changes that came while the restoration was pending, for the MB-UPF to be given once the
-     * PFCP session is restored (smf_mbs_sess_send_tunnel_changes()) */
-    smf_mbs_tunnel_changes_t deferred_tunnel_changes;
+    /* the MBS Unicast Parameters IDs of the DL tunnels in the Create FARs of its last N4mb Session Establishment Request: when it
+     * is accepted, the MB-UPF is told of what is different by then (smf_mbs_upf_send_missing_tunnels()) */
+    uint16_t given_tunnel_id[SMF_N4MB_MAX_UNICAST_PARAMS];
+    int num_of_given_tunnels;
 };
 
 typedef struct smf_mbs_sess_s {

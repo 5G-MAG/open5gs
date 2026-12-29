@@ -145,8 +145,8 @@ static NGAP_UPTransportLayerInformation_t *tunnel_to_asn(uint32_t teid)
     return up;
 }
 
-/* The NG-RAN node \p ran sets up the shared delivery through the AMF \p amf, by unicast transport unless \p teid is 0 */
-static void set_up_delivery(const test_session_t *session, const char *amf, const char *ran, uint32_t teid)
+/* The NG-RAN node \p ran asks for the shared delivery through the AMF \p amf, by unicast transport unless \p teid is 0 */
+static void ask_for_delivery(const test_session_t *session, const char *amf, const char *ran, uint32_t teid)
 {
     NGAP_MBS_DistributionSetupRequestTransfer_t transfer;
     ogs_tmgi_t tmgi;
@@ -165,6 +165,11 @@ static void set_up_delivery(const test_session_t *session, const char *amf, cons
             "\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},\"ranNodeId\":%s,\"n2MbsSmInfo\":{\"ngapIeType\":"
             "\"MBS_DIS_SETUP_REQ\",\"ngapData\":{\"contentId\":\"ngap-sm\"}}}", amf, session->service_id, ran);
     receive_request_n2("POST", UPDATE, body, ogs_asn_encode(&asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, &transfer));
+}
+
+static void set_up_delivery(const test_session_t *session, const char *amf, const char *ran, uint32_t teid)
+{
+    ask_for_delivery(session, amf, ran, teid);
     mb_upf_accept_all();
     CHECK(answer.status == OGS_SBI_HTTP_STATUS_OK);
 }
@@ -380,6 +385,145 @@ static void test_mb_upf_restart_multicast(void)
 }
 
 /* The MB-UPF reports a GTP-U Error Indication for the DL tunnel \p teid of the NG-RAN nodes; \p len of its Remote F-TEID */
+/* The DL tunnels that an MB-UPF has, as the requests to it give them and take them away; none of these may name another one */
+typedef struct mb_upf_tunnels_s {
+    int num;
+    uint16_t id[64];
+    uint32_t teid[64];
+} mb_upf_tunnels_t;
+
+static void tunnel_added(mb_upf_tunnels_t *tunnels, const ogs_pfcp_tlv_add_mbs_unicast_parameters_t *add)
+{
+    const uint8_t *id = add->mbs_unicast_parameters_id.data, *ohc = add->outer_header_creation.data;
+
+    ogs_assert(tunnels->num < OGS_ARRAY_SIZE(tunnels->id));
+    tunnels->id[tunnels->num] = id[0] << 8 | id[1];
+    tunnels->teid[tunnels->num] = (uint32_t)ohc[2] << 24 | ohc[3] << 16 | ohc[4] << 8 | ohc[5];
+    tunnels->num++;
+}
+
+static bool tunnel_removed(mb_upf_tunnels_t *tunnels, const ogs_pfcp_tlv_mbs_unicast_parameters_id_t *ie)
+{
+    const uint8_t *id = ie->data;
+    int i;
+
+    for (i = 0; i < tunnels->num; i++) {
+        if (tunnels->id[i] != (id[0] << 8 | id[1]))
+            continue;
+        tunnels->num--;
+        tunnels->id[i] = tunnels->id[tunnels->num];
+        tunnels->teid[i] = tunnels->teid[tunnels->num];
+        return true;
+    }
+    return false;
+}
+
+static bool has_teid(const mb_upf_tunnels_t *tunnels, uint32_t teid)
+{
+    int i;
+
+    for (i = 0; i < tunnels->num; i++)
+        if (tunnels->teid[i] == teid)
+            return true;
+    return false;
+}
+
+/* The MB-UPF accepts the N4mb Session Modification Requests that it has not answered */
+static void take_tunnel_changes(mb_upf_tunnels_t *tunnels)
+{
+    pfcp_request_t *request = NULL;
+
+    while ((request = n4mb_request(OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE))) {
+        ogs_pfcp_tlv_update_far_t *far = &request->message->pfcp_session_modification_request.update_far[0];
+        int i;
+
+        for (i = 0; far->presence && i < OGS_ARRAY_SIZE(far->remove_mbs_unicast_parameters) &&
+                far->remove_mbs_unicast_parameters[i].presence; i++)
+            CHECK(tunnel_removed(tunnels, &far->remove_mbs_unicast_parameters[i].mbs_unicast_parameters_id));
+        for (i = 0; far->presence && i < OGS_ARRAY_SIZE(far->add_mbs_unicast_parameters) &&
+                far->add_mbs_unicast_parameters[i].presence; i++)
+            tunnel_added(tunnels, &far->add_mbs_unicast_parameters[i]);
+        mb_upf_answer(request, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    }
+}
+
+static void amf_leaves(const test_session_t *session, const char *amf)
+{
+    char body[512];
+
+    ogs_snprintf(body, sizeof(body), "{\"nfcInstanceId\":\"%s\",\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\","
+            "\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},\"leaveInd\":true}", amf, session->service_id);
+    receive_request("POST", UPDATE, body, NULL);
+}
+
+/* TS 23.527 V19.5.0 clause 8.2.3: “for each N3mb and/or N19mb endpoint expected to receice the MSB session data, the MB-SMF shall request the alternative MB-UPF to send data towards the N3mb and/or N19mb endpoint's DL F-TEID, if unicast transport is used over N3mb and/or N19mb.” Also those that do not fit in the
+ * N4mb Session Establishment Request, and those that come, go or change until it is answered. */
+static void test_tunnels_after_a_restoration(void)
+{
+    static const struct {
+        int num;                /* of tunnels, with the TEIDs 1, 2... */
+        bool alternative;       /* the MB-UPF fails, instead of being restarted */
+        bool first_goes;
+        int changed;            /* the number of the first tunnel that gets another TEID, 0 for none, and how many do */
+        int num_of_changed;
+    } cases[] = {
+        { 25, false, false, 0, 0 },
+        { 25, true, false, 0, 0 },
+        { 9, false, true, 0, 0 },
+        { 9, false, false, 9, 1 },
+        { 30, true, true, 2, 29 },
+    };
+    int i, k;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        test_session_t session;
+        mb_upf_tunnels_t tunnels;
+        pfcp_request_t *request = NULL;
+        ogs_pfcp_tlv_create_far_t *far = NULL;
+        char ran[128];
+
+        create_session(&session, "MULTICAST", "");
+        for (k = 1; k <= cases[i].num; k++) {
+            ogs_snprintf(ran, sizeof(ran), "{" PLMN ",\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"%06x\"}}", k);
+            set_up_delivery(&session, k == 1 ? AMF_ID("2") : AMF_ID("1"), ran, k);
+        }
+        forget_sent();
+
+        if (cases[i].alternative)
+            mb_upf_fails(session.mb_upf);
+        else
+            mb_upf_restarts(session.mb_upf);
+        request = n4mb_request(OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE);
+        CHECK(request != NULL);
+        ogs_assert(request);
+        memset(&tunnels, 0, sizeof(tunnels));
+        far = &request->message->pfcp_session_establishment_request.create_far[0];
+        for (k = 0; k < OGS_ARRAY_SIZE(far->add_mbs_unicast_parameters) && far->add_mbs_unicast_parameters[k].presence; k++)
+            tunnel_added(&tunnels, &far->add_mbs_unicast_parameters[k]);
+        CHECK(tunnels.num == 8);
+
+        if (cases[i].first_goes)
+            amf_leaves(&session, AMF_ID("2"));
+        for (k = cases[i].changed; k < cases[i].changed + cases[i].num_of_changed; k++) {
+            ogs_snprintf(ran, sizeof(ran), "{" PLMN ",\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"%06x\"}}", k);
+            ask_for_delivery(&session, AMF_ID("1"), ran, 100 + k);
+            CHECK(answer.status == OGS_SBI_HTTP_STATUS_OK);
+        }
+        CHECK(!n4mb_request(OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE));
+
+        mb_upf_answer(request, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+        take_tunnel_changes(&tunnels);
+        CHECK(tunnels.num == cases[i].num - (cases[i].first_goes ? 1 : 0));
+        for (k = cases[i].first_goes ? 2 : 1; k <= cases[i].num; k++) {
+            bool changed = k >= cases[i].changed && k < cases[i].changed + cases[i].num_of_changed;
+
+            CHECK(has_teid(&tunnels, changed ? 100 + k : k));
+        }
+        forget_pfcp_sent();
+        release_session(&session);
+    }
+}
+
 static void error_indication(const test_session_t *session, uint32_t teid, int len)
 {
     ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
@@ -903,6 +1047,7 @@ int main(void)
 
     test_mb_upf_failure_multicast();
     test_mb_upf_restart_multicast();
+    test_tunnels_after_a_restoration();
     test_error_indication_multicast();
     test_n3mb_failures_broadcast();
     test_amf_restart_broadcast();

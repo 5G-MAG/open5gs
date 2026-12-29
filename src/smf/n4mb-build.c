@@ -52,8 +52,8 @@ typedef struct unicast_params_s {
     uint8_t id[SMF_N4MB_MAX_UNICAST_PARAMS][2];
 } unicast_params_t;
 
-/* The DL tunnels of the MB-UPF in a Create FAR or an Update FAR, as many as it holds */
-static void build_add_mbs_unicast_parameters(
+/* The DL tunnels of the MB-UPF in a Create FAR or an Update FAR, as many as it holds. Returns how many they are. */
+static int build_add_mbs_unicast_parameters(
         ogs_pfcp_tlv_add_mbs_unicast_parameters_t *adds, smf_mbs_upf_t *upf, unicast_params_t *params)
 {
     smf_mbs_sess_t *mbs_sess = upf->mbs_sess;
@@ -90,6 +90,7 @@ static void build_add_mbs_unicast_parameters(
         add->outer_header_creation.data = &params->ohc[n];
         n++;
     }
+    return n;
 }
 
 bool smf_n4mb_mbs_session_identifier(smf_mbs_sess_t *mbs_sess, ogs_pfcp_mbs_session_identifier_t *id)
@@ -168,7 +169,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     ogs_pfcp_pdr_t *pdr = NULL;
     ogs_pfcp_far_t *far = NULL;
     ogs_pfcp_qer_t *qer = NULL;
-    int i, rv;
+    int i, j, rv;
 
     ogs_pfcp_node_id_t node_id;
     ogs_pfcp_f_seid_t f_seid;
@@ -234,6 +235,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     }
 
     /* Create FAR (MBS Multicast Parameters inside) */
+    upf->num_of_given_tunnels = 0;
     i = 0;
     ogs_list_for_each(&mbs_sess->pfcp.far_list, far) {
         // TODO (borieher): Avoid setting the TEID in the create_far
@@ -242,8 +244,12 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
         /* TS 29.244 V18.10.0 cl. 5.34.2.2: the Create FAR has the Apply Action "MBSU" "together with one or more
          * Add MBS Unicast Parameters ... if unicast transport is used over N3mb or N19mb and N3mb/N19mb DL F-TEIDs
          * are already known, e.g. during an MBS restoration for MB-UPF failure with or without restart procedure" */
-        if ((upf->restoring || upf->relocating) && (upf->apply_action & OGS_PFCP_APPLY_ACTION_MBSU))
-            build_add_mbs_unicast_parameters(req->create_far[i].add_mbs_unicast_parameters, upf, &unicast_params);
+        if ((upf->restoring || upf->relocating) && (upf->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)) {
+            upf->num_of_given_tunnels = build_add_mbs_unicast_parameters(
+                    req->create_far[i].add_mbs_unicast_parameters, upf, &unicast_params);
+            for (j = 0; j < upf->num_of_given_tunnels; j++)
+                upf->given_tunnel_id[j] = unicast_params.id[j][0] << 8 | unicast_params.id[j][1];
+        }
         i++;
     }
 

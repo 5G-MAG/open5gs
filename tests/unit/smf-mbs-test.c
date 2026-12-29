@@ -5678,7 +5678,6 @@ static void test_changes_during_restoration(void)
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     smf_mbs_tunnel_changes_t changes;
     smf_n4mb_modification_t mod;
-    int i;
 
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
@@ -5690,19 +5689,10 @@ static void test_changes_during_restoration(void)
     changes.change[0].add_teid = 0x77;
     changes.change[0].add_id = 3;
 
+    /* nothing is sent, and it is no failure: the MB-UPF is told when it has answered */
     mbs_sess->upf->restoring = true;
     mbs_sess->upf->upf_n4mb_seid = 0;
     CHECK(smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes) == 0);
-    CHECK(mbs_sess->upf->deferred_tunnel_changes.count == 1 && mbs_sess->upf->deferred_tunnel_changes.change[0].add_id == 3);
-    changes.change[0].add_id = 4;
-    CHECK(smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes) == 0);
-    CHECK(mbs_sess->upf->deferred_tunnel_changes.count == 2 && mbs_sess->upf->deferred_tunnel_changes.change[1].add_id == 4);
-
-    /* the bound is the size of the list of a change set; what does not fit is reported as not sent */
-    for (i = 0; i < SMF_MBS_MAX_TUNNEL_CHANGES; i++)
-        smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes);
-    CHECK(mbs_sess->upf->deferred_tunnel_changes.count == SMF_MBS_MAX_TUNNEL_CHANGES);
-    CHECK(smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes) == 1);
 
     /* a modification cannot be sent without the UP SEID */
     memset(&mod, 0, sizeof(mod));
@@ -5779,8 +5769,7 @@ static void test_relocation(void)
         changes.count = 1;
         changes.change[0].upf = mbs_sess->upf;
         changes.change[0].has_add = true;
-        CHECK(smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes) == 0 &&
-                mbs_sess->upf->deferred_tunnel_changes.count == 1);
+        CHECK(smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes) == 0);
     }
     mbs_sess->upf->relocating = false;
     mbs_sess->upf->pfcp_node = NULL;

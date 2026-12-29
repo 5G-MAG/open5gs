@@ -33,10 +33,6 @@ bool smf_n4mb_nid_to_octets(const char *nid, uint8_t octets[6]);
  * not valid. */
 bool smf_n4mb_mbs_session_identifier(smf_mbs_sess_t *mbs_sess, ogs_pfcp_mbs_session_identifier_t *id);
 
-/* Add MBS Unicast Parameters a Create FAR holds: the size of the array in lib/pfcp; the tunnels beyond them are given
- * by the modification that follows */
-#define SMF_N4MB_MAX_UNICAST_PARAMS 8
-
 ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
         smf_mbs_upf_t *upf, ogs_pfcp_xact_t *xact);
 

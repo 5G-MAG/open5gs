@@ -355,6 +355,7 @@ uint8_t smf_n4mb_handle_session_establishment_response(
      * its DL F-TEIDs are not known yet: the FARs drop until a tunnel is given. A session created inactive drops too. */
     if (smf_mbs_sess_drop_until_dl_tunnels(upf) || smf_mbs_sess_forwarding_stopped(mbs_sess))
         smf_mbs_sess_send_apply_action(upf);
+    smf_mbs_upf_send_missing_tunnels(upf);
 
     /* TS 29.571 V19.8.0 clause 5.9.4.6: “multiple ingress addresses of all MB-UPFs need to be allocated for an MBS
      * session”: the consumer is answered when the last MB-UPF has given its own */
@@ -844,39 +845,8 @@ uint8_t smf_n4mb_handle_session_restoration_response(
         cause_value = take_addresses(upf, rsp, relocating, &ingress_changed);
 
     if (smf_mbs_sess_restoration_response(upf, cause_value) && cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
-        /* the Create FAR holds SMF_N4MB_MAX_UNICAST_PARAMS tunnels: the others are given now, with the changes that
-         * came while the restoration was pending */
-        smf_mbs_tunnel_changes_t changes;
-        smf_mbs_dl_tunnel_t *tunnel = NULL;
-        int n = 0;
-
         upf->without_tunnels = false;       /* the Create FARs gave them */
-        memset(&changes, 0, sizeof(changes));
-        changes = upf->deferred_tunnel_changes;
-        memset(&upf->deferred_tunnel_changes, 0, sizeof(upf->deferred_tunnel_changes));
-        ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
-            if (tunnel->upf != upf || smf_mbs_dl_tunnel_is_repeated(mbs_sess, tunnel) || n++ < SMF_N4MB_MAX_UNICAST_PARAMS)
-                continue;
-            int k;
-            bool listed = false;
-
-            for (k = 0; k < changes.count; k++)     /* a deferred change gives it already */
-                if (changes.change[k].has_add && changes.change[k].add_id == tunnel->unicast_params_id)
-                    listed = true;
-            if (listed)
-                continue;
-            if (changes.count >= SMF_MBS_MAX_TUNNEL_CHANGES)
-                break;
-            memset(&changes.change[changes.count], 0, sizeof(changes.change[changes.count]));
-            changes.change[changes.count].upf = upf;
-            changes.change[changes.count].has_add = true;
-            changes.change[changes.count].add_addr = tunnel->addr;
-            changes.change[changes.count].add_teid = tunnel->teid;
-            changes.change[changes.count].add_id = tunnel->unicast_params_id;
-            changes.count++;
-        }
-        if (changes.count > 0)
-            smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes);
+        smf_mbs_upf_send_missing_tunnels(upf);
         /* the Create FAR gives the Apply Action of an active session: an inactive one is told to drop again */
         if (smf_mbs_sess_forwarding_stopped(mbs_sess))
             smf_mbs_sess_send_apply_action(upf);

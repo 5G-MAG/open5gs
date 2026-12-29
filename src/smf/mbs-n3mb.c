@@ -853,7 +853,6 @@ int smf_mbs_sess_answer_transport_requests(smf_mbs_sess_t *mbs_sess, smf_mbs_amf
     return count;
 }
 
-static bool defer_tunnel_change(smf_mbs_upf_t *upf, const smf_mbs_tunnel_change_t *change);
 static bool set_unicast_flag(smf_mbs_upf_t *upf, const smf_mbs_tunnel_change_t *change, bool last);
 static int send_tunnel_change(smf_mbs_upf_t *upf, const smf_mbs_tunnel_change_t *change, bool query, bool last,
         ogs_pool_id_t stream_id, uint64_t modify_flags);
@@ -881,12 +880,9 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
             continue;
         /* The PFCP session of an MBS session whose restoration after an MB-UPF restart is pending is not at the MB-UPF
          * yet (TS 23.527 V18.6.0 clause 8.2.2: the MB-SMF "may start restoring the PFCP sessions ... by following PFCP
-         * requirements for establishing a PFCP session"), so the changes wait for it. */
-        if (smf_mbs_upf_is_pending(upf)) {
-            if (!defer_tunnel_change(upf, change))
-                failures++;
+         * requirements for establishing a PFCP session"): smf_mbs_upf_send_missing_tunnels() tells it of them. */
+        if (smf_mbs_upf_is_pending(upf))
             continue;
-        }
         for (k = 0; k < changes->count; k++) {
             if (changes->change[k].upf != upf)
                 continue;
@@ -911,17 +907,76 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
     return failures;
 }
 
-static bool defer_tunnel_change(smf_mbs_upf_t *upf, const smf_mbs_tunnel_change_t *change)
-{
-    smf_mbs_tunnel_changes_t *deferred = &upf->deferred_tunnel_changes;
+static bool has_tunnel_id(const smf_mbs_upf_t *upf, uint16_t unicast_params_id);
+static bool was_given_tunnel_id(const smf_mbs_upf_t *upf, uint16_t unicast_params_id);
+static smf_mbs_tunnel_change_t *add_change(smf_mbs_tunnel_changes_t *changes, smf_mbs_upf_t *upf);
 
-    if (deferred->count >= SMF_MBS_MAX_TUNNEL_CHANGES) {
-        ogs_error("mbsSessionRef[%s]: more than %d N3mb DL tunnel changes while the restoration at the MB-UPF is pending, one is "
-                "lost", upf->mbs_sess->mbs_session_ref, SMF_MBS_MAX_TUNNEL_CHANGES);
-        return false;
+void smf_mbs_upf_send_missing_tunnels(smf_mbs_upf_t *upf)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+    smf_mbs_tunnel_changes_t changes;
+    smf_mbs_tunnel_change_t *change = NULL;
+    int i;
+
+    ogs_assert(upf);
+    mbs_sess = upf->mbs_sess;
+
+    memset(&changes, 0, sizeof(changes));
+    for (i = 0; i < upf->num_of_given_tunnels; i++) {
+        if (has_tunnel_id(upf, upf->given_tunnel_id[i]))
+            continue;
+        change = add_change(&changes, upf);
+        change->has_remove = true;
+        change->remove_id = upf->given_tunnel_id[i];
     }
-    deferred->change[deferred->count++] = *change;
-    return true;
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
+        if (tunnel->upf != upf || smf_mbs_dl_tunnel_is_repeated(mbs_sess, tunnel) ||
+                was_given_tunnel_id(upf, tunnel->unicast_params_id))
+            continue;
+        change = add_change(&changes, upf);
+        change->has_add = true;
+        change->add_addr = tunnel->addr;
+        change->add_teid = tunnel->teid;
+        change->add_id = tunnel->unicast_params_id;
+    }
+    if (changes.count)
+        smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes);
+}
+
+static bool has_tunnel_id(const smf_mbs_upf_t *upf, uint16_t unicast_params_id)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+
+    ogs_list_for_each(&upf->mbs_sess->dl_tunnel_list, tunnel)
+        if (tunnel->upf == upf && tunnel->unicast_params_id == unicast_params_id)
+            return true;
+    return false;
+}
+
+static bool was_given_tunnel_id(const smf_mbs_upf_t *upf, uint16_t unicast_params_id)
+{
+    int i;
+
+    for (i = 0; i < upf->num_of_given_tunnels; i++)
+        if (upf->given_tunnel_id[i] == unicast_params_id)
+            return true;
+    return false;
+}
+
+/* One more change for the MB-UPF. The others are sent first when there is no room. */
+static smf_mbs_tunnel_change_t *add_change(smf_mbs_tunnel_changes_t *changes, smf_mbs_upf_t *upf)
+{
+    smf_mbs_tunnel_change_t *change = NULL;
+
+    if (changes->count == SMF_MBS_MAX_TUNNEL_CHANGES) {
+        smf_mbs_sess_send_tunnel_changes(upf->mbs_sess, changes);
+        changes->count = 0;
+    }
+    change = &changes->change[changes->count++];
+    memset(change, 0, sizeof(*change));
+    change->upf = upf;
+    return change;
 }
 
 /* \p query: the first change for the MB-UPF that is asked for the usage; \p last: the last one for this MB-UPF */
