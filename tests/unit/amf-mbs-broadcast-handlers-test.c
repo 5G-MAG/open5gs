@@ -4023,6 +4023,717 @@ static void test_c6721aa16887_64c1a056cc6c_the_first_success_answers_the_create_
     CHECK(num_contexts() == 0);
 }
 
+/*
+ * The multicast side of the AMF: Namf_MBSCommunication N2MessageTransfer (the MB-SMF asks the AMF to hand an N2 message of a
+ * multicast session to the NG-RAN nodes), the Notify of a failure back to the MB-SMF, and Namf_MT EnableGroupReachability.
+ * The requests go through the state machine of the AMF as the SBI server hands them to it; the NGAP messages that the AMF
+ * writes for the nodes are decoded; the answers of the nodes come in through the NGAP handlers.
+ */
+#define MC_API "/namf-mbs-comm/v1"
+
+static ogs_tmgi_t multicast_tmgi(const char *service_id)
+{
+    ogs_tmgi_t tmgi;
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)service_id;
+    ogs_plmn_id_build(&tmgi.plmn_id, 999, 70, 2);
+    return tmgi;
+}
+
+/* The node \p gnb has established the shared delivery of the multicast session (what the AMF stores locally of it) */
+static void shared_delivery(const ogs_tmgi_t *tmgi, bool has_area, uint16_t area, amf_gnb_t *gnb)
+{
+    amf_mbs_multicast_gnb_context_t *ctx = amf_mbs_multicast_gnb_context_create(tmgi, has_area, area, gnb);
+
+    ogs_assert(ctx);
+    ctx->established = true;
+}
+
+/* The MbsN2MessageTransferReqData of the MB-SMF: the session, the N2 MBS SM info of the type \p ie_type with its binary part
+ * "n2", and the attributes of \p extra (a text that starts with a comma) if any */
+static char *transfer_json(const char *service_id, const char *ie_type, const char *extra)
+{
+    return ogs_msprintf("{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":%s}},"
+            "\"n2MbsSmInfo\":{\"ngapIeType\":\"%s\",\"ngapData\":{\"contentId\":\"n2\"}}%s}",
+            service_id, PLMN_JSON, ie_type, extra ? extra : "");
+}
+
+static fake_stream_t *transfer_posted(const char *json, bool with_n2)
+{
+    return consumer_sends_at(MC_API, OGS_SBI_HTTP_METHOD_POST, "/n2-messages/transfer", json, with_n2);
+}
+
+/* The answers of an NG-RAN node to the N2 messages of a multicast session */
+typedef enum {
+    MC_ACTIVATION_RESPONSE, MC_DEACTIVATION_RESPONSE, MC_UPDATE_RESPONSE, MC_ACTIVATION_FAILURE, MC_UPDATE_FAILURE
+} mc_answer_e;
+
+#define MULTICAST_RESPONSE(Procedure, handler) do { \
+        NGAP_SuccessfulOutcome_t *outcome; \
+        NGAP_Multicast##Procedure##Response_t *response; \
+        NGAP_Multicast##Procedure##ResponseIEs_t *ie; \
+        pdu.present = NGAP_NGAP_PDU_PR_successfulOutcome; \
+        pdu.choice.successfulOutcome = outcome = ogs_calloc(1, sizeof(*outcome)); \
+        outcome->procedureCode = NGAP_ProcedureCode_id_Multicast##Procedure; \
+        outcome->criticality = NGAP_Criticality_reject; \
+        outcome->value.present = NGAP_SuccessfulOutcome__value_PR_Multicast##Procedure##Response; \
+        response = ogs_calloc(1, sizeof(*response)); \
+        outcome->value.choice.Multicast##Procedure##Response = response; \
+        response->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_Multicast##Procedure##Response); \
+        ie = ogs_calloc(1, sizeof(*ie)); \
+        ASN_SEQUENCE_ADD(response->protocolIEs, ie); \
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID; \
+        ie->criticality = NGAP_Criticality_reject; \
+        ie->value.present = NGAP_Multicast##Procedure##ResponseIEs__value_PR_MBS_SessionID; \
+        ie->value.choice.MBS_SessionID = ogs_calloc(1, sizeof(NGAP_MBS_SessionID_t)); \
+        set_session_id(ie->value.choice.MBS_SessionID, service_id, NULL); \
+        deliver(&pdu, gnb, handler); \
+    } while (0)
+
+#define MULTICAST_FAILURE(Procedure, handler) do { \
+        NGAP_UnsuccessfulOutcome_t *outcome; \
+        NGAP_Multicast##Procedure##Failure_t *failure; \
+        NGAP_Multicast##Procedure##FailureIEs_t *ie; \
+        pdu.present = NGAP_NGAP_PDU_PR_unsuccessfulOutcome; \
+        pdu.choice.unsuccessfulOutcome = outcome = ogs_calloc(1, sizeof(*outcome)); \
+        outcome->procedureCode = NGAP_ProcedureCode_id_Multicast##Procedure; \
+        outcome->criticality = NGAP_Criticality_reject; \
+        outcome->value.present = NGAP_UnsuccessfulOutcome__value_PR_Multicast##Procedure##Failure; \
+        failure = ogs_calloc(1, sizeof(*failure)); \
+        outcome->value.choice.Multicast##Procedure##Failure = failure; \
+        failure->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_Multicast##Procedure##Failure); \
+        ie = ogs_calloc(1, sizeof(*ie)); \
+        ASN_SEQUENCE_ADD(failure->protocolIEs, ie); \
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID; \
+        ie->criticality = NGAP_Criticality_reject; \
+        ie->value.present = NGAP_Multicast##Procedure##FailureIEs__value_PR_MBS_SessionID; \
+        ie->value.choice.MBS_SessionID = ogs_calloc(1, sizeof(NGAP_MBS_SessionID_t)); \
+        set_session_id(ie->value.choice.MBS_SessionID, service_id, NULL); \
+        ie = ogs_calloc(1, sizeof(*ie)); \
+        ASN_SEQUENCE_ADD(failure->protocolIEs, ie); \
+        ie->id = NGAP_ProtocolIE_ID_id_Cause; \
+        ie->criticality = NGAP_Criticality_ignore; \
+        ie->value.present = NGAP_Multicast##Procedure##FailureIEs__value_PR_Cause; \
+        ie->value.choice.Cause = ogs_calloc(1, sizeof(NGAP_Cause_t)); \
+        ie->value.choice.Cause->present = group; \
+        if (group == NGAP_Cause_PR_transport) \
+            ie->value.choice.Cause->choice.transport = cause; \
+        else \
+            ie->value.choice.Cause->choice.radioNetwork = cause; \
+        deliver(&pdu, gnb, handler); \
+    } while (0)
+
+/* The node \p gnb answers; a failure carries the Cause of \p group and \p cause (the radioNetwork or the transport group) */
+static void gnb_answers_multicast(amf_gnb_t *gnb, const char *service_id, mc_answer_e kind, NGAP_Cause_PR group, long cause)
+{
+    ogs_ngap_message_t pdu;
+
+    memset(&pdu, 0, sizeof(pdu));
+    switch (kind) {
+    case MC_ACTIVATION_RESPONSE:
+        MULTICAST_RESPONSE(SessionActivation, ngap_handle_multicast_session_activation_response);
+        break;
+    case MC_DEACTIVATION_RESPONSE:
+        MULTICAST_RESPONSE(SessionDeactivation, ngap_handle_multicast_session_deactivation_response);
+        break;
+    case MC_UPDATE_RESPONSE:
+        MULTICAST_RESPONSE(SessionUpdate, ngap_handle_multicast_session_update_response);
+        break;
+    case MC_ACTIVATION_FAILURE:
+        MULTICAST_FAILURE(SessionActivation, ngap_handle_multicast_session_activation_failure);
+        break;
+    case MC_UPDATE_FAILURE:
+        MULTICAST_FAILURE(SessionUpdate, ngap_handle_multicast_session_update_failure);
+        break;
+    }
+}
+
+static void gnb_confirms_multicast(amf_gnb_t *gnb, const char *service_id, mc_answer_e kind)
+{
+    gnb_answers_multicast(gnb, service_id, kind, NGAP_Cause_PR_NOTHING, 0);
+}
+
+/* The attributes the MbsN2MessageTransferRspData has (TS 29.518 V19.8.0 table 6.6.6.2.3-1) */
+static const char *const transfer_rsp_required[] = { "result", NULL };
+static const char *const transfer_rsp_members[] = { "result", "supportedFeatures", "failureList", NULL };
+/* The Notification and its RanFailure (tables 6.6.6.2.5-1 and 6.6.6.2.6-1) */
+static const char *const notification_required[] = { "mbsSessionId", "failureList", NULL };
+static const char *const notification_members[] = { "mbsSessionId", "areaSessionId", "failureList", "notifyCorrelationId", NULL };
+static const char *const ran_failure_required[] = { "ranId", NULL };
+static const char *const ran_failure_members[] = { "ranId", "ranFailureCause", "ranFailureIndication", NULL };
+static const char *const ng_ap_cause_required[] = { "group", "value", NULL };
+
+/* The 200 OK of the AMF: a MbsN2MessageTransferRspData of the result \p result */
+static bool transfer_succeeded(const fake_stream_t *stream, const char *result)
+{
+    cJSON *body = stream_json(stream);
+    bool ok = !stream->open && stream->status == OGS_SBI_HTTP_STATUS_OK && body &&
+        json_fits(body, transfer_rsp_required, transfer_rsp_members) && is_string(body, "result", result);
+
+    cJSON_Delete(body);
+    return ok;
+}
+
+/*
+ * The ngapData of the request is the NGAP message of the node, and the answer of a node is the answer of the request.
+ *
+ * TS 29.518 V19.8.0 Table 6.6.3.1.4.2.2-1: "MbsN2MessageTransferReqData | M | 1 | Representation of the data related to a multicast MBS session to be sent to the NG-RAN node(s) by the AMF."
+ * TS 29.518 V19.8.0 Table 6.6.3.1.4.2.2-2: "MbsN2MessageTransferRspData | M | 1 | 200 OK | Indicates that the AMF has successfully initiated the transfer of N2 Information to the AN."
+ * TS 29.518 V19.8.0 Table 6.6.6.2.2-1: "mbsSessionId | MbsSessionId | M | 1 | This IE shall be included to identify the MBS session to which the N2 information to be transferred is related. |"
+ * TS 29.518 V19.8.0 Table 6.6.6.2.2-1: "n2MbsSmInfo | N2MbsSmInfo | M | 1 | This IE shall contain the N2 MBS Session Information to be transferred to the NG-RAN nodes serving the MBS session and additional information required for the processing of the message by the AMF. |"
+ * TS 29.518 V19.8.0 Table 6.6.6.2.4-1: "ngapIeType | MbsNgapIeType | M | 1 | This IE shall indicate the NGAP IE type of the ngapData as specified in clause 6.6.6.4.2.2."
+ * TS 29.518 V19.8.0 Table 6.6.6.2.4-1: "ngapData | RefToBinaryData | M | 1 | This IE shall contain the reference the binary data part carrying the NGAP data."
+ * TS 29.518 V19.8.0 Table 6.6.6.2.3-1: "result | N2InformationTransferResult | M | 1 | This IE shall provide the result of the MBS N2 information transfer processing at the AMF."
+ * TS 29.518 V19.8.0 clause 5.7.2.2: "- MBS session activation procedure (see clause 7.2.5.2 of TS 23.247 [55]);"
+ * TS 29.518 V19.8.0 clause 5.7.2.2: “2a. On success, the AMF shall respond with a "200 OK" status code with MbsN2MessageTransferRspData data structure. The AMF should respond success when it receives the first successful response from the NG-RAN(s).”
+ * TS 38.413 V19.4.0 clause 8.18.3.2: "The AMF initiates the procedure by sending a MULTICAST SESSION ACTIVATION REQUEST message to the NG-RAN node."
+ * TS 29.518 V19.8.0 clause 6.6.1: “- The <apiName> shall be "namf-mbs-comm".”
+ * (c08e7b1e7e82: clause 6.6.3.1.2 writes the resource URI with the API name namf-comm, and its table 6.6.3.1.2-1 sends the
+ * variables apiRoot and apiVersion to clause 6.6.1, which gives the API name namf-mbs-comm and the version v1; the AMF
+ * serves what clause 6.6.1 gives, the specification is inconsistent here.)
+ */
+static void test_0cd6839c5f3e_63a40dc21f65_65d78adba80f_abcc1abe035d_307fae749dd4_524c13a45e24_723114a64baa_7c01a09b33a0_aaf0007986b0_c08e7b1e7e82_an_activation_goes_to_the_nodes_of_the_session_and_the_first_answer_answers_it(void)
+{
+    const uint32_t tacs[] = { TAC_A };
+    ogs_tmgi_t tmgi = multicast_tmgi("00A001");
+    amf_gnb_t *a, *b;
+    sent_t sent[NUM_SENT];
+    fake_stream_t *stream;
+    char *json;
+
+    reset();
+    a = add_gnb(tacs, 1);
+    b = add_gnb(tacs, 1);
+    shared_delivery(&tmgi, false, 0, a);
+    shared_delivery(&tmgi, false, 0, b);
+
+    json = transfer_json("00A001", "MBS_SES_ACT_REQ", NULL);
+    stream = transfer_posted(json, true);
+    ogs_free(json);
+    /* the answer waits for an NG-RAN node */
+    CHECK(stream->open);
+    /* each node of the session is sent the MULTICAST SESSION ACTIVATION REQUEST of the session with the binary part as its transfer */
+    CHECK(take_sent(a, sent) == 1 && sent[0].initiating && sent[0].procedure == NGAP_ProcedureCode_id_MulticastSessionActivation);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "00A001") == 0 && !sent[0].has_nid);
+    CHECK(sent[0].container_len == sizeof(consumer_container) && memcmp(sent[0].container, consumer_container, sizeof(consumer_container)) == 0);
+    CHECK(take_sent(b, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_MulticastSessionActivation);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "00A001") == 0);
+
+    /* the first success of a node is the 200 OK, with the result of the transfer; the answer of the other node adds nothing */
+    gnb_confirms_multicast(b, "00A001", MC_ACTIVATION_RESPONSE);
+    CHECK(transfer_succeeded(stream, "N2_INFO_TRANSFER_INITIATED"));
+    CHECK(!ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    gnb_confirms_multicast(a, "00A001", MC_ACTIVATION_RESPONSE);
+    CHECK(transfer_succeeded(stream, "N2_INFO_TRANSFER_INITIATED"));
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    CHECK(num_notified == 0);
+
+    reset();
+    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, a);
+    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, b);
+}
+
+/*
+ * A deactivation and an update of the session are the other two procedures of the operation; an update of a location
+ * dependent session names the area session, and goes to the nodes of that area only.
+ *
+ * TS 29.518 V19.8.0 clause 5.7.2.2: "- MBS session deactivation procedure (see clause 7.2.5.3 of TS 23.247 [55]); and"
+ * TS 29.518 V19.8.0 clause 5.7.2.2: "- Multicast session update procedure (see clause 7.2.6 of TS 23.247 [55])."
+ * TS 29.518 V19.8.0 Table 6.6.6.2.2-1: "areaSessionId | AreaSessionId | O | 0..1 | Area Session ID This IE may be present, if this is a Location dependent multicast MBS session. |"
+ * TS 38.413 V19.4.0 clause 8.18.4.2: "The AMF initiates the procedure by sending a MULTICAST SESSION DEACTIVATION REQUEST message to the NG-RAN node."
+ * TS 38.413 V19.4.0 clause 8.18.5.2: "The AMF initiates the procedure by sending a MULTICAST SESSION UPDATE REQUEST message to the NG-RAN node."
+ * TS 38.413 V19.4.0 clause 8.18.5.2: "For location dependent multicast session, the AMF shall include the MBS Area Session ID IE in the MULTICAST SESSION UPDATE REQUEST message, and the NG-RAN node shall provide the same value of the MBS Area Session ID IE in the MULTICAST SESSION UPDATE RESPONSE message."
+ */
+static void test_2c70c6f962a7_3862f694a30e_436b54cfc8ee_3586c61664dd_01ac4ea740b9_cc1322bfcf04_a_deactivation_and_an_update_of_the_area_go_to_the_nodes_of_the_session_and_its_area(void)
+{
+    const uint32_t tacs[] = { TAC_A };
+    ogs_tmgi_t tmgi = multicast_tmgi("00A002");
+    amf_gnb_t *a, *b, *c;
+    sent_t sent[NUM_SENT];
+    fake_stream_t *stream;
+    char *json;
+
+    reset();
+    a = add_gnb(tacs, 1);
+    b = add_gnb(tacs, 1);
+    c = add_gnb(tacs, 1);
+    shared_delivery(&tmgi, true, 5, a);
+    shared_delivery(&tmgi, true, 6, b);
+    shared_delivery(&tmgi, false, 0, c);
+
+    /* the update of the area session 5: the node of that area is sent the update with the area session ID of the request */
+    json = transfer_json("00A002", "MBS_SES_UPD_REQ", ",\"areaSessionId\":5");
+    stream = transfer_posted(json, true);
+    ogs_free(json);
+    CHECK(stream->open);
+    CHECK(take_sent(a, sent) == 1 && sent[0].initiating && sent[0].procedure == NGAP_ProcedureCode_id_MulticastSessionUpdate);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "00A002") == 0);
+    CHECK(sent[0].has_area_session_id && sent[0].area_session_id == 5);
+    CHECK(sent[0].container_len == sizeof(consumer_container) && memcmp(sent[0].container, consumer_container, sizeof(consumer_container)) == 0);
+    CHECK(take_sent(b, sent) == 0 && take_sent(c, sent) == 0);
+    gnb_confirms_multicast(a, "00A002", MC_UPDATE_RESPONSE);
+    CHECK(transfer_succeeded(stream, "N2_INFO_TRANSFER_INITIATED"));
+
+    /* the update of a session that has no area: no area session ID in the message, the node of the session without area gets it */
+    json = transfer_json("00A002", "MBS_SES_UPD_REQ", NULL);
+    stream = transfer_posted(json, true);
+    ogs_free(json);
+    CHECK(take_sent(c, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_MulticastSessionUpdate && !sent[0].has_area_session_id);
+    CHECK(take_sent(a, sent) == 0 && take_sent(b, sent) == 0);
+    gnb_confirms_multicast(c, "00A002", MC_UPDATE_RESPONSE);
+    CHECK(transfer_succeeded(stream, "N2_INFO_TRANSFER_INITIATED"));
+
+    /* the deactivation: the MULTICAST SESSION DEACTIVATION REQUEST, answered with the 200 OK of the first node */
+    json = transfer_json("00A002", "MBS_SES_DEACT_REQ", NULL);
+    stream = transfer_posted(json, true);
+    ogs_free(json);
+    CHECK(take_sent(c, sent) == 1 && sent[0].initiating && sent[0].procedure == NGAP_ProcedureCode_id_MulticastSessionDeactivation);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "00A002") == 0);
+    CHECK(sent[0].container_len == sizeof(consumer_container) && memcmp(sent[0].container, consumer_container, sizeof(consumer_container)) == 0);
+    CHECK(stream->open);
+    gnb_confirms_multicast(c, "00A002", MC_DEACTIVATION_RESPONSE);
+    CHECK(transfer_succeeded(stream, "N2_INFO_TRANSFER_INITIATED"));
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+
+    reset();
+    amf_mbs_multicast_gnb_context_release(&tmgi, true, 5, a);
+    amf_mbs_multicast_gnb_context_release(&tmgi, true, 6, b);
+    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, c);
+}
+
+/*
+ * What the AMF refuses: a request without one of the attributes that are mandatory, a binary part the request does not have,
+ * a session no node of which is known.
+ *
+ * TS 29.518 V19.8.0 Table 6.6.3.1.4.2.2-1: "MbsN2MessageTransferReqData | M | 1 | Representation of the data related to a multicast MBS session to be sent to the NG-RAN node(s) by the AMF."
+ * TS 29.518 V19.8.0 Table 6.6.6.2.2-1: "mbsSessionId | MbsSessionId | M | 1 | This IE shall be included to identify the MBS session to which the N2 information to be transferred is related. |"
+ * TS 29.518 V19.8.0 Table 6.6.6.2.2-1: "n2MbsSmInfo | N2MbsSmInfo | M | 1 | This IE shall contain the N2 MBS Session Information to be transferred to the NG-RAN nodes serving the MBS session and additional information required for the processing of the message by the AMF. |"
+ * TS 29.518 V19.8.0 Table 6.6.6.2.4-1: "ngapIeType | MbsNgapIeType | M | 1 | This IE shall indicate the NGAP IE type of the ngapData as specified in clause 6.6.6.4.2.2."
+ * TS 29.518 V19.8.0 Table 6.6.6.2.4-1: "ngapData | RefToBinaryData | M | 1 | This IE shall contain the reference the binary data part carrying the NGAP data."
+ * TS 29.518 V19.8.0 Table 6.6.3.1.4.2.2-2: “ProblemDetails | O | 0..1 | 404 Not Found | When the MBS Session ID is not found in the NF Service Producer (i.e. AMF) the "cause" attribute shall be set to: - MBS_SESSION_NOT_FOUND See table 6.6.7.3-1 for the description of these errors”
+ */
+static void test_307fae749dd4_524c13a45e24_65d78adba80f_abcc1abe035d_0cd6839c5f3e_a_request_without_a_mandatory_attribute_or_for_an_unknown_session_is_refused(void)
+{
+    const uint32_t tacs[] = { TAC_A };
+    ogs_tmgi_t tmgi = multicast_tmgi("00A003");
+    amf_gnb_t *a;
+    sent_t sent[NUM_SENT];
+    const char *const broken[] = {
+        /* no mbsSessionId */
+        "{\"n2MbsSmInfo\":{\"ngapIeType\":\"MBS_SES_ACT_REQ\",\"ngapData\":{\"contentId\":\"n2\"}}}",
+        /* no n2MbsSmInfo */
+        "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"00A003\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}}}",
+        /* no ngapData */
+        "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"00A003\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},"
+            "\"n2MbsSmInfo\":{\"ngapIeType\":\"MBS_SES_ACT_REQ\"}}",
+        /* no ngapIeType */
+        "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"00A003\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},"
+            "\"n2MbsSmInfo\":{\"ngapData\":{\"contentId\":\"n2\"}}}",
+        /* a type that no multicast N2 message has */
+        "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"00A003\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},"
+            "\"n2MbsSmInfo\":{\"ngapIeType\":\"BC_TRA_REQ\",\"ngapData\":{\"contentId\":\"n2\"}}}",
+        /* an MBS Service ID of five digits */
+        "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"00a00\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},"
+            "\"n2MbsSmInfo\":{\"ngapIeType\":\"MBS_SES_ACT_REQ\",\"ngapData\":{\"contentId\":\"n2\"}}}",
+    };
+    fake_stream_t *stream;
+    char *json;
+    size_t i;
+
+    reset();
+    a = add_gnb(tacs, 1);
+    shared_delivery(&tmgi, false, 0, a);
+
+    stream = transfer_posted(NULL, false);
+    CHECK(problem(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST));
+    for (i = 0; i < OGS_ARRAY_SIZE(broken); i++) {
+        stream = transfer_posted(broken[i], true);
+        CHECK(problem(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST));
+    }
+    /* the reference of ngapData has no binary part in the request */
+    json = transfer_json("00A003", "MBS_SES_ACT_REQ", NULL);
+    stream = transfer_posted(json, false);
+    CHECK(problem(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST));
+    ogs_free(json);
+    /* nothing of it reached the node, nothing waits for an answer */
+    CHECK(take_sent(a, sent) == 0);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+
+    /* the AMF knows no node of the session 00A004: 404 with the cause MBS_SESSION_NOT_FOUND, and nothing is sent */
+    json = transfer_json("00A004", "MBS_SES_ACT_REQ", NULL);
+    stream = transfer_posted(json, true);
+    ogs_free(json);
+    CHECK(problem(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND));
+    CHECK(stream->cause && strcmp(stream->cause, "MBS_SESSION_NOT_FOUND") == 0);
+    CHECK(take_sent(a, sent) == 0);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+
+    reset();
+    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, a);
+}
+
+/*
+ * The consumer and the AMF support RAN-ID-LIST: the message goes to the nodes of the list (not to those the AMF stores), the
+ * response says that the feature is supported, and a failure that a node of the list reports is notified to the notification
+ * URI of the request, as the POST of a Notification with the session, the area, the node and the cause the node gave, and the
+ * correlation ID of the request.
+ *
+ * TS 29.518 V19.8.0 Table 6.6.8-1: "1 | RAN-ID-LIST | O | N2 MBS session request distribution with list of NG RAN Node IDs provided by NF Service Consumer to AMF An NF Service Consumer (e.g. MB-SMF) and an AMF that support this feature shall support: - Namf_MBSCommunication_N2MessageTransfer Request including the list of NG RAN node IDs towards which the MBS related N2 message is requested to be distributed; and - the AMF notifying an MBS related N2 procedure failure with an NG RAN node in this list, detected by the AMF or reported by the NG-RAN node. See clause 8.4.1.2 of TS 23.527 [33] and clauses 5.7.2.2 and 5.7.2.3."
+ * TS 29.518 V19.8.0 Table 6.6.6.2.2-1: "supportedFeatures | SupportedFeatures | C | 0..1 | This IE shall be present if at least one optional feature defined in clause 6.6.8 is supported. |"
+ * TS 29.518 V19.8.0 Table 6.6.6.2.2-1: "ranNodeIdList | array(GlobalRanNodeId) | O | 1..N | When present, this IE shall contain the list of NG RAN Node IDs towards which the MBS related N2 message is requested to be distributed. | RAN-ID-LIST"
+ * TS 29.518 V19.8.0 Table 6.6.6.2.2-1: "notifyUri | Uri | O | 0..1 | When present, this IE shall contain the notification URI to be used for receiving notifications about possible failures of the MBS related N2 procedure with an NG RAN node in the ranNodeIdList. | RAN-ID-LIST"
+ * TS 29.518 V19.8.0 Table 6.6.6.2.2-1: "notifyCorrelationId | string | O | 0..1 | When present, this IE shall contain the notification correlation ID to be sent within notifications. | RAN-ID-LIST"
+ * TS 29.518 V19.8.0 clause 5.7.2.2: "If the AMF supports the RAN-ID-LIST feature, the AMF shall distribute the MBS related N2 message to the list of NG-RAN nodes indicated by the MB-SMF, if any, otherwise to the list of NG-RAN nodes having established shared delivery that the AMF stores locally, if any."
+ * TS 29.518 V19.8.0 clause 6.6.8: "The AMF shall determine the supported features for the service operations as specified in clause 6.6 of TS 29.500 [4] and shall indicate the supported features by including the supportedFeatures attribute in content of the HTTP response for the service operation."
+ * TS 29.518 V19.8.0 clause 5.7.2.3: "The AMF shall notify a failure of an MBS related N2 procedure with an NG RAN node to the NF Service Consumer (e.g. MB-SMF) by using the HTTP POST method as shown in Figure 5.7.2.3-1."
+ * TS 29.518 V19.8.0 clause 5.7.2.3: "1. The AMF shall send a POST request targeting the notification URI received from the NF Service Consumer. The content of the POST request shall contain the following information:"
+ * TS 29.518 V19.8.0 Table 6.6.5.1-1: "Notification | {notifyUri} | POST | Notify"
+ * TS 29.518 V19.8.0 Table 6.6.5.2.3.1-2: "Notification | M | 1 | Represents the notification to be delivered"
+ * TS 29.518 V19.8.0 Table 6.6.6.2.5-1: "areaSessionId | AreaSessionId | C | 0..1 | Area Session ID This IE shall be present, if present in the N2Message Transfer request."
+ * TS 29.518 V19.8.0 Table 6.6.6.2.5-1: "failureList | array(RanFailure) | M | 1..N | List of MBS related N2 procedure failures"
+ * TS 29.518 V19.8.0 Table 6.6.6.2.5-1: "notifyCorrelationId | string | C | 0..1 | This IE shall be present if the same IE is present in the N2Message Transfer request. When present, it shall contain the same value as received in the request."
+ * TS 29.518 V19.8.0 Table 6.6.6.2.6-1: "ranId | GlobalRanNodeId | M | 1 | Indicates the identity of the NG RAN node."
+ * TS 29.518 V19.8.0 Table 6.6.6.2.6-1: "ranFailureCause | NgApCause | C | 0..1 | When present, this IE shall contain the NGAP failure cause received from the NG-RAN. (NOTE)"
+ * TS 29.518 V19.8.0 Table 6.6.6.2.6-1: "NOTE: Either the ranFailureCause IE or the ranFailureIndication IE shall be present."
+ * TS 29.571 V19.8.0 Table 5.4.4.12-1: "group | Uinteger | M | 1 | This IE shall indicate the group of the NGAP cause. The value of this IE shall equal to the ASN.1 value of the specified NGAP cause group. NGAP supports following cause groups defined as separate enumerations, as specified in clause 9.4.5 of TS 38.413 [11], with following values: 0 – radioNetwork 1 – transport 2 – nas 3 – protocol 4 – misc"
+ */
+static void test_f3a838c0cc0c_bf5893da4238_1fcf7575d802_fe94fbfb96b2_544b7390d61d_2a9323d27f67_f10210f3c524_94d32f8129a8_c6b6d6673121_c12040827a2c_62d86edfebf6_0d854ac0fdf1_d93cdc5e3cc4_ccd60ac3795a_73f9d951904c_3fd69cf55b18_d1b3e714c74f_6deb8b25df09_032440246b42_a_node_of_the_list_that_fails_is_notified_to_the_notify_uri_with_its_cause(void)
+{
+    const uint32_t tacs[] = { TAC_A };
+    ogs_tmgi_t tmgi = multicast_tmgi("00A005");
+    amf_gnb_t *a, *b, *c;
+    char *ran_a, *ran_c, *extra, *json;
+    sent_t sent[NUM_SENT];
+    fake_stream_t *stream;
+    cJSON *body, *failure, *list, *cause;
+
+    reset();
+    a = add_gnb(tacs, 1);
+    b = add_gnb(tacs, 1);
+    c = add_gnb(tacs, 1);
+    ran_a = ran_id_json(a);
+    ran_c = ran_id_json(c);
+    /* the AMF stores b for the area 5 of the session; the list of the request names a and c */
+    shared_delivery(&tmgi, true, 5, b);
+    extra = ogs_msprintf(",\"areaSessionId\":5,\"supportedFeatures\":\"1\",\"ranNodeIdList\":[%s,%s],"
+            "\"notifyUri\":\"http://127.0.0.9:7777/n2-notify\",\"notifyCorrelationId\":\"corr-7\"", ran_a, ran_c);
+    json = transfer_json("00A005", "MBS_SES_UPD_REQ", extra);
+    stream = transfer_posted(json, true);
+    ogs_free(json);
+    ogs_free(extra);
+    ogs_free(ran_a);
+    ogs_free(ran_c);
+
+    CHECK(stream->open);
+    CHECK(take_sent(a, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_MulticastSessionUpdate);
+    CHECK(take_sent(c, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_MulticastSessionUpdate);
+    CHECK(sent[0].has_area_session_id && sent[0].area_session_id == 5);
+    CHECK(take_sent(b, sent) == 0);
+
+    /* c reports a failure: the Notification goes to the notify URI by POST, the 200 OK of the request waits for a success */
+    gnb_answers_multicast(c, "00A005", MC_UPDATE_FAILURE, NGAP_Cause_PR_transport, NGAP_CauseTransport_transport_resource_unavailable);
+    CHECK(stream->open);
+    CHECK(num_notified == 1 && notified_method[0] && strcmp(notified_method[0], "POST") == 0);
+    CHECK(notified_uri[0] && strcmp(notified_uri[0], "http://127.0.0.9:7777/n2-notify") == 0);
+    body = notified_json(0);
+    CHECK(body && json_fits(body, notification_required, notification_members));
+    CHECK(body && is_session(body, "00A005"));
+    CHECK(body && cJSON_IsNumber(member(body, "areaSessionId")) && member(body, "areaSessionId")->valueint == 5);
+    CHECK(body && is_string(body, "notifyCorrelationId", "corr-7"));
+    list = body ? (cJSON *)member(body, "failureList") : NULL;
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 1);
+    failure = list ? cJSON_GetArrayItem(list, 0) : NULL;
+    /* the RanFailure is of the node c and holds the cause the node gave and no indication of the AMF */
+    CHECK(failure && json_fits(failure, ran_failure_required, ran_failure_members));
+    CHECK(failure && ran_id_is(member(failure, "ranId"), c));
+    cause = failure ? (cJSON *)member(failure, "ranFailureCause") : NULL;
+    CHECK(cause && json_fits(cause, ng_ap_cause_required, ng_ap_cause_required));
+    CHECK(cause && cJSON_IsNumber(member(cause, "group")) && member(cause, "group")->valueint == 1);
+    CHECK(cause && cJSON_IsNumber(member(cause, "value")) &&
+            member(cause, "value")->valueint == NGAP_CauseTransport_transport_resource_unavailable);
+    /* one of the two, as the note has it: the cause of the node is there, so the indication of the AMF is not */
+    CHECK(failure && (member(failure, "ranFailureCause") != NULL) != (member(failure, "ranFailureIndication") != NULL));
+    CHECK(failure && !member(failure, "ranFailureIndication"));
+    cJSON_Delete(body);
+
+    /* a succeeds: the 200 OK carries the result and the features of both sides, 1 for RAN-ID-LIST */
+    gnb_confirms_multicast(a, "00A005", MC_UPDATE_RESPONSE);
+    CHECK(transfer_succeeded(stream, "N2_INFO_TRANSFER_INITIATED"));
+    body = stream_json(stream);
+    CHECK(body && is_string(body, "supportedFeatures", "1"));
+    cJSON_Delete(body);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_pending_list));
+    /* an answer of a that is a success is not notified */
+    CHECK(num_notified == 1);
+
+    reset();
+    amf_mbs_multicast_gnb_context_release(&tmgi, true, 5, b);
+}
+
+/* A UE that the AMF has registered, in the TAC \p tac, CM-CONNECTED, or CM-IDLE if \p idle (its NG connection released) */
+static amf_ue_t *registered_ue(amf_gnb_t *gnb, uint64_t ran_ue_ngap_id, const char *supi, uint32_t tac, bool idle,
+        ran_ue_t **ran_ue_out)
+{
+    ran_ue_t *ran_ue = ran_ue_add(gnb, ran_ue_ngap_id);
+    amf_ue_t *amf_ue;
+
+    ogs_assert(ran_ue);
+    amf_ue = amf_ue_add(ran_ue);
+    ogs_assert(amf_ue);
+    amf_ue_associate_ran_ue(amf_ue, ran_ue);
+    amf_ue_set_supi(amf_ue, (char *)supi);
+    ogs_plmn_id_build(&amf_ue->nr_tai.plmn_id, 999, 70, 2);
+    amf_ue->nr_tai.tac.v = tac;
+    if (idle)
+        amf_ue_deassociate_ran_ue(amf_ue, ran_ue);
+    *ran_ue_out = ran_ue;
+    return amf_ue;
+}
+
+static void unregister_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue)
+{
+    amf_ue_remove(amf_ue);
+    ran_ue_remove(ran_ue);
+}
+
+static fake_stream_t *reachability_posted(const char *json)
+{
+    return consumer_sends_at("/namf-mt/v1", OGS_SBI_HTTP_METHOD_POST, "/ue-contexts/enable-group-reachability", json, false);
+}
+
+/*
+ * The MB-SMF asks the AMF to make the UEs of a multicast session reachable: the AMF answers with the UEs that are in
+ * CM-CONNECTED state, and pages those in CM-IDLE state with a MULTICAST GROUP PAGING message that names the session, to the
+ * NG-RAN nodes of the area where the UEs are.
+ *
+ * TS 29.518 V19.8.0 Table 6.3.3.4.4.2.2-1: "EnableGroupReachabilityReqData | M | 1 | Contain the list of UEs involved in the MBS Session identified by the related TMGI."
+ * TS 29.518 V19.8.0 Table 6.3.6.2.7-1: "ueInfoList | array(UeInfo) | M | 1..N | This IE shall indicate the list of UEs requested to be made reachable for the MBS Session and may indicate the PDU Session Id of the associated PDU Session for the UE(s)."
+ * TS 29.518 V19.8.0 Table 6.3.6.2.7-1: "tmgi | Tmgi | M | 1 | This IE shall Indicate the TMGI of the MBS session."
+ * TS 29.518 V19.8.0 Table 6.3.6.2.9-1: "ueList | array(Supi) | M | 1..N | This IE shall indicate the list of UEs requested to be made reachable for the MBS Session. (NOTE)"
+ * TS 29.518 V19.8.0 clause 5.4.2.4.1: “If at least one UE in the list of UEs included in EnableGroupReachabilityReqData is in CM-CONNECTED state, the AMF shall respond using "200 OK" status code, with the content containing the list of UEs in CM-CONNECTED state in "EnableGroupReachabilityRspData" object; or”
+ * TS 29.518 V19.8.0 clause 5.4.2.4.1: “If all the UEs in the list of UEs included in EnableGroupReachabilityReqData are in CM-IDLE state, the AMF shall respond with "200 OK" status code.”
+ * TS 29.518 V19.8.0 clause 5.4.2.4.1: "The AMF shall page UEs in CM-IDLE state as specified in clause 7.2.5.2 of TS 23.247 [55]."
+ * TS 38.413 V19.4.0 clause 8.5.2.1: "The purpose of the Multicast Group Paging procedure is to enable the AMF to notify CM-IDLE UEs which have joined a multicast MBS session about its activation. The procedure uses non-UE associated signalling."
+ * TS 38.413 V19.4.0 clause 8.5.2.2: "The AMF initiates the Multicast Group Paging procedure by sending the MULTICAST GROUP PAGING message to the NG-RAN node."
+ * TS 38.413 V19.4.0 clause 8.5.2.2: "At the reception of the MULTICAST GROUP PAGING message, the NG-RAN node shall perform multicast group paging of the MBS session identified by the MBS Session ID IE utilising information provided by the AMF."
+ */
+static void test_8d7d114136fc_c7c90d7c25a8_f6b6f3659b54_5dc8a5834853_8ebdaa284ae2_fca02ad2df82_the_connected_ues_are_answered_and_the_idle_ones_are_paged_in_their_area(void)
+{
+    const uint32_t tac_a[] = { 10 }, tac_b[] = { 11 }, tac_c[] = { 12 };
+    amf_gnb_t *ga, *gb, *gc;
+    ran_ue_t *ran1, *ran2;
+    amf_ue_t *ue1, *ue2;
+    sent_t sent[NUM_SENT];
+    fake_stream_t *stream;
+    cJSON *body, *list;
+    const char *const tmgi = "\"tmgi\":{\"mbsServiceId\":\"00A006\",\"plmnId\":" PLMN_JSON "}";
+    char *json;
+
+    reset();
+    ga = add_gnb(tac_a, 1);
+    gb = add_gnb(tac_b, 1);
+    gc = add_gnb(tac_c, 1);
+    ue1 = registered_ue(ga, 1, "imsi-999700000000001", 10, false, &ran1);
+    ue2 = registered_ue(gb, 2, "imsi-999700000000002", 11, true, &ran2);
+
+    /* a connected UE, an idle one, and a UE the AMF does not know */
+    json = ogs_msprintf("{\"ueInfoList\":[{\"ueList\":[\"imsi-999700000000001\",\"imsi-999700000000002\"]},"
+            "{\"ueList\":[\"imsi-999700000000009\"]}],%s}", tmgi);
+    stream = reachability_posted(json);
+    ogs_free(json);
+    CHECK(!stream->open && stream->status == OGS_SBI_HTTP_STATUS_OK);
+    body = stream_json(stream);
+    list = body ? (cJSON *)member(body, "ueConnectedList") : NULL;
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 1);
+    CHECK(list && cJSON_IsString(cJSON_GetArrayItem(list, 0)) &&
+            strcmp(cJSON_GetArrayItem(list, 0)->valuestring, "imsi-999700000000001") == 0);
+    cJSON_Delete(body);
+    /* the paging is for the node that serves the TAC of the idle UE, and for the session of the request; no other node is paged */
+    CHECK(take_sent(gb, sent) == 1 && sent[0].initiating && sent[0].procedure == NGAP_ProcedureCode_id_MulticastGroupPaging);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "00A006") == 0);
+    CHECK(sent[0].paging_tais == 1 && sent[0].paging_tac == 11);
+    CHECK(take_sent(ga, sent) == 0 && take_sent(gc, sent) == 0);
+
+    /* every UE idle: 200 OK without UEs, and the paging of them */
+    json = ogs_msprintf("{\"ueInfoList\":[{\"ueList\":[\"imsi-999700000000002\"]}],%s}", tmgi);
+    stream = reachability_posted(json);
+    ogs_free(json);
+    CHECK(!stream->open && stream->status == OGS_SBI_HTTP_STATUS_OK);
+    body = stream_json(stream);
+    CHECK(!body || !member(body, "ueConnectedList"));
+    cJSON_Delete(body);
+    CHECK(take_sent(gb, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_MulticastGroupPaging);
+    CHECK(take_sent(ga, sent) == 0 && take_sent(gc, sent) == 0);
+
+    /* every UE connected: the 200 OK lists them, and nobody is paged */
+    json = ogs_msprintf("{\"ueInfoList\":[{\"ueList\":[\"imsi-999700000000001\"]}],%s}", tmgi);
+    stream = reachability_posted(json);
+    ogs_free(json);
+    body = stream_json(stream);
+    list = body ? (cJSON *)member(body, "ueConnectedList") : NULL;
+    CHECK(!stream->open && stream->status == OGS_SBI_HTTP_STATUS_OK && cJSON_IsArray(list) && cJSON_GetArraySize(list) == 1);
+    cJSON_Delete(body);
+    CHECK(take_sent(ga, sent) == 0 && take_sent(gb, sent) == 0 && take_sent(gc, sent) == 0);
+
+    /* ueInfoList and tmgi are mandatory, and so is the ueList of each UeInfo: a request without one is refused */
+    stream = reachability_posted(NULL);
+    CHECK(problem(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST));
+    json = ogs_msprintf("{\"ueInfoList\":[{\"ueList\":[\"imsi-999700000000002\"]}]}");
+    stream = reachability_posted(json);
+    ogs_free(json);
+    CHECK(problem(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST));
+    json = ogs_msprintf("{%s}", tmgi);
+    stream = reachability_posted(json);
+    ogs_free(json);
+    CHECK(problem(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST));
+    json = ogs_msprintf("{\"ueInfoList\":[{\"pduSessionId\":5}],%s}", tmgi);
+    stream = reachability_posted(json);
+    ogs_free(json);
+    CHECK(problem(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST));
+    CHECK(take_sent(ga, sent) == 0 && take_sent(gb, sent) == 0 && take_sent(gc, sent) == 0);
+
+    unregister_ue(ue1, ran1);
+    unregister_ue(ue2, ran2);
+    reset();
+}
+
+/* The ContextUpdate response of the MB-SMF to the AMF's request for the shared delivery of \p ctx: \p status, and with a 200 the
+ * N2 MBS Session Management container of the setup response (the binary part "n2"), if \p with_container */
+static void mb_smf_answers_the_distribution(amf_mbs_multicast_gnb_context_t *ctx, int status, bool with_container,
+        const uint8_t *transfer, size_t transfer_len)
+{
+    ogs_sbi_message_t message;
+    OpenAPI_nmbsmf_context_update_rsp_data_t rsp;
+    OpenAPI_nmbsmf_n2_mbs_sm_info_t info;
+    OpenAPI_ref_to_binary_data_t ref;
+    ogs_pkbuf_t *pkbuf = ogs_pkbuf_alloc(NULL, transfer_len);
+
+    ogs_pkbuf_put_data(pkbuf, transfer, transfer_len);
+    memset(&message, 0, sizeof(message));
+    memset(&rsp, 0, sizeof(rsp));
+    memset(&info, 0, sizeof(info));
+    memset(&ref, 0, sizeof(ref));
+    message.res_status = status;
+    if (with_container) {
+        ref.content_id = (char *)"n2";
+        info.ngap_data = &ref;
+        rsp.n2_mbs_sm_info = &info;
+        message.num_of_part = 1;
+        message.part[0].content_id = (char *)"n2";
+        message.part[0].pkbuf = pkbuf;
+    }
+    if (status == OGS_SBI_HTTP_STATUS_OK)
+        message.NmbsmfContextUpdateRspData = &rsp;
+    amf_nmbsmf_mbs_session_handle_context_update(ctx, &message);
+    ogs_pkbuf_free(pkbuf);
+}
+
+/*
+ * The shared NG-U transport of a multicast session of a node: the AMF answers the DISTRIBUTION SETUP REQUEST of the node with
+ * the DISTRIBUTION SETUP RESPONSE once the MB-SMF has set it up, with the MBS Area Session ID of the request and the container
+ * of the MB-SMF; when it cannot be set up the node is answered with the DISTRIBUTION SETUP FAILURE and a cause. The node that
+ * releases its part of it is answered with the DISTRIBUTION RELEASE RESPONSE (with the area), after its record is removed.
+ *
+ * TS 38.413 V19.4.0 clause 8.18.1.2: "The NG-RAN node initiates the procedure by sending a DISTRIBUTION SETUP REQUEST message to the AMF. The AMF responds with a DISTRIBUTION SETUP RESPONSE message."
+ * TS 38.413 V19.4.0 clause 8.18.1.2: "For location dependent multicast sessions, the NG-RAN node shall include the MBS Area Session ID IE in the DISTRIBUTION SETUP REQUEST message, and the AMF shall provide the same value of the MBS Area Session ID IE in the DISTRIBUTION SETUP RESPONSE message."
+ * TS 38.413 V19.4.0 clause 8.18.1.3: "In case the shared NG-U transport cannot be setup successfully, the AMF shall respond with the DISTRIBUTION SETUP FAILURE message to the NG-RAN node with an appropriate cause value."
+ * TS 38.413 V19.4.0 clause 8.18.2.2: "Upon receipt of the DISTRIBUTION RELEASE REQUEST message, the AMF shall send the DISTRIBUTION RELEASE RESPONSE message after successfully removing the corresponding NG-U resource for the MBS session."
+ * TS 38.413 V19.4.0 clause 8.18.2.2: "For location dependent multicast session, the NG-RAN node shall include the MBS Area Session ID IE in the DISTRIBUTION RELEASE REQUEST message, and the AMF shall provide the same value of the MBS Area Session ID IE in the DISTRIBUTION RELEASE RESPONSE message."
+ */
+static void test_ad3948f80ae7_a8027e94f3a3_c42b662810b6_the_nodes_are_answered_for_the_setup_and_the_release_of_the_shared_delivery(void)
+{
+    static const uint8_t transfer[] = { 0x00, 0x05, 0x06, 0x07 };
+    const uint32_t tacs[] = { TAC_A };
+    ogs_tmgi_t tmgi = multicast_tmgi("00A008");
+    amf_gnb_t *a, *b;
+    amf_mbs_multicast_gnb_context_t *ctx;
+    sent_t sent[NUM_SENT];
+
+    reset();
+    a = add_gnb(tacs, 1);
+    b = add_gnb(tacs, 1);
+
+    /* the setup of the area session 7 of a succeeds: the response names the session and the area, and holds the container */
+    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, true, 7, a);
+    CHECK(ctx != NULL && !ctx->established);
+    mb_smf_answers_the_distribution(ctx, OGS_SBI_HTTP_STATUS_OK, true, transfer, sizeof(transfer));
+    CHECK(ctx->established);
+    CHECK(take_sent(a, sent) == 1 && sent[0].successful && sent[0].procedure == NGAP_ProcedureCode_id_DistributionSetup);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "00A008") == 0);
+    CHECK(sent[0].has_area_session_id && sent[0].area_session_id == 7);
+    CHECK(sent[0].container_len == sizeof(transfer) && memcmp(sent[0].container, transfer, sizeof(transfer)) == 0);
+
+    /* the setup of b without area fails at the MB-SMF: the failure carries a cause, and no record of b stays */
+    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, b);
+    CHECK(ctx != NULL);
+    mb_smf_answers_the_distribution(ctx, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, false, transfer, sizeof(transfer));
+    CHECK(take_sent(b, sent) == 1 && sent[0].unsuccessful && sent[0].procedure == NGAP_ProcedureCode_id_DistributionSetup);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "00A008") == 0);
+    CHECK(sent[0].cause_group == NGAP_Cause_PR_misc && sent[0].cause == NGAP_CauseMisc_unspecified);
+    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, false, 0, b) == NULL);
+
+    /* a 200 OK without the container cannot make the response (the transfer IE is mandatory): a failure too */
+    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, b);
+    mb_smf_answers_the_distribution(ctx, OGS_SBI_HTTP_STATUS_OK, false, transfer, sizeof(transfer));
+    CHECK(take_sent(b, sent) == 1 && sent[0].unsuccessful && sent[0].procedure == NGAP_ProcedureCode_id_DistributionSetup);
+    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, false, 0, b) == NULL);
+
+    /* no MB-SMF to ask: the node is answered with the failure all the same */
+    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, b);
+    amf_mbs_multicast_gnb_context_fail_update(ctx);
+    CHECK(take_sent(b, sent) == 1 && sent[0].unsuccessful && sent[0].procedure == NGAP_ProcedureCode_id_DistributionSetup);
+    CHECK(sent[0].cause_group == NGAP_Cause_PR_misc);
+    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, false, 0, b) == NULL);
+
+    /* b holds the session without area too: the release of a (area 7) is not the last of its area session, nor the last of
+     * the session; it is answered with the area of the request, and the record of a is gone */
+    shared_delivery(&tmgi, false, 0, b);
+    shared_delivery(&tmgi, true, 7, b);
+    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, true, 7, a) != NULL);
+    {
+        ogs_ngap_message_t pdu;
+        NGAP_InitiatingMessage_t *initiating;
+        NGAP_DistributionReleaseRequest_t *request;
+        NGAP_DistributionReleaseRequestIEs_t *ie;
+
+        memset(&pdu, 0, sizeof(pdu));
+        pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+        pdu.choice.initiatingMessage = initiating = ogs_calloc(1, sizeof(*initiating));
+        initiating->procedureCode = NGAP_ProcedureCode_id_DistributionRelease;
+        initiating->criticality = NGAP_Criticality_reject;
+        initiating->value.present = NGAP_InitiatingMessage__value_PR_DistributionReleaseRequest;
+        request = ogs_calloc(1, sizeof(*request));
+        initiating->value.choice.DistributionReleaseRequest = request;
+        request->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_DistributionReleaseRequest);
+        ie = ogs_calloc(1, sizeof(*ie));
+        ASN_SEQUENCE_ADD(request->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present = NGAP_DistributionReleaseRequestIEs__value_PR_MBS_SessionID;
+        ie->value.choice.MBS_SessionID = ogs_calloc(1, sizeof(NGAP_MBS_SessionID_t));
+        set_session_id(ie->value.choice.MBS_SessionID, "00A008", NULL);
+        ie = ogs_calloc(1, sizeof(*ie));
+        ASN_SEQUENCE_ADD(request->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_AreaSessionID;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present = NGAP_DistributionReleaseRequestIEs__value_PR_MBS_AreaSessionID;
+        ie->value.choice.MBS_AreaSessionID = ogs_calloc(1, sizeof(NGAP_MBS_AreaSessionID_t));
+        *ie->value.choice.MBS_AreaSessionID = 7;
+        deliver(&pdu, a, ngap_handle_distribution_release_request);
+    }
+    CHECK(take_sent(a, sent) == 1 && sent[0].successful && sent[0].procedure == NGAP_ProcedureCode_id_DistributionRelease);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "00A008") == 0);
+    CHECK(sent[0].has_area_session_id && sent[0].area_session_id == 7);
+    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, true, 7, a) == NULL);
+    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, true, 7, b) != NULL);
+
+    reset();
+    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, b);
+    amf_mbs_multicast_gnb_context_release(&tmgi, true, 7, b);
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -4084,6 +4795,12 @@ int main(void)
     test_d9bf0dd093af_5879208eff0a_24b0647498b8_f07469be389a_6d481d19a5f5_the_resources_serve_the_requests_of_their_tables();
     test_5abfcc056c14_6e5702567f7c_e1d541db4402_an_update_response_names_the_ng_ran_of_its_container();
     test_c6721aa16887_64c1a056cc6c_the_first_success_answers_the_create_and_all_failures_fail_it();
+    test_0cd6839c5f3e_63a40dc21f65_65d78adba80f_abcc1abe035d_307fae749dd4_524c13a45e24_723114a64baa_7c01a09b33a0_aaf0007986b0_c08e7b1e7e82_an_activation_goes_to_the_nodes_of_the_session_and_the_first_answer_answers_it();
+    test_2c70c6f962a7_3862f694a30e_436b54cfc8ee_3586c61664dd_01ac4ea740b9_cc1322bfcf04_a_deactivation_and_an_update_of_the_area_go_to_the_nodes_of_the_session_and_its_area();
+    test_307fae749dd4_524c13a45e24_65d78adba80f_abcc1abe035d_0cd6839c5f3e_a_request_without_a_mandatory_attribute_or_for_an_unknown_session_is_refused();
+    test_f3a838c0cc0c_bf5893da4238_1fcf7575d802_fe94fbfb96b2_544b7390d61d_2a9323d27f67_f10210f3c524_94d32f8129a8_c6b6d6673121_c12040827a2c_62d86edfebf6_0d854ac0fdf1_d93cdc5e3cc4_ccd60ac3795a_73f9d951904c_3fd69cf55b18_d1b3e714c74f_6deb8b25df09_032440246b42_a_node_of_the_list_that_fails_is_notified_to_the_notify_uri_with_its_cause();
+    test_8d7d114136fc_c7c90d7c25a8_f6b6f3659b54_5dc8a5834853_8ebdaa284ae2_fca02ad2df82_the_connected_ues_are_answered_and_the_idle_ones_are_paged_in_their_area();
+    test_ad3948f80ae7_a8027e94f3a3_c42b662810b6_the_nodes_are_answered_for_the_setup_and_the_release_of_the_shared_delivery();
 
     reset();
     amf_context_final();
