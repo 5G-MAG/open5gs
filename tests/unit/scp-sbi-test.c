@@ -61,6 +61,7 @@ static struct {
     int discovery_status;
     const char *discovery_body;     /* NULL: the producer */
     char other_params[256];         /* "a", "preferred-locality" and "limit" of the query */
+    char nf_set[128], instance[64]; /* "target-nf-set-id", "|" and "target-nf-service-set-id"; and "target-nf-instance-id" */
 } nrf;
 
 static struct {
@@ -130,6 +131,8 @@ static int nrf_cb(ogs_sbi_request_t *request, void *data)
         GET_HEADER(nrf.discovery_assertion, request, OGS_SBI_CUSTOM_CLIENT_CREDENTIALS);
         snprintf(nrf.other_params, sizeof(nrf.other_params), "%s|%s|%s", param_of(request, "a"),
                 param_of(request, OGS_SBI_PARAM_PREFERRED_LOCALITY), param_of(request, OGS_SBI_PARAM_LIMIT));
+        snprintf(nrf.nf_set, sizeof(nrf.nf_set), "%s|%s", param_of(request, "target-nf-set-id"), param_of(request, "target-nf-service-set-id"));
+        snprintf(nrf.instance, sizeof(nrf.instance), "%s", param_of(request, "target-nf-instance-id"));
         answer(stream, nrf.discovery_status, nrf.discovery_status == 200 ? OGS_SBI_CONTENT_JSON_TYPE : OGS_SBI_CONTENT_PROBLEM_TYPE, body, NULL, NULL);
         ogs_free(body);
     } else
@@ -382,6 +385,48 @@ static void test_routing_binding(void)
     ogs_sbi_self()->scp_instance->client = NULL;
 }
 
+/* TS 29.500 V19.7.1 clause 6.5.3.3: “the SCP shall reselect a new NF service producer based on the Routing Binding Indication” */
+static void test_reselection(void)
+{
+#define SMF_OF(id, port, priority, more, more_of_service) "{\"nfInstanceId\":\"" id "\",\"nfType\":\"SMF\",\"nfStatus\":\"REGISTERED\"," \
+    "\"priority\":" priority ",\"ipv4Addresses\":[\"127.0.0.1\"]" more ",\"nfServices\":[{\"serviceInstanceId\":\"1\"," \
+    "\"serviceName\":\"nsmf-pdusession\",\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\"," \
+    "\"nfServiceStatus\":\"REGISTERED\",\"ipEndPoints\":[{\"ipv4Address\":\"127.0.0.1\",\"port\":" port "}]" more_of_service "}]}"
+#define SMFS(...) "{\"validityPeriod\":30,\"nfInstances\":[" __VA_ARGS__ "]}"
+#define OF_SET ",\"nfSetIdList\":[\"" NF_SET "\"]"
+#define NF_SERVICE_SET "set2.snnsmf-pdusession.nfi" SMF_ID ".5gc.mnc070.mcc999"
+#define FAILED_ID "4cb58eca-4e84-41ed-aa10-9f892634b770"
+#define FAILED SMF_OF(FAILED_ID, "18099", "1", OF_SET, "")
+#define WITHOUT_SET SMF_OF(ANOTHER_SMF_ID, "18098", "2", ",\"nfSetIdList\":[\"set9.smfset.5gc.mnc070.mcc999\"]", "")
+#define TO_FAILED OGS_SBI_CUSTOM_TARGET_APIROOT, "http://127.0.0.1:18099"
+
+    clear();
+    nrf.discovery_body = SMFS(FAILED "," WITHOUT_SET "," SMF_OF(SMF_ID, "18092", "9", OF_SET, ""));
+    nrf.nf_set[0] = '\0';
+    CHECK(ask(TO_FAILED, NULL) == 504 && !strcmp(received.cause, "TARGET_NF_NOT_REACHABLE") && !nrf.nf_set[0]);
+    CHECK(ask(TO_FAILED, OGS_SBI_CUSTOM_ROUTING_BINDING, "bl=nf-instance;nfinst=" FAILED_ID ";  nfset=" NF_SET,
+                OGS_SBI_CUSTOM_DISCOVERY_TARGET_NF_INSTANCE_ID, FAILED_ID, NULL) == 200);
+    CHECK(!strcmp(nrf.nf_set, NF_SET "|") && !nrf.instance[0] && producer.num == 1 && !producer.routing_binding[0]);
+    CHECK(!strcmp(received.producer_id, SMF_ID) && !strcmp(received.target_apiroot, PRODUCER));
+
+    /* after the discovery of the SCP, which gives first the one that fails */
+    CHECK(ask(OGS_SBI_CUSTOM_DISCOVERY_COMMON "target-nf-set-id", NF_SET, NULL) == 200 && !strcmp(received.producer_id, SMF_ID));
+
+    CHECK(ask(TO_FAILED, ROUTING_BINDING, OGS_SBI_CUSTOM_RETRY_INFO, "no-retries", NULL) == 504);
+    nrf.discovery_body = SMFS(FAILED "," WITHOUT_SET);
+    CHECK(ask(TO_FAILED, ROUTING_BINDING, NULL) == 504 && !strcmp(received.cause, "TARGET_NF_NOT_REACHABLE"));
+    /* the other one fails too */
+    nrf.discovery_body = SMFS(FAILED "," SMF_OF(ANOTHER_SMF_ID, "18098", "2", OF_SET, ""));
+    CHECK(ask(TO_FAILED, ROUTING_BINDING, NULL) == 504 && !strcmp(received.cause, "TARGET_NF_NOT_REACHABLE"));
+
+    nrf.discovery_body = SMFS(FAILED "," SMF_OF(SMF_ID, "18092", "9", "", ",\"nfServiceSetIdList\":[\"" NF_SERVICE_SET "\"]"));
+    CHECK(ask(TO_FAILED, OGS_SBI_CUSTOM_ROUTING_BINDING, "bl=nfservice-set; nfserviceset=" NF_SERVICE_SET, NULL) == 200);
+    CHECK(!strcmp(nrf.nf_set, "|" NF_SERVICE_SET) && !strcmp(received.producer_id, SMF_ID));
+
+    ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_find((char *)FAILED_ID));
+    ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_find((char *)ANOTHER_SMF_ID));
+}
+
 static void test_errors(ogs_sbi_server_t *nrf_server, ogs_sbi_server_t *producer_server)
 {
     clear();
@@ -561,6 +606,7 @@ int main(void)
     test_peer_info();
     test_target_of_the_answer();
     test_routing_binding();
+    test_reselection();
     test_errors(nrf_server, producer_server);
     test_certificate_of_the_consumer();
 

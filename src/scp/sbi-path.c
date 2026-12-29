@@ -42,6 +42,10 @@ static bool send_authorized(
         ogs_sbi_client_t *client, ogs_sbi_client_t *nrf_client,
         ogs_sbi_request_t *request, scp_assoc_t *assoc);
 
+/* Looks for another producer when the one of the request is not available. Returns false when none can be asked for. */
+static bool reselect(scp_assoc_t *assoc);
+static bool is_of_nf_set(const OpenAPI_nf_profile_t *NFProfile, const scp_assoc_t *assoc);
+
 static void copy_request(
         ogs_sbi_request_t *target, ogs_sbi_request_t *source,
         bool do_not_remove_custom_header, bool is_for_target_nf);
@@ -843,6 +847,13 @@ static int response_handler(
                 status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
                 "response_handler() failed [%d]", status);
 
+        /*
+         * [Implementation-defined] Jaime (UPV): a producer is not available if the connection fails. One that does not answer in time may have
+         * taken the request, and TS 29.500 V19.7.1 clause 6.5.3.3 does not tell when an SCP “detects that the target NF service producer is not
+         * available”.
+         */
+        if (status == OGS_ERROR && stream && reselect(assoc))
+            return OGS_OK;
         scp_assoc_remove(assoc);
 
         if (stream) {
@@ -916,19 +927,121 @@ static int discovery_error(
     return message->res_status;
 }
 
+#define TARGET_NF_SET_ID "target-nf-set-id"
+#define TARGET_NF_SERVICE_SET_ID "target-nf-service-set-id"
+
+/* The value of a parameter of 3gpp-Sbi-Routing-Binding (TS 29.500 V19.7.1 clause 5.2.3.2.5), to be freed. NULL if it is not there. */
+static char *binding_parameter(const char *binding, const char *name)
+{
+    size_t length = strlen(name);
+
+    while (binding) {
+        binding += strspn(binding, "; \t");
+        if (!ogs_strncasecmp(binding, name, length) && binding[length] == '=') {
+            binding += length + 1;
+            return ogs_strndup(binding, strcspn(binding, "; \t"));
+        }
+        binding = strchr(binding, ';');
+    }
+    return NULL;
+}
+
+/*
+ * TS 29.500 V19.7.1 clause 6.5.3.3: “If an SCP detects that the target NF service producer is not available, the SCP shall reselect a new NF
+ * service producer based on the Routing Binding Indication and/or 3gpp-Sbi-Discovery headers, if such information has been provided by the NF
+ * service consumer in the request.”
+ *
+ * [Not implemented] Jaime (UPV): another NF service instance of the same NF instance, as ogs_sbi_client_find_by_service() knows only one, and
+ * the backup NF instances and the AMF sets of the binding, which no NF here gives. The NF set and the NF service set are enough for the PCF of
+ * the BSF, the only binding that is sent.
+ */
+static bool reselect(scp_assoc_t *assoc)
+{
+    ogs_sbi_discovery_option_t *option = assoc->discovery_option;
+    ogs_hash_t *headers = assoc->request->http.headers;
+    ogs_sbi_client_t *nrf_client = NF_INSTANCE_CLIENT(ogs_sbi_self()->nrf_instance);
+    const char *binding = ogs_sbi_header_find(headers, OGS_SBI_CUSTOM_ROUTING_BINDING);
+    const char *retry = ogs_sbi_header_find(headers, OGS_SBI_CUSTOM_RETRY_INFO);
+    const char *name = TARGET_NF_SET_ID, *value = NULL;
+
+    if (assoc->nf_set || assoc->target_apiroot || !nrf_client || !assoc->service_name || !assoc->target_nf_type ||
+        assoc->target_nf_type == OpenAPI_nf_type_NRF || (retry && !ogs_strcasecmp(retry, "no-retries")) ||
+        NF_INSTANCE_CLIENT(ogs_sbi_self()->scp_instance))
+        return false;
+
+    assoc->nf_set = binding_parameter(binding, "nfset");
+    if (!assoc->nf_set) {
+        assoc->nf_set = binding_parameter(binding, "nfserviceset");
+        if (assoc->nf_set)
+            name = TARGET_NF_SERVICE_SET_ID;
+    }
+    if (assoc->nf_set) {
+        ogs_sbi_discovery_option_add_other_param(option, name, assoc->nf_set);
+    } else if (option->other_params) {
+        value = ogs_sbi_header_find(option->other_params, TARGET_NF_SET_ID);
+        if (!value)
+            value = ogs_sbi_header_find(option->other_params, TARGET_NF_SERVICE_SET_ID);
+        if (value)
+            assoc->nf_set = ogs_strdup(value);
+    }
+    if (!assoc->nf_set)
+        return false;
+
+    ogs_warn("[%s] is not available: another producer of [%s]", assoc->sent_apiroot, assoc->nf_set);
+    if (option->target_nf_instance_id) {
+        ogs_free(option->target_nf_instance_id);
+        option->target_nf_instance_id = NULL;
+    }
+    option->num_of_service_names = 1;
+    return send_discover(nrf_client, nf_discover_handler, assoc);
+}
+
+/* Whether the NF is of the set that is asked for, as an NRF may not know the parameter, and is not the one that is not available */
+static bool is_of_nf_set(const OpenAPI_nf_profile_t *NFProfile, const scp_assoc_t *assoc)
+{
+    ogs_sbi_nf_instance_t *nf_instance = ogs_sbi_nf_instance_find(NFProfile->nf_instance_id);
+    ogs_sbi_client_t *client = nf_instance ? ogs_sbi_client_find_by_service(nf_instance, assoc->service_name) : NULL;
+    OpenAPI_lnode_t *node = NULL, *service_node = NULL;
+    bool is_of_set = false;
+    char *apiroot = NULL;
+
+    if (!client)
+        return false;
+    apiroot = ogs_sbi_client_apiroot(client);
+    ogs_assert(apiroot);
+    if (strcmp(apiroot, assoc->sent_apiroot)) {
+        OpenAPI_list_for_each(NFProfile->nf_set_id_list, node)
+            is_of_set |= !ogs_strcasecmp(node->data, assoc->nf_set);
+        OpenAPI_list_for_each(NFProfile->nf_services, service_node) {
+            OpenAPI_nf_service_t *service = service_node->data;
+
+            if (service->service_name == assoc->service_name)
+                OpenAPI_list_for_each(service->nf_service_set_id_list, node)
+                    is_of_set |= !ogs_strcasecmp(node->data, assoc->nf_set);
+        }
+    }
+    ogs_free(apiroot);
+    return is_of_set;
+}
+
 static void keep_returned_nf_instances(
         ogs_sbi_discovery_option_t *discovery_option,
-        const OpenAPI_search_result_t *SearchResult)
+        const OpenAPI_search_result_t *SearchResult, const scp_assoc_t *assoc)
 {
     OpenAPI_lnode_t *node = NULL;
 
-    ogs_assert(!discovery_option->returned_nf_instances);
+    if (discovery_option->returned_nf_instances) {
+        OpenAPI_list_for_each(discovery_option->returned_nf_instances, node)
+            ogs_free(node->data);
+        OpenAPI_list_free(discovery_option->returned_nf_instances);
+    }
     discovery_option->returned_nf_instances = OpenAPI_list_create();
     ogs_assert(discovery_option->returned_nf_instances);
     OpenAPI_list_for_each(SearchResult->nf_instances, node) {
         OpenAPI_nf_profile_t *NFProfile = node->data;
 
-        if (NFProfile && NFProfile->nf_instance_id)
+        if (NFProfile && NFProfile->nf_instance_id &&
+            (!assoc->nf_set || is_of_nf_set(NFProfile, assoc)))
             OpenAPI_list_add(discovery_option->returned_nf_instances,
                     ogs_strdup(NFProfile->nf_instance_id));
     }
@@ -980,13 +1093,17 @@ static int nf_discover_handler(
                 status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
                 "nf_discover_handler() failed [%d]", status);
 
+        if (assoc->nf_set)
+            cause = "TARGET_NF_NOT_REACHABLE";
+        else
+            cause = "NRF_NOT_REACHABLE";
         scp_assoc_remove(assoc);
 
         if (stream) {
             ogs_assert(true ==
                 ogs_sbi_server_send_error(stream,
                     OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL,
-                    "The NRF is not reachable", NULL, "NRF_NOT_REACHABLE"));
+                    "The NRF is not reachable", NULL, cause));
         } else
             ogs_error("STREAM has already been removed [%d]", stream_id);
 
@@ -1036,7 +1153,8 @@ static int nf_discover_handler(
 
     /* Only the NRF knows which ones match the parameters unknown to the SCP */
     if (discovery_option->other_params)
-        keep_returned_nf_instances(discovery_option, message.SearchResult);
+        keep_returned_nf_instances(
+                discovery_option, message.SearchResult, assoc);
 
     nf_instance = ogs_sbi_nf_instance_find_by_discovery_param(
             target_nf_type, requester_nf_type, discovery_option);
@@ -1108,6 +1226,11 @@ cleanup:
     ogs_assert(strerror);
     ogs_error("%s", strerror);
 
+    /* The producer of the request is the one that failed */
+    if (assoc->nf_set) {
+        res_status = OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT;
+        cause = "TARGET_NF_NOT_REACHABLE";
+    }
     scp_assoc_remove(assoc);
 
     ogs_assert(true == ogs_sbi_server_send_error(
@@ -1286,7 +1409,7 @@ static bool send_authorized(
 {
     const char *missing = NULL;
 
-    if (!scp_access_token_is_needed(assoc, request))
+    if (assoc->access_token || !scp_access_token_is_needed(assoc, request))
         return send_request(client, response_handler, request, false, assoc);
 
     missing = scp_access_token_missing_header(assoc);

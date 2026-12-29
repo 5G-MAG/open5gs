@@ -397,6 +397,8 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_CUSTOM_3GPP_COMMON "Target-apiRoot"
 #define OGS_SBI_CUSTOM_ROUTING_BINDING   \
     OGS_SBI_CUSTOM_3GPP_COMMON "Routing-Binding"
+#define OGS_SBI_CUSTOM_RETRY_INFO        \
+    OGS_SBI_CUSTOM_3GPP_COMMON "Retry-Info"
 #define OGS_SBI_CUSTOM_BINDING           \
     OGS_SBI_CUSTOM_3GPP_COMMON "Binding"
 #define OGS_SBI_CUSTOM_DISCOVERY_COMMON  \

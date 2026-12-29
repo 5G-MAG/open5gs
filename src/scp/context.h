@@ -62,6 +62,8 @@ typedef struct scp_assoc_s {
     /* Where the request has gone, and whether the SCP has chosen it */
     char *sent_apiroot;
     bool is_chosen;
+    /* The NF set, or NF service set, of the producer that comes instead of the one that is not available */
+    char *nf_set;
 
     /* The credentials that the SCP asks the NRF for, and what to do then */
     char *access_token;
