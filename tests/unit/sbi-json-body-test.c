@@ -76,6 +76,46 @@ static void test_merge_patch(void)
     CHECK(gives("{\"c/d\":{\"y\":1}}", "{\"a\":{\"b\":[1,2]},\"c/d\":{\"y\":1}}"));
 }
 
+static bool copies_are_limited(void)
+{
+    cJSON *target = cJSON_Parse(DOCUMENT), *patch, *item;
+    char *text = copies_into_itself("/a", 40);
+    int done = 0;
+
+    patch = cJSON_Parse(text);
+    ogs_assert(target && patch);
+    cJSON_ArrayForEach(item, patch)
+        done += !ogs_sbi_json_patch(target, item);
+    CHECK(done > 10 && done < 20);
+    cJSON_Delete(patch);
+    cJSON_Delete(target);
+    ogs_free(text);
+    return !failures;
+}
+
+/* A value that the parser reads, in a place where it would not */
+static void test_depth_of_the_document(void)
+{
+    cJSON *target = cJSON_CreateObject(), *item = cJSON_CreateObject();
+
+    ogs_assert(target && item);
+    cJSON_AddStringToObject(item, "op", "add");
+    cJSON_AddStringToObject(item, "path", "/a");
+    cJSON_AddItemToObject(item, "value", cJSON_Parse(nested(CJSON_NESTING_LIMIT - 1)));
+    CHECK(!ogs_sbi_json_patch(target, item));
+    ogs_sbi_json_set(item, "path", cJSON_CreateString("/a/b"));
+    CHECK(ogs_sbi_json_patch(target, item));
+    ogs_sbi_json_set(item, "op", cJSON_CreateString("copy"));
+    cJSON_AddStringToObject(item, "from", "/a");
+    CHECK(ogs_sbi_json_patch(target, item));
+    ogs_sbi_json_set(item, "op", cJSON_CreateString("move"));
+    ogs_sbi_json_set(item, "from", cJSON_CreateString("/c"));
+    cJSON_AddItemToObject(target, "c", cJSON_Parse(nested(CJSON_NESTING_LIMIT - 1)));
+    CHECK(ogs_sbi_json_patch(target, item) && ogs_sbi_json_get(target, "c"));
+    cJSON_Delete(item);
+    cJSON_Delete(target);
+}
+
 static void test_json_patch(void)
 {
     CHECK(gives("[{\"op\":\"add\",\"path\":\"/a/b/0\",\"value\":0},{\"op\":\"add\",\"path\":\"/a/b/-\",\"value\":3}]",
@@ -91,6 +131,11 @@ static void test_json_patch(void)
     CHECK(is_refused("{\"op\":\"remove\",\"path\":\"\"}"));
     CHECK(is_refused("{\"op\":\"test\",\"path\":\"/c~1d\",\"value\":\"z\"}"));
     CHECK(is_refused("{\"op\":\"move\",\"from\":\"/a\",\"path\":\"/a/b\"}"));
+    CHECK(is_refused("{\"op\":\"move\",\"from\":\"/a/b/0\",\"path\":\"/x/y\"}"));
+    CHECK(is_refused("{\"op\":\"replace\",\"path\":\"\",\"value\":{}}"));
+    CHECK(!is_refused("{\"op\":\"test\",\"path\":\"\",\"value\":" DOCUMENT "}"));
+    CHECK(is_bounded(copies_are_limited));
+    test_depth_of_the_document();
 }
 
 static bool are_equal(const char *a, const char *b)

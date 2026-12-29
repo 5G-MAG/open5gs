@@ -491,10 +491,10 @@ static cJSON *parse_patch(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, 
         return NULL;
     }
     items = request->http.content ? cJSON_Parse(request->http.content) : NULL;
-    if (cJSON_IsArray(items) && cJSON_GetArraySize(items))
+    if (cJSON_IsArray(items) && cJSON_GetArraySize(items) && cJSON_GetArraySize(items) <= OGS_SBI_MAX_NUM_OF_PATCH_ITEM)
         return items;
     cJSON_Delete(items);
-    send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "INVALID_MSG_FORMAT", "The body is not an array of PatchItem");
+    send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "INVALID_MSG_FORMAT", "The body is not an array of PatchItem, or has too many");
     return NULL;
 }
 

@@ -41,12 +41,6 @@ cJSON *nef_json_merge(cJSON *target, const cJSON *patch);
 /* The merge patch that makes "from" into "to" */
 cJSON *nef_json_merge_diff(const cJSON *from, const cJSON *to);
 
-/*
- * One operation of IETF RFC 6902 on the document, that may be replaced. False, and the document is not changed, if the
- * operation cannot be done.
- */
-bool nef_json_patch(cJSON **document, const cJSON *item);
-
 #ifdef __cplusplus
 }
 #endif

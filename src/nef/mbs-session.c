@@ -703,6 +703,12 @@ void nef_handle_mbs_session_update(nef_txn_t *txn)
     int i = 0;
 
     ogs_assert(body);
+    if (cJSON_GetArraySize(txn->body) > OGS_SBI_MAX_NUM_OF_PATCH_ITEM) {
+        cJSON_Delete(body);
+        nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                "INVALID_MSG_FORMAT", "There are too many operations");
+        return;
+    }
     cJSON_ArrayForEach(item, txn->body) {
         const char *path = nef_json_string(item, "path");
         const char *from = nef_json_string(item, "from");
@@ -723,7 +729,7 @@ void nef_handle_mbs_session_update(nef_txn_t *txn)
         /* an attribute that the NEF does not know: TS 29.500 clause 5.2.7.2 */
         if (reason)
             continue;
-        if (!nef_json_patch(&body, item)) {
+        if (ogs_sbi_json_patch(body, item)) {
             cJSON_Delete(body);
             nef_txn_fail_param(txn, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
                     "MANDATORY_IE_INCORRECT", param,

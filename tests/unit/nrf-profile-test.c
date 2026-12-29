@@ -186,8 +186,32 @@ static bool heartbeat_of_a_nested_profile(void)
     return !failures;
 }
 
+static bool copies_in_a_profile(void)
+{
+    char *patch = copies_into_itself("/customInfo", 40), *many;
+    int i;
+
+    CHECK(put('1', "\"customInfo\":{\"a\":1}") == 201);
+    request_with_query("PATCH", "nnrf-nfm/v1/nf-instances/" AMF_ID "1", NULL, OGS_SBI_CONTENT_PATCH_TYPE, patch);
+    CHECK(answer.status == 409);
+    ogs_free(patch);
+    request("GET", "nnrf-nfm/v1/nf-instances/" AMF_ID "1", NULL);
+    CHECK(answer.status == 200);
+
+    /* one operation over the limit */
+    many = ogs_strdup("[");
+    for (i = 0; i <= OGS_SBI_MAX_NUM_OF_PATCH_ITEM; i++)
+        many = ogs_mstrcatf(many, "%s{\"op\":\"test\",\"path\":\"/nfStatus\",\"value\":\"REGISTERED\"}", i ? "," : "");
+    many = ogs_mstrcatf(many, "]");
+    request_with_query("PATCH", "nnrf-nfm/v1/nf-instances/" AMF_ID "1", NULL, OGS_SBI_CONTENT_PATCH_TYPE, many);
+    CHECK(answer.status == 409);
+    ogs_free(many);
+    return !failures;
+}
+
 static void test_nested_profile(void)
 {
+    CHECK(is_bounded(copies_in_a_profile));
     CHECK(is_bounded(heartbeat_of_a_nested_profile));
 }
 

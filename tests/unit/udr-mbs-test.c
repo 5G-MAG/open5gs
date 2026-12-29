@@ -22,6 +22,7 @@
 #include "sbi-path.h"
 #include "udr-sm.h"
 
+#include "bounded.h"
 #include "sbi-peer.h"
 #include "udr-database.h"
 #include "mbs-data.h"
@@ -160,6 +161,21 @@ static void test_provisioned_parameters_of_a_ue(void)
     CHECK(answer.status == 204);
     request("GET", UE "/5mbs-data", NULL);
     CHECK(is_json(answer.body, "", "{\"mbsAllowed\":true,\"mbsSessionIdList\":[" TMGI("000001") "," SSM "]}"));
+}
+
+static bool copies_in_the_parameters(void)
+{
+    char *copies = copies_into_itself("/mbsAssistanceInfo", 40);
+
+    database_set(subscribers);
+    patch(UE "/pp-data", NULL, "[{\"op\":\"add\",\"path\":\"/mbsAssistanceInfo\",\"value\":{\"mbsSessionId\":" TMGI("000002") "}}]");
+    CHECK(answer.status == 204);
+    patch(UE "/pp-data", NULL, copies);
+    check_error(422, "UNPROCESSABLE_REQUEST");
+    ogs_free(copies);
+    request("GET", UE "/pp-data", NULL);
+    CHECK(is_json(answer.body, "mbsAssistanceInfo", "{\"mbsSessionId\":" TMGI("000002") "}"));
+    return !failures;
 }
 
 static void test_rejected_parameters(void)
@@ -393,6 +409,7 @@ int main(void)
     test_data_set();
     test_many_sessions();
     test_provisioned_parameters_of_a_ue();
+    CHECK(is_bounded(copies_in_the_parameters));
     test_rejected_parameters();
     test_groups();
     test_identities();

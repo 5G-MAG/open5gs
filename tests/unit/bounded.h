@@ -77,4 +77,22 @@ static inline const char *nested(int depth)
     return text;
 }
 
+/* A JSON Patch that copies a value into itself so many times: each time it is twice as large. To be freed. */
+static inline char *copies_into_itself(const char *path, int num)
+{
+    char *patch = ogs_strdup("["), *next;
+    int i;
+
+    for (i = 0; i < num; i++) {
+        next = ogs_msprintf("%s%s{\"op\":\"copy\",\"from\":\"%s\",\"path\":\"%s/x%d\"}", patch, i ? "," : "", path, path, i);
+        ogs_assert(next);
+        ogs_free(patch);
+        patch = next;
+    }
+    next = ogs_msprintf("%s]", patch);
+    ogs_assert(next);
+    ogs_free(patch);
+    return next;
+}
+
 #endif /* BOUNDED_H */

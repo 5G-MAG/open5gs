@@ -995,8 +995,37 @@ static bool update_of_a_nested_session(void)
     return !failures;
 }
 
+static bool copies_in_a_session(void)
+{
+    char *path, *copies = copies_into_itself("/mbsServInfo", 40), *many;
+    ogs_pool_id_t s;
+    int i;
+
+    nef_self()->policy_authorization = false;
+    path = have_session("'mbsSessionId':{'tmgi':" TMGI("0000d4") "},'serviceType':'MULTICAST','mbsServInfo':{"
+            "'mbsMediaComps':{'1':{'mbsMedCompNum':1}}}");
+    s = patch(path, copies);
+    CHECK(status_of(s) == 400);
+    CHECK(has(response_of(s), "/cause", "'MANDATORY_IE_INCORRECT'"));
+    s = patch(path, "[{'op':'test','path':'/mbsServInfo','value':{'mbsMediaComps':{'1':{'mbsMedCompNum':1}}}}]");
+    CHECK(status_of(s) == 204);
+
+    /* one operation over the limit */
+    many = ogs_strdup("[");
+    for (i = 0; i <= OGS_SBI_MAX_NUM_OF_PATCH_ITEM; i++)
+        many = ogs_mstrcatf(many, "%s{\"op\":\"test\",\"path\":\"/serviceType\",\"value\":\"MULTICAST\"}", i ? "," : "");
+    many = ogs_mstrcatf(many, "]");
+    s = patch(path, many);
+    CHECK(status_of(s) == 400);
+    CHECK(!next_request());
+    ogs_free(many);
+    ogs_free(copies);
+    return !failures;
+}
+
 static void test_nested_values(void)
 {
+    CHECK(is_bounded(copies_in_a_session));
     CHECK(is_bounded(update_of_a_nested_session));
 }
 
