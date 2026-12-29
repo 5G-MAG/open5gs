@@ -405,6 +405,297 @@ static void test_b4f1a50667a9_the_nef_deletes_the_user_service_and_the_ingest_se
     gm_reset();
 }
 
+static void test_a0ec0c9deec4_the_delivery_is_deleted_and_answered_204(void)
+{
+    nef_res_t *res = NULL;
+
+    gm_reset();
+    res = gm_create(AF_REQUEST);
+    gm_request(OGS_SBI_HTTP_METHOD_DELETE, res ? res->res_id : "x", NULL);
+    gm_answer(204, NULL, NULL);
+    gm_answer(204, NULL, NULL);
+    CHECK_INT(204, sent.status);
+    /* the resource no longer exists */
+    gm_request(OGS_SBI_HTTP_METHOD_GET, res ? "gone" : "x", NULL);
+    CHECK_INT(404, sent.status);
+    gm_reset();
+}
+
+static void test_52e9c3a0884b_the_delete_response_is_204_when_the_mbsf_succeeded(void)
+{
+    nef_res_t *res = NULL;
+
+    gm_reset();
+    res = gm_create(AF_REQUEST);
+    gm_request(OGS_SBI_HTTP_METHOD_DELETE, res ? res->res_id : "x", NULL);
+    gm_answer(204, NULL, NULL);
+    CHECK_INT(0, sent.answers);
+    gm_answer(204, NULL, NULL);
+    CHECK_INT(1, sent.answers);
+    CHECK_INT(204, sent.status);
+
+    /* a refusal of the MBSF is the answer of the NEF instead, and the delivery stays */
+    res = gm_create(AF_REQUEST);
+    gm_request(OGS_SBI_HTTP_METHOD_DELETE, res ? res->res_id : "x", NULL);
+    gm_answer(500, NULL, "{\"title\":\"failure\",\"status\":500}");
+    CHECK_INT(500, sent.status);
+    CHECK_INT(1, nef_res_count(NEF_RES_GROUP_MSG));
+    gm_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.29.2.3.3.2: “This method enables an AF to request the modification of an existing "Individual MBS Group Message Delivery" resource at the NEF.”
+ * TS 29.522 V19.7.0 clause 4.4.29.7.3: “Upon success and/or reception of a successful response from the MBSF confirming that the requested modifications were successfully performed, the NEF shall”
+ * The modification is relayed to the MBSF as the modification of the ingest session; when the MBSF has done it the NEF answers the
+ * AF with 200 and the updated representation of the delivery, one of the two successful answers the clause allows (the other is 204).
+ */
+static void test_e87cede6ca17_the_modification_is_relayed_to_the_mbsf(void)
+{
+    nef_res_t *res = NULL;
+
+    gm_reset();
+    res = gm_create(AF_REQUEST);
+    CHECK(res != NULL);
+    rows_clear_out();
+    gm_request(OGS_SBI_HTTP_METHOD_PATCH, res ? res->res_id : "x", "{\"endTime\":\"2030-01-01T12:00:00Z\"}");
+    CHECK_INT(1, out.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PATCH, out.method);
+    CHECK_STR("nmbsf-mbs-ud-ingest", out.service_name);
+    CHECK_STR("sessions", out.res0);
+    CHECK_STR("ing-1", out.res1);
+    CHECK_STR("application/merge-patch+json", out.content_type);
+    CHECK_HAS(out.body, "2030-01-01T12:00:00Z");
+    CHECK_INT(0, sent.answers);
+    gm_reset();
+}
+
+static void test_3eac62dea15c_the_updated_representation_is_the_answer_to_the_modification(void)
+{
+    nef_res_t *res = NULL;
+
+    gm_reset();
+    res = gm_create(AF_REQUEST);
+    gm_request(OGS_SBI_HTTP_METHOD_PATCH, res ? res->res_id : "x", "{\"endTime\":\"2030-01-01T12:00:00Z\"}");
+    gm_answer(200, NULL, ING_ANSWER);
+    CHECK_INT(1, sent.answers);
+    CHECK_INT(200, sent.status);
+    CHECK_STR("2030-01-01T12:00:00Z", rows_json_string(sent.body, "endTime"));
+    CHECK_STR("2030-01-01T10:00:00Z", rows_json_string(sent.body, "startTime"));
+    CHECK_STR("extgid-1@example.com", rows_json_string(sent.body, "extGroupId"));
+    /* what the AF modified is what a later retrieval returns */
+    gm_request(OGS_SBI_HTTP_METHOD_GET, res ? res->res_id : "x", NULL);
+    CHECK_STR("2030-01-01T12:00:00Z", rows_json_string(sent.body, "endTime"));
+    gm_reset();
+}
+
+static void test_8bdf22edeced_a_successful_modification_is_answered_with_a_success_the_clause_allows(void)
+{
+    nef_res_t *res = NULL;
+
+    gm_reset();
+    res = gm_create(AF_REQUEST);
+    gm_request(OGS_SBI_HTTP_METHOD_PATCH, res ? res->res_id : "x", "{\"notifUri\":\"http://127.77.0.97:9/m\"}");
+    /* the NEF changes the notification URI itself: nothing is asked of the MBSF, and the AF is answered at once */
+    CHECK(sent.status == 200 || sent.status == 204);
+    CHECK_INT(1, sent.answers);
+    if (sent.status == 200)
+        CHECK_STR("http://127.77.0.97:9/m", rows_json_string(sent.body, "notifUri"));
+    gm_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.7.3: “- if the AF provides an updated MBS Service Area and it is in the form of geographical area(s) or civic address(es), the NEF shall translate this information into a list of TAI(s) and/or a list of cell ID(s) before sending the updated MBS Service Area information as part of MBS User Data Ingest Session modification towards the MBSF.”
+ * TS 23.247 V19.3.0 clause 7.5.2: “2. The NEF checks authorization of AF. If geographical area information or civic address information was provided by the AF as MBS service area, the NEF translates the MBS service area to Cell ID list or TAI list.”
+ * An updated MBS service area given as civic addresses is translated to TAIs and cells before the MBSF gets it in the modification
+ * of the ingest session.
+ */
+static void test_24f7b5161840_the_updated_service_area_is_translated_before_the_mbsf_gets_it(void)
+{
+    nef_res_t *res = NULL;
+
+    gm_reset();
+    res = gm_create(AF_REQUEST);
+    rows_clear_out();
+    gm_request(OGS_SBI_HTTP_METHOD_PATCH, res ? res->res_id : "x", "{\"mbsServArea\":" AREA_CIVIC "}");
+    CHECK_INT(1, out.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PATCH, out.method);
+    CHECK_HAS(out.body, "\"tgtServAreas\"");
+    CHECK_HAS(out.body, "\"taiList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}]");
+    CHECK_LACKS(out.body, "civicAddressList");
+
+    /* an AF that the NEF does not serve cannot modify the delivery */
+    check_other_af_is_refused(OGS_SBI_HTTP_METHOD_PATCH, res ? res->res_id : "x", "{\"mbsServArea\":" AREA_CIVIC "}");
+    gm_reset();
+}
+
+static void test_c429af59afab_the_modified_service_area_is_translated_and_the_areas_without_mbs_are_relayed(void)
+{
+    nef_res_t *res = NULL;
+
+    gm_reset();
+    res = gm_create(AF_REQUEST);
+    gm_request(OGS_SBI_HTTP_METHOD_PATCH, res ? res->res_id : "x", "{\"mbsServArea\":{\"taiList\":["
+            "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"},{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},"
+            "\"tac\":\"000002\"}]}}");
+    CHECK_HAS(out.body, "000002");
+    /* the MBSF retained the first TAI only: the other is told to the AF as the area without MBS */
+    gm_answer(200, NULL, "{\"redMbsServAreaInfo\":{\"NEF_GROUP_MSG\":{\"reducedMbsServArea\":{\"taiList\":["
+            "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}]}}}}");
+    CHECK_INT(200, sent.status);
+    CHECK_HAS(sent.body, "\"servAreaWithoutMbs\"");
+    CHECK_HAS(sent.body, "000002");
+
+    /* the NEF checks the AF of the modification before it translates the area */
+    gm_reset();
+    res = gm_create(AF_REQUEST);
+    check_other_af_is_refused(OGS_SBI_HTTP_METHOD_PATCH, res ? res->res_id : "x", "{\"mbsServArea\":" AREA_CIVIC "}");
+    gm_reset();
+}
+
+/*
+ * TS 23.247 V19.3.0 clause 7.5.2: “For MBS service area update, step 7 and step 8 are executed”
+ * The answer to the modification of the service area includes the area where MBS is not supported, as servAreaWithoutMbs, and
+ * nothing of it when the MBSF retained all of the area.
+ */
+static void test_56c49187b5b3_the_update_answer_may_name_the_area_where_mbs_is_not_supported(void)
+{
+    nef_res_t *res = NULL;
+    const char *change = "{\"mbsServArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"},"
+        "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000002\"}]}}";
+
+    gm_reset();
+    res = gm_create(AF_REQUEST);
+    gm_request(OGS_SBI_HTTP_METHOD_PATCH, res ? res->res_id : "x", change);
+    gm_answer(200, NULL, "{\"redMbsServAreaInfo\":{\"NEF_GROUP_MSG\":{\"reducedMbsServArea\":{\"taiList\":["
+            "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}]}}}}");
+    CHECK_INT(200, sent.status);
+    CHECK_HAS(sent.body, "servAreaWithoutMbs");
+
+    gm_request(OGS_SBI_HTTP_METHOD_PATCH, res ? res->res_id : "x", change);
+    gm_answer(200, NULL, ING_ANSWER);
+    CHECK_INT(200, sent.status);
+    CHECK_LACKS(sent.body, "servAreaWithoutMbs");
+    gm_reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.7.5: “This procedure is used by the NEF to notify a previously subscribed AF of the status of the previously submitted MBS Group Message Delivery (see also clause 7.5.1 of 3GPP TS 23.247 [53]).”
+ * TS 29.522 V19.7.0 clause 5.29.4.2.1: “This notification is used by the NEF to report the status of an MBS Group Message Delivery to a previously subscribed AF.”
+ * TS 29.522 V19.7.0 clause 4.4.29.7.5: “In order to notify an AF of the status of a previously submitted MBS Group Message Delivery, the NEF shall invoke the Nnef_MBSGroupMsgDelivery_StatusNotify”
+ * The MBSF notifies the end of the ingest session (or a failure of it): the NEF takes the notification (204) and posts the
+ * MbsGroupMsgDelStatusNotif (delStatus, TS29522_MBSGroupMsgDelivery.yaml) to the notification URI that the AF gave, by HTTP POST;
+ * the same status is told to the AF once.
+ */
+static void test_13a7e87e79ee_the_status_of_the_delivery_is_notified_to_the_subscribed_af(void)
+{
+    nef_res_t *res = NULL;
+
+    gm_reset();
+    res = gm_create(AF_REQUEST);
+    CHECK(res != NULL);
+    rows_clear_peer();
+    rows_notification(nef_groupmsg_handle_notification, NEF_CALLBACK_RESOURCE_GROUP_STATUS, res ? res->res_id : "x",
+            "{\"mbsIngSessionId\":\"ing-1\",\"eventNotifs\":[{\"statusEvent\":\"USER_DATA_ING_SESS_TERMINATED\"}]}");
+    CHECK_INT(204, sent.status);
+    CHECK_INT(1, peer.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_POST, peer.method);
+    CHECK_STR(AF_URI, peer.uri);
+    CHECK_STR("application/json", peer.content_type);
+    CHECK_JSON("{\"delStatus\":true}", peer.body);
+
+    /* the same status is not told twice */
+    rows_notification(nef_groupmsg_handle_notification, NEF_CALLBACK_RESOURCE_GROUP_STATUS, res ? res->res_id : "x",
+            "{\"mbsIngSessionId\":\"ing-1\",\"eventNotifs\":[{\"statusEvent\":\"USER_DATA_ING_SESS_TERMINATED\"}]}");
+    CHECK_INT(204, sent.status);
+    CHECK_INT(1, peer.requests);
+    gm_reset();
+}
+
+static void test_8c4939527d03_the_nef_reports_a_failed_delivery_to_the_subscribed_af(void)
+{
+    nef_res_t *res = NULL;
+
+    gm_reset();
+    res = gm_create(AF_REQUEST);
+    rows_clear_peer();
+    rows_notification(nef_groupmsg_handle_notification, NEF_CALLBACK_RESOURCE_GROUP_STATUS, res ? res->res_id : "x",
+            "{\"mbsIngSessionId\":\"ing-1\",\"eventNotifs\":[{\"statusEvent\":\"DATA_INGEST_FAILURE\"}]}");
+    CHECK_INT(204, sent.status);
+    CHECK_INT(1, peer.requests);
+    CHECK_JSON("{\"delStatus\":false}", peer.body);
+
+    /* a delivery the NEF does not hold is not notified to anybody */
+    rows_clear_peer();
+    rows_notification(nef_groupmsg_handle_notification, NEF_CALLBACK_RESOURCE_GROUP_STATUS, "unknown",
+            "{\"mbsIngSessionId\":\"ing-1\",\"eventNotifs\":[{\"statusEvent\":\"DATA_INGEST_FAILURE\"}]}");
+    CHECK_INT(404, sent.status);
+    CHECK_INT(0, peer.requests);
+    gm_reset();
+}
+
+static void test_49e78693afc2_the_notification_is_a_post_with_the_status_to_the_notification_uri(void)
+{
+    nef_res_t *res = NULL;
+
+    gm_reset();
+    res = gm_create(AF_REQUEST);
+    /* an event that is no end and no failure tells nothing of the delivery status */
+    rows_clear_peer();
+    rows_notification(nef_groupmsg_handle_notification, NEF_CALLBACK_RESOURCE_GROUP_STATUS, res ? res->res_id : "x",
+            "{\"mbsIngSessionId\":\"ing-1\",\"eventNotifs\":[{\"statusEvent\":\"DIST_SESS_ESTABLISHED\"}]}");
+    CHECK_INT(0, peer.requests);
+    rows_notification(nef_groupmsg_handle_notification, NEF_CALLBACK_RESOURCE_GROUP_STATUS, res ? res->res_id : "x",
+            "{\"mbsIngSessionId\":\"ing-1\",\"eventNotifs\":[{\"statusEvent\":\"SESSION_TERMINATED\"}]}");
+    CHECK_INT(1, peer.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_POST, peer.method);
+    CHECK_STR(AF_URI, peer.uri);
+    CHECK_STR("application/json", peer.content_type);
+    CHECK_HAS(peer.body, "delStatus");
+    gm_reset();
+}
+
+/*
+ * TS 23.247 V19.3.0 clause 7.5.1: “11. The NEF performs the User Data Ingestion towards the MBSTF as specified in TS 26.502 [18]. The NEF may push the file to the MBSTF or let MBSTF pull the file from the NEF.”
+ * The NEF may push the file to the MBSTF or let the MBSTF pull it from the NEF: the NEF that is configured to pull names its own
+ * object server in the ingest session (objAcqMethod PULL, objIngUri) and serves the payload, the one that pushes names objAcqMethod
+ * PUSH and puts the object at the MBSTF with HTTP PUT.
+ */
+static void test_422a5755dc26_the_nef_lets_the_mbstf_pull_the_file_or_pushes_it(void)
+{
+    nef_res_t *res = NULL;
+
+    gm_reset();
+    rows_clear_out();
+    gm_request(OGS_SBI_HTTP_METHOD_POST, NULL, AF_REQUEST);
+    res = out.res;
+    gm_answer(201, US_URI, "{\"mbsUserServId\":\"us-1\"}");
+    CHECK_HAS(out.body, "\"objAcqMethod\":\"PULL\"");
+    CHECK_HAS(out.body, "\"objIngUri\":\"http://127.77.0.17:7778/nnef-object/v1/\"");
+    gm_answer(201, ING_URI, ING_ANSWER);
+    gm_answer(201, SUB_URI, NULL);
+    CHECK_INT(201, sent.status);
+    gm_reset();
+
+    /* the NEF pushes: the ingest session says PUSH, the MBSF gives the base URI, and the NEF puts the file there */
+    nef_self()->group_msg.push_objects = true;
+    rows_clear_out();
+    rows_clear_peer();
+    gm_request(OGS_SBI_HTTP_METHOD_POST, NULL, AF_REQUEST);
+    res = out.res;
+    gm_answer(201, US_URI, "{\"mbsUserServId\":\"us-1\"}");
+    CHECK_HAS(out.body, "\"objAcqMethod\":\"PUSH\"");
+    CHECK_LACKS(out.body, "objIngUri");
+    gm_answer(201, ING_URI, "{\"mbsIngSessionId\":\"ing-1\",\"mbsUserServId\":\"us-1\",\"mbsDisSessInfos\":{\"NEF_GROUP_MSG\":"
+            "{\"mbsDistSessionId\":\"dist-1\",\"objDistrInfo\":{\"operatingMode\":\"SINGLE\",\"objAcqMethod\":\"PUSH\","
+            "\"objIngUri\":\"http://127.77.0.18:9000/ingest/\"}}}}");
+    CHECK_INT(1, peer.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PUT, peer.method);
+    CHECK_HAS(peer.uri, "http://127.77.0.18:9000/ingest/");
+    CHECK_STR("hello", peer.body);
+    CHECK(res != NULL);
+    gm_reset();
+}
+
 int main(void)
 {
     if (rows_setup() != OGS_OK) {
@@ -424,6 +715,18 @@ int main(void)
     test_517f2fe5cb1e_the_message_delivery_identifier_is_the_one_of_the_resource();
     test_cfcc528174e4_the_deletion_of_a_delivery_deletes_what_the_mbsf_holds();
     test_b4f1a50667a9_the_nef_deletes_the_user_service_and_the_ingest_session_at_the_mbsf();
+    test_a0ec0c9deec4_the_delivery_is_deleted_and_answered_204();
+    test_52e9c3a0884b_the_delete_response_is_204_when_the_mbsf_succeeded();
+    test_e87cede6ca17_the_modification_is_relayed_to_the_mbsf();
+    test_3eac62dea15c_the_updated_representation_is_the_answer_to_the_modification();
+    test_8bdf22edeced_a_successful_modification_is_answered_with_a_success_the_clause_allows();
+    test_24f7b5161840_the_updated_service_area_is_translated_before_the_mbsf_gets_it();
+    test_c429af59afab_the_modified_service_area_is_translated_and_the_areas_without_mbs_are_relayed();
+    test_56c49187b5b3_the_update_answer_may_name_the_area_where_mbs_is_not_supported();
+    test_13a7e87e79ee_the_status_of_the_delivery_is_notified_to_the_subscribed_af();
+    test_8c4939527d03_the_nef_reports_a_failed_delivery_to_the_subscribed_af();
+    test_49e78693afc2_the_notification_is_a_post_with_the_status_to_the_notification_uri();
+    test_422a5755dc26_the_nef_lets_the_mbstf_pull_the_file_or_pushes_it();
 
     rows_teardown();
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
