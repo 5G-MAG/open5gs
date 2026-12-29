@@ -189,7 +189,14 @@ static void test_rate(void)
     CHECK(ask("GET", BINDINGS, OGS_SBI_USER_AGENT, "NEF") == 429 && ask("GET", BINDINGS, OGS_SBI_USER_AGENT, "SMF") == 0);
     CHECK(ask("GET", BINDINGS, OGS_SBI_CUSTOM_MESSAGE_PRIORITY, "24") == 0 && ask("GET", BINDINGS, NULL, NULL) == 0);
     CHECK(ask("GET", BINDINGS, OGS_SBI_CUSTOM_MESSAGE_PRIORITY, "24") == 429 && ask("GET", BINDINGS, OGS_SBI_CUSTOM_MESSAGE_PRIORITY, "23") == 0);
-    CHECK(ask("POST", NORTHBOUND, NULL, NULL) == 429 && !answer.cause[0] && !strcmp(answer.retry_after, "7"));
+
+    /* An AF is one consumer, whatever NF it says that it is, and its priority does not count */
+    CHECK(ask("POST", NORTHBOUND, FROM("c")) == 0 && ask("POST", NORTHBOUND, FROM("d")) == 0);
+    CHECK(ask("POST", NORTHBOUND, FROM("e")) == 429 && !answer.cause[0] && !strcmp(answer.retry_after, "7"));
+    CHECK(ask("POST", NORTHBOUND, OGS_SBI_CUSTOM_MESSAGE_PRIORITY, "0") == 429);
+    CHECK(ask("GET", BINDINGS, FROM("c")) == 0 && ask("GET", BINDINGS, FROM("c")) == 0);
+    CHECK(ask("POST", NORTHBOUND, OGS_SBI_USER_AGENT, "UDM") == 0 && ask("POST", NORTHBOUND, OGS_SBI_USER_AGENT, "UDM") == 0);
+    CHECK(ask("GET", BINDINGS, OGS_SBI_USER_AGENT, "UDM") == 0);
 
     /* Only the last consumers are kept: the first one is as new */
     CHECK(ask("GET", BINDINGS, OGS_SBI_USER_AGENT, "AUSF") == 0 && ask("GET", BINDINGS, OGS_SBI_USER_AGENT, "AUSF") == 0);
