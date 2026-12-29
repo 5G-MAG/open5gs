@@ -3045,7 +3045,7 @@ void amf_ue_add_mbs_reachability(
         if (memcmp(&reachability->tmgi.plmn_id, &tmgi->plmn_id,
                     OGS_PLMN_ID_LEN) == 0 &&
             reachability->tmgi.mbs_service_id && tmgi->mbs_service_id &&
-            strcmp(reachability->tmgi.mbs_service_id,
+            strcasecmp(reachability->tmgi.mbs_service_id,
                     tmgi->mbs_service_id) == 0)
             return;
     }
@@ -4597,7 +4597,9 @@ static bool __multicast_gnb_context_is_session(
         const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
 {
     if (!ctx->tmgi.mbs_service_id) return false;
-    if (strcmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0) return false;
+    /* TS 29.571 V19.8.0 table 5.9.4.2-1: the characters of the MBS Service ID are "0" to "9", "a" to "f" or "A" to "F": the NGAP
+     * message gives the number and the AMF writes its digits in upper case, an SBI request may have them in either */
+    if (strcasecmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0) return false;
     if (memcmp(&ctx->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0) return false;
     if (ctx->has_area_session_id != has_area_session_id) return false;
     if (has_area_session_id && ctx->area_session_id != area_session_id) return false;
@@ -4811,7 +4813,7 @@ static bool pending_is_node(const amf_mbs_comm_pending_t *pending, const amf_gnb
 static bool pending_is_session(const amf_mbs_comm_pending_t *pending, const ogs_tmgi_t *tmgi)
 {
     return pending->tmgi.mbs_service_id && tmgi->mbs_service_id &&
-        strcmp(pending->tmgi.mbs_service_id, tmgi->mbs_service_id) == 0 &&
+        strcasecmp(pending->tmgi.mbs_service_id, tmgi->mbs_service_id) == 0 &&
         memcmp(&pending->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) == 0;
 }
 
