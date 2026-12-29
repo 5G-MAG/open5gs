@@ -47,6 +47,18 @@ char *udm_pp_data_get(const char *ue_id);
 /* Whether the first segment of the path of \p uri is the name of the API: the request is one of the Nudm_ParameterProvision service */
 bool udm_nudm_pp_is_request(const char *uri);
 
+/*
+ * The authorization of the AFs and of the MTC providers of the Nudm_ParameterProvision requests. The UDM checks an AF only when it is
+ * configured to (a list of AF Instance IDs was given) and only when the request names the AF; it checks an MTC provider only when it
+ * is configured to (a list of MTC provider identifiers was given) and the request names one. The lists are for every UE (the UDM
+ * has no data that allows an AF or an MTC provider per UE).
+ */
+bool udm_pp_authorize_af_configure(const char *af_instance_id);
+bool udm_pp_authorize_mtc_provider_configure(const char *mtc_provider);
+void udm_pp_authorization_reset(void);
+/* 0 if \p af_instance_id (NULL: none) and \p mtc_provider (NULL: none) may operate, else 403 and the application error in \p cause */
+int udm_pp_authorize(const char *af_instance_id, const char *mtc_provider, const char **cause);
+
 /* The request of an NF service consumer on the API: \p message has its header parsed, and \p request has the body */
 void udm_nudm_pp_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, const ogs_sbi_request_t *request);
 

@@ -127,7 +127,7 @@ static const char *const UE_ROAMING = "imsi-001010000000002"; /* served by an AM
 static const char *const UE_DETACHED = "imsi-001010000000003";    /* no AMF */
 
 /* A request of an NF service consumer on the Nudm_ParameterProvision API: \p method on \p path (after the API version) with \p body */
-static void request_pp(const char *method, const char *path, const char *body)
+static void request_pp_query(const char *method, const char *path, const char *body, const char *af, const char *mtc)
 {
     ogs_sbi_message_t message;
     ogs_sbi_request_t *request = ogs_sbi_request_new();
@@ -135,6 +135,10 @@ static void request_pp(const char *method, const char *path, const char *body)
     ogs_assert(request);
     request->h.method = ogs_strdup(method);
     request->h.uri = ogs_msprintf("/nudm-pp/v1/%s", path);
+    if (af)
+        ogs_hash_set(request->http.params, ogs_strdup("af-instance-id"), OGS_HASH_KEY_STRING, ogs_strdup(af));
+    if (mtc)
+        ogs_hash_set(request->http.params, ogs_strdup("mtc-provider-information"), OGS_HASH_KEY_STRING, ogs_strdup(mtc));
     if (body) {
         request->http.content = ogs_strdup(body);
         request->http.content_length = strlen(body);
@@ -145,6 +149,11 @@ static void request_pp(const char *method, const char *path, const char *body)
     udm_nudm_pp_handle_request((ogs_sbi_stream_t *)&stream_dummy, &message, request);
     ogs_sbi_message_free(&message);
     ogs_sbi_request_free(request);
+}
+
+static void request_pp(const char *method, const char *path, const char *body)
+{
+    request_pp_query(method, path, body, NULL, NULL);
 }
 
 /* The PpData of \p ue as the UDM holds it, as a JSON object (the caller deletes it) */
@@ -419,6 +428,122 @@ static void test_cf9f3035a308_the_pp_data_is_merged_and_read(void)
     cJSON_Delete(doc);
 }
 
+/*
+ * The check is configured with the AFs and the MTC providers that are allowed (udm.pp_authorization):
+ * TS 29.503 V19.7.0 clause 5.6.2.2.2: “if configured to perform AF authorization check and if AF Instance ID is received in the request, the UDM shall check whether the AF is allowed to perform this operation for the UE; otherwise, the UDM shall skip the AF authorization check;”
+ */
+static void test_cf9f3035a308_the_configuration_gives_the_allowed_afs_and_mtc_providers(void)
+{
+    const char *cause = NULL;
+
+    CHECK_INT(OGS_OK, udm_context_parse_config());
+    CHECK_INT(0, udm_pp_authorize("af-7", "mtc-7", &cause));
+    CHECK_INT(0, udm_pp_authorize("af-8", NULL, &cause));
+    CHECK_INT(0, udm_pp_authorize(NULL, NULL, &cause));
+    CHECK_INT(403, udm_pp_authorize("af-9", "mtc-7", &cause));
+    CHECK_STR("AF_NOT_ALLOWED", cause);
+    CHECK_INT(403, udm_pp_authorize("af-7", "mtc-8", &cause));
+    CHECK_STR("MTC_PROVIDER_NOT_ALLOWED", cause);
+    udm_pp_authorization_reset();
+    CHECK_INT(0, udm_pp_authorize("af-9", "mtc-8", &cause));
+}
+
+/*
+ * The check of the AF and of the MTC provider:
+ * TS 29.503 V19.7.0 clause 5.6.2.2.2: “if configured to perform AF authorization check and if AF Instance ID is received in the request, the UDM shall check whether the AF is allowed to perform this operation for the UE; otherwise, the UDM shall skip the AF authorization check;”
+ * TS 29.503 V19.7.0 clause 5.6.2.2.2: “if configured to perform MTC Provider authorization check and if MTC Provider information is received in the request, the UDM shall check whether the MTC Provider is allowed to perform this operation for the UE; otherwise, the UDM shall skip the MTC Provider authorization check.”
+ * TS 29.503 V19.7.0 clause 5.6.2.2.2: “If MTC Provider or AF are not allowed to perform this operation for the UE, HTTP status code "403 Forbidden" shall be returned including additional error information in the response body (in the "ProblemDetails" element).”
+ * TS 29.503 V19.7.0 clause 6.5.7.3: “This AF is not allowed to perform external provisioning or 5G VN Group creation.”
+ * TS 29.503 V19.7.0 clause 6.5.7.3: “MTC Provider not authorized to perform external provisioning or 5G VN Group creation.”
+ * The lists of the AFs and of the MTC providers that are allowed are for every UE (assumption: the UDM has no data per UE for them).
+ */
+static void test_cf9f3035a308_the_af_and_the_mtc_provider_are_authorized(void)
+{
+    const char *entry = "{\"stnSr\":\"1\"}";
+    const char *entry_mtc2 = "{\"stnSr\":\"1\",\"mtcProviderInformation\":\"mtc-2\"}";
+    const char *entry_mtc1 = "{\"stnSr\":\"1\",\"mtcProviderInformation\":\"mtc-1\"}";
+    const char *patch = "{\"stnSr\":\"2\"}";
+    const char *path = "imsi-001010000000010/pp-data";
+    const char *entry_af9 = "imsi-001010000000010/pp-data-store/af-9";
+    const char *entry_af1 = "imsi-001010000000010/pp-data-store/af-1";
+
+    /* not configured to check: no AF and no MTC provider is refused */
+    request_pp_query("PATCH", path, patch, "af-9", "mtc-9");
+    CHECK_INT(204, sent.status);
+    request_pp("PUT", entry_af9, entry_mtc2);
+    CHECK_INT(201, sent.status);
+
+    /* configured to check the AFs: af-1 is allowed */
+    CHECK(udm_pp_authorize_af_configure("af-1"));
+    CHECK(!udm_pp_authorize_af_configure("af-1"));
+    request_pp_query("PATCH", path, patch, "af-1", NULL);
+    CHECK_INT(204, sent.status);
+    request_pp_query("PATCH", path, patch, "af-9", NULL);
+    CHECK_INT(403, sent.status);
+    CHECK_STR("AF_NOT_ALLOWED", sent.cause);
+    /* a request that does not name the AF skips the check */
+    request_pp("PATCH", path, patch);
+    CHECK_INT(204, sent.status);
+    /* the entry of an AF that is allowed is made, read and deleted; that of another is refused in each of the three */
+    request_pp("PUT", entry_af1, entry);
+    CHECK_INT(201, sent.status);
+    request_pp("GET", entry_af1, NULL);
+    CHECK_INT(200, sent.status);
+    request_pp("PUT", entry_af9, entry);
+    CHECK_INT(403, sent.status);
+    CHECK_STR("AF_NOT_ALLOWED", sent.cause);
+    request_pp("GET", entry_af9, NULL);
+    CHECK_INT(403, sent.status);
+    CHECK_STR("AF_NOT_ALLOWED", sent.cause);
+    request_pp("DELETE", entry_af9, NULL);
+    CHECK_INT(403, sent.status);
+    CHECK_STR("AF_NOT_ALLOWED", sent.cause);
+    request_pp("DELETE", entry_af1, NULL);
+    CHECK_INT(204, sent.status);
+
+    /* the MTC provider is not checked while the UDM is not configured to; configured, mtc-1 is allowed and mtc-2 is not */
+    request_pp_query("PATCH", path, patch, "af-1", "mtc-2");
+    CHECK_INT(204, sent.status);
+    CHECK(udm_pp_authorize_mtc_provider_configure("mtc-1"));
+    request_pp_query("PATCH", path, patch, "af-1", "mtc-1");
+    CHECK_INT(204, sent.status);
+    request_pp_query("PATCH", path, patch, "af-1", "mtc-2");
+    CHECK_INT(403, sent.status);
+    CHECK_STR("MTC_PROVIDER_NOT_ALLOWED", sent.cause);
+    request_pp_query("PATCH", path, patch, NULL, "mtc-2");
+    CHECK_INT(403, sent.status);
+    CHECK_STR("MTC_PROVIDER_NOT_ALLOWED", sent.cause);
+    request_pp_query("PATCH", path, patch, "af-1", NULL);
+    CHECK_INT(204, sent.status);
+    request_pp("PUT", entry_af1, entry_mtc1);
+    CHECK_INT(201, sent.status);
+    request_pp("PUT", entry_af1, entry_mtc2);
+    CHECK_INT(403, sent.status);
+    CHECK_STR("MTC_PROVIDER_NOT_ALLOWED", sent.cause);
+    request_pp("PUT", entry_af1, entry);
+    CHECK_INT(204, sent.status);
+    /* the AF is refused first when both are not allowed */
+    request_pp("PUT", entry_af9, entry_mtc2);
+    CHECK_INT(403, sent.status);
+    CHECK_STR("AF_NOT_ALLOWED", sent.cause);
+
+    /* the check on with an empty list: no AF that names itself is allowed */
+    udm_pp_authorization_reset();
+    CHECK(!udm_pp_authorize_af_configure(NULL));
+    CHECK(!udm_pp_authorize_mtc_provider_configure(""));
+    request_pp_query("PATCH", path, patch, "af-1", NULL);
+    CHECK_INT(403, sent.status);
+    request_pp_query("PATCH", path, patch, NULL, "mtc-1");
+    CHECK_INT(403, sent.status);
+    request_pp("PATCH", path, patch);
+    CHECK_INT(204, sent.status);
+
+    /* after a reset the check is off again */
+    udm_pp_authorization_reset();
+    request_pp_query("PATCH", path, patch, "af-9", "mtc-9");
+    CHECK_INT(204, sent.status);
+}
+
 /* The resources, the methods and the bodies that the service takes */
 static void test_cf9f3035a308_the_requests_that_the_service_does_not_take(void)
 {
@@ -462,7 +587,8 @@ int main(void)
     snprintf(path, sizeof(path), "%s/udm.yaml", dir);
     fp = fopen(path, "w");
     if (!fp) return 2;
-    fputs("logger:\n  level: error\nudm:\n  sbi:\n    server:\n      - address: 127.0.0.12\n        port: 7777\n", fp);
+    fputs("logger:\n  level: error\nudm:\n  sbi:\n    server:\n      - address: 127.0.0.12\n        port: 7777\n"
+          "  pp_authorization:\n    af_instance_ids:\n      - af-7\n      - af-8\n    mtc_providers:\n      - mtc-7\n", fp);
     fclose(fp);
     if (ogs_app_initialize(NULL, path, argv) != OGS_OK) {
         fprintf(stderr, "FAIL: cannot initialise the application\n");
@@ -488,6 +614,8 @@ int main(void)
     test_cf9f3035a308_note_6_the_entry_of_an_af_has_its_own_resource();
     test_cf9f3035a308_the_pp_data_is_merged_and_read();
     test_cf9f3035a308_the_requests_that_the_service_does_not_take();
+    test_cf9f3035a308_the_configuration_gives_the_allowed_afs_and_mtc_providers();
+    test_cf9f3035a308_the_af_and_the_mtc_provider_are_authorized();
 
     sent_clear();
     ogs_sbi_message_final();

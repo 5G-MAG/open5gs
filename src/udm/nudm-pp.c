@@ -80,8 +80,103 @@ static void keep(const char *key, const char *text)
     ogs_assert(item->text);
 }
 
+/* ---- the authorization of the AFs and of the MTC providers ---------------------------------------------------------------- */
+
+#define PP_MAX_AUTHORIZED   64
+
+static struct {
+    bool af_check, mtc_check;
+    char *af[PP_MAX_AUTHORIZED];
+    int num_of_af;
+    char *mtc[PP_MAX_AUTHORIZED];
+    int num_of_mtc;
+} authorized;
+
+static bool authorize_add(char **list, int *num, const char *value)
+{
+    int i;
+
+    if (!value || !*value || *num >= PP_MAX_AUTHORIZED)
+        return false;
+    for (i = 0; i < *num; i++)
+        if (!strcmp(list[i], value))
+            return false;
+    list[(*num)++] = ogs_strdup(value);
+    return true;
+}
+
+bool udm_pp_authorize_af_configure(const char *af_instance_id)
+{
+    authorized.af_check = true;
+    return authorize_add(authorized.af, &authorized.num_of_af, af_instance_id);
+}
+
+bool udm_pp_authorize_mtc_provider_configure(const char *mtc_provider)
+{
+    authorized.mtc_check = true;
+    return authorize_add(authorized.mtc, &authorized.num_of_mtc, mtc_provider);
+}
+
+void udm_pp_authorization_reset(void)
+{
+    int i;
+
+    for (i = 0; i < authorized.num_of_af; i++)
+        ogs_free(authorized.af[i]);
+    for (i = 0; i < authorized.num_of_mtc; i++)
+        ogs_free(authorized.mtc[i]);
+    memset(&authorized, 0, sizeof(authorized));
+}
+
+/*
+ * If configured to perform AF authorization check and if AF Instance ID is received in the request, the UDM checks whether the AF is
+ * allowed to perform the operation; otherwise it skips the check; the same for the MTC Provider. An AF or an MTC provider that is not
+ * allowed gets 403 with the application error AF_NOT_ALLOWED or MTC_PROVIDER_NOT_ALLOWED.
+ * Basis: 3GPP TS 29.503 V19.7.0, clause 5.6.2.2.2.
+ */
+int udm_pp_authorize(const char *af_instance_id, const char *mtc_provider, const char **cause)
+{
+    int i;
+    bool allowed;
+
+    if (authorized.af_check && af_instance_id) {
+        for (allowed = false, i = 0; i < authorized.num_of_af; i++)
+            if (!strcmp(authorized.af[i], af_instance_id))
+                allowed = true;
+        if (!allowed) {
+            *cause = "AF_NOT_ALLOWED";
+            return OGS_SBI_HTTP_STATUS_FORBIDDEN;
+        }
+    }
+    if (authorized.mtc_check && mtc_provider) {
+        for (allowed = false, i = 0; i < authorized.num_of_mtc; i++)
+            if (!strcmp(authorized.mtc[i], mtc_provider))
+                allowed = true;
+        if (!allowed) {
+            *cause = "MTC_PROVIDER_NOT_ALLOWED";
+            return OGS_SBI_HTTP_STATUS_FORBIDDEN;
+        }
+    }
+    return 0;
+}
+
+static const char *query(const ogs_sbi_request_t *request, const char *name)
+{
+    return request->http.params ? ogs_hash_get(request->http.params, name, OGS_HASH_KEY_STRING) : NULL;
+}
+
+/* The MTC provider that a PpDataEntry names: its mtcProviderInformation */
+static const char *entry_mtc_provider(const cJSON *doc)
+{
+    const cJSON *mtc = cJSON_GetObjectItemCaseSensitive(doc, "mtcProviderInformation");
+
+    return cJSON_IsString(mtc) ? mtc->valuestring : NULL;
+}
+
 void udm_nudm_pp_final(void)
 {
+    udm_pp_authorization_reset();
+
     ogs_hash_index_t *hi = NULL;
 
     if (!store)
@@ -333,6 +428,14 @@ static void handle_patch(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, c
         return;
     }
 
+    /* the AF and the MTC provider that the request names are the query parameters af-instance-id and mtc-provider-information */
+    status = udm_pp_authorize(query(request, "af-instance-id"), query(request, "mtc-provider-information"), &cause);
+    if (status) {
+        send_error(stream, message, status, "The AF or the MTC provider is not allowed", ue_id, cause);
+        cJSON_Delete(patch);
+        return;
+    }
+
     supi = ogs_supi_from_supi_or_suci((char *)ue_id);
     udm_ue = supi ? udm_ue_find_by_supi(supi) : NULL;
     ogs_free(supi);
@@ -388,6 +491,16 @@ static void handle_entry(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, c
     const char *method = message->h.method;
     char *key = key_of(ue_id, af_instance_id);
     const char *text = stored(key);
+    const char *cause = NULL;
+    cJSON *body = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+    int status = udm_pp_authorize(af_instance_id, entry_mtc_provider(body), &cause);
+
+    cJSON_Delete(body);
+    if (status) {
+        send_error(stream, message, status, "The AF or the MTC provider is not allowed", af_instance_id, cause);
+        ogs_free(key);
+        return;
+    }
 
     if (!strcmp(method, OGS_SBI_HTTP_METHOD_PUT)) {
         cJSON *doc = request->http.content ? cJSON_Parse(request->http.content) : NULL;

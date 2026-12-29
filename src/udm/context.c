@@ -136,6 +136,45 @@ int udm_context_parse_config(void)
                     /* handle config in sbi library */
                 } else if (!strcmp(udm_key, "oauth2")) {
                     /* handle config in sbi library */
+                } else if (!strcmp(udm_key, "pp_authorization")) {
+                    /*
+                     * TS 29.503 V19.7.0 clause 5.6.2.2.2: "if configured to perform AF authorization check and if AF Instance ID is
+                     * received in the request, the UDM shall check whether the AF is allowed to perform this operation for the UE".
+                     * The check is configured with the AF Instance IDs (af_instance_ids) and the MTC providers (mtc_providers) that
+                     * are allowed.
+                     */
+                    ogs_yaml_iter_t auth_iter;
+
+                    ogs_yaml_iter_recurse(&udm_iter, &auth_iter);
+                    while (ogs_yaml_iter_next(&auth_iter)) {
+                        const char *auth_key = ogs_yaml_iter_key(&auth_iter);
+                        ogs_yaml_iter_t list_iter;
+                        bool af = auth_key && !strcmp(auth_key, "af_instance_ids");
+
+                        if (!af && !(auth_key && !strcmp(auth_key, "mtc_providers"))) {
+                            ogs_error("unknown key `udm.pp_authorization.%s`", auth_key ? auth_key : "");
+                            return OGS_ERROR;
+                        }
+                        ogs_yaml_iter_recurse(&auth_iter, &list_iter);
+                        if (af)
+                            (void)udm_pp_authorize_af_configure(NULL);
+                        else
+                            (void)udm_pp_authorize_mtc_provider_configure(NULL);
+                        do {
+                            const char *value = NULL;
+
+                            if (ogs_yaml_iter_type(&list_iter) == YAML_SEQUENCE_NODE) {
+                                if (!ogs_yaml_iter_next(&list_iter))
+                                    break;
+                            }
+                            value = ogs_yaml_iter_value(&list_iter);
+                            if (!(af ? udm_pp_authorize_af_configure(value) : udm_pp_authorize_mtc_provider_configure(value))) {
+                                ogs_error("`udm.pp_authorization.%s` entry [%s] is empty, repeated, or more than 64", auth_key,
+                                        value ? value : "");
+                                return OGS_ERROR;
+                            }
+                        } while (ogs_yaml_iter_type(&list_iter) == YAML_SEQUENCE_NODE);
+                    }
                 } else if (!strcmp(udm_key, "hnet")) {
                     rv = ogs_sbi_context_parse_hnet_config(&udm_iter);
                     if (rv != OGS_OK) return rv;

@@ -9,6 +9,14 @@ global:
 #    peer: 64
 
 udm:
+#  # Nudm_ParameterProvision (TS 29.503 clause 5.6.2.2.2): the AF Instance IDs and the MTC providers that may provision parameters. When
+#  # a list is given the UDM checks the AF (the MTC provider) that a request names, and answers 403 AF_NOT_ALLOWED
+#  # (MTC_PROVIDER_NOT_ALLOWED) for one that is not in it; with no list the check is skipped. The lists are for every UE.
+#  pp_authorization:
+#    af_instance_ids:
+#      - af-1
+#    mtc_providers:
+#      - mtc-a
   hnet:
     - id: 1
       scheme: 1
