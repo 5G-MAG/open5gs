@@ -671,6 +671,28 @@ static void test_amf_that_takes_the_context(void)
     amfs_register();
 }
 
+/* No other AMF of the set is known when the AMF fails, and the MB-SMF creates another context. An AMF of the set that takes the old
+ * one learns whether it is the context or the MBS session that is not there. */
+static void test_amf_that_takes_a_replaced_context(void)
+{
+    test_session_t session;
+    cJSON *json = NULL;
+    char notify_uri[128];
+
+    create_in_amf_1(&session, notify_uri, sizeof(notify_uri));
+    nf_status("NF_DEREGISTERED", AMF_ID("2"), NULL);
+    nf_status("NF_DEREGISTERED", AMF_ID("4"), NULL);
+    nf_status("NF_DEREGISTERED", AMF_ID("1"), NULL);
+    CHECK(!find_sent("POST", CONTEXTS "/c1/update"));
+    CHECK(amf_takes(&session, notify_uri, AMF_ID("4")) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    json = answer_json();
+    CHECK(jstr_is(json, "cause", "RESOURCE_CONTEXT_NOT_FOUND"));
+    cJSON_Delete(json);
+    release_session(&session);
+    CHECK(amf_takes(&session, notify_uri, AMF_ID("4")) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    amfs_register();
+}
+
 /* TS 23.527 V19.5.0 clause 8.6 */
 static void test_path_failure_multicast(void)
 {
@@ -831,6 +853,7 @@ int main(void)
     test_n3mb_failures_broadcast();
     test_amf_restart_broadcast();
     test_amf_that_takes_the_context();
+    test_amf_that_takes_a_replaced_context();
     test_path_failure_multicast();
     test_amf_failure_multicast();
     test_release_with_deactivation();

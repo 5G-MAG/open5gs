@@ -642,6 +642,16 @@ static void handle_ngran_failure_event(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *
     }
 }
 
+static bool tells_amf_change(const OpenAPI_context_status_notification_t *notification)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    OpenAPI_list_for_each(notification->operation_events, node)
+        if (node->data && ((OpenAPI_operation_event_t *)node->data)->op_event_type == OpenAPI_op_event_type_AMF_CHANGE)
+            return true;
+    return false;
+}
+
 /* The Namf_MBSBroadcast_ContextStatusNotify of the AMF (TS 29.518 clause 5.6.2.5), at the notifyUri that the
  * ContextCreate gave. The part of the MBS session it is about is found by the TMGI and the Area Session ID, and the
  * AMF by the end of the URI. */
@@ -740,6 +750,18 @@ bool smf_namf_handle_mbs_broadcast_context_status_notify(
         take_amf_answer(mbs_sess, amf, ContextStatusNotification->operation_status,
                 ContextStatusNotification->n2_mbs_sm_info_list, recvmsg);
 
+    /* An AMF took over a context that the MB-SMF had replaced in the meantime. TS 29.500 V19.7.1 table 5.2.7.2-1: “The notification request is rejected because the callback URI
+     * still exists in the receiver of the notification, but the specific resource context identified within the notification content
+     * is not found in the NF service consumer.” */
+    if (!amf && tells_amf_change(ContextStatusNotification)) {
+        ogs_warn("MBS Broadcast ContextStatusNotify: an AMF took over a context that the MBS session mbsSessionRef[%s] does not have "
+                "any more", mbs_sess->mbs_session_ref);
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                "The broadcast MBS session context has been replaced", NULL, "RESOURCE_CONTEXT_NOT_FOUND"));
+        return false;
+    }
+
     /* operationEvents (TS 29.518 V18.14.0 table 6.5.6.2.4-1): "This IE may be present to report a list of operation
      * events related to the Broadcast MBS Session, e.g., when the Broadcast MBS Session is released in one of
      * NG-RANs as required by the NG-RAN, a failure of a NG-RAN." The NG-RAN events are the restoration of TS 23.527
@@ -756,7 +778,7 @@ bool smf_namf_handle_mbs_broadcast_context_status_notify(
                 continue;
             if (event->op_event_type == OpenAPI_op_event_type_AMF_CHANGE) {
                 if (!smf_mbs_sess_take_amf_change_event(amf, event))
-                    ogs_error("MBS Broadcast ContextStatusNotify: an AMF_CHANGE without the amfId, or from no known AMF");
+                    ogs_error("MBS Broadcast ContextStatusNotify: an AMF_CHANGE without the amfId");
                 else
                     smf_mbs_sess_amf_known(mbs_sess, amf);
                 continue;
