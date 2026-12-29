@@ -22,6 +22,10 @@ smf:
 #  # Seconds without MBS data after which a multicast MBS session is deactivated; the MB-UPF then buffers the data that comes,
 #  # which activates it again (TS 23.247 clause 7.2.5). When absent, only the AF activates and deactivates it.
 #  mbsInactivityTime: 60
+#  # Seconds (1 to 3600) that the MB-SMF waits, when an AMF of an AMF set fails, for another AMF of the set to take over its
+#  # broadcast MBS sessions, before it gives them to one itself (TS 23.527 clause 8.3.2.4). For AMFs with mbs.shared_contexts
+#  # or the like. When absent, it does not wait.
+#  mbsAmfChangeWait: 5
 #  # Whether the MB-UPF deletes the unicast N3mb and N19mb DL tunnels of a multicast MBS session while it is inactive; the
 #  # MB-SMF gives them again at the activation (TS 29.244 clause 5.34.2.4, optional). The MB-UPF keeps them when absent.
 #  mbsDeleteInactiveTunnels: true

@@ -64,6 +64,8 @@ const char *smf_event_get_name(smf_event_t *e)
         return "SMF_EVT_MBS_NGRAN_RESTORE";
     case SMF_EVT_MBS_CONTEXT_RETRY:
         return "SMF_EVT_MBS_CONTEXT_RETRY";
+    case SMF_EVT_MBS_AMF_CHANGE_WAIT:
+        return "SMF_EVT_MBS_AMF_CHANGE_WAIT";
     case SMF_EVT_MBS_TMGI_EXPIRY:
         return "SMF_EVT_MBS_TMGI_EXPIRY";
     case SMF_EVT_MBS_LOCATION_TIMER:

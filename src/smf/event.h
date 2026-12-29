@@ -66,6 +66,7 @@ typedef enum {
     SMF_EVT_SESSION_RELEASE,
     SMF_EVT_MBS_NGRAN_RESTORE,
     SMF_EVT_MBS_CONTEXT_RETRY,
+    SMF_EVT_MBS_AMF_CHANGE_WAIT,
     SMF_EVT_MBS_PCF_TIMEOUT,
     SMF_EVT_MBS_CHF_TIMEOUT,
     SMF_EVT_MBS_TMGI_EXPIRY,
@@ -119,6 +120,7 @@ typedef struct smf_event_s {
     ogs_pool_id_t mbs_sess_id;
     uint64_t mbs_upf_seid;  /* SMF N4mb SEID of the MB-UPF of the MBS session */
     bool mbs_contexts_asked;        /* SMF_EVT_5GSM_MESSAGE: it waited for the MBS sessions that it joins */
+    void *mbs_amf_change;           /* SMF_EVT_MBS_AMF_CHANGE_WAIT: smf_mbs_amf_change_t */
     void *mbs_ngran_restoration;    /* SMF_EVT_MBS_NGRAN_RESTORE: smf_mbs_ngran_restoration_t */
 } smf_event_t;
 

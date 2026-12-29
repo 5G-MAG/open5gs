@@ -222,6 +222,10 @@ typedef struct smf_context_s {
     bool has_mbs_context_retry_delay;
     int mbs_context_retry_delay;
 
+    /* Seconds for another AMF of the set to take over the broadcast contexts of an AMF that failed, before the MB-SMF gives them
+     * to one (smf.yaml `mbsAmfChangeWait`), 0 for none */
+    int mbs_amf_change_wait;
+
     /* The MBS FSA IDs the MB-SMF selects for a broadcast MBS session whose Create request has none (smf.yaml
      * `mbsFsaIds`, smf_mbs_fsa_id_t entries); empty when not configured, and then it selects none. */
     ogs_list_t mbs_fsa_id_list;

@@ -94,6 +94,14 @@ void smf_mbs_ngran_restoration_expired(smf_mbs_ngran_restoration_t *restoration)
  * another AMF is registered and otherwise when one registers. Returns the number of sessions that lost a context. */
 int smf_mbs_amf_instance_lost(const char *nf_instance_id);
 
+/* The wait of smf.mbsAmfChangeWait for an AMF of an AMF set that failed: meanwhile another AMF of the set can tell with an
+ * AMF_CHANGE that it has a context (TS 23.527 V19.5.0 clause 8.3.2.4, alternative A). At its end (the event
+ * SMF_EVT_MBS_AMF_CHANGE_WAIT) the contexts that no AMF took are given to one (alternative B), unless the AMF is back. */
+typedef struct smf_mbs_amf_change_s smf_mbs_amf_change_t;
+#define SMF_MBS_MAX_AMF_CHANGE_WAIT 3600
+void smf_mbs_amf_change_expired(smf_mbs_amf_change_t *change);
+void smf_mbs_amf_change_final(void);
+
 /* When an AMF starts again, the contexts it had before are created again (ogs_sbi_restart_set_cb()) */
 void smf_mbs_nf_restarted(ogs_sbi_nf_instance_t *nf_instance);
 

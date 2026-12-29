@@ -35,7 +35,8 @@ static const char *test_config =
     "  session:\n    - subnet: 10.45.0.0/16\n      gateway: 10.45.0.1\n"
     "  dns:\n    - 8.8.8.8\n"
     "  serving:\n    - plmn_id:\n        mcc: 999\n        mnc: 70\n"
-    "  info:\n    - s_nssai:\n        - sst: 1\n          dnn:\n            - internet\n";
+    "  info:\n    - s_nssai:\n        - sst: 1\n          dnn:\n            - internet\n"
+    "  mbsAmfChangeWait: 1\n";
 
 #define MBS_SESSIONS "/nmbsmf-mbssession/v1/mbs-sessions"
 #define SUBSCRIPTIONS MBS_SESSIONS "/contexts/subscriptions"
@@ -693,6 +694,57 @@ static void test_amf_that_takes_a_replaced_context(void)
     amfs_register();
 }
 
+static void wait_is_over(void)
+{
+    ogs_msleep(1050);
+    ogs_timer_mgr_expire(ogs_app()->timer_mgr);
+    handle_events();
+}
+
+/* TS 23.527 V19.5.0 clause 8.3.2.4, step 6: “no Namf_MBSBroadcast_ContextStatusNotify Request is received from any AMF of the AMF set
+ * as described in Alternative A” */
+static void test_wait_for_the_amf_that_takes_the_context(void)
+{
+    enum { TAKEN, NOT_TAKEN, BACK, ENDED, WITHOUT_SET, NUM_OF_CASE } i;
+    test_session_t session;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    char notify_uri[128];
+
+    smf_self()->mbs_amf_change_wait = 1;
+    for (i = 0; i < NUM_OF_CASE; i++) {
+        create_in_amf_1(&session, notify_uri, sizeof(notify_uri));
+        mbs_sess = smf_mbs_sess_find_by_mbs_session_ref(strrchr(session.uri, '/') + 1);
+        ogs_assert(mbs_sess && ogs_list_first(&mbs_sess->amf_list));
+        if (i == WITHOUT_SET)
+            ((smf_mbs_amf_t *)ogs_list_first(&mbs_sess->amf_list))->amf_set.known = false;
+        nf_status("NF_DEREGISTERED", AMF_ID("1"), NULL);
+        CHECK((num_of_sent > 0) == (i == WITHOUT_SET));
+
+        if (i == TAKEN)
+            CHECK(amf_takes(&session, notify_uri, AMF_ID("4")) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        else if (i == BACK)
+            nf_status("NF_REGISTERED", AMF_ID("1"), AMF("1", "001"));
+        else if (i == ENDED)
+            release_session(&session);
+        forget_sent();
+        wait_is_over();
+        CHECK(num_of_sent == (i == NOT_TAKEN ? 1 : 0));
+        if (i == NOT_TAKEN)
+            CHECK(find_sent("POST", CONTEXTS "/c1/update") && !find_sent("POST", "127.0.1.1:7777"));
+        forget_sent();
+        if (i == ENDED)
+            continue;
+        receive_request("DELETE", session.uri, NULL, NULL);
+        if (i == TAKEN || i == BACK)
+            CHECK(find_sent("DELETE", i == TAKEN ? "127.0.1.4:7777" CONTEXTS "/c1" : "127.0.1.1:7777" CONTEXTS "/c1") != NULL);
+        mb_upf_accept_all();
+        forget_sent();
+    }
+    smf_self()->mbs_amf_change_wait = 0;
+    nf_status("NF_DEREGISTERED", AMF_ID("4"), NULL);
+    amfs_register();
+}
+
 /* TS 23.527 V19.5.0 clause 8.6 */
 static void test_path_failure_multicast(void)
 {
@@ -845,6 +897,8 @@ int main(void)
         fprintf(stderr, "FAIL: cannot set up the SMF context\n");
         return 2;
     }
+    CHECK(smf_self()->mbs_amf_change_wait == 1);
+    smf_self()->mbs_amf_change_wait = 0;
     amfs_register();
 
     test_mb_upf_failure_multicast();
@@ -854,6 +908,7 @@ int main(void)
     test_amf_restart_broadcast();
     test_amf_that_takes_the_context();
     test_amf_that_takes_a_replaced_context();
+    test_wait_for_the_amf_that_takes_the_context();
     test_path_failure_multicast();
     test_amf_failure_multicast();
     test_release_with_deactivation();

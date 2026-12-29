@@ -235,8 +235,8 @@ int smf_mbs_amf_context_lost(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
  * MB-SMF sends a Namf_MBSBroadcast_ContextUpdate Request including a MBS Session ID, the corresponding MBS Service
  * Area, a MBS Session Setup or Modification Request Transfer, and sets the "noNgapSignallingInd" to "true" to request
  * the AMF2 to be the AMF for the Broadcast MBS Session". The entry is bound to the alternative AMF, which keeps the
- * mbsContextRef (the context of the set). No clause gives a time to wait for a Namf_MBSBroadcast_ContextStatusNotify of
- * alternative A: none is waited for, and one that arrives later binds the entry to the AMF that sent it. Returns
+ * mbsContextRef (the context of the set). A Namf_MBSBroadcast_ContextStatusNotify of alternative A that arrives later binds
+ * the entry to the AMF that sent it. Returns
  * OGS_OK when the request was handed to the SBI. */
 static int hand_context_to_alternative(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, const char *alternative_id)
 {
@@ -265,14 +265,99 @@ static int hand_context_to_alternative(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *
     return OGS_OK;
 }
 
+struct smf_mbs_amf_change_s {
+    ogs_lnode_t lnode;
+    char *nf_instance_id;       /* of the AMF that failed */
+    ogs_timer_t *timer;
+};
+
+static ogs_list_t amf_change_list;
+
+static void amf_change_remove(smf_mbs_amf_change_t *change)
+{
+    ogs_list_remove(&amf_change_list, change);
+    ogs_timer_delete(change->timer);
+    ogs_free(change->nf_instance_id);
+    ogs_free(change);
+}
+
+void smf_mbs_amf_change_final(void)
+{
+    smf_mbs_amf_change_t *change = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&amf_change_list, next, change)
+        amf_change_remove(change);
+}
+
+static void amf_change_timeout(void *data)
+{
+    smf_event_t *e = smf_event_new(SMF_EVT_MBS_AMF_CHANGE_WAIT);
+
+    ogs_assert(e);
+    e->mbs_amf_change = data;
+    if (ogs_queue_push(ogs_app()->queue, e) != OGS_OK) {
+        ogs_error("ogs_queue_push() failed in the wait for another AMF");
+        ogs_event_free(e);
+    }
+}
+
+/* Whether the context has to wait for another AMF of the set to take it over */
+static bool waits_for_amf_change(const smf_mbs_amf_t *amf)
+{
+    return smf_self()->mbs_amf_change_wait && amf->mbs_context_ref && amf->amf_set.known && !amf->leaving;
+}
+
+/* [Implementation-defined] Jaime (UPV): TS 23.527 V19.5.0 clause 8.3.2.4 has the MB-SMF reselect the AMF when “no
+ * Namf_MBSBroadcast_ContextStatusNotify Request is received from any AMF of the AMF set” and gives no time for it: the operator
+ * sets it, and without one the MB-SMF does not wait. */
+static void wait_for_amf_change(const char *nf_instance_id)
+{
+    smf_mbs_amf_change_t *change = NULL;
+
+    ogs_list_for_each(&amf_change_list, change)
+        if (strcmp(change->nf_instance_id, nf_instance_id) == 0)
+            break;
+    if (!change) {
+        change = ogs_calloc(1, sizeof(*change));
+        ogs_assert(change);
+        change->nf_instance_id = ogs_strdup(nf_instance_id);
+        ogs_assert(change->nf_instance_id);
+        change->timer = ogs_timer_add(ogs_app()->timer_mgr, amf_change_timeout, change);
+        ogs_assert(change->timer);
+        ogs_list_add(&amf_change_list, change);
+    }
+    ogs_timer_start(change->timer, ogs_time_from_sec(smf_self()->mbs_amf_change_wait));
+}
+
+static int give_contexts_of(const char *nf_instance_id, bool waits);
+
+void smf_mbs_amf_change_expired(smf_mbs_amf_change_t *change)
+{
+    ogs_sbi_nf_instance_t *nf_instance = NULL;
+
+    ogs_assert(change);
+
+    nf_instance = ogs_sbi_nf_instance_find(change->nf_instance_id);
+    /* if it is back after a restart, its contexts are not there any more (smf_mbs_nf_restarted()) */
+    if (!nf_instance || nf_instance->nf_status != OpenAPI_nf_status_REGISTERED)
+        give_contexts_of(change->nf_instance_id, false);
+    amf_change_remove(change);
+}
+
 int smf_mbs_amf_instance_lost(const char *nf_instance_id)
 {
-    smf_mbs_sess_t *mbs_sess = NULL;
-    int lost = 0;
-
     ogs_assert(nf_instance_id);
 
     smf_mbs_shared_amf_lost(nf_instance_id);
+    return give_contexts_of(nf_instance_id, true);
+}
+
+/* The contexts of the AMF that failed are given to another one or created again; with \p waits, some of them after a wait. Returns
+ * the number of MBS sessions that had one. */
+static int give_contexts_of(const char *nf_instance_id, bool waits)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    int lost = 0;
 
     /* TS 23.527 V18.6.0 cl. 8.3.2.4: "the MB-SMF detects that the AMF1 has failed ... via notifications from the NRF for
      * the NF Status Change" */
@@ -286,6 +371,10 @@ int smf_mbs_amf_instance_lost(const char *nf_instance_id)
             if (!amf->nf_instance_id || strcmp(amf->nf_instance_id, nf_instance_id) != 0)
                 continue;
             held = true;
+            if (waits && waits_for_amf_change(amf)) {
+                wait_for_amf_change(nf_instance_id);
+                continue;
+            }
             /* a context of an AMF of an AMF set goes to another AMF of the set, if one is registered that has not another
              * context of the MBS session */
             if (amf->mbs_context_ref && amf->amf_set.known)

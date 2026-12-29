@@ -216,6 +216,7 @@ void smf_context_final(void)
     smf_mbs_ngran_restoration_remove_all();
     smf_mbs_sess_remove_all();
     smf_mbs_context_retry_final();
+    smf_mbs_amf_change_final();
     smf_tmgi_remove_all();
     smf_tmgi_expiry_final();
     smf_mbs_nrf_final();
@@ -1525,6 +1526,17 @@ int smf_context_parse_config(void)
                     }
                     self.has_mbs_context_retry_delay = true;
                     self.mbs_context_retry_delay = (int)seconds;
+                } else if (!strcmp(smf_key, "mbsAmfChangeWait")) {
+                    const char *value = ogs_yaml_iter_value(&smf_iter);
+                    char *end = NULL;
+                    long seconds = value ? strtol(value, &end, 10) : 0;
+
+                    if (!value || !*value || *end || seconds <= 0 || seconds > SMF_MBS_MAX_AMF_CHANGE_WAIT) {
+                        ogs_error("`smf.mbsAmfChangeWait` [%s] is not a number of seconds from 1 to %d",
+                                value ? value : "", SMF_MBS_MAX_AMF_CHANGE_WAIT);
+                        return OGS_ERROR;
+                    }
+                    self.mbs_amf_change_wait = (int)seconds;
                 } else if (!strcmp(smf_key, "mbsServiceArea")) {
                     /* The service area of this MB-SMF (TS 29.532 V19.3.0 clauses 5.3.2.2.1 and 5.3.2.3.1 step 2b,
                      * smf_mbs_service_area_reduce()): a list of TAIs, with plmn_id and tac as the tai of the AMF,

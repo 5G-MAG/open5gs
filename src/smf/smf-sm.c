@@ -470,6 +470,11 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         smf_mbs_ngran_restoration_expired(e->mbs_ngran_restoration);
         break;
 
+    case SMF_EVT_MBS_AMF_CHANGE_WAIT:
+        ogs_assert(e->mbs_amf_change);
+        smf_mbs_amf_change_expired(e->mbs_amf_change);
+        break;
+
     case SMF_EVT_MBS_CONTEXT_RETRY:
         smf_mbs_context_retry_expired();
         break;
