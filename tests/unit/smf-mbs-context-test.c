@@ -362,7 +362,7 @@ static void test_location_dependent_session(void)
 
         ogs_snprintf(body, sizeof(body), "{\"mbsSession\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\","
                 "\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},\"serviceType\":\"MULTICAST\",\"locationDependent\":true,"
-                "\"mbsServiceArea\":{\"taiList\":[" TAI("000002") "]}}}", service_id);
+                "\"mbsServiceArea\":{\"taiList\":[" TAI("000002") "],\"intendedServAreaList\":[\"AQIDBA==\"]}}}", service_id);
         receive_request("POST", MBS_SESSIONS, body, NULL);
         mb_upf_accept_all();
         CHECK(answer.status == OGS_SBI_HTTP_STATUS_CREATED && answer.location);
@@ -372,6 +372,7 @@ static void test_location_dependent_session(void)
     CHECK(jstr_is(json, "reportList.0.eventType", "SERVICE_AREA_INFO"));
     CHECK(cJSON_GetArraySize(jpath(json, "reportList.0.mbsServiceAreaInfoList")) == 2);
     CHECK(jstr_is(json, "reportList.0.mbsServiceAreaInfoList.2.mbsServiceArea.taiList.0.tac", "000002"));
+    CHECK(jstr_is(json, "reportList.0.mbsServiceAreaInfoList.2.mbsServiceArea.intendedServAreaList.0", "AQIDBA=="));
     cJSON_Delete(json);
 
     /* the subscription outlives the part it was made with */

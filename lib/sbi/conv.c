@@ -2267,7 +2267,8 @@ OpenAPI_ssm_t *ogs_sbi_build_ssm(ogs_ssm_t *ssm)
  */
 OpenAPI_mbs_service_area_t *ogs_sbi_build_mbs_service_area(ogs_mbs_service_area_t *area)
 {
-    OpenAPI_list_t *tai_list = NULL, *ncgi_list = NULL;
+    OpenAPI_list_t *tai_list = NULL, *ncgi_list = NULL, *intended_list = NULL;
+    ogs_intended_service_area_t *intended = NULL;
     ogs_tai_t *tai = NULL;
 
     ogs_assert(area);
@@ -2309,5 +2310,12 @@ OpenAPI_mbs_service_area_t *ogs_sbi_build_mbs_service_area(ogs_mbs_service_area_
         }
     }
 
-    return OpenAPI_mbs_service_area_create(ncgi_list, tai_list, NULL);
+    /* TS 29.571 V19.8.0 clause 5.9.4.4: “the MB-SMF and AMF shall transfer this information transparently” */
+    if (area->intended_area_list) {
+        intended_list = OpenAPI_list_create();
+        ogs_list_for_each(area->intended_area_list, intended)
+            OpenAPI_list_add(intended_list, ogs_strdup(intended->bytes));
+    }
+
+    return OpenAPI_mbs_service_area_create(ncgi_list, tai_list, intended_list);
 }

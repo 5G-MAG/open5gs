@@ -3458,20 +3458,12 @@ static bool amf_is_of_set(const char *set)
 static cJSON *service_area_to_json(ogs_mbs_service_area_t *area)
 {
     OpenAPI_mbs_service_area_t *api_area = ogs_sbi_build_mbs_service_area(area);
-    ogs_intended_service_area_t *intended = NULL;
-    cJSON *json = NULL, *list = NULL;
+    cJSON *json = NULL;
 
     ogs_assert(api_area);
     json = OpenAPI_mbs_service_area_convertToJSON(api_area);
     ogs_assert(json);
     OpenAPI_mbs_service_area_free(api_area);
-
-    if (area->intended_area_list) {
-        list = cJSON_AddArrayToObject(json, "intendedServAreaList");
-        ogs_assert(list);
-        ogs_list_for_each(area->intended_area_list, intended)
-            cJSON_AddItemToArray(list, cJSON_CreateString(intended->bytes));
-    }
     return json;
 }
 
