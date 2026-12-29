@@ -510,6 +510,361 @@ static void test_df9d755f2c26_an_error_of_the_mbsf_on_a_status_subscription_is_a
     reset();
 }
 
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.6.3: “Upon reception of a successful response from the MBSF, as defined in 3GPP TS 29.580 [66], the NEF shall return a Nnef_MBSUserDataIngestSession_Retrieve”
+ * When the MBSF has returned the ingest session the AF is answered 200 with the representation of the session, in which the user
+ * service is named by the id the NEF assigned.
+ */
+static void test_f15caa2e9f1e_the_retrieval_of_an_ingest_session_is_answered_200_with_the_representation(void)
+{
+    chain_t c;
+    char *answer = NULL;
+
+    reset();
+    c = chain_create();
+    ing_req(OGS_SBI_HTTP_METHOD_GET, c.ing->res_id, NULL);
+    answer = ogs_msprintf("{\"mbsUserServId\":\"us-1\",%s}", DIST_INFOS);
+    ing_ans(200, NULL, answer);
+    CHECK_INT(200, sent.status);
+    CHECK_STR(c.us->res_id, rows_json_string(sent.body, "mbsUserServId"));
+    CHECK_HAS(sent.body, "\"distrMethod\":\"OBJECT\"");
+    ogs_free(answer);
+    reset();
+}
+
+/* ---------------------------------------------------------------- card 523: the resources of the MBSUserDataIngestSession API */
+
+/*
+ * TS 29.522 V19.7.0 clause 5.27.2.1: “Modify an existing "Individual MBS User Data Ingest Session Status Subscription" resource managed by the NEF.”
+ * A PATCH of an individual status subscription is relayed to the MBSF as a merge patch of the subscription the MBSF knows by its
+ * own id, and the answer of the MBSF is the answer to the AF.
+ */
+static void test_1a3024813e08_the_patch_of_a_status_subscription_is_relayed_as_a_merge_patch(void)
+{
+    chain_t c;
+
+    reset();
+    c = chain_create();
+    sub_req(OGS_SBI_HTTP_METHOD_PATCH, c.sub->res_id, "{\"eventSubscs\":[{\"statusEvent\":\"DIST_SESS_TERMINATED\"}]}");
+    CHECK_INT(1, out.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PATCH, out.method);
+    CHECK_STR("status-subscriptions", out.res0);
+    CHECK_STR("sub-1", out.res1);
+    CHECK_STR(OGS_SBI_CONTENT_MERGE_PATCH_TYPE, out.content_type);
+    CHECK_HAS(out.body, "DIST_SESS_TERMINATED");
+    sub_ans(204, NULL, NULL);
+    CHECK_INT(204, sent.status);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.27.2.1: “This clause describes the structure for the Resource URIs as shown in figure 5.27.2.1-1 and the resources and HTTP methods used for the MBSUserDataIngestSession API.”
+ * The API 3gpp-mbs-ud-ingest has the collections /sessions and /status-subscriptions, each with its individual resource under
+ * {id}; the API is found by the collection, and the Location of a created resource names the collection and the id.
+ */
+static void test_20d1f3cdb36e_the_api_has_the_collections_with_their_individual_resources(void)
+{
+    chain_t c;
+    char *expected = NULL;
+
+    reset();
+    CHECK(nef_api_find("3gpp-mbs-ud-ingest", "sessions") == &nef_api_mbs_ingest_session);
+    CHECK(nef_api_find("3gpp-mbs-ud-ingest", "status-subscriptions") == &nef_api_mbs_ingest_subsc);
+    CHECK(nef_api_find("3gpp-mbs-ud-ingest", "mbs-user-services") == NULL);
+    CHECK(nef_api_find("3gpp-mbs-ud-ingest", "configurations") == NULL);
+
+    c = chain_create();
+    ing_req(OGS_SBI_HTTP_METHOD_GET, c.ing->res_id, NULL);
+    CHECK_INT(1, out.requests);
+    CHECK_STR("sessions", out.res0);
+    sub_req(OGS_SBI_HTTP_METHOD_GET, c.sub->res_id, NULL);
+    CHECK_STR("status-subscriptions", out.res0);
+
+    /* an individual resource of one collection is not found under the other */
+    rows_clear();
+    sub_req(OGS_SBI_HTTP_METHOD_GET, c.ing->res_id, NULL);
+    CHECK_INT(404, sent.status);
+    CHECK_INT(0, out.requests);
+
+    /* the Location of a creation */
+    rows_clear();
+    {
+        char *body = ogs_msprintf("{\"mbsIngSessionId\":\"%s\",\"eventSubscs\":[{\"statusEvent\":\"DIST_SESS_STARTED\"}],"
+                "\"notifUri\":\"" AF_URI "\"}", c.ing->res_id);
+        nef_res_t *res = NULL;
+
+        sub_req(OGS_SBI_HTTP_METHOD_POST, NULL, body);
+        res = out.res;
+        sub_ans(201, SUB_LOC "-2", body);
+        expected = res ? ogs_msprintf("http://nef.test/3gpp-mbs-ud-ingest/v1/status-subscriptions/%s", res->res_id) : NULL;
+        CHECK_STR(expected ? expected : "", sent.location);
+        ogs_free(body);
+    }
+    if (expected)
+        ogs_free(expected);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.27.2.1: “Request the creation of a new MBS User Data Ingest Session Status Subscription.”
+ * A POST on /status-subscriptions creates a status subscription for an ingest session of the NEF: the NEF requests it at the
+ * MBSF with its own notification URI, and answers the AF 201 with the Location of the subscription it created.
+ */
+static void test_30c367bc0177_a_post_on_the_status_subscriptions_creates_a_subscription(void)
+{
+    chain_t c;
+    nef_res_t *res = NULL;
+    char *body = NULL, *location = NULL;
+
+    reset();
+    c = chain_create();
+    body = ogs_msprintf("{\"mbsIngSessionId\":\"%s\",\"eventSubscs\":[{\"statusEvent\":\"DIST_SESS_STARTED\"}],"
+            "\"notifUri\":\"" AF_URI "\"}", c.ing->res_id);
+    rows_clear_out();
+    sub_req(OGS_SBI_HTTP_METHOD_POST, NULL, body);
+    res = out.res;
+    CHECK(res != NULL);
+    CHECK_INT(1, out.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_POST, out.method);
+    CHECK_STR("nmbsf-mbs-ud-ingest", out.service_name);
+    CHECK_STR("status-subscriptions", out.res0);
+    CHECK_STR("ing-1", rows_json_string(out.body, "mbsIngSessionId"));
+    CHECK_HAS(out.body, "/nnef-callback/v1/mbs-ud-ingest-status-notify/");
+    CHECK_INT(0, sent.answers);
+
+    sub_ans(201, SUB_LOC, body);
+    CHECK_INT(201, sent.status);
+    location = res ? ogs_msprintf("http://nef.test/3gpp-mbs-ud-ingest/v1/status-subscriptions/%s", res->res_id) : NULL;
+    CHECK_STR(location ? location : "", sent.location);
+    CHECK_STR(AF_URI, rows_json_string(sent.body, "notifUri"));
+    if (location)
+        ogs_free(location);
+    ogs_free(body);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.27.2.1: “Delete an existing "Individual MBS User Data Ingest Session Status Subscription" resource managed by the NEF.”
+ * A DELETE of an individual status subscription is relayed to the MBSF, and a subscription the NEF does not manage is answered 404.
+ */
+static void test_7e6b57fe737a_the_delete_of_a_status_subscription_is_relayed_and_an_unknown_one_is_404(void)
+{
+    chain_t c;
+
+    reset();
+    c = chain_create();
+    sub_req(OGS_SBI_HTTP_METHOD_DELETE, c.sub->res_id, NULL);
+    CHECK_INT(1, out.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_DELETE, out.method);
+    CHECK_STR("sub-1", out.res1);
+
+    rows_clear();
+    sub_req(OGS_SBI_HTTP_METHOD_DELETE, "no-such-subscription", NULL);
+    CHECK_INT(404, sent.status);
+    CHECK_INT(0, out.requests);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.27.2.1: “Retrieve an existing "Individual MBS User Data Ingest Session Status Subscription" resource managed by the NEF.”
+ * A GET of an individual status subscription is relayed to the MBSF, and a subscription the NEF does not manage is answered 404.
+ */
+static void test_8b2f648a953f_the_get_of_a_status_subscription_is_relayed_and_an_unknown_one_is_404(void)
+{
+    chain_t c;
+    char *answer = NULL;
+
+    reset();
+    c = chain_create();
+    sub_req(OGS_SBI_HTTP_METHOD_GET, c.sub->res_id, NULL);
+    CHECK_INT(1, out.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_GET, out.method);
+    CHECK_STR("status-subscriptions", out.res0);
+    CHECK_STR("sub-1", out.res1);
+    answer = ogs_msprintf("{\"mbsIngSessionId\":\"ing-1\",\"eventSubscs\":[{\"statusEvent\":\"DIST_SESS_STARTED\"}],"
+            "\"notifUri\":\"http://nef.test/nnef-callback/v1/mbs-ud-ingest-status-notify/%s\"}", c.sub->res_id);
+    sub_ans(200, NULL, answer);
+    CHECK_INT(200, sent.status);
+    CHECK_STR(AF_URI, rows_json_string(sent.body, "notifUri"));
+    CHECK_STR(c.ing->res_id, rows_json_string(sent.body, "mbsIngSessionId"));
+
+    rows_clear();
+    sub_req(OGS_SBI_HTTP_METHOD_GET, "no-such-subscription", NULL);
+    CHECK_INT(404, sent.status);
+    CHECK_INT(0, out.requests);
+    ogs_free(answer);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.27.2.1: “Retrieve all the active MBS User Data Ingest Session Status Subscription(s) managed by the NEF.”
+ * A GET on /status-subscriptions returns the status subscriptions the NEF manages, from its own store and without a request to
+ * the MBSF; with none it is the empty array.
+ */
+static void test_a7aa688a7dc3_the_get_of_the_status_subscriptions_returns_those_the_nef_manages(void)
+{
+    chain_t c;
+    cJSON *doc = NULL;
+
+    reset();
+    sub_req(OGS_SBI_HTTP_METHOD_GET, NULL, NULL);
+    CHECK_INT(200, sent.status);
+    CHECK_STR("[]", sent.body);
+
+    c = chain_create();
+    (void)c;
+    rows_clear();
+    sub_req(OGS_SBI_HTTP_METHOD_GET, NULL, NULL);
+    CHECK_INT(200, sent.status);
+    CHECK_INT(0, out.requests);
+    doc = sent.body ? cJSON_Parse(sent.body) : NULL;
+    CHECK(cJSON_IsArray(doc));
+    CHECK_INT(1, cJSON_GetArraySize(doc));
+    CHECK_STR(AF_URI, cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(doc, 0), "notifUri")));
+    cJSON_Delete(doc);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.26.2.1: “This clause describes the structure for the Resource URIs as shown in figure 5.26.2.1-1 and the resources and HTTP methods used for the MBSUserService API.”
+ * The MBSUserService API is served under the API name 3gpp-mbs-us with the collection mbs-user-services and the individual
+ * resource {mbsUserServId}, and relayed to the MBSF.
+ */
+static void test_ba6248b04182_the_mbs_user_service_api_has_the_collection_and_the_individual_resource(void)
+{
+    nef_res_t *us = NULL;
+    char *location = NULL;
+
+    reset();
+    CHECK(nef_api_find("3gpp-mbs-us", "mbs-user-services") == &nef_api_mbs_us);
+    CHECK(nef_api_find("3gpp-mbs-us", "sessions") == NULL);
+    CHECK_STR("nmbsf-mbs-us", nef_api_mbs_us.sbi_name);
+
+    rows_clear_out();
+    us_req(OGS_SBI_HTTP_METHOD_POST, NULL, US_BODY);
+    us = out.res;
+    CHECK_STR("nmbsf-mbs-us", out.service_name);
+    CHECK_STR("mbs-user-services", out.res0);
+    us_ans(201, US_LOC, US_BODY);
+    CHECK_INT(201, sent.status);
+    location = us ? ogs_msprintf("http://nef.test/3gpp-mbs-us/v1/mbs-user-services/%s", us->res_id) : NULL;
+    CHECK_STR(location ? location : "", sent.location);
+
+    us_req(OGS_SBI_HTTP_METHOD_GET, us ? us->res_id : "", NULL);
+    CHECK_STR("mbs-user-services", out.res0);
+    CHECK_STR("us-1", out.res1);
+    if (location)
+        ogs_free(location);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.27.2.1: “Update an existing "Individual MBS User Data Ingest Session Status Subscription" resource managed by the NEF.”
+ * A PUT of an individual status subscription is relayed to the MBSF as a full replacement: the body must be complete (without
+ * the notification URI it is refused with 400) and the MBSF is asked with the notification URI of the NEF.
+ */
+static void test_d4f0e7b4355f_the_put_of_a_status_subscription_is_checked_and_relayed(void)
+{
+    chain_t c;
+    char *body = NULL;
+
+    reset();
+    c = chain_create();
+    body = ogs_msprintf("{\"mbsIngSessionId\":\"%s\",\"eventSubscs\":[{\"statusEvent\":\"DIST_SESS_STARTED\"}]}", c.ing->res_id);
+    sub_req(OGS_SBI_HTTP_METHOD_PUT, c.sub->res_id, body);
+    CHECK_INT(400, sent.status);
+    CHECK_STR("MANDATORY_IE_MISSING", sent.cause);
+    CHECK_INT(0, out.requests);
+    ogs_free(body);
+
+    body = ogs_msprintf("{\"mbsIngSessionId\":\"%s\",\"eventSubscs\":[{\"statusEvent\":\"DIST_SESS_STARTED\"}],"
+            "\"notifUri\":\"" AF_URI "\"}", c.ing->res_id);
+    sub_req(OGS_SBI_HTTP_METHOD_PUT, c.sub->res_id, body);
+    CHECK_INT(1, out.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PUT, out.method);
+    CHECK_STR(OGS_SBI_CONTENT_JSON_TYPE, out.content_type);
+    CHECK_STR("sub-1", out.res1);
+    CHECK_HAS(out.body, "/nnef-callback/v1/mbs-ud-ingest-status-notify/");
+    ogs_free(body);
+    reset();
+}
+
+/* ---------------------------------------------------------------- card 847: the MBS User Service API and the status subscriptions */
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.5.5: “If the AF is authorized, the NEF shall then trigger the Nmbsf_MBSUserService service API of the MBSF to request the deletion of the corresponding MBS User Service at the MBSF, as specified in 3GPP TS 29.580 [66].”
+ * The deletion of an MBS User Service by an authorized AF is triggered at the MBSF on the service the MBSF knows by its own id;
+ * with a token required and none presented the request is refused before (401 of the check of the OAuth2 token).
+ */
+static void test_0a5959c3bf3b_the_deletion_of_an_mbs_user_service_goes_to_the_mbsf(void)
+{
+    nef_res_t *us = NULL;
+    ogs_sbi_request_t *request = NULL;
+    ogs_sbi_response_t *rejection = NULL;
+
+    reset();
+    us = us_create();
+    us_req(OGS_SBI_HTTP_METHOD_DELETE, us->res_id, NULL);
+    CHECK_INT(1, out.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_DELETE, out.method);
+    CHECK_STR("nmbsf-mbs-us", out.service_name);
+    CHECK_STR("mbs-user-services", out.res0);
+    CHECK_STR("us-1", out.res1);
+
+    /* the request of an AF without the token that the NEF requires is not served */
+    ogs_sbi_oauth2_config()->require_token = true;
+    request = ogs_sbi_request_new();
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_DELETE);
+    request->h.uri = ogs_msprintf("/3gpp-mbs-us/v1/mbs-user-services/%s", us->res_id);
+    rejection = nef_oauth2_check(request, "http://nef.test", 1000);
+    CHECK(rejection != NULL);
+    CHECK_INT(401, rejection ? rejection->status : 0);
+    if (rejection)
+        ogs_sbi_response_free(rejection);
+    ogs_sbi_request_free(request);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 4.4.29.5.3: “Upon reception of a successful response from the MBSF, as defined in 3GPP TS 29.580 [66], the NEF shall return a Nnef_MBSUserService_Retrieve response with an”
+ * When the MBSF has returned the MBS User Service the AF is answered 200 with the representation of the service.
+ */
+static void test_231eb35b90af_the_retrieval_of_an_mbs_user_service_is_answered_200_with_the_representation(void)
+{
+    nef_res_t *us = NULL;
+
+    reset();
+    us = us_create();
+    us_req(OGS_SBI_HTTP_METHOD_GET, us->res_id, NULL);
+    us_ans(200, NULL, US_BODY);
+    CHECK_INT(200, sent.status);
+    CHECK_JSON(US_BODY, sent.body);
+    reset();
+}
+
+/*
+ * TS 29.522 V19.7.0 clause 5.27.2.5.3.2: “Contains the parameters to request the modification of an existing "Individual MBS User Data Ingest Session Status Subscription" resource.”
+ * The request body of a PUT of a status subscription is MBSUserDataIngStatSubsc, mandatory with cardinality 1: a request without
+ * a body or with a body that is not a JSON object is refused with 400 and nothing is asked of the MBSF.
+ */
+static void test_26a89bc7bdba_the_put_of_a_status_subscription_needs_the_body(void)
+{
+    chain_t c;
+
+    reset();
+    c = chain_create();
+    sub_req(OGS_SBI_HTTP_METHOD_PUT, c.sub->res_id, NULL);
+    CHECK_INT(400, sent.status);
+    CHECK_STR("MANDATORY_IE_MISSING", sent.cause);
+    CHECK_INT(0, out.requests);
+
+    sub_req(OGS_SBI_HTTP_METHOD_PUT, c.sub->res_id, "[1,2]");
+    CHECK_INT(400, sent.status);
+    CHECK_STR("MANDATORY_IE_INCORRECT", sent.cause);
+    CHECK_INT(0, out.requests);
+    reset();
+}
+
 int main(void)
 {
     if (rows_setup() != OGS_OK) {
@@ -529,8 +884,20 @@ int main(void)
     test_a4c34018ed23_a_status_notification_of_the_mbsf_reaches_the_subscribed_af();
     test_ddf3cd375867_the_status_unsubscribe_is_answered_204();
     test_df9d755f2c26_an_error_of_the_mbsf_on_a_status_subscription_is_answered_to_the_af();
+    test_f15caa2e9f1e_the_retrieval_of_an_ingest_session_is_answered_200_with_the_representation();
 
+    test_1a3024813e08_the_patch_of_a_status_subscription_is_relayed_as_a_merge_patch();
+    test_20d1f3cdb36e_the_api_has_the_collections_with_their_individual_resources();
+    test_30c367bc0177_a_post_on_the_status_subscriptions_creates_a_subscription();
+    test_7e6b57fe737a_the_delete_of_a_status_subscription_is_relayed_and_an_unknown_one_is_404();
+    test_8b2f648a953f_the_get_of_a_status_subscription_is_relayed_and_an_unknown_one_is_404();
+    test_a7aa688a7dc3_the_get_of_the_status_subscriptions_returns_those_the_nef_manages();
+    test_ba6248b04182_the_mbs_user_service_api_has_the_collection_and_the_individual_resource();
+    test_d4f0e7b4355f_the_put_of_a_status_subscription_is_checked_and_relayed();
 
+    test_0a5959c3bf3b_the_deletion_of_an_mbs_user_service_goes_to_the_mbsf();
+    test_231eb35b90af_the_retrieval_of_an_mbs_user_service_is_answered_200_with_the_representation();
+    test_26a89bc7bdba_the_put_of_a_status_subscription_needs_the_body();
 
     rows_teardown();
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
