@@ -204,14 +204,6 @@ static cJSON *area_to_json(const ogs_mbs_service_area_t *area)
 
     model = ogs_sbi_build_mbs_service_area((ogs_mbs_service_area_t *)area);
     ogs_assert(model);
-    if (area->intended_area_list && !ogs_list_empty(area->intended_area_list)) {
-        ogs_intended_service_area_t *isa = NULL;
-
-        model->intended_serv_area_list = OpenAPI_list_create();
-        ogs_assert(model->intended_serv_area_list);
-        ogs_list_for_each(area->intended_area_list, isa)
-            OpenAPI_list_add(model->intended_serv_area_list, ogs_strdup(isa->bytes));
-    }
     json = OpenAPI_mbs_service_area_convertToJSON(model);
     OpenAPI_mbs_service_area_free(model);
     return json;

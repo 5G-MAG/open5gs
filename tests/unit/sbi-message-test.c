@@ -1238,6 +1238,54 @@ static void sbi_message_test13(abts_case *tc, void *param)
     ogs_sbi_request_free(request);
 }
 
+/* TS 29.571 V19.8.0 clause 5.9.4.4: the intendedServAreaList of the MbsServiceArea is transferred transparently, so the
+ * model that is built from an area keeps it, in the order that it came. */
+static void sbi_message_intended_service_area(abts_case *tc, void *param)
+{
+    ogs_mbs_service_area_t area;
+    ogs_list_t intended_list;
+    ogs_intended_service_area_t first, second;
+    OpenAPI_mbs_service_area_t *model = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    cJSON *json = NULL;
+
+    memset(&area, 0, sizeof(area));
+    memset(&first, 0, sizeof(first));
+    memset(&second, 0, sizeof(second));
+    ogs_list_init(&intended_list);
+    first.bytes = (char *)"AQIDBA==";
+    second.bytes = (char *)"BQY=";
+    ogs_list_add(&intended_list, &first);
+    ogs_list_add(&intended_list, &second);
+    area.intended_area_list = &intended_list;
+
+    model = ogs_sbi_build_mbs_service_area(&area);
+    ABTS_PTR_NOTNULL(tc, model);
+    ABTS_PTR_NOTNULL(tc, model->intended_serv_area_list);
+    ABTS_INT_EQUAL(tc, 2, model->intended_serv_area_list->count);
+    node = model->intended_serv_area_list->first;
+    ABTS_STR_EQUAL(tc, "AQIDBA==", (char *)node->data);
+    ABTS_STR_EQUAL(tc, "BQY=", (char *)node->next->data);
+    json = OpenAPI_mbs_service_area_convertToJSON(model);
+    ABTS_PTR_NOTNULL(tc, json);
+    ABTS_INT_EQUAL(tc, 2, cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(json, "intendedServAreaList")));
+    cJSON_Delete(json);
+    OpenAPI_mbs_service_area_free(model);
+
+    /* an area without them, or with an empty list, has no list (the cardinality is 1..N) */
+    ogs_list_init(&intended_list);
+    area.intended_area_list = &intended_list;
+    model = ogs_sbi_build_mbs_service_area(&area);
+    ABTS_PTR_NOTNULL(tc, model);
+    ABTS_PTR_EQUAL(tc, NULL, model->intended_serv_area_list);
+    OpenAPI_mbs_service_area_free(model);
+    area.intended_area_list = NULL;
+    model = ogs_sbi_build_mbs_service_area(&area);
+    ABTS_PTR_NOTNULL(tc, model);
+    ABTS_PTR_EQUAL(tc, NULL, model->intended_serv_area_list);
+    OpenAPI_mbs_service_area_free(model);
+}
+
 abts_suite *test_sbi_message(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -1255,6 +1303,7 @@ abts_suite *test_sbi_message(abts_suite *suite)
     abts_run_test(suite, sbi_message_test11, NULL);
     abts_run_test(suite, sbi_message_test12, NULL);
     abts_run_test(suite, sbi_message_test13, NULL);
+    abts_run_test(suite, sbi_message_intended_service_area, NULL);
 
     return suite;
 }
