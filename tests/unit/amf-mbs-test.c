@@ -634,7 +634,7 @@ static void test_multipart_names_the_type_of_its_root_part(void)
 /* TS 29.518 V18.14.0 Table 6.5.6.2.4-1: areaSessionId "shall be present if this is a Location dependent broadcast
  * MBS service", operationStatus "shall be present and indicate the completion of the MBS session start or update
  * operation ... a response has been received from all NG-RANs." */
-static void test_status_notify(void)
+static void test_3a11dca8b688_status_notify(void)
 {
     static const uint8_t t[] = { 0x0a, 0x0b };
     amf_gnb_t *gnb = make_gnb(0x100, 22);
@@ -717,6 +717,68 @@ static void test_status_notify(void)
     CHECK(amf_namf_build_mbs_broadcast_context_status_notify(
                 &ctx, &infos, OpenAPI_operation_status_NULL, false, NULL) == NULL);
     ogs_free(gnb);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.3: "In both 2a and 2b cases, upon receipt of subsequent responses from other NG-RANs after sending the 200 OK response or the 204 No Content response, if additional information (e.g. MBS Session Setup or Modification Response Transfer IE MBS Session Setup or Modification Failure Transfer IE or MBS Session Release Response Transfer IE in TS 38.413 [12]) needs to be transferred to the MB-SMF, the AMF shall transfer such information by sending one or more Namf_MBSBroadcast_ContextStatusNotify requests to the MB-SMF. A Namf_MBSBroadcast_ContextStatusNotify request may include a list of N2 MBS Session Management containers received from different NG-RANs. When the AMF receives the response from all NG-RANs, the AMF shall include an indication of the completion of the operation in the Namf_MBSBroadcast_ContextStatusNotify request."
+ *
+ * Acceptance criterion: the ContextStatusNotify request that the AMF sends for the responses that come after the 200 OK or the 204
+ * No Content carries a list of N2 MBS Session Management containers received from different NG-RANs (one entry for each, with the
+ * identifier of the NG-RAN that generated it and its own binary part), and, when the AMF has the response from all NG-RANs, the
+ * indication of the completion of the operation.
+ * Case dc295f65e4f0.
+ */
+static void test_dc295f65e4f0_the_late_responses_of_the_ng_rans_go_in_one_status_notify_with_the_completion(void)
+{
+    static const uint8_t t[] = { 0x0a, 0x0b };
+    amf_gnb_t *first = make_gnb(0x100, 22);
+    amf_gnb_t *second = make_gnb(0x200, 22);
+    amf_mbs_context_t ctx = make_context();
+    ogs_list_t infos;
+    ogs_sbi_request_t *request;
+
+    ogs_list_init(&infos);
+    ogs_list_add(&infos, amf_mbs_n2_info_create(first, OpenAPI_ngap_ie_type_MBS_SES_RSP, t, sizeof(t)));
+    ogs_list_add(&infos, amf_mbs_n2_info_create(second, OpenAPI_ngap_ie_type_MBS_SES_FAIL, t, sizeof(t)));
+
+    request = amf_namf_build_mbs_broadcast_context_status_notify(
+            &ctx, &infos, OpenAPI_operation_status_MBS_SESSION_START_COMPLETE, false, NULL);
+    CHECK(request != NULL);
+    if (request) {
+        const char *body = body_of(request);
+        const char *one = strstr(body, "\"gNBValue\":\"000100\"");
+        const char *other = strstr(body, "\"gNBValue\":\"000200\"");
+
+        /* the notification is a POST to the notification URI of the consumer */
+        CHECK_STR("POST", request->h.method);
+        CHECK_STR("http://127.0.0.30:9999/notify", request->h.uri);
+        /* the containers of the two NG-RANs, each as the entry of its own, in the order they came */
+        CHECK(one != NULL && other != NULL && one < other);
+        CHECK(strstr(body, "\"ngapIeType\":\"MBS_SES_RSP\"") != NULL);
+        CHECK(strstr(body, "\"ngapIeType\":\"MBS_SES_FAIL\"") != NULL);
+        CHECK(strstr(body, "Content-Id: ngap-sm-0") != NULL);
+        CHECK(strstr(body, "Content-Id: ngap-sm-1") != NULL);
+        /* the response of all NG-RANs is in: the completion of the operation is indicated */
+        CHECK(strstr(body, "\"operationStatus\":\"MBS_SESSION_START_COMPLETE\"") != NULL);
+        ogs_sbi_request_free(request);
+    }
+    amf_mbs_n2_info_remove_all(&infos);
+
+    /* while a response is still to come, no completion is indicated */
+    ogs_list_init(&infos);
+    ogs_list_add(&infos, amf_mbs_n2_info_create(first, OpenAPI_ngap_ie_type_MBS_SES_RSP, t, sizeof(t)));
+    request = amf_namf_build_mbs_broadcast_context_status_notify(
+            &ctx, &infos, OpenAPI_operation_status_NULL, false, NULL);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK(strstr(body_of(request), "operationStatus") == NULL);
+        CHECK(strstr(body_of(request), "\"gNBValue\":\"000100\"") != NULL);
+        ogs_sbi_request_free(request);
+    }
+    amf_mbs_n2_info_remove_all(&infos);
+
+    ogs_free(first);
+    ogs_free(second);
 }
 
 /* Decodes an NGAP PDU built by the AMF; returns false when it does not decode. */
@@ -2509,7 +2571,8 @@ int main(int argc, const char *argv[])
     test_n2_info_split();
     test_transport_answers_up_to_ten();
     test_more_than_ten_containers_refused();
-    test_status_notify();
+    test_3a11dca8b688_status_notify();
+    test_dc295f65e4f0_the_late_responses_of_the_ng_rans_go_in_one_status_notify_with_the_completion();
     test_multipart_names_the_type_of_its_root_part();
     test_status_notify_ngran_event();
     test_transport_messages();

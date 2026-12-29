@@ -557,6 +557,92 @@ static void test_eb983b9789dd_the_mb_smf_selects_the_pcf_by_discovery_or_by_conf
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* The discovery of an NF at the NRF is run for real, unless a test asks for what it is given: then the SBI layer is only told to
+ * discover and send, and what it was told is kept. */
+static bool capture_discovery;
+static struct {
+    int count;
+    OpenAPI_service_name_e service;
+    char *method;
+    char *request_service;
+} discovered;
+
+int __real_ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact);
+int __wrap_ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact);
+
+int __wrap_ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
+{
+    if (!capture_discovery)
+        return __real_ogs_sbi_discover_and_send(xact);
+    discovered.count++;
+    discovered.service = xact->service_name;
+    if (discovered.method) ogs_free(discovered.method);
+    if (discovered.request_service) ogs_free(discovered.request_service);
+    discovered.method = xact->request && xact->request->h.method ? ogs_strdup(xact->request->h.method) : NULL;
+    discovered.request_service = xact->request && xact->request->h.service.name ?
+        ogs_strdup(xact->request->h.service.name) : NULL;
+    return OGS_OK;
+}
+
+static void discovered_clear(void)
+{
+    if (discovered.method) ogs_free(discovered.method);
+    if (discovered.request_service) ogs_free(discovered.request_service);
+    memset(&discovered, 0, sizeof(discovered));
+}
+
+/*
+ * TS 29.513 V19.7.0 clause 8.6.1: "When the MB-SMF performs discovery and selection for an MBS session, the MB-SMF may utilize the Nnrf_NFDiscovery service of the Network Repository Function to discover the candidate PCF instance(s). In addition, PCF information may also be locally configured in the MB-SMF. The MB-SMF selects a PCF instance based on the available PCF instances (obtained from the NRF or locally configured in the MB-SMF). The following factors may be considered during the PCF selection."
+ *
+ * Acceptance criterion: with the PCF not locally configured, the Create of the MBS session goes through the discovery of the
+ * npcf-mbspolicycontrol service at the NRF (the request is the POST of the service, not yet sent to any PCF); with the PCF locally
+ * configured, no discovery is made and the request goes to the apiRoot of the operator.
+ * Cases aa609daf8655 and e32459ced1bc (the PCF instance is one of those obtained from the NRF or locally configured).
+ */
+static void test_aa609daf8655_e32459ced1bc_the_pcf_is_discovered_at_the_nrf_or_taken_from_the_local_configuration(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_with_policy();
+    fake_stream_t *stream;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    /* selection "nrf": the discovery of the service at the NRF is what the exchange is handed to */
+    CHECK(smf_mbs_pcf_configure_local("nrf", NULL));
+    stream = new_stream();
+    discovered_clear();
+    sent_clear();
+    capture_discovery = true;
+    CHECK(smf_mbs_pcf_create_send(mbs_sess, (ogs_sbi_stream_t *)stream));
+    capture_discovery = false;
+    CHECK(discovered.count == 1);
+    CHECK(discovered.service == OpenAPI_service_name_npcf_mbspolicycontrol);
+    CHECK_STR("POST", discovered.method);
+    CHECK_STR("npcf-mbspolicycontrol", discovered.request_service);
+    /* nothing went to a PCF of the operator */
+    CHECK(num_sent == 0);
+    CHECK(mbs_sess->pcf_pending == SMF_MBS_PCF_OP_CREATE);
+    mbs_sess->pcf_pending = SMF_MBS_PCF_OP_NONE;
+
+    /* the PCF locally configured: no discovery, the request goes to the apiRoot of the operator */
+    CHECK(smf_mbs_pcf_configure_local("local", "http://127.0.0.1:7791"));
+    stream = new_stream();
+    discovered_clear();
+    sent_clear();
+    capture_discovery = true;
+    CHECK(smf_mbs_pcf_create_send(mbs_sess, (ogs_sbi_stream_t *)stream));
+    capture_discovery = false;
+    CHECK(discovered.count == 0);
+    CHECK(num_sent == 1);
+    CHECK(sent[0].port == 7791);
+
+    CHECK(smf_mbs_pcf_configure_local("nrf", NULL));
+    mbs_sess->pcf_pending = SMF_MBS_PCF_OP_NONE;
+    discovered_clear();
+    sent_clear();
+    smf_mbs_sess_release(mbs_sess);
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -567,6 +653,7 @@ int main(void)
     test_c9adc933e81e_the_pcf_is_locally_configured();
     test_cecd130bb1fb_the_rejection_carries_the_acceptable_service_information_of_the_pcf();
     test_eb983b9789dd_the_mb_smf_selects_the_pcf_by_discovery_or_by_configuration();
+    test_aa609daf8655_e32459ced1bc_the_pcf_is_discovered_at_the_nrf_or_taken_from_the_local_configuration();
     test_c64f90fdfbb2_the_mb_smf_retrieves_the_individual_mbs_policy();
     test_c64f90fdfbb2_the_retrieval_after_a_timeout_is_configured();
     test_c589b1b78d9e_the_504_for_a_pcf_that_does_not_answer_names_its_cause();

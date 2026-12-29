@@ -1216,7 +1216,7 @@ static int area_sessions_of(OpenAPI_mbs_session_t *session)
  * TS 23.247 V19.3.0 clause 7.1.2: “When the Multicast MBS Session Context is deleted from the MB-SMF, e.g. due to MBS session release, the MB-SMF updates its profile towards the NRF (i.e. removing the MBS Session ID which is no longer served by the MB-SMF), if the MB-SMF performed NRF registration at multicast MBS Session Creation.”
  * TS 29.510 V19.8.0 clause 6.1.6.2.87: “For an MBS session with location dependent content, one map entry shall be registered for each MBS Service Area served by the MBS session.”
  */
-static void test_mb_smf_updates_its_sessions_at_the_nrf(void)
+static void test_9ca9be296eca_mb_smf_updates_its_sessions_at_the_nrf(void)
 {
     ogs_sbi_nf_instance_t *mbs, *nrf;
     ogs_sbi_nf_info_t *nf_info;
@@ -1705,7 +1705,7 @@ static bool mb_smf_discovery_matches(ogs_sbi_nf_instance_t *mbsmf, const char *l
 #define SSM_OF_LIST     "[{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}}]"
 #define SSM_UNKNOWN     "[{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.2\"}}}]"
 
-static void test_mb_smf_discovery_by_mbs_session(void)
+static void test_83d511bb475a_mb_smf_discovery_by_mbs_session(void)
 {
     ogs_sbi_nf_instance_t *mbsmf = add_mb_smf_with_sessions();
     ogs_sbi_discovery_option_t *option;
@@ -1812,7 +1812,7 @@ static void test_mb_smf_discovery_by_mbs_session(void)
  * TS 29.500 V19.7.1 clause 5.2.3.2.7: “The discovery headers shall be used to include any of the discovery query parameters listed in TS 29.510 [8], Table 6.2.3.2.3.1-1.”
  * TS 29.500 V19.7.1 clause 5.2.3.2.7: “The name of each NF service discovery factors header shall be constructed by concatenating the string "3gpp-Sbi-Discovery-" with the name of the conveyed discovery parameter, i.e. "3gpp-Sbi-Discovery-<discovery parameter>".”
  */
-static void test_mb_smf_discovery_scp_headers(void)
+static void test_13ee3ac3197e_mb_smf_discovery_scp_headers(void)
 {
     ogs_sbi_discovery_option_t *sent = ogs_sbi_discovery_option_new();
     ogs_sbi_discovery_option_t *received = ogs_sbi_discovery_option_new();
@@ -1892,9 +1892,9 @@ int main(void)
     test_mbs_session_list_kept_by_the_nrf();
     test_mbs_session_list_updated_by_nfupdate();
     test_mbs_session_list_update_refused();
-    test_mb_smf_updates_its_sessions_at_the_nrf();
-    test_mb_smf_discovery_by_mbs_session();
-    test_mb_smf_discovery_scp_headers();
+    test_9ca9be296eca_mb_smf_updates_its_sessions_at_the_nrf();
+    test_83d511bb475a_mb_smf_discovery_by_mbs_session();
+    test_13ee3ac3197e_mb_smf_discovery_scp_headers();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

@@ -1315,6 +1315,42 @@ static void test_context_create_optional_ids(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "The NF Service Consumer (e.g. MB-SMF) shall create a broadcast MBS session context by using the HTTP POST method as shown in Figure 5.6.2.2-1."
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "1. The NF Service Consumer shall send a POST request targeting the Broadcast MBS session contexts collection resource of the AMF. The content of the POST request shall contain the following information:"
+ *
+ * Acceptance criterion: the request of the MB-SMF that creates the context of a broadcast MBS session in the AMF is a POST of the
+ * service namf-mbs-bc that targets the collection resource of the contexts (mbs-contexts, no context named), and its content is the
+ * ContextCreateReqData with the MBS session ID of the session.
+ * Case 08fd4dae9294.
+ */
+static void test_08fd4dae9294_the_broadcast_context_is_created_by_a_post_to_the_contexts_collection(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_broadcast_session();
+    ogs_sbi_request_t *request;
+    char expected[80];
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    request = smf_namf_build_mbs_broadcast_context_create_request(mbs_sess, NULL);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("POST", request->h.method);
+        CHECK_STR("namf-mbs-bc", request->h.service.name);
+        CHECK_STR("v1", request->h.api.version);
+        CHECK_STR("mbs-contexts", request->h.resource.component[0]);
+        CHECK(request->h.resource.component[1] == NULL);
+        CHECK(request->http.content != NULL);
+        CHECK(request->http.content && strstr(request->http.content, "\"mbsSessionId\"") != NULL);
+        snprintf(expected, sizeof(expected), "\"mbsServiceId\":\"%s\"", mbs_sess->tmgi->mbs_service_id);
+        CHECK(request->http.content && strstr(request->http.content, expected) != NULL);
+        ogs_sbi_request_free(request);
+    }
+
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 29.571 V19.8.0 table 5.9.4.3-1: “IP multicast address used as destination address in related IP packets for identifying the multicast service associated with the source.” */
 static void test_ssm_addresses_are_ip_addresses(void)
 {
@@ -2870,7 +2906,7 @@ static OpenAPI_nmbsmf_context_update_req_data_t *context_update_request(
     return request;
 }
 
-static void test_shared_delivery_of_a_multicast_session(void)
+static void test_f41844233143_shared_delivery_of_a_multicast_session(void)
 {
     static const char *const ran_1 =
         "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}";
@@ -3428,7 +3464,7 @@ static void test_mbs_comm_notification(void)
  * dependent broadcast MBS session" and "the n2MbsInfoChangeInd IE set to "true" or "false""; the resource is
  * mbs-contexts/{mbsContextRef}/update (table 6.5.3.2.4.1-1, POST). */
 
-static void test_98d31e9d77ec_context_update_request(void)
+static void test_98d31e9d77ec_64d18c7eeda2_context_update_request(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_mbs_amf_t *amf;
@@ -3673,7 +3709,7 @@ static void test_representation_leaves_out_write_only_attributes(void)
 /* TS 29.244 V18.10.0 figures 8.2.137-1 (IP Multicast Address) and 8.2.138-1 (Source IP Address): octet 5 holds the
  * flags (IP Multicast Address: V6 bit 1, V4 bit 2; Source IP Address: V6 bit 1, V4 bit 2, MPL bit 3), and the
  * address fields follow it with no gap; an IPv6 address is 16 octets starting at octet 6. */
-static void test_ip_multicast_addressing_info_layout(void)
+static void test_5805ff611607_ip_multicast_addressing_info_layout(void)
 {
     static const uint8_t v6_group[16] = { 0xff, 0x3e, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34 };
     static const uint8_t v6_source[16] = { 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01 };
@@ -5310,7 +5346,7 @@ static void test_ngu_failure_indication(void)
 
 /* TS 23.527 V18.6.0 clause 8.3.2.3 steps 5 and 6 (NG-RAN restart or new NG-RAN) and clause 8.3.3 step 5 (NG-RAN failure
  * without restart); TS 29.518 V18.14.0 table 6.5.6.2.9-1, NgranFailureEvent. */
-static void test_ngran_failure_events(void)
+static void test_64d18c7eeda2_ngran_failure_events(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     smf_mbs_dl_tunnel_t *a, *b;
@@ -8432,7 +8468,7 @@ static void check_answer(smf_mbs_pcf_op_e op, int status, const char *cause, smf
     }
 }
 
-static void test_17086d750472_mbs_pcf_classify(void)
+static void test_17086d750472_208316a7279c_45627c03d488_mbs_pcf_classify(void)
 {
     const smf_mbs_pcf_op_e c = SMF_MBS_PCF_OP_CREATE, u = SMF_MBS_PCF_OP_UPDATE, d = SMF_MBS_PCF_OP_DELETE;
     const smf_mbs_pcf_failure_action_e rej = SMF_MBS_PCF_FAILURE_ACTION_REJECT, all = SMF_MBS_PCF_FAILURE_ACTION_ALLOW;
@@ -14736,6 +14772,7 @@ int main(void)
     test_24e53bf210ef_a_configured_tmgi_is_accepted_without_allocation();
     test_fsa_id_pattern();
     test_context_create_optional_ids();
+    test_08fd4dae9294_the_broadcast_context_is_created_by_a_post_to_the_contexts_collection();
     test_date_time();
     test_ssm_addresses_are_ip_addresses();
     test_create_with_an_ssm_prefix_is_refused();
@@ -14770,8 +14807,8 @@ int main(void)
     test_unicast_tunnel_modification();
     test_drop_until_dl_tunnels();
     test_deactivation_stops_forwarding();
-    test_98d31e9d77ec_context_update_request();
-    test_shared_delivery_of_a_multicast_session();
+    test_98d31e9d77ec_64d18c7eeda2_context_update_request();
+    test_f41844233143_shared_delivery_of_a_multicast_session();
     test_context_update_takes_the_part_of_its_area_session_id();
     test_a0bc91b02cfd_the_distribution_setup_response_gives_the_areas_of_the_session();
     test_context_update_answer_keeps_a_c_teid_of_32_bits();
@@ -14799,13 +14836,13 @@ int main(void)
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();
-    test_ip_multicast_addressing_info_layout();
+    test_5805ff611607_ip_multicast_addressing_info_layout();
     test_tmgi_octets();
     test_find_by_tmgi_ignores_the_case_of_the_service_id();
     test_notification_routing();
     test_ngu_failure_indication();
     test_session_tnl_info_arms();
-    test_ngran_failure_events();
+    test_64d18c7eeda2_ngran_failure_events();
     test_amf_change_event();
     test_node_report();
     test_establishment_without_answer();
@@ -14843,7 +14880,7 @@ int main(void)
     test_7ba40fb27217_the_mb_upfs_that_serve_the_whole_area();
     test_0ba1128ca3ca_mbs_policy_control_config();
     test_npcf_mbspolicycontrol_messages();
-    test_17086d750472_mbs_pcf_classify();
+    test_17086d750472_208316a7279c_45627c03d488_mbs_pcf_classify();
     test_68a9af2222f6_a6b377930429_e8a02b7d782a_d7f3c9cfe0a0_24d45c685c3e_mbs_pcf_create_request();
     test_area_session_policy_id();
     test_associated_session_id();

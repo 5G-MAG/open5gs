@@ -2395,7 +2395,7 @@ static void test_722c8f8947de_the_update_answer_names_the_reduced_area_in_the_ex
     CHECK(nef_session_af_update_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\"}}", civic) == NULL);
 }
 
-static void test_session_translation(void)
+static void test_0c8ad09053d6_session_translation(void)
 {
     cJSON *af = cJSON_Parse("{\"afId\":\"af\",\"suppFeat\":\"3\",\"mbsSession\":{\"serviceType\":\"BROADCAST\","
             "\"tmgiAllocReq\":true,\"contactPcfInd\":true,\"mbsSecurityContext\":{},\"areaSessionPolicyId\":3,"
@@ -3937,7 +3937,7 @@ int main(void)
     test_session_checks();
     test_session_features();
     test_session_5mbs2();
-    test_session_translation();
+    test_0c8ad09053d6_session_translation();
     test_23d3c7b4fe01_the_part_of_an_element_in_the_tiles_that_the_reduced_area_holds_is_told();
     test_722c8f8947de_the_update_answer_names_the_reduced_area_in_the_external_form_of_the_update();
     test_session_policy_authorization();
