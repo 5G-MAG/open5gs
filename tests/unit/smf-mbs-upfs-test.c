@@ -498,6 +498,24 @@ static void test_context_that_goes_to_another_amf(void)
     AMF_FAILS("1");
 }
 
+/* The AMF fails, its NG-RAN node does not: its tunnel stays in its MB-UPF until the node tells another AMF of one */
+static void test_tunnel_of_an_amf_that_failed(void)
+{
+    create_session("BROADCAST", AREA(TAI("1") "," TAI("2") "," TAI("3")));
+    amfs_found("namf-mbs-bc", SEARCH_RESULT(AMF_1 "," AMF_2));
+    amf_accepts("1", RAN("000001"), 0x11);
+    amf_accepts("2", RAN("000002"), 0x12);
+    mb_upf_accepts_all();
+    forget_sent();
+
+    AMF_FAILS("1");
+    amfs_found("namf-mbs-bc", SEARCH_RESULT(AMF("4", TAI("1"))));
+    amf_accepts("4", RAN("000004"), 0);
+    CHECK(num_of_pfcp_sent == 0);
+    release_session();
+    AMF_FAILS("4");
+}
+
 /* The Distribution Setup of the NG-RAN node through the AMF, by unicast transport unless \p teid is 0. Returns the status of the
  * answer, 0 while the MB-SMF waits for the MB-UPF. */
 static int distribution_setup(const char *amf_id, const char *ran, uint32_t teid)
@@ -1364,6 +1382,7 @@ int main(void)
     test_refused_create();
     test_broadcast_transport_of_each_amf();
     test_context_that_goes_to_another_amf();
+    test_tunnel_of_an_amf_that_failed();
     test_amfs_of_the_same_area();
     test_multicast_transport_of_each_amf();
     test_deactivation_before_the_release();

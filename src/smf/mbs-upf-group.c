@@ -555,7 +555,8 @@ static void assign_tunnels(smf_mbs_sess_t *mbs_sess)
         smf_mbs_upf_t *upf = tunnel->n19mb ? mbs_sess->upf : amf ? amf->upf :
             smf_mbs_sess_upf_of_ran(mbs_sess, tunnel->ran_id);
 
-        if (upf == tunnel->upf)
+        /* its NG-RAN node may have the MBS session still, and gives the tunnel again to the AMF that comes next */
+        if (upf == tunnel->upf || (tunnel->amf_id && !amf && tunnel->upf && !tunnel->upf->deleting))
             continue;
         if (changes.count + 2 > SMF_MBS_MAX_TUNNEL_CHANGES) {
             smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes);
