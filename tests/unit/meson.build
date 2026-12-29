@@ -939,3 +939,12 @@ nef_rows_groupmsg_unit_exe = executable('nef-rows-groupmsg',
 
 test('nef-rows-groupmsg', nef_rows_groupmsg_unit_exe, is_parallel : false, suite: 'unit')
 
+nef_rows_relay_unit_exe = executable('nef-rows-relay',
+    sources : files('nef-rows-relay-test.c', 'nef-rows-harness.c'),
+    include_directories : include_directories('../../src/nef'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : nef_rows_link_args,
+    dependencies : libnef_dep)
+
+test('nef-rows-relay', nef_rows_relay_unit_exe, is_parallel : false, suite: 'unit')
+
