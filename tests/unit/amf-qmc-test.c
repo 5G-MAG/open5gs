@@ -395,7 +395,7 @@ static void test_container(void)
 }
 
 /* The slice scope (S-NSSAIs), the MDT alignment, the RAN visible metrics and the communication service type. */
-static void test_other_ies(void)
+static void test_33002fc58c29_4f98b52f7eb7_other_ies(void)
 {
     NGAP_QMCConfigInfo_t *info;
     NGAP_UEAppLayerMeasConfigInfo_t *config;
@@ -432,6 +432,21 @@ static void test_other_ies(void)
             CHECK(ext->list.count == 1);
             CHECK(ext->list.array[0]->id == NGAP_ProtocolIE_ID_id_MBSCommServiceType);
             CHECK(*ext->list.array[0]->extensionValue.choice.MBSCommServiceType == NGAP_MBSCommServiceType_multicast);
+        }
+        ASN_STRUCT_FREE(asn_DEF_NGAP_QMCConfigInfo, info);
+    }
+
+    /* the other value of the attribute */
+    info = build("{" BASE ",\"mbsCommunicationServiceType\":\"BROADCAST\"}", "broadcast");
+    CHECK(info != NULL);
+    if (info) {
+        NGAP_ProtocolExtensionContainer_14713P438_t *ext =
+            (NGAP_ProtocolExtensionContainer_14713P438_t *)config_of(info)->iE_Extensions;
+
+        CHECK(ext != NULL && ext->list.count == 1);
+        if (ext && ext->list.count == 1) {
+            CHECK(ext->list.array[0]->id == NGAP_ProtocolIE_ID_id_MBSCommServiceType);
+            CHECK(*ext->list.array[0]->extensionValue.choice.MBSCommServiceType == NGAP_MBSCommServiceType_broadcast);
         }
         ASN_STRUCT_FREE(asn_DEF_NGAP_QMCConfigInfo, info);
     }
@@ -577,7 +592,7 @@ int main(int argc, const char *argv[])
     test_area_scope();
     test_list_bounds();
     test_container();
-    test_other_ies();
+    test_33002fc58c29_4f98b52f7eb7_other_ies();
     test_apply_change();
 
     ogs_sbi_message_final();
