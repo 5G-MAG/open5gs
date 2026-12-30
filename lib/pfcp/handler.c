@@ -1983,8 +1983,11 @@ ogs_pfcp_qer_t *ogs_pfcp_handle_update_qer(ogs_pfcp_sess_t *sess,
     }
 
     /* QoS flow identifier, TS 29.244 V19.6.0 table 7.5.4.5-1: "This IE shall be present if it needs to be modified." */
-    if (message->qos_flow_identifier.presence)
+    if (message->qos_flow_identifier.presence) {
         qer->qfi = message->qos_flow_identifier.u8;
+        if (qer->qfi)
+            ogs_pfcp_qer_mark_pdrs(qer);
+    }
 
     if (message->averaging_window.presence)
         qer->averaging_window = message->averaging_window.u32;

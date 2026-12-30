@@ -247,6 +247,36 @@ static void pfcp_qer_update_qfi(abts_case *tc, void *data)
     qer_indications_teardown();
 }
 
+/* The QER that gets its QFI with an Update QER is the one whose QFI goes in the packets of the PDR */
+static void pfcp_qer_update_qfi_of_a_pdr(abts_case *tc, void *data)
+{
+    ogs_pfcp_pdr_t *pdr = NULL;
+    ogs_pfcp_qer_t *common = NULL, *own = NULL;
+    ogs_pfcp_tlv_update_qer_t update;
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+
+    qer_indications_setup();
+    pdr = ogs_pfcp_pdr_add(&sess);
+    common = ogs_pfcp_qer_add(&sess);
+    own = ogs_pfcp_qer_add(&sess);
+    ABTS_TRUE(tc, ogs_pfcp_pdr_add_qer(pdr, common) && ogs_pfcp_pdr_add_qer(pdr, own));
+    ABTS_PTR_EQUAL(tc, common, pdr->qer);
+
+    memset(&update, 0, sizeof(update));
+    update.presence = 1;
+    update.qer_id.presence = 1;
+    update.qer_id.u32 = own->id;
+    update.qos_flow_identifier.presence = 1;
+    update.qos_flow_identifier.u8 = 5;
+    ABTS_PTR_EQUAL(tc, own, ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending));
+    ABTS_PTR_EQUAL(tc, own, pdr->qer);
+    ABTS_INT_EQUAL(tc, 1, pdr->num_of_other_qer);
+    ABTS_PTR_EQUAL(tc, common, pdr->other_qer[0]);
+
+    qer_indications_teardown();
+}
+
 /*
  * IQFISN, bit 1 of the QER Indications (TS 29.244 V19.6.0 clause 8.2.216), comes in the Create QER only; an Update QER,
  * which has no such indication (table 7.5.4.5-1), leaves it as it was.
@@ -525,6 +555,7 @@ abts_suite *test_pfcp_qer(abts_suite *suite)
     abts_run_test(suite, pfcp_qer_burst_create, NULL);
     abts_run_test(suite, pfcp_qer_burst_update, NULL);
     abts_run_test(suite, pfcp_qer_update_qfi, NULL);
+    abts_run_test(suite, pfcp_qer_update_qfi_of_a_pdr, NULL);
     abts_run_test(suite, pfcp_pdr_invalid_flow_description, NULL);
     abts_run_test(suite, pfcp_far_empty_mbs_outer_header_creation, NULL);
     abts_run_test(suite, pfcp_qer_mbs_qfi_sn_kept, NULL);
