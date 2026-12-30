@@ -724,6 +724,22 @@ static void test_node_that_the_amf_does_not_reach(void)
     release_session();
 }
 
+/* TS 29.571 V19.8.0 table 5.4.4.29-1: “Each character in the string shall take a value of "0" to "9", "a" to "f" or "A" to "F" and shall represent 4 bits.” */
+static void test_node_that_two_amfs_write_in_other_letters(void)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    create_session("MULTICAST", AREA(TAI("1")));
+    mbs_sess = ogs_list_first(&smf_self()->smf_mbs_sess_list);
+    CHECK(distribution_setup(AMF_ID("1"), RAN("0000AB"), 0x11) == 0);
+    mb_upf_accepts_all();
+    CHECK(distribution_setup(AMF_ID("2"), RAN("0000ab"), 0x11) == OGS_SBI_HTTP_STATUS_OK && num_of_pfcp_sent == 0);
+    CHECK(ogs_list_count(&mbs_sess->dl_tunnel_list) == 1);
+    CHECK(distribution_setup(AMF_ID("1"), RAN("0000AC"), 0x11) == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(ogs_list_count(&mbs_sess->dl_tunnel_list) == 2);
+    release_session();
+}
+
 /* Two NG-RAN nodes with a common user plane entity give the same tunnel, and the MB-UPF never answers: both ContextUpdates fail,
  * and the tunnel is not kept, so that the next one is sent */
 static void test_mb_upf_that_does_not_answer(void)
@@ -1602,6 +1618,7 @@ int main(void)
     test_multicast_transport_of_each_amf();
     test_deactivation_before_the_release();
     test_node_that_the_amf_does_not_reach();
+    test_node_that_two_amfs_write_in_other_letters();
     test_mb_upf_that_does_not_answer();
     test_same_tunnel_that_one_leaves();
     test_mb_upf_that_changes_meanwhile();

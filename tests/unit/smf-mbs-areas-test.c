@@ -433,6 +433,35 @@ static void test_update_to_the_area_of_another_part(void)
     release_part(&one);
 }
 
+#define NID(nid) ",\"nid\":\"" nid "\""
+#define SNPN_TAI(tac, nid) "{" PLMN ",\"tac\":\"" tac "\"" NID(nid) "}"
+#define CELL(cell, more) "{\"ncgiList\":[{\"tai\":" TAI("000001") ",\"cellList\":[{" PLMN ",\"nrCellId\":\"" cell "\"" more "}]}]}"
+
+/* TS 29.571 V19.8.0 clause 5.4.2: “Each character in the string shall take a value of "0" to "9", "a" to "f" or "A" to "F" and shall represent 4 bits.” */
+static void test_the_same_area_in_other_letters(void)
+{
+    static const struct { const char *area, *same, *other; } areas[] = {
+        { CELL("00000abcd", ""), CELL("00000ABCD", ""), CELL("00000ABCE", "") },
+        { CELL("00000abcd", NID("0000000000a")), CELL("00000abcd", NID("0000000000A")), CELL("00000abcd", NID("0000000000B")) },
+        { AREA(SNPN_TAI("000001", "0000000000a")), AREA(SNPN_TAI("000001", "0000000000A")),
+            AREA(SNPN_TAI("000001", "0000000000B")) },
+    };
+    part_t one, two;
+    char patch[512];
+    unsigned int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(areas); i++) {
+        create_part(&one, "MULTICAST", areas[i].area, true);
+        create_part(&two, "MULTICAST", AREA(TAI("000002")), false);
+        ogs_snprintf(patch, sizeof(patch), "[{\"op\":\"replace\",\"path\":\"/mbsServiceArea\",\"value\":%s}]", areas[i].same);
+        CHECK(receive_request("PATCH", two.uri, patch, OGS_SBI_CONTENT_PATCH_TYPE) == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+        ogs_snprintf(patch, sizeof(patch), "[{\"op\":\"replace\",\"path\":\"/mbsServiceArea\",\"value\":%s}]", areas[i].other);
+        CHECK(receive_request("PATCH", two.uri, patch, OGS_SBI_CONTENT_PATCH_TYPE) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        release_part(&two);
+        release_part(&one);
+    }
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -443,6 +472,7 @@ int main(void)
     test_shared_delivery_of_two_areas();
     test_broadcast_in_two_areas();
     test_update_to_the_area_of_another_part();
+    test_the_same_area_in_other_letters();
 
     printf("smf-mbs-areas: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

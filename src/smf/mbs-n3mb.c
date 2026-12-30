@@ -28,6 +28,16 @@
 #include "ngap-build.h"
 #include "pfcp-path.h"
 
+/* TS 29.571 V19.8.0 clauses 5.4.2 and 5.4.4.29: the NID and the gNB ID are hexadecimal, "a" to "f" or "A" to "F" */
+static void to_lower_case(cJSON *item)
+{
+    char *p = NULL;
+
+    if (cJSON_IsString(item))
+        for (p = item->valuestring; *p; p++)
+            *p = tolower((unsigned char)*p);
+}
+
 char *smf_mbs_ran_id_text(OpenAPI_global_ran_node_id_t *ran_id)
 {
     cJSON *json;
@@ -38,6 +48,9 @@ char *smf_mbs_ran_id_text(OpenAPI_global_ran_node_id_t *ran_id)
     json = OpenAPI_global_ran_node_id_convertToJSON(ran_id);
     if (!json)
         return ogs_strdup("(none)");
+    /* the texts are compared: AMFs may write the same node in one way or the other */
+    to_lower_case(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(json, "gNbId"), "gNBValue"));
+    to_lower_case(cJSON_GetObjectItemCaseSensitive(json, "nid"));
     text = cJSON_PrintUnformatted(json);
     cJSON_Delete(json);
     /* cJSON allocates with its own allocator, which is ogs's */
