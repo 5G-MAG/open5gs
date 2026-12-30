@@ -17,3 +17,17 @@ nef_types_rows_unit_exe = executable('nef-types-rows',
     dependencies : libnef_dep)
 
 test('nef-types-rows', nef_types_rows_unit_exe, is_parallel : false, suite: 'unit')
+
+sbi_content_rows_unit_exe = executable('sbi-content-rows',
+    sources : files('sbi-content-rows-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsbi_dep)
+
+test('sbi-content-rows', sbi_content_rows_unit_exe, is_parallel : false, suite: 'unit')
+
+mbs_enum_rows_unit_exe = executable('mbs-enum-rows',
+    sources : files('mbs-enum-rows-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsbi_dep)
+
+test('mbs-enum-rows', mbs_enum_rows_unit_exe, is_parallel : false, suite: 'unit')
