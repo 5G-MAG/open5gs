@@ -761,6 +761,8 @@ int smf_mbs_sess_take_amf_answer(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf,
                 changes += remove_dl_tunnel(mbs_sess, tunnel, tunnel_changes);
             break;
         }
+        case OpenAPI_ngap_ie_type_BC_TRA_REQ:
+            break;      /* smf_mbs_sess_answer_transport_requests() */
         default:
             ogs_warn("N2 MBS Session Management container of type [%s] from NG-RAN [%s] is not handled",
                     OpenAPI_ngap_ie_type_ToString(info->ngap_ie_type), ran_id);
