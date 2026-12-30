@@ -1615,7 +1615,7 @@ static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const
     arp = CALLOC(1, sizeof(*arp));
     ogs_assert(arp);
     params->allocationAndRetentionPriority = arp;
-    arp->priorityLevelARP = qos_flow->arp_present ? qos_flow->arp_priority_level : 8;
+    arp->priorityLevelARP = qos_flow->arp_present ? qos_flow->arp_priority_level : SMF_MBS_DEFAULT_ARP_PRIORITY_LEVEL;
     arp->pre_emptionCapability = qos_flow->arp_present && qos_flow->arp_may_preempt ?
         NGAP_Pre_emptionCapability_may_trigger_pre_emption : NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption;
     arp->pre_emptionVulnerability = qos_flow->arp_present && qos_flow->arp_preemptable ?

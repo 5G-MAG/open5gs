@@ -995,6 +995,10 @@ typedef struct smf_sess_s {
     bool mbs_ngran_rrc_inactive;
 } smf_sess_t;
 
+/* The Priority Level of the ARP of an MBS QoS flow that the AF gave none for: the NG-RAN node is told this one (ngap-build.c) and so
+ * is an NF Service Consumer of the context (mbs-ctxsubsc.c); the flow can pre-empt none and is not pre-emptable. */
+#define SMF_MBS_DEFAULT_ARP_PRIORITY_LEVEL 8
+
 /* TS 29.571 MbsQoSReq, as carried per media component in TS 29.532's MbsSession.mbsServInfo.mbsMediaComps
  * (MBS Session Create/Update request). qfi is not part of that schema -- it is locally assigned, one per
  * media component in map-iteration order, matching the same "sequential small integer" convention this

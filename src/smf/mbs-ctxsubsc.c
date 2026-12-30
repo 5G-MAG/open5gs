@@ -284,12 +284,14 @@ static OpenAPI_qos_flow_add_modify_request_item_t *build_qos_flow_item(const smf
 {
     OpenAPI_arp_t *arp = NULL;
 
-    if (flow->arp_present)
-        arp = OpenAPI_arp_create(flow->arp_priority_level,
-                flow->arp_may_preempt ? OpenAPI_preemption_capability_MAY_PREEMPT :
-                    OpenAPI_preemption_capability_NOT_PREEMPT,
-                flow->arp_preemptable ? OpenAPI_preemption_vulnerability_PREEMPTABLE :
-                    OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE);
+    /* Why: the ARP is there when a flow is established and it is the one assigned to the flow: that of the flow, or for a flow that
+     * was given none the one that the NG-RAN node is told (ngap-build.c), so that both are told the same.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.2.21: “This IE shall be present when establishing an MBS QoS flow; it may be present when modifying an MBS QoS flow. When present, this IE shall contain the Allocation and Retention Priority (ARP) assigned to the MBS QoS flow.” */
+    arp = OpenAPI_arp_create(flow->arp_present ? flow->arp_priority_level : SMF_MBS_DEFAULT_ARP_PRIORITY_LEVEL,
+            flow->arp_present && flow->arp_may_preempt ? OpenAPI_preemption_capability_MAY_PREEMPT :
+                OpenAPI_preemption_capability_NOT_PREEMPT,
+            flow->arp_present && flow->arp_preemptable ? OpenAPI_preemption_vulnerability_PREEMPTABLE :
+                OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE);
 
     return OpenAPI_qos_flow_add_modify_request_item_create(flow->qfi, false, 0, NULL, NULL, NULL,
             build_qos_flow_profile(flow, arp), OpenAPI_qos_flow_access_type_NULL, NULL, NULL, NULL, false, 0);

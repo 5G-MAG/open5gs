@@ -1473,6 +1473,48 @@ static cJSON *profile_in_report(cJSON *report, int qfi)
 }
 
 /*
+ * - TS 29.532 V19.3.0 Table 6.2.6.2.21-1: "arp | Arp | C | 0..1 | This IE shall be present when establishing an MBS QoS flow; it may be present when modifying an MBS QoS flow. When present, this IE shall contain the Allocation and Retention Priority (ARP) assigned to the MBS QoS flow."
+ * The qosFlowProfile of a flow that is established has the arp, the allocation and retention priority assigned to the flow: that
+ * which the flow was given when it has one, and that which the MB-SMF gives the NG-RAN node for a flow that was given none (priority
+ * level 8, not able to pre-empt, not pre-emptable), so that both tell the same.
+ */
+static void test_0f7fe34a10a2_the_profile_of_an_established_flow_has_the_arp_assigned_to_the_flow(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_multicast_session();
+    smf_mbs_qos_flow_t *with_arp;
+    cJSON *data, *report, *profile, *arp;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(ctx_subscribe(mbs_sess, "{\"eventType\":\"QOS_INFO\"}", NULL) != NULL);
+    with_arp = add_flow(mbs_sess, 2, 8, true);
+    with_arp->arp_priority_level = 3;
+    with_arp->arp_may_preempt = true;
+    with_arp->arp_preemptable = false;
+
+    report = report_event(mbs_sess, OpenAPI_context_status_event_type_QOS_INFO, NULL, &data);
+    CHECK(report != NULL);
+
+    /* the flow that was given an ARP (QFI 2) */
+    profile = profile_in_report(report, 2);
+    arp = jget(profile, "arp");
+    CHECK(arp != NULL);
+    CHECK(jget(arp, "priorityLevel") && jget(arp, "priorityLevel")->valueint == 3);
+    CHECK_STR("MAY_PREEMPT", jstr(arp, "preemptCap"));
+    CHECK_STR("NOT_PREEMPTABLE", jstr(arp, "preemptVuln"));
+
+    /* the one that was given none (the default flow, QFI 1) */
+    profile = profile_in_report(report, 1);
+    CHECK(profile != NULL);
+    arp = jget(profile, "arp");
+    CHECK(arp != NULL);
+    CHECK(jget(arp, "priorityLevel") && jget(arp, "priorityLevel")->valueint == 8);
+    CHECK_STR("NOT_PREEMPT", jstr(arp, "preemptCap"));
+    CHECK_STR("NOT_PREEMPTABLE", jstr(arp, "preemptVuln"));
+    if (data) cJSON_Delete(data);
+}
+
+/*
  * - TS 29.532 V19.3.0 Table 6.2.6.2.21-1: "nonDynamic5Qi | NonDynamic5Qi | C | 0..1 | When present, this IE shall indicate the QoS Characteristics for a standardized or pre-configured 5QI for downlink. (NOTE)"
  * The nonDynamic5Qi of the profile of a flow with a standardized or pre-configured 5QI has the QoS characteristics of the flow that
  * differ from those of the 5QI (the priority level and the averaging window here) and is left out when there are none.
@@ -1589,6 +1631,7 @@ int main(void)
     test_1519343e7ed7_the_report_of_a_service_area_info_event_of_a_location_dependent_session_has_the_service_area_info_list();
     test_6fa5e9d45515_the_report_of_a_multicast_transport_change_has_the_new_address_and_teid();
     test_a339f19cc860_the_transport_change_of_a_part_of_a_location_dependent_session_has_its_area_session_id();
+    test_0f7fe34a10a2_the_profile_of_an_established_flow_has_the_arp_assigned_to_the_flow();
     test_3d042419c5b3_the_non_dynamic_5qi_has_the_characteristics_of_a_standardized_5qi_that_differ();
     test_6d128e734ad8_a_profile_has_the_non_dynamic_5qi_or_the_dynamic_5qi_and_the_new_one_replaces_the_old();
 

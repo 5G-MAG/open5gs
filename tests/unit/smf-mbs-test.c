@@ -22357,9 +22357,19 @@ static void test_519b09994dbd_qos_update_of_a_context_of_another_mb_smf_reaches_
     OpenAPI_context_status_event_report_t *report;
     ogs_pfcp_xact_t *xact, *nx;
     uint8_t qfi[QOSFLOW_MAX], code[QOSFLOW_MAX], five_qi[QOSFLOW_MAX];
+    smf_mbs_cons_flow_t *held;
     int i, n;
 
     ci_init(&f);
+    /* the flows are as the MB-SMF established them: with an ARP each, for a flow that was given none the one that the NG-RAN node is told
+     * (priority 8, not pre-empting, not pre-emptable), so that the second flow of the report below is as it was.
+     * TS 29.532 V19.3.0 clause 6.2.6.2.21: “This IE shall be present when establishing an MBS QoS flow; it may be present when modifying an MBS QoS flow.” */
+    ogs_list_for_each(&f.cons->flow_list, held) {
+        held->has_arp = true;
+        held->arp_priority_level = SMF_MBS_DEFAULT_ARP_PRIORITY_LEVEL;
+        held->arp_may_preempt = false;
+        held->arp_preemptable = false;
+    }
     CHECK(ogs_pfcp_xact_init() == OGS_OK);
     CHECK(smf_mbs_n19mb_transport_configure("multicast"));
     removal_reset();
