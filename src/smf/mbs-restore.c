@@ -775,7 +775,10 @@ int smf_mbs_node_report_path_failure(ogs_pfcp_node_t *node, const ogs_ip_t *peer
         ran_ids[0] = tunnel->ran_id;
         memset(&param, 0, sizeof(param));
         param.amf = amf;
-        param.no_n2_info_change_ind = true;
+        /* the container has the new indication: the AMF modifies the session in the node with n2MbsInfoChangeInd true, and sets it up
+         * without it (the restoration of a node, which has nothing new) */
+        param.no_n2_info_change_ind = false;
+        param.n2_info_changed = true;
         param.ran_ids = ran_ids;
         param.num_ran_ids = 1;
         param.n3mb_path_failure = true;

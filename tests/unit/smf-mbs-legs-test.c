@@ -1264,12 +1264,16 @@ static void test_7ba40fb27217_the_pfcp_session_of_a_leg_goes_to_an_alternative_m
 
 static int path_failure_calls;
 static smf_mbs_amf_t *path_failure_amf;
+static bool path_failure_n2_changed, path_failure_no_change_ind, path_failure_n3mb;
 
 static int test_context_update_sender(smf_mbs_sess_t *s, smf_namf_context_update_param_t *param)
 {
     (void)s;
     path_failure_calls++;
     path_failure_amf = param->amf;
+    path_failure_n2_changed = param->n2_info_changed;
+    path_failure_no_change_ind = param->no_n2_info_change_ind;
+    path_failure_n3mb = param->n3mb_path_failure;
     return OGS_OK;
 }
 
@@ -1294,6 +1298,9 @@ static void test_7ba40fb27217_an_n3mb_path_failure_is_of_the_mb_upf_that_sends_t
     path_failure_calls = 0;
     CHECK(smf_mbs_node_report_path_failure(t.leg->pfcp_node, &peer) == 1);
     CHECK(path_failure_calls == 1 && path_failure_amf == t.amf_leg);
+    /* TS 29.518 V19.8.0 clause 5.6.2.3: n2MbsInfoChangeInd “true” tells the AMF that the container is new: the node that holds the session is
+     * modified, and it is not set up as for the restoration of a node, which has none */
+    CHECK(path_failure_n3mb && path_failure_n2_changed && !path_failure_no_change_ind);
     path_failure_calls = 0;
     CHECK(smf_mbs_node_report_path_failure(t.own, &peer) == 0 && path_failure_calls == 0);
     CHECK(smf_mbs_node_has_sessions(t.own) && smf_mbs_node_has_sessions(t.leg->pfcp_node) && !smf_mbs_node_has_sessions(&nodes[3]));

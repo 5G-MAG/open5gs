@@ -1095,6 +1095,15 @@ static void test_update_action_ran_id_list(void)
     CHECK(amf_namf_mbs_update_action(&ctx, gnb1, &plan) == AMF_MBS_UPDATE_SKIP);
     CHECK(amf_namf_mbs_update_action(&ctx, down, &plan) == AMF_MBS_UPDATE_SKIP);
 
+    /* n2MbsInfoChangeInd true: a listed node is modified if it holds the session, and set up if not */
+    plan.n2_info_changed = true;
+    CHECK(amf_namf_mbs_update_action(&ctx, gnb2, &plan) == AMF_MBS_UPDATE_SETUP);
+    amf_mbs_context_find_involved_gnb(&ctx, gnb2)->release_required = false;
+    CHECK(amf_namf_mbs_update_action(&ctx, gnb2, &plan) == AMF_MBS_UPDATE_MODIFY);
+    CHECK(amf_namf_mbs_update_action(&ctx, gnb1, &plan) == AMF_MBS_UPDATE_SKIP);
+    plan.n2_info_changed = false;
+    CHECK(amf_namf_mbs_update_action(&ctx, gnb2, &plan) == AMF_MBS_UPDATE_SETUP);
+
     /* noNgapSignallingInd true: no NGAP message to any node, with or without a ranIdList */
     plan.no_ngap_signalling = true;
     CHECK(amf_namf_mbs_update_action(&ctx, gnb2, &plan) == AMF_MBS_UPDATE_SKIP);
