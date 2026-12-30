@@ -31,3 +31,12 @@ mbs_enum_rows_unit_exe = executable('mbs-enum-rows',
     dependencies : libsbi_dep)
 
 test('mbs-enum-rows', mbs_enum_rows_unit_exe, is_parallel : false, suite: 'unit')
+
+nef_us_rows_unit_exe = executable('nef-us-rows',
+    sources : files('nef-us-rows-test.c', '../nef-rows-harness.c'),
+    include_directories : [include_directories('../../../src/nef'), include_directories('..')],
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : nef_rows_link_args,
+    dependencies : libnef_dep)
+
+test('nef-us-rows', nef_us_rows_unit_exe, is_parallel : false, suite: 'unit')
