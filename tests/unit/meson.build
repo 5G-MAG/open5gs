@@ -705,6 +705,16 @@ upf_urr_timers_unit_exe = executable('upf-urr-timers',
 
 test('upf-urr-timers', upf_urr_timers_unit_exe, is_parallel : false, suite: 'unit')
 
+nrf_discovery_answer_unit_exe = executable('nrf-discovery-answer',
+    sources : files('nrf-discovery-answer-test.c'),
+    include_directories : include_directories('../../src/nrf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error'],
+    dependencies : libnrf_dep)
+
+test('nrf-discovery-answer', nrf_discovery_answer_unit_exe, is_parallel : false, suite: 'unit')
+
 nrf_discovery_selection_unit_exe = executable('nrf-discovery-selection',
     sources : files('nrf-discovery-selection-test.c'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],

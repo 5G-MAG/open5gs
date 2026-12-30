@@ -2030,6 +2030,12 @@ again:
         /* the NF services that do not allow the requester are not in the profile returned */
         drop_services_that_refuse(NFProfile, nf_instance, recvmsg->param.requester_nf_type, discovery_option);
 
+        /*
+         * TS 29.510 V19.8.0 table 6.2.6.2.2-1: “NF instance profiles included in this IE shall not contain authorization attributes
+         * (such as the "allowedXXX" attributes of the NFProfile or NFService data types).” The NF instances were selected with their
+         * complete profiles.
+         */
+        ogs_nnrf_nfm_remove_authorization_attributes(NFProfile);
         OpenAPI_list_add(SearchResult->nf_instances, NFProfile);
 
         i++;
