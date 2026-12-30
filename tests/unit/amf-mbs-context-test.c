@@ -3353,6 +3353,21 @@ static void test_another_amf_of_the_set_takes_the_contexts(void)
         CHECK(ogs_list_empty(&amf_self()->amf_mbs_context_list) && num_shared_by(NULL) == 0);
     }
 
+    /* an update that needs no NG-RAN node counts for the other AMFs too */
+    become_amf(AMF_A, true);
+    create_shared_context(a, BC_AREA(BC_TAI("000001")), ref, sizeof(ref));
+    num_bc_sent = 0;
+    CHECK(bc_request(1, OGS_SBI_HTTP_METHOD_POST, ref, OGS_SBI_RESOURCE_NAME_UPDATE, "\"n2MbsInfoChangeInd\":false,"
+                "\"notifyUri\":\"http://127.0.0.33:9999/new\"," BC_AREA(BC_TAI("000001"))) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(num_bc_sent == 0);
+    become_amf(AMF_B, true);
+    amf_namf_handle_mbs_broadcast_amf_lost(AMF_A);
+    CHECK(num_amf_changes == 1 && strcmp(amf_change_uri, "http://127.0.0.33:9999/new") == 0);
+    mb_smf_answers_change(OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL);
+    bc_request(2, OGS_SBI_HTTP_METHOD_DELETE, ref, NULL, NULL);
+    bc_answer(a, BC_RELEASE_RESPONSE);
+    CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_NO_CONTENT && num_shared_by(NULL) == 0);
+
     /* the MB-SMF chooses the AMF before this one hears that the other is lost: there is one context */
     become_amf(AMF_A, true);
     create_shared_context(a, areas[1], ref, sizeof(ref));

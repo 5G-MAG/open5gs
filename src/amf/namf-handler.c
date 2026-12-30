@@ -4028,6 +4028,8 @@ int amf_namf_handle_mbs_broadcast_context_update(
         if (leaving)
             amf_mbs_context_release_leaving(mbs_context, &plan);
         amf_mbs_update_accept(mbs_context, &area_undo, n2mbssmbuf, ContextUpdateReqData->notify_uri);
+        if (mbs_context->shared)
+            amf_mbs_context_share(mbs_context);
         memset(&sendmsg, 0, sizeof(sendmsg));
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
         ogs_assert(response);
