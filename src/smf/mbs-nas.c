@@ -80,7 +80,8 @@ static void decode_ssm(const uint8_t *buf, bool ipv6, ogs_ssm_t *ssm)
     }
 }
 
-static void smf_mbs_nas_decode_tmgi(const uint8_t *buf, ogs_tmgi_t *tmgi)
+/* plmn_id: of a TMGI without MCC and MNC, NULL when it has them */
+static void smf_mbs_nas_decode_tmgi(const uint8_t *buf, const ogs_plmn_id_t *plmn_id, ogs_tmgi_t *tmgi)
 {
     char mbs_service_id[7];
     int i;
@@ -92,20 +93,24 @@ static void smf_mbs_nas_decode_tmgi(const uint8_t *buf, ogs_tmgi_t *tmgi)
     tmgi->mbs_service_id = ogs_strdup(mbs_service_id);
 
     /* MCC and MNC in the NAS order of TS 24.008 figure 10.5.154 */
-    ogs_nas_to_plmn_id(&tmgi->plmn_id, (const ogs_nas_plmn_id_t *)&buf[3]);
+    if (plmn_id)
+        tmgi->plmn_id = *plmn_id;
+    else
+        ogs_nas_to_plmn_id(&tmgi->plmn_id, (const ogs_nas_plmn_id_t *)&buf[3]);
 
     tmgi->expiration_time = NULL;
 }
 
 int smf_mbs_nas_parse_requested_mbs_container(
         ogs_nas_requested_mbs_container_t *requested_mbs_container,
-        ogs_list_t *list)
+        const ogs_plmn_id_t *serving_plmn_id, ogs_list_t *list)
 {
     const uint8_t *buf;
     uint16_t remain;
     int count = 0;
 
     ogs_assert(requested_mbs_container);
+    ogs_assert(serving_plmn_id);
     ogs_assert(list);
 
     ogs_list_init(list);
@@ -170,17 +175,14 @@ int smf_mbs_nas_parse_requested_mbs_container(
             info = smf_mbs_nas_session_info_add(list);
             count++;
 
-            if (tmgi_len == SMF_MBS_NAS_TMGI_CONTENT_LEN_NO_PLMN) {
-                /* A TMGI without the PLMN names no MBS Session of this SMF:
-                 * its MBS Sessions are looked up with the PLMN too. The
-                 * entry's length is known, so skip just this entry. */
-                ogs_warn("Requested MBS container: TMGI without MCC and "
-                        "MNC not supported by this SMF, skipping this "
-                        "entry");
-                info->recognized = false;
-            } else if (operation_raw == SMF_MBS_NAS_OPERATION_JOIN ||
+            if (operation_raw == SMF_MBS_NAS_OPERATION_JOIN ||
                 operation_raw == SMF_MBS_NAS_OPERATION_LEAVE) {
-                smf_mbs_nas_decode_tmgi(buf + 2, &info->tmgi);
+                /* [Implementation-defined] Jaime (UPV): a TMGI without the
+                 * MCC and MNC, which TS 24.008 V19.5.0 figure 10.5.154
+                 * allows, is one of the serving PLMN */
+                smf_mbs_nas_decode_tmgi(buf + 2,
+                        tmgi_len == SMF_MBS_NAS_TMGI_CONTENT_LEN_NO_PLMN ?
+                            serving_plmn_id : NULL, &info->tmgi);
                 info->operation = (smf_mbs_nas_operation_e)operation_raw;
                 info->recognized = true;
             } else {

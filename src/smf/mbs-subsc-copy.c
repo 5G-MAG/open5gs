@@ -877,13 +877,14 @@ static context_copy_t *ask_for(OpenAPI_mbs_session_id_t *id)
 
 /* Asks for the contexts of the MBS sessions that the container joins and the SMF does not have; the ids of the copies that
  * are not there yet are put in \p copy_id */
-static int ask_for_contexts(ogs_nas_requested_mbs_container_t *container, uint32_t *copy_id, int max)
+static int ask_for_contexts(ogs_nas_requested_mbs_container_t *container, const ogs_plmn_id_t *serving_plmn_id,
+        uint32_t *copy_id, int max)
 {
     ogs_list_t infos;
     smf_mbs_nas_session_info_t *info = NULL;
     int n = 0;
 
-    smf_mbs_nas_parse_requested_mbs_container(container, &infos);
+    smf_mbs_nas_parse_requested_mbs_container(container, serving_plmn_id, &infos);
     ogs_list_for_each(&infos, info) {
         OpenAPI_mbs_session_id_t *id = NULL;
         context_copy_t *copy = NULL;
@@ -962,7 +963,8 @@ bool smf_mbs_context_copy_wait(smf_event_t *e)
     if (ogs_nas_5gsm_decode(&message, decoded) == OGS_OK)
         container = requested_mbs_container_of(&message);
     if (container)
-        waiting.num_of_copies = ask_for_contexts(container, waiting.copy_id, OGS_ARRAY_SIZE(waiting.copy_id));
+        waiting.num_of_copies = ask_for_contexts(container, &sess->serving_plmn_id,
+                waiting.copy_id, OGS_ARRAY_SIZE(waiting.copy_id));
     ogs_pkbuf_free(decoded);
     if (!waiting.num_of_copies)
         return false;

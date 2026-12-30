@@ -106,11 +106,13 @@ typedef struct smf_mbs_nas_session_info_s {
  * session information entry found to `list` (ogs_list_init()'d by this
  * function).
  *
+ * serving_plmn_id completes a TMGI without MCC and MNC.
+ *
  * Returns the number of entries added (0 for an empty/malformed container).
  */
 int smf_mbs_nas_parse_requested_mbs_container(
         ogs_nas_requested_mbs_container_t *requested_mbs_container,
-        ogs_list_t *list);
+        const ogs_plmn_id_t *serving_plmn_id, ogs_list_t *list);
 
 /* Gives an entry (an SSM-form one, or the removal of a UE) the TMGI of its
  * MBS session, which makes it recognized. */

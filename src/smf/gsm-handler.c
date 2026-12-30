@@ -1028,7 +1028,7 @@ static void take_joins_of_establishment(smf_sess_t *sess, ogs_list_t *mbs_list)
     smf_mbs_nas_session_info_t *info = NULL, *next = NULL;
     int num = 0;
 
-    smf_mbs_nas_parse_requested_mbs_container(&sess->nas.requested_mbs_container, mbs_list);
+    smf_mbs_nas_parse_requested_mbs_container(&sess->nas.requested_mbs_container, &sess->serving_plmn_id, mbs_list);
     OGS_NAS_CLEAR_DATA(&sess->nas.requested_mbs_container);
 
     /* [Implementation-defined] Jaime (UPV): as many entries as in a modification, and none that leaves: a new PDU session has
@@ -1110,7 +1110,7 @@ int gsm_handle_pdu_session_modification_request(
 
         num_of_mbs_nas_session_info = smf_mbs_nas_parse_requested_mbs_container(
                 &pdu_session_modification_request->requested_mbs_container,
-                &mbs_nas_session_info_list);
+                &sess->serving_plmn_id, &mbs_nas_session_info_list);
 
         ogs_info("[%s:%d] Requested MBS container: %d multicast MBS "
                 "session information entries",

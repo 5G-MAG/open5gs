@@ -86,6 +86,8 @@ static void check_tmgi_entry(abts_case *tc, smf_mbs_nas_session_info_t *info,
     ABTS_INT_EQUAL(tc, (int)operation, (int)info->operation);
 }
 
+static ogs_plmn_id_t serving_plmn_id;
+
 /* (a) single TMGI + Join entry decodes correctly. */
 static void mbs_nas_container_test1_tmgi_join(abts_case *tc, void *data)
 {
@@ -100,7 +102,7 @@ static void mbs_nas_container_test1_tmgi_join(abts_case *tc, void *data)
     container.length = sizeof(buf);
     container.buffer = buf;
 
-    count = smf_mbs_nas_parse_requested_mbs_container(&container, &list);
+    count = smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list);
     ABTS_INT_EQUAL(tc, 1, count);
 
     info = ogs_list_first(&list);
@@ -125,7 +127,7 @@ static void mbs_nas_container_test2_tmgi_leave(abts_case *tc, void *data)
     container.length = sizeof(buf);
     container.buffer = buf;
 
-    count = smf_mbs_nas_parse_requested_mbs_container(&container, &list);
+    count = smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list);
     ABTS_INT_EQUAL(tc, 1, count);
 
     info = ogs_list_first(&list);
@@ -151,7 +153,7 @@ static void mbs_nas_container_test3_two_entries(abts_case *tc, void *data)
     container.length = sizeof(buf);
     container.buffer = buf;
 
-    count = smf_mbs_nas_parse_requested_mbs_container(&container, &list);
+    count = smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list);
     ABTS_INT_EQUAL(tc, 2, count);
 
     info = ogs_list_first(&list);
@@ -188,7 +190,7 @@ static void mbs_nas_container_test4_ssm_then_tmgi(abts_case *tc, void *data)
     container.length = sizeof(buf);
     container.buffer = buf;
 
-    count = smf_mbs_nas_parse_requested_mbs_container(&container, &list);
+    count = smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list);
     ABTS_INT_EQUAL(tc, 2, count);
 
     info = ogs_list_first(&list);
@@ -226,7 +228,7 @@ static void mbs_nas_container_test5_truncated(abts_case *tc, void *data)
     container.length = sizeof(buf);
     container.buffer = buf;
 
-    count = smf_mbs_nas_parse_requested_mbs_container(&container, &list);
+    count = smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list);
     ABTS_INT_EQUAL(tc, 0, count);
     ABTS_PTR_EQUAL(tc, NULL, ogs_list_first(&list));
 
@@ -252,7 +254,7 @@ static void mbs_nas_container_test6_reserved_type_stops(abts_case *tc,
     container.length = sizeof(buf);
     container.buffer = buf;
 
-    count = smf_mbs_nas_parse_requested_mbs_container(&container, &list);
+    count = smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list);
     ABTS_INT_EQUAL(tc, 0, count);
     ABTS_PTR_EQUAL(tc, NULL, ogs_list_first(&list));
 
@@ -301,7 +303,7 @@ static void mbs_nas_container_test7_spec_vector(abts_case *tc, void *data)
     container.length = sizeof(buf);
     container.buffer = (void *)buf;
 
-    count = smf_mbs_nas_parse_requested_mbs_container(&container, &list);
+    count = smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list);
     ABTS_INT_EQUAL(tc, 2, count);
 
     info = ogs_list_first(&list);
@@ -315,8 +317,8 @@ static void mbs_nas_container_test7_spec_vector(abts_case *tc, void *data)
     smf_mbs_nas_session_info_list_free(&list);
 }
 
-/* (h) a TMGI of length 3 (no MCC and MNC) is an entry of 5 octets that this
- * SMF does not act on: it is skipped and the entry after it is parsed. */
+/* (h) a TMGI of length 3 (no MCC and MNC) is an entry of 5 octets, and a
+ * TMGI of the serving PLMN; the entry after it keeps its own PLMN. */
 static void mbs_nas_container_test8_tmgi_without_plmn(abts_case *tc,
         void *data)
 {
@@ -336,12 +338,14 @@ static void mbs_nas_container_test8_tmgi_without_plmn(abts_case *tc,
     container.length = sizeof(buf);
     container.buffer = buf;
 
-    count = smf_mbs_nas_parse_requested_mbs_container(&container, &list);
+    ogs_plmn_id_build(&serving_plmn_id, 1, 1, 2);
+    count = smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list);
     ABTS_INT_EQUAL(tc, 2, count);
 
     info = ogs_list_first(&list);
     ABTS_PTR_NOTNULL(tc, info);
-    ABTS_TRUE(tc, !info->recognized);
+    ABTS_TRUE(tc, info->recognized);
+    check_hand_written_tmgi_entry(tc, info, TEST_OP_JOIN);
 
     info = ogs_list_next(info);
     ABTS_PTR_NOTNULL(tc, info);
@@ -374,7 +378,7 @@ static void mbs_nas_container_test9_bad_tmgi_length(abts_case *tc, void *data)
         container.length = sizeof(buf);
         container.buffer = buf;
 
-        count = smf_mbs_nas_parse_requested_mbs_container(&container, &list);
+        count = smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list);
         ABTS_INT_EQUAL(tc, 1, count);
         check_tmgi_entry(tc, ogs_list_first(&list), "666666", 6, 6, 6, 6, 6,
                 6, TEST_OP_JOIN);
@@ -411,7 +415,7 @@ static void mbs_nas_container_test10_received_accepted(abts_case *tc,
     container.length = sizeof(request);
     container.buffer = (void *)request;
     ABTS_INT_EQUAL(tc, 1,
-            smf_mbs_nas_parse_requested_mbs_container(&container, &list));
+            smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list));
     info = ogs_list_first(&list);
     info->mbs_sess_found = true;
 
@@ -445,7 +449,7 @@ static void mbs_nas_container_test11_received_rejected_and_leave(
     container.length = sizeof(request);
     container.buffer = (void *)request;
     ABTS_INT_EQUAL(tc, 2,
-            smf_mbs_nas_parse_requested_mbs_container(&container, &list));
+            smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list));
     /* neither entry correlated: the join is for a TMGI this SMF holds no MBS
      * Session for, the leave names none either and is still answered */
 
@@ -476,7 +480,7 @@ static void mbs_nas_container_test12_received_none(abts_case *tc, void *data)
     container.length = sizeof(request);
     container.buffer = (void *)request;
     ABTS_INT_EQUAL(tc, 1,
-            smf_mbs_nas_parse_requested_mbs_container(&container, &list));
+            smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list));
 
     ABTS_INT_EQUAL(tc, 0,
             smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length));
@@ -545,7 +549,7 @@ static void mbs_nas_container_test13_received_accepted_with_area(
     container.length = sizeof(request);
     container.buffer = (void *)request;
     ABTS_INT_EQUAL(tc, 2,
-            smf_mbs_nas_parse_requested_mbs_container(&container, &list));
+            smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list));
     info = ogs_list_first(&list);
     info->mbs_sess_found = true;
     info->service_area = &area;
@@ -637,7 +641,7 @@ static void mbs_nas_container_test15_three_digit_mnc(abts_case *tc,
     container.length = sizeof(request);
     container.buffer = (void *)request;
     ABTS_INT_EQUAL(tc, 1,
-            smf_mbs_nas_parse_requested_mbs_container(&container, &list));
+            smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list));
     info = ogs_list_first(&list);
     ABTS_PTR_NOTNULL(tc, info);
     mcc = ogs_plmn_id_mcc_string(&info->tmgi.plmn_id);
@@ -735,7 +739,7 @@ static void mbs_nas_container_test17_received_for_ssm(abts_case *tc,
     container.length = sizeof(request);
     container.buffer = (void *)request;
     ABTS_INT_EQUAL(tc, 3,
-            smf_mbs_nas_parse_requested_mbs_container(&container, &list));
+            smf_mbs_nas_parse_requested_mbs_container(&container, &serving_plmn_id, &list));
 
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_plmn_id_build(&tmgi.plmn_id, 1, 1, 2);

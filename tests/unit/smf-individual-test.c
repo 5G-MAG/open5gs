@@ -515,20 +515,26 @@ static void put_tmgi_entry(uint8_t *p, uint8_t operation, const char *service_id
     memcpy(p + 5, plmn_id, sizeof(plmn_id));
 }
 
-/* The UE asks to join or to leave */
-static void requested(smf_sess_t *sess, uint8_t operation, const char *service_id)
+static void requested_with(smf_sess_t *sess, uint8_t *container, int length)
 {
     ogs_nas_5gs_pdu_session_modification_request_t request;
-    uint8_t container[TMGI_ENTRY_LEN];
 
-    put_tmgi_entry(container, operation, service_id);
     memset(&request, 0, sizeof(request));
     request.presencemask = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT;
-    request.requested_mbs_container.length = sizeof(container);
+    request.requested_mbs_container.length = length;
     request.requested_mbs_container.buffer = container;
     sess->pti = PTI;
     forget_messages();
     CHECK(gsm_handle_pdu_session_modification_request(sess, STREAM, &request) == OGS_OK);
+}
+
+/* The UE asks to join or to leave */
+static void requested(smf_sess_t *sess, uint8_t operation, const char *service_id)
+{
+    uint8_t container[TMGI_ENTRY_LEN];
+
+    put_tmgi_entry(container, operation, service_id);
+    requested_with(sess, container, sizeof(container));
 }
 
 #define JOIN SMF_MBS_NAS_OPERATION_JOIN
@@ -1768,6 +1774,24 @@ static void test_nid_of_the_mbs_session(void)
     requested(sess, JOIN, SERVICE_ID);
     n2 = read_n2_modify(answer.n2);
     CHECK(n2.mbs_sessions == 1 && n2.with_nid == 0);
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* TS 24.008 V19.5.0 figure 10.5.154: the MCC and MNC of a TMGI (octets 6 to 8) are optional. It is one of the serving PLMN. */
+static void test_join_with_a_tmgi_without_the_plmn(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    uint8_t container[TMGI_ENTRY_LEN];
+
+    ogs_plmn_id_build(&sess->serving_plmn_id, 1, 1, 2);
+    put_tmgi_entry(container, JOIN, SERVICE_ID);
+    container[1] = 3;
+    requested_with(sess, container, 5);
+    CHECK(smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+    CHECK(read_n2_modify(answer.n2).mbs_sessions == 1);
 
     remove_pdu_session(sess);
     end();
@@ -4513,6 +4537,7 @@ int main(void)
     test_new_low_layer_ssm_after_a_relocation();
     test_nid_of_the_mbs_session();
     test_nid_of_an_mbs_session_with_the_same_tmgi();
+    test_join_with_a_tmgi_without_the_plmn();
     test_rules_refused_by_the_upf();
     test_error_indication_on_the_n19mb_tunnel();
     test_another_n19mb_tunnel_of_the_same_upf();
