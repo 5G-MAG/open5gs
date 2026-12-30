@@ -1666,7 +1666,10 @@ static void test_groupmsg_provisioning(void)
     doc = cJSON_Parse(text);
     CHECK_STR("ing-1", cJSON_GetObjectItemCaseSensitive(doc, "mbsIngSessionId")->valuestring);
     CHECK_STR("http://nef/cb/1", cJSON_GetObjectItemCaseSensitive(doc, "notifUri")->valuestring);
-    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(doc, "eventSubscs")) == 5);
+    /* the failures, the end of the session, and (case 625f06dc9bed) its establishment, which the creation of a delivery that starts now waits for */
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(doc, "eventSubscs")) == 6);
+    CHECK_STR("USER_DATA_ING_SESS_STARTED",
+            cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(doc, "eventSubscs"), 5), "statusEvent")->valuestring);
     CHECK_STR("DIST_SESS_SERV_MNGT_FAILURE",
             cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(doc, "eventSubscs"), 0), "statusEvent")->valuestring);
     CHECK_STR("dist-1",
@@ -1920,6 +1923,91 @@ static void test_groupmsg_announcement_a1c71ecc3b38(void)
     merged = nef_gm_with_announcement(NULL, "{\"mbsUserServiceAnmt\":{\"name\":\"a\"}}");
     CHECK(merged != NULL);
     cJSON_free(merged);
+
+    cJSON_free(stored);
+    cJSON_Delete(af);
+}
+
+/*
+ * Case 625f06dc9bed: the MBS User Service of a delivery has the PASSED_BACK announcement mode besides the ones the operator lists,
+ * since the creation response of the AF has the announcement and the MBSF passes it back only for a user service that has it.
+ * TS 29.522 V19.7.0 clause 5.29.5.2.3: “This attribute shall be present in the response to an MBS Group Message Delivery Creation request and may be present in the response to an MBS Group Message Delivery Modification request.”
+ * TS 29.580 V19.6.0 clause 6.2.6.2.2: “This attribute may be present only in an HTTP PUT/PATCH response to an MBS User Data Ingest Session update/modification request and only if all the constituent MBS Distribution Session(s) are in the "ESTABLISHED" or "ACTIVE" state and the "PASSED_BACK" MBS User Service Announcement mode is provisioned within the MBS User Service Announcement mode(s) supported by the parent MBS User Service instance identified by the "mbsUserServId" attribute.”
+ */
+static void test_625f06dc9bed_passed_back_is_provisioned_besides_the_modes_of_the_operator(void)
+{
+    nef_group_msg_conf_t other = nef_self()->group_msg;
+    cJSON *doc = NULL, *modes = NULL;
+    char *text = NULL;
+    int i;
+
+    for (i = 0; i < NEF_GROUP_MSG_MAX_ANN_MODES; i++)
+        other.ann_modes[i] = NULL;
+    other.ann_modes[0] = (char *)"VIA_MBS_5";
+    other.num_ann_modes = 1;
+    CHECK(nef_group_msg_conf_add_passed_back(&other));
+    CHECK(other.num_ann_modes == 2);
+    CHECK_STR("VIA_MBS_5", other.ann_modes[0]);
+    CHECK_STR("PASSED_BACK", other.ann_modes[1]);
+    CHECK(nef_gm_announcement_due(&other, "{\"mbsDisSessInfos\":{\"k\":{\"mbsDistSessState\":\"ESTABLISHED\"}}}"));
+    text = nef_gm_build_user_service(&other, "extgid-1@example.com");
+    doc = cJSON_Parse(text);
+    modes = cJSON_GetObjectItemCaseSensitive(doc, "servAnnModes");
+    CHECK(cJSON_GetArraySize(modes) == 2);
+    CHECK_STR("PASSED_BACK", cJSON_GetArrayItem(modes, 1)->valuestring);
+    cJSON_Delete(doc);
+    cJSON_free(text);
+
+    /* the mode that is there stays one, and a list that is full has no room for it */
+    CHECK(nef_group_msg_conf_add_passed_back(&other));
+    CHECK(other.num_ann_modes == 2);
+    ogs_free(other.ann_modes[1]);
+    other.ann_modes[1] = NULL;
+    other.num_ann_modes = NEF_GROUP_MSG_MAX_ANN_MODES;
+    for (i = 1; i < NEF_GROUP_MSG_MAX_ANN_MODES; i++)
+        other.ann_modes[i] = (char *)"VIA_MBS_5";
+    CHECK(!nef_group_msg_conf_add_passed_back(&other));
+}
+
+/*
+ * Case 625f06dc9bed: the creation of a delivery waits for the MBSF to establish it only when the start time of the delivery is not
+ * after the present (the MBSF then establishes it at once), the distribution sessions are not ESTABLISHED yet, the MBSF has not
+ * announced, PASSED_BACK is provisioned, and the wait the operator allows is not 0.
+ * TS 26.502 V19.6.0 clause 4.6.1: “2. Shortly before the provisioned start date–time of the parent MBS User Data Ingest Session (or immediately if the start date–time is in the past at the point of provisioning) the MBS Distribution Session shall transition into the ESTABLISHED state.”
+ */
+static void test_625f06dc9bed_the_wait_is_for_a_delivery_that_starts_now_and_is_not_established(void)
+{
+    nef_group_msg_conf_t conf = nef_self()->group_msg, none = nef_self()->group_msg;
+    cJSON *af = cJSON_Parse(gm_request);
+    char *stored = nef_gm_stored(af);
+    const char *inactive = "{\"mbsDisSessInfos\":{\"k\":{\"mbsDistSessState\":\"INACTIVE\"}}}";
+    ogs_time_t before_start, after_start;
+
+    CHECK(ogs_sbi_time_from_string(&before_start, (char *)"2029-12-31T00:00:00Z"));
+    CHECK(ogs_sbi_time_from_string(&after_start, (char *)"2030-01-01T10:00:00Z"));
+    CHECK(conf.ann_wait_ms == NEF_GROUP_MSG_ANN_WAIT_MS);
+
+    /* the start time of the request is 2030-01-01T10:00:00Z: a delivery that starts later is not waited for */
+    CHECK(!nef_gm_announcement_awaited(&conf, inactive, stored, before_start));
+    CHECK(nef_gm_announcement_awaited(&conf, inactive, stored, after_start));
+    CHECK(nef_gm_announcement_awaited(&conf, "{\"mbsDisSessInfos\":{\"k\":{}}}", stored, after_start));
+    /* established, or being released, or announced already: nothing to wait for */
+    CHECK(!nef_gm_announcement_awaited(&conf, "{\"mbsDisSessInfos\":{\"k\":{\"mbsDistSessState\":\"ESTABLISHED\"}}}", stored, after_start));
+    CHECK(!nef_gm_announcement_awaited(&conf, "{\"mbsDisSessInfos\":{\"a\":{\"mbsDistSessState\":\"INACTIVE\"},"
+            "\"b\":{\"mbsDistSessState\":\"ACTIVE\"}}}", stored, after_start));
+    CHECK(!nef_gm_announcement_awaited(&conf, "{\"mbsDisSessInfos\":{\"k\":{\"mbsDistSessState\":\"DEACTIVATING\"}}}", stored, after_start));
+    CHECK(!nef_gm_announcement_awaited(&conf, "{\"mbsUserServiceAnmt\":{},\"mbsDisSessInfos\":{\"k\":{\"mbsDistSessState\":\"INACTIVE\"}}}",
+            stored, after_start));
+    CHECK(!nef_gm_announcement_awaited(&conf, "{\"mbsDisSessInfos\":{}}", stored, after_start));
+    CHECK(!nef_gm_announcement_awaited(&conf, "{\"mbsUserServId\":\"x\"}", stored, after_start));
+    CHECK(!nef_gm_announcement_awaited(&conf, NULL, stored, after_start));
+    CHECK(!nef_gm_announcement_awaited(&conf, inactive, NULL, after_start));
+    /* the operator allows no wait, or the user service has no PASSED_BACK */
+    none.ann_wait_ms = 0;
+    CHECK(!nef_gm_announcement_awaited(&none, inactive, stored, after_start));
+    none = conf;
+    none.ann_modes[0] = (char *)"VIA_MBS_5";
+    CHECK(!nef_gm_announcement_awaited(&none, inactive, stored, after_start));
 
     cJSON_free(stored);
     cJSON_Delete(af);
@@ -3962,6 +4050,8 @@ int main(void)
     test_groupmsg_redcap_538d61aac182();
     test_groupmsg_patch_mandatory_members_538d61aac182();
     test_groupmsg_announcement_a1c71ecc3b38();
+    test_625f06dc9bed_passed_back_is_provisioned_besides_the_modes_of_the_operator();
+    test_625f06dc9bed_the_wait_is_for_a_delivery_that_starts_now_and_is_not_established();
     test_area_table_6cf1317690b2();
     test_area_ntn_isa_f5505576c30e();
     test_groupmsg_external_area_create_6cf1317690b2();

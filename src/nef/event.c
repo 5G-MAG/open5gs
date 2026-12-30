@@ -52,6 +52,8 @@ const char *nef_event_get_name(nef_event_t *e)
 
     case NEF_EVT_TMGI_EXPIRY:
         return "NEF_EVT_TMGI_EXPIRY";
+    case NEF_EVT_GM_ANN_WAIT:
+        return "NEF_EVT_GM_ANN_WAIT";
 
     default:
         break;

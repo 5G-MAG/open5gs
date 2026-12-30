@@ -124,6 +124,7 @@ static void group_msg_conf_free(nef_group_msg_conf_t *c)
         set_string(&c->ann_modes[i], NULL);
     c->num_ann_modes = 0;
     c->push_objects = false;
+    c->ann_wait_ms = NEF_GROUP_MSG_ANN_WAIT_MS;
 }
 
 static int parse_object_server(ogs_yaml_iter_t *parent, nef_group_msg_conf_t *c)
@@ -147,6 +148,26 @@ static int parse_object_server(ogs_yaml_iter_t *parent, nef_group_msg_conf_t *c)
     }
 
     return OGS_OK;
+}
+
+/*
+ * The response to the creation of a delivery has the announcement of the MBS User Service, which the MBSF passes back only for a
+ * user service that has the PASSED_BACK announcement mode: the NEF provisions it besides the modes the operator lists.
+ * Basis: 3GPP TS 29.580 V19.6.0, clause 6.2.6.2.2.
+ */
+bool nef_group_msg_conf_add_passed_back(nef_group_msg_conf_t *c)
+{
+    int i;
+
+    for (i = 0; i < c->num_ann_modes; i++) {
+        if (!strcmp(c->ann_modes[i], "PASSED_BACK"))
+            return true;
+    }
+    if (c->num_ann_modes >= NEF_GROUP_MSG_MAX_ANN_MODES)
+        return false;
+    c->ann_modes[c->num_ann_modes++] = ogs_strdup("PASSED_BACK");
+
+    return true;
 }
 
 static int parse_group_msg_delivery(ogs_yaml_iter_t *parent)
@@ -194,12 +215,27 @@ static int parse_group_msg_delivery(ogs_yaml_iter_t *parent)
                 ogs_error("`nef.group_msg_delivery.object_acquisition` is `pull` or `push`");
                 return OGS_ERROR;
             }
+        } else if (!strcmp(key, "announcement_wait_ms")) {
+            /* how long the AF waits for the MBS User Service Announcement of a delivery that starts now, in milliseconds */
+            char *end = NULL;
+            long ms = v ? strtol(v, &end, 10) : -1;
+
+            if (!v || !*v || *end || ms < 0 || ms > 60000) {
+                ogs_error("`nef.group_msg_delivery.announcement_wait_ms` is a number of milliseconds from 0 to 60000");
+                return OGS_ERROR;
+            }
+            c->ann_wait_ms = (int)ms;
         } else if (!strcmp(key, "object_server")) {
             if (parse_object_server(&iter, c) != OGS_OK)
                 return OGS_ERROR;
         } else {
             ogs_warn("unknown key `%s`", key);
         }
+    }
+
+    if (c->num_ann_modes > 0 && !nef_group_msg_conf_add_passed_back(c)) {
+        ogs_error("`nef.group_msg_delivery.service_announcement_modes` has no room for PASSED_BACK, which the NEF provisions");
+        return OGS_ERROR;
     }
 
     if (!nef_group_msg_configured())

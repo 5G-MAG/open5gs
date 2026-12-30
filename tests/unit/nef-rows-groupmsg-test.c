@@ -8,7 +8,7 @@
  * Cases of board 84 (function NEF, cards 463 and 474): 1d075ee50fa0, 21be2f03050a, 4d53c3327ec4, 517f2fe5cb1e, 6dc2b10d6ac8,
  * 9de6cb17d464, a0ec0c9deec4, cfcc528174e4, e87cede6ca17, 0966b8fd186f, 13a7e87e79ee, 1a4d499ba608, 24f7b5161840, 3eac62dea15c,
  * 422a5755dc26, 49e78693afc2, 4f3fb308b8d2, 52e9c3a0884b, 56c49187b5b3, 5a918da29009, 8bdf22edeced, 8c4939527d03, 9e4a3b143a5d,
- * a52413774498, b4f1a50667a9 and c429af59afab.
+ * a52413774498, b4f1a50667a9 and c429af59afab; the row 625f06dc9bed of card 474 has its own tests.
  */
 
 #include "nef-rows-harness.h"
@@ -22,6 +22,14 @@
 #define AF_REQUEST_OF(af, area) "{\"afId\":\"" af "\",\"extGroupId\":\"extgid-1@example.com\",\"payload\":\"aGVsbG8=\"," \
     "\"mbsServArea\":" area ",\"startTime\":\"2030-01-01T10:00:00Z\",\"endTime\":\"2030-01-01T11:00:00Z\",\"notifUri\":\"" AF_URI "\"}"
 #define AF_REQUEST AF_REQUEST_OF("af-1", AREA_TAI)
+
+/* A delivery whose start time has come: the MBSF establishes its distribution sessions at once */
+#define AF_REQUEST_STARTED "{\"afId\":\"af-1\",\"extGroupId\":\"extgid-1@example.com\",\"payload\":\"aGVsbG8=\"," \
+    "\"mbsServArea\":" AREA_TAI ",\"startTime\":\"2020-01-01T10:00:00Z\",\"endTime\":\"2030-01-01T11:00:00Z\"," \
+    "\"notifUri\":\"" AF_URI "\"}"
+#define ING_ANSWER_INACTIVE "{\"mbsIngSessionId\":\"ing-1\",\"mbsUserServId\":\"us-1\",\"mbsDisSessInfos\":{\"NEF_GROUP_MSG\":" \
+    "{\"mbsDistSessionId\":\"dist-1\",\"mbsDistSessState\":\"INACTIVE\"}}}"
+#define STATUS_NOTIF(event) "{\"mbsIngSessionId\":\"ing-1\",\"eventNotifs\":[{\"statusEvent\":\"" event "\"}]}"
 
 #define US_URI      "http://mbsf.test/nmbsf-mbs-us/v1/mbs-user-services/us-1"
 #define ING_URI     "http://mbsf.test/nmbsf-mbs-ud-ingest/v1/sessions/ing-1"
@@ -696,6 +704,146 @@ static void test_422a5755dc26_the_nef_lets_the_mbstf_pull_the_file_or_pushes_it(
     gm_reset();
 }
 
+/* The delivery of \p body is created up to the MBSF having answered the subscription, with the distribution session INACTIVE */
+static nef_res_t *gm_create_inactive(const char *body)
+{
+    nef_res_t *res = NULL;
+
+    rows_clear_out();
+    gm_request(OGS_SBI_HTTP_METHOD_POST, NULL, body);
+    res = out.res;
+    gm_answer(201, US_URI, "{\"mbsUserServId\":\"us-1\"}");
+    gm_answer(201, ING_URI, ING_ANSWER_INACTIVE);
+    gm_answer(201, SUB_URI, NULL);
+    return res;
+}
+
+/*
+ * Case 625f06dc9bed: the Create response has the announcement of the MBS User Service for a delivery that starts now.
+ * TS 23.247 V19.3.0 clause 7.5.1: “8. If the MBSF performs the service announcement, it initiates the MBS User Service Announcement as specified in TS 26.502 [18]. The application may receive the appropriate information through the MBS-6 API from the MBS Client (see TS 26.502 [18]). The NEF may receive the service announcement information via Nmbsf_MBSUserDataIngestSession_StatusNotify callback service operation (see TS 26.502 [18]).”
+ * TS 23.247 V19.3.0 clause 7.5.1: “9. The NEF sends Nnef_MBSGroupMsgDelivery_Create Response (Group Message Correlation ID, Acceptance Status, Cause) to the AF. The Acceptance Status indicates whether the group message delivery request is accepted or not. If not, the Cause is included indicating the appropriate failure reason. If the AF performs the service announcement, the NEF includes in the Group Message Response the service announcement information which contains information such as Session Description parameters (e.g. TMGI) and the object meta data as specified in TS 26.502 [18]. The NEF may further include the area where MBS is not supported within the MBS service area in the Nnef_MBSGroupMsgDelivery_Create response to the AF.”
+ * TS 29.522 V19.7.0 clause 5.29.5.2.3: “This attribute shall be present in the response to an MBS Group Message Delivery Creation request and may be present in the response to an MBS Group Message Delivery Modification request.”
+ * TS 29.580 V19.6.0 clause 6.2.6.2.2: “This attribute may be present only in an HTTP PUT/PATCH response to an MBS User Data Ingest Session update/modification request and only if all the constituent MBS Distribution Session(s) are in the "ESTABLISHED" or "ACTIVE" state and the "PASSED_BACK" MBS User Service Announcement mode is provisioned within the MBS User Service Announcement mode(s) supported by the parent MBS User Service instance identified by the "mbsUserServId" attribute.”
+ * TS 26.502 V19.6.0 clause 4.6.1: “2. Shortly before the provisioned start date–time of the parent MBS User Data Ingest Session (or immediately if the start date–time is in the past at the point of provisioning) the MBS Distribution Session shall transition into the ESTABLISHED state.”
+ * The start time of the delivery has come, and the MBSF answers the creation of the ingest session with the distribution session
+ * INACTIVE: the NEF does not answer the AF yet. The MBSF notifies USER_DATA_ING_SESS_STARTED (the status subscription asks for it);
+ * the NEF asks the MBSF for the announcement with a modification of the ingest session that changes nothing, and the AF has its 201
+ * with the announcement the MBSF returned to that.
+ */
+static void test_625f06dc9bed_the_creation_of_a_delivery_that_starts_now_waits_for_the_mbsf_and_has_the_announcement(void)
+{
+    nef_res_t *res = NULL;
+    cJSON *doc = NULL, *anmt = NULL;
+
+    gm_reset();
+    res = gm_create_inactive(AF_REQUEST_STARTED);
+    CHECK(res != NULL);
+    /* the subscription asks for the event of the establishment */
+    CHECK_INT(0, sent.answers);
+    rows_clear_out();
+    rows_notification(nef_groupmsg_handle_notification, NEF_CALLBACK_RESOURCE_GROUP_STATUS, res ? res->res_id : "x",
+            STATUS_NOTIF("USER_DATA_ING_SESS_STARTED"));
+    CHECK_INT(204, sent.status);
+    CHECK_INT(1, sent.answers);
+    CHECK_INT(1, out.requests);
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PATCH, out.method);
+    CHECK_HAS(out.body, "\"actPeriods\"");
+    CHECK_HAS(out.body, "2020-01-01T10:00:00Z");
+
+    gm_answer(200, NULL, "{\"mbsUserServId\":\"us-1\",\"mbsUserServiceAnmt\":{\"name\":\"announced\"}}");
+    CHECK_INT(1, sent.answers);
+    CHECK_INT(201, sent.status);
+    doc = sent.body ? cJSON_Parse(sent.body) : NULL;
+    CHECK(doc != NULL);
+    anmt = cJSON_GetObjectItemCaseSensitive(doc, "mbsUserServAnmt");
+    CHECK(cJSON_IsObject(anmt));
+    CHECK_STR("announced", cJSON_GetObjectItemCaseSensitive(anmt, "name") ? cJSON_GetObjectItemCaseSensitive(anmt, "name")->valuestring : NULL);
+    cJSON_Delete(doc);
+    gm_reset();
+}
+
+/*
+ * Case 625f06dc9bed (TS 26.502 V19.6.0 clause 4.6.1, quoted above): a delivery that starts later is established by the MBSF shortly
+ * before its start, which the answer to the AF cannot wait for: the AF is answered at once, the start time it gave is the
+ * one the MBSF has, and the announcement is not in that answer.
+ */
+static void test_625f06dc9bed_the_creation_of_a_delivery_that_starts_later_does_not_wait(void)
+{
+    nef_res_t *res = NULL;
+    cJSON *doc = NULL;
+
+    gm_reset();
+    res = gm_create_inactive(AF_REQUEST);
+    CHECK(res != NULL);
+    CHECK_INT(1, sent.answers);
+    CHECK_INT(201, sent.status);
+    doc = sent.body ? cJSON_Parse(sent.body) : NULL;
+    CHECK(doc != NULL && cJSON_GetObjectItemCaseSensitive(doc, "mbsUserServAnmt") == NULL);
+    cJSON_Delete(doc);
+    gm_reset();
+}
+
+/*
+ * Case 625f06dc9bed (TS 29.522 V19.7.0 clause 4.4.29.7.2: “Upon success and/or reception of a successful response from the MBSF, the NEF shall send a Nnef_MBSGroupMsgDelivery_Create response to the AF with an HTTP "201 Created" status code and the response body including the representation of the created "Individual MBS Group Message Delivery" resource within the MbsGroupMsgDel data structure.”):
+ * the MBSF has not established the delivery when the wait is over (the specifications give no time for it): the AF has its 201
+ * without the announcement, and the delivery stays.
+ */
+static void test_625f06dc9bed_the_wait_for_the_mbsf_ends_with_the_creation_answered_without_the_announcement(void)
+{
+    nef_res_t *res = NULL;
+    cJSON *doc = NULL;
+
+    gm_reset();
+    res = gm_create_inactive(AF_REQUEST_STARTED);
+    CHECK(res != NULL);
+    CHECK_INT(0, sent.answers);
+    if (res)
+        nef_groupmsg_announcement_wait_over(res);
+    CHECK_INT(1, sent.answers);
+    CHECK_INT(201, sent.status);
+    doc = sent.body ? cJSON_Parse(sent.body) : NULL;
+    CHECK(doc != NULL && cJSON_GetObjectItemCaseSensitive(doc, "mbsUserServAnmt") == NULL);
+    cJSON_Delete(doc);
+    CHECK(nef_res_find(NEF_RES_GROUP_MSG, res ? res->res_id : "x") != NULL);
+    /* a second end of the wait changes nothing */
+    if (res)
+        nef_groupmsg_announcement_wait_over(res);
+    CHECK_INT(1, sent.answers);
+    gm_reset();
+}
+
+/*
+ * Case 625f06dc9bed (TS 26.502 V19.6.0 clause 5.3: “17. The MBSF invokes the Nmbsf_MBSUserDataIngestSession_StatusNotify callback service operation at reference point Nmb10 (or Nmb5+N33, if invoked via the NEF) to inform the MBS Application Provider of the (un)successful establishment of all MBS Distribution Sessions of the parent MBS User Data Ingest Session using either the User Data Ingest Session established event or User data ingest failure event, as appropriate.”):
+ * while the NEF waits, the MBSF's notification is taken (204, the delivery is not unknown to it); an event that says nothing of the
+ * establishment leaves the AF waiting, and one that tells the delivery failed ends the wait: the AF has its 201 without the
+ * announcement and is told the failed status.
+ */
+static void test_625f06dc9bed_a_notification_during_the_wait_is_taken_and_a_failure_ends_it(void)
+{
+    nef_res_t *res = NULL;
+
+    gm_reset();
+    res = gm_create_inactive(AF_REQUEST_STARTED);
+    CHECK_INT(0, sent.answers);
+    rows_clear_out();
+    rows_notification(nef_groupmsg_handle_notification, NEF_CALLBACK_RESOURCE_GROUP_STATUS, res ? res->res_id : "x",
+            STATUS_NOTIF("DIST_SESS_STARTING"));
+    CHECK_INT(204, sent.status);
+    CHECK_INT(1, sent.answers);
+    CHECK_INT(0, out.requests);
+
+    rows_clear_peer();
+    rows_notification(nef_groupmsg_handle_notification, NEF_CALLBACK_RESOURCE_GROUP_STATUS, res ? res->res_id : "x",
+            STATUS_NOTIF("DATA_INGEST_FAILURE"));
+    /* the answer to the MBSF and the one to the AF */
+    CHECK_INT(2, sent.answers);
+    CHECK_INT(201, sent.status);
+    CHECK_LACKS(sent.body, "mbsUserServAnmt");
+    CHECK_INT(1, peer.requests);
+    CHECK_JSON("{\"delStatus\":false}", peer.body);
+    gm_reset();
+}
+
 int main(void)
 {
     if (rows_setup() != OGS_OK) {
@@ -727,6 +875,10 @@ int main(void)
     test_8c4939527d03_the_nef_reports_a_failed_delivery_to_the_subscribed_af();
     test_49e78693afc2_the_notification_is_a_post_with_the_status_to_the_notification_uri();
     test_422a5755dc26_the_nef_lets_the_mbstf_pull_the_file_or_pushes_it();
+    test_625f06dc9bed_the_creation_of_a_delivery_that_starts_now_waits_for_the_mbsf_and_has_the_announcement();
+    test_625f06dc9bed_the_creation_of_a_delivery_that_starts_later_does_not_wait();
+    test_625f06dc9bed_the_wait_for_the_mbsf_ends_with_the_creation_answered_without_the_announcement();
+    test_625f06dc9bed_a_notification_during_the_wait_is_taken_and_a_failure_ends_it();
 
     rows_teardown();
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);

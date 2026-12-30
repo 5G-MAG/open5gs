@@ -107,9 +107,12 @@ nef:
   #  service_class: "urn:example:class"
   #  service_name: Group messages
   #  service_language: en
-  #  service_announcement_modes:
+  #  service_announcement_modes:       # PASSED_BACK is provisioned besides these: the creation response has the announcement
   #    - PASSED_BACK
   #  max_content_bit_rate: 1 Mbps
+  #  # How long the AF waits for the MBS User Service Announcement of a delivery whose start time has come, while the MBSF establishes it
+  #  # (milliseconds, 0 to 60000, default 5000; 0: the AF is answered at once). A delivery that starts later is never waited for.
+  #  announcement_wait_ms: 5000
   #  # pull (default): the MBSTF fetches the object from the object_server below; push: the NEF sends the object to the MBSTF with HTTP PUT
   #  # at the object ingest base URI that the MBSF names, cancels it with HTTP DELETE when the AF deletes the delivery, and needs no object_server
   #  object_acquisition: pull

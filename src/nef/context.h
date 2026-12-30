@@ -86,6 +86,9 @@ typedef enum {
 
 #define NEF_GROUP_MSG_MAX_ANN_MODES 8
 
+/* How long the AF of a group message delivery that starts now waits for the MBSF to establish it, unless nef.group_msg_delivery says otherwise */
+#define NEF_GROUP_MSG_ANN_WAIT_MS 5000
+
 /*
  * What the NEF cannot derive from a group message delivery request and the MBSF needs to provision (nef.group_msg_delivery):
  * the attributes of the MBS User Service that the request does not carry, the bit rate of the distribution session, and the
@@ -103,6 +106,7 @@ typedef struct nef_group_msg_conf_s {
     int object_port;
     char *object_advertise;     /* host[:port] of the object base URL the MBSTF is given, default the listening address */
     bool push_objects;          /* the NEF pushes the object to the MBSTF (objAcqMethod PUSH) instead of the MBSTF pulling it */
+    int ann_wait_ms;            /* how long a delivery that starts now waits for its distribution sessions to be established, 0: not at all */
 } nef_group_msg_conf_t;
 
 typedef struct nef_context_s {
@@ -162,6 +166,7 @@ typedef struct nef_res_s {
     char *iptv_patch;           /* the IptvConfigDataPatch of the UDR for the PATCH of an IPTV configuration not answered yet, as JSON text */
     char *iptv_ids;             /* the SUPI or the internal group identifier the UDM gave for an IPTV configuration, as JSON text */
     char *push_uri;             /* the URL at the MBSTF that the NEF pushed the object of a group message delivery to */
+    ogs_pool_id_t wait_stream_id;   /* the AF request of a group message delivery whose creation waits for the MBSF to establish it */
 } nef_res_t;
 
 void nef_context_init(void);
@@ -191,6 +196,8 @@ bool nef_policy_authorization_enabled(void);
 bool nef_pcf_binding_lookup_enabled(void);
 /* Whether nef.group_msg_delivery has all that the provisioning of the MBSF for a group message delivery needs */
 bool nef_group_msg_configured(void);
+/* The announcement modes of \p c have PASSED_BACK, added if they had not; false when they have no room for it */
+bool nef_group_msg_conf_add_passed_back(nef_group_msg_conf_t *c);
 
 int get_sess_load(void);
 

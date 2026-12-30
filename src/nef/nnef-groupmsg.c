@@ -19,6 +19,7 @@
 
 #include "nnef-request.h"
 #include "nnef-groupmsg.h"
+#include "event.h"
 #include "nnef-relay-api.h"
 #include "nnef-area.h"
 #include "sbi-path.h"
@@ -39,6 +40,7 @@ enum {
     GM_CREATE_ING,
     GM_PUSH,                /* the object goes to the MBSTF (HTTP PUT), the answer comes from the MBSTF */
     GM_CREATE_SUB,
+    GM_CREATE_WAIT,         /* the MBSF is establishing a delivery that starts now: the AF waits for its announcement, no request is out */
     GM_CREATE_ANN,
     GM_UPDATE_ING,
     GM_DELETE_PUSH,         /* the pushed object is cancelled at the MBSTF (HTTP DELETE), the answer comes from the MBSTF */
@@ -411,6 +413,42 @@ bool nef_gm_announcement_due(const nef_group_msg_conf_t *conf, const char *inges
     return due;
 }
 
+/*
+ * A delivery whose start time is not in the future is established by the MBSF at once, and the AF is told what the MBSF announces
+ * when it has. The NEF waits for that when the PASSED_BACK mode is provisioned and the distribution sessions are not ESTABLISHED yet
+ * (all INACTIVE, or the MBSF says nothing of their state): a delivery that starts later is established by the MBSF shortly before
+ * its start, which no answer to the AF can wait for. The delivery is left at the start time the AF gave.
+ * Basis: 3GPP TS 26.502 V19.6.0, clause 4.6.1.
+ */
+bool nef_gm_announcement_awaited(const nef_group_msg_conf_t *conf, const char *ingest_text, const char *stored_text, ogs_time_t now)
+{
+    cJSON *ingest = ingest_text ? cJSON_Parse(ingest_text) : NULL, *infos = item(ingest, "mbsDisSessInfos"), *info = NULL;
+    cJSON *stored = stored_text ? cJSON_Parse(stored_text) : NULL, *start = item(stored, "startTime");
+    bool passed_back = false, awaited = false;
+    ogs_time_t at;
+    int i;
+
+    for (i = 0; i < conf->num_ann_modes; i++) {
+        if (!strcmp(conf->ann_modes[i], "PASSED_BACK"))
+            passed_back = true;
+    }
+    if (conf->ann_wait_ms > 0 && passed_back && cJSON_IsObject(infos) && cJSON_GetArraySize(infos) > 0 &&
+            !item(ingest, "mbsUserServiceAnmt") && cJSON_IsString(start) && ogs_sbi_time_from_string(&at, start->valuestring) &&
+            at <= now) {
+        awaited = true;
+        cJSON_ArrayForEach(info, infos) {
+            cJSON *state = item(info, "mbsDistSessState");
+
+            if (cJSON_IsString(state) && strcmp(state->valuestring, "INACTIVE"))
+                awaited = false;
+        }
+    }
+    cJSON_Delete(ingest);
+    cJSON_Delete(stored);
+
+    return awaited;
+}
+
 /* A modification of the ingest session that changes nothing: it states the active period of the delivery again */
 char *nef_gm_build_announcement_request(const char *stored_text)
 {
@@ -623,12 +661,32 @@ char *nef_gm_build_status_subsc(const char *ing_id, const char *dist_sess_id, co
     ogs_assert(event);
     cJSON_AddStringToObject(event, "statusEvent", "USER_DATA_ING_SESS_TERMINATED");
     cJSON_AddItemToArray(events, event);
+    /* the NEF that waits for the announcement of a delivery that starts now is told when the MBSF has established it */
+    event = cJSON_CreateObject();
+    ogs_assert(event);
+    cJSON_AddStringToObject(event, "statusEvent", "USER_DATA_ING_SESS_STARTED");
+    cJSON_AddItemToArray(events, event);
     cJSON_AddItemToObject(doc, "eventSubscs", events);
     cJSON_AddStringToObject(doc, "notifUri", callback);
     text = print(doc);
     cJSON_Delete(doc);
 
     return text;
+}
+
+/* Whether the notification \p notif has the event \p name */
+bool nef_gm_has_event(cJSON *notif, const char *name)
+{
+    cJSON *event = NULL;
+
+    cJSON_ArrayForEach(event, item(notif, "eventNotifs")) {
+        cJSON *event_name = item(event, "statusEvent");
+
+        if (cJSON_IsString(event_name) && !strcmp(event_name->valuestring, name))
+            return true;
+    }
+
+    return false;
 }
 
 int nef_gm_del_status(cJSON *notif)
@@ -961,7 +1019,7 @@ void nef_groupmsg_mbstf_result(nef_res_t *res, ogs_sbi_stream_t *stream, int cod
 
 static bool ready(nef_res_t *res)
 {
-    return res && res->subsc_uri && res->phase != GM_CREATE_ANN && res->phase < GM_ROLLBACK_ING;
+    return res && res->subsc_uri && res->phase != GM_CREATE_WAIT && res->phase != GM_CREATE_ANN && res->phase < GM_ROLLBACK_ING;
 }
 
 /* Whether the representation \p stored_text has the attribute \p name, a string */
@@ -1271,6 +1329,85 @@ static void finish_creation(nef_res_t *res, ogs_sbi_stream_t *stream)
         cJSON_free(unserved);
 }
 
+static void announcement_wait_cb(void *data)
+{
+    ogs_event_t *e = ogs_event_new(NEF_EVT_GM_ANN_WAIT);
+
+    ogs_assert(e);
+    e->sbi.data = data;
+    if (ogs_queue_push(ogs_app()->queue, e) != OGS_OK) {
+        ogs_error("ogs_queue_push() failed in the announcement wait timer");
+        ogs_event_free(e);
+    }
+}
+
+/*
+ * The AF waits for the answer to its creation until the MBSF has established the delivery (it notifies USER_DATA_ING_SESS_STARTED) or
+ * the wait nef.group_msg_delivery.announcement_wait_ms is over. The specifications give no time for it.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 5.29.5.2.3.
+ */
+static void wait_for_established(nef_res_t *res, ogs_sbi_stream_t *stream)
+{
+    if (!res->timer) {
+        res->timer = ogs_timer_add(ogs_app()->timer_mgr, announcement_wait_cb, OGS_UINT_TO_POINTER(res->id));
+        ogs_assert(res->timer);
+    }
+    res->wait_stream_id = ogs_sbi_id_from_stream(stream);
+    res->phase = GM_CREATE_WAIT;
+    ogs_timer_start(res->timer, ogs_time_from_msec(nef_self()->group_msg.ann_wait_ms));
+}
+
+/* The wait ends: the request of the AF, or NULL when the AF has gone */
+static ogs_sbi_stream_t *end_wait(nef_res_t *res)
+{
+    ogs_sbi_stream_t *stream = NULL;
+
+    if (res->timer)
+        ogs_timer_stop(res->timer);
+    if (res->wait_stream_id >= OGS_MIN_POOL_ID && res->wait_stream_id <= OGS_MAX_POOL_ID)
+        stream = ogs_sbi_stream_find_by_id(res->wait_stream_id);
+    res->wait_stream_id = OGS_INVALID_POOL_ID;
+
+    return stream;
+}
+
+/* The MBSF has established the delivery: it is asked for the announcement, and the AF has its answer with what it gives */
+static void announce_after_wait(nef_res_t *res)
+{
+    ogs_sbi_stream_t *stream = end_wait(res);
+    char *body = NULL;
+
+    if (!stream) {
+        ogs_error("The AF request of the group message delivery [%s] has already gone", res->res_id);
+        rollback(res);
+        return;
+    }
+    body = nef_gm_build_announcement_request(res->body);
+    res->phase = GM_CREATE_ANN;
+    if (to_mbsf(res, stream, true, ING_RESOURCE, res->producer_uri, OGS_SBI_HTTP_METHOD_PATCH, OGS_SBI_CONTENT_MERGE_PATCH_TYPE,
+                body) != OGS_OK)
+        finish_creation(res, stream);
+    cJSON_free(body);
+}
+
+/* The wait for the MBSF to establish the delivery is over: the AF has its answer without the announcement the MBSF has not given */
+void nef_groupmsg_announcement_wait_over(nef_res_t *res)
+{
+    ogs_sbi_stream_t *stream = NULL;
+
+    if (res->phase != GM_CREATE_WAIT)
+        return;
+    stream = end_wait(res);
+    if (!stream) {
+        ogs_error("The AF request of the group message delivery [%s] has already gone", res->res_id);
+        rollback(res);
+        return;
+    }
+    ogs_warn("The MBSF has not established the group message delivery [%s] in %d ms: the AF is answered without the announcement",
+            res->res_id, nef_self()->group_msg.ann_wait_ms);
+    finish_creation(res, stream);
+}
+
 void nef_groupmsg_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
 {
     bool ok = response->status >= 200 && response->status < 300;
@@ -1341,6 +1478,9 @@ void nef_groupmsg_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_
                 break;
             }
             cJSON_free(body);
+        } else if (nef_gm_announcement_awaited(&nef_self()->group_msg, res->ing_text, res->body, ogs_time_now())) {
+            wait_for_established(res, stream);
+            break;
         }
         finish_creation(res, stream);
         break;
@@ -1436,6 +1576,7 @@ void nef_groupmsg_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_
     nef_res_t *res = NULL;
     cJSON *doc = NULL;
     char *text = NULL;
+    bool waiting, established;
     int status;
 
     ogs_assert(stream);
@@ -1450,7 +1591,8 @@ void nef_groupmsg_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_
         return;
     }
     res = nef_res_find(NEF_RES_GROUP_MSG, id);
-    if (!ready(res) || !res->af_notif_uri) {
+    waiting = res && res->phase == GM_CREATE_WAIT;
+    if (!waiting && (!ready(res) || !res->af_notif_uri)) {
         send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Unknown delivery", id, NULL);
         return;
     }
@@ -1464,8 +1606,28 @@ void nef_groupmsg_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_
     }
 
     status = nef_gm_del_status(doc);
+    established = nef_gm_has_event(doc, "USER_DATA_ING_SESS_STARTED");
     cJSON_Delete(doc);
     nef_relay_send(stream, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL, NULL);
+
+    if (waiting) {
+        ogs_sbi_stream_t *af_stream = NULL;
+
+        /* the MBSF has established the delivery: the announcement is asked for; an event that says nothing of that leaves the wait as it was */
+        if (status != 0) {
+            if (established)
+                announce_after_wait(res);
+            return;
+        }
+        /* the MBSF failed it: the AF has its answer, and is told the status next */
+        af_stream = end_wait(res);
+        if (!af_stream) {
+            ogs_error("The AF request of the group message delivery [%s] has already gone", res->res_id);
+            rollback(res);
+            return;
+        }
+        finish_creation(res, af_stream);
+    }
 
     if (status < 0 || status == res->del_status)
         return;

@@ -102,6 +102,14 @@ unsigned nef_gm_mbsf_features(const char *ingest_text);
  * those of the user service in \p conf.
  */
 bool nef_gm_announcement_due(const nef_group_msg_conf_t *conf, const char *ingest_text);
+/*
+ * Whether the creation of the delivery \p stored_text waits for the MBSF to establish it, to have the announcement for the AF: the
+ * ingest session \p ingest_text has none, its distribution sessions are INACTIVE, the PASSED_BACK mode is provisioned, the wait
+ * \p conf allows is not 0 and the start time of the delivery is not after \p now.
+ */
+bool nef_gm_announcement_awaited(const nef_group_msg_conf_t *conf, const char *ingest_text, const char *stored_text, ogs_time_t now);
+/* The wait of the AF for the announcement of the delivery \p res is over (nef.group_msg_delivery.announcement_wait_ms has elapsed) */
+void nef_groupmsg_announcement_wait_over(nef_res_t *res);
 /* The MBSUserDataIngSessionPatch that asks the MBSF for the announcement: it changes nothing; JSON text for cJSON_free() */
 char *nef_gm_build_announcement_request(const char *stored_text);
 /*
@@ -110,6 +118,8 @@ char *nef_gm_build_announcement_request(const char *stored_text);
  */
 char *nef_gm_with_announcement(const char *ingest_text, const char *response_text);
 
+/* Whether the MBSUserDataIngStatNotif \p notif reports the event \p name */
+bool nef_gm_has_event(cJSON *notif, const char *name);
 /* What the events of a MBSUserDataIngStatNotif say of the delivery: 0 it failed, 1 it is successful, -1 they say nothing of it */
 int nef_gm_del_status(cJSON *notif);
 /* The MbsGroupMsgDelStatusNotif for the AF */
