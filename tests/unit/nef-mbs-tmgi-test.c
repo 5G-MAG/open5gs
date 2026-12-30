@@ -407,6 +407,49 @@ static void test_expiry_of_two_uris_and_a_refresh(void)
     free(time);
 }
 
+static bool have_client(int port)
+{
+    ogs_sbi_client_t *client = NULL;
+
+    ogs_list_for_each(&ogs_sbi_self()->client_list, client)
+        if (client->addr && OGS_PORT(client->addr) == port)
+            return true;
+    return false;
+}
+
+/* The URIs of the AFs do not take the clients of the NFs, and the client of an AF that has not answered yet stays */
+static void test_notifications_to_many_afs(void)
+{
+    static ogs_lnode_t connection;
+    ogs_sbi_client_t *busy = NULL, *of_nf = NULL;
+    ogs_sockaddr_t *addr = NULL;
+    sent_t *n;
+    int i;
+
+    for (i = 0; i < (int)ogs_app()->pool.nf + 6; i++) {
+        have_tmgi("000112", "af-1", SMF_A, "2099-01-01T00:00:00Z",
+                fmt(",'notificationUri':'http://127.0.0.31:%d/expiry','requestTestNotification':true,'suppFeat':'2'", 10000 + i));
+        n = next_notification();
+        CHECK(n != NULL);
+        if (n)
+            af_answers(n, 204, NULL);
+        if (i == 0) {
+            busy = ogs_list_last(&ogs_sbi_self()->client_list);
+            ogs_list_add(&busy->connection_list, &connection);
+        }
+        deallocate("000112", "af-1");
+    }
+    CHECK(have_client(10000) && !have_client(10001) && have_client(10000 + i - 1));
+    ogs_list_init(&busy->connection_list);
+
+    ogs_assert(ogs_getaddrinfo(&addr, AF_INET, "127.0.0.4", 7788, 0) == OGS_OK);
+    of_nf = ogs_sbi_client_add(OpenAPI_uri_scheme_http, NULL, 0, addr, NULL);
+    CHECK(of_nf != NULL);
+    if (of_nf)
+        ogs_sbi_client_remove(of_nf);
+    ogs_freeaddrinfo(addr);
+}
+
 static void test_test_notification(void)
 {
     static const struct {
@@ -548,6 +591,7 @@ int main(void)
     test_expiry_is_notified();
     test_expiry_of_two_uris_and_a_refresh();
     test_test_notification();
+    test_notifications_to_many_afs();
     test_requests_with_errors();
     test_what_the_api_has_not();
     test_af_that_is_not_authorized();

@@ -59,6 +59,8 @@ void nef_sbi_close(void)
     ogs_sbi_server_stop_all();
 }
 
+static bool is_room_for_af(void);
+
 static ogs_sbi_client_t *client_from_uri(const char *uri, bool is_af)
 {
     OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
@@ -75,7 +77,7 @@ static ogs_sbi_client_t *client_from_uri(const char *uri, bool is_af)
     }
 
     client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
-    if (!client) {
+    if (!client && (!is_af || is_room_for_af())) {
         client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
         if (client) {
             client->http_upgrade = is_af;
@@ -88,6 +90,34 @@ static ogs_sbi_client_t *client_from_uri(const char *uri, bool is_af)
     ogs_freeaddrinfo(addr6);
 
     return client;
+}
+
+/*
+ * [Implementation-defined] Jaime (UPV): the AFs choose the URIs of the notifications, and the clients for them do not take more than half of
+ * those that there are. Another one takes the place of the oldest of an AF that is not in use; without any, the AF is not notified.
+ */
+static bool is_room_for_af(void)
+{
+    ogs_sbi_client_t *client = NULL, *idle = NULL;
+    int num = 0;
+
+    ogs_list_for_each(&ogs_sbi_self()->client_list, client) {
+        if (!client->is_untrusted)
+            continue;
+        num++;
+        /* the one that has given a response keeps its connection until that is handled; an NF may have the same address */
+        if (!idle && ogs_list_empty(&client->connection_list) &&
+            !OGS_OBJECT_IS_REF(client))
+            idle = client;
+    }
+    if (num < ogs_max(1, (int)ogs_app()->pool.nf / 2))
+        return true;
+    if (!idle) {
+        ogs_error("Too many AFs are notified at the same time");
+        return false;
+    }
+    ogs_sbi_client_remove(idle);
+    return true;
 }
 
 ogs_sbi_client_t *nef_nf_client(const char *uri)

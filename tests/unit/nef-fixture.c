@@ -23,7 +23,7 @@
 
 int checks, failures;
 
-#define MAX_SENT 256
+#define MAX_SENT 512
 
 static ogs_fsm_t nef_sm;
 
