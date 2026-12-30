@@ -1814,6 +1814,25 @@ static void nf_selection_values(
  * it a weighted random choice, as the servers of a DNS SRV record are chosen.
  * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2.
  */
+/*
+ * TS 29.510 V19.8.0 table 6.1.6.3.7-1: “An NF instance cannot be discovered by other NFs if the NF status is set to "SUSPENDED" or "UNDISCOVERABLE".”
+ * [Implementation-defined] Jaime (UPV): one that is known from before is not selected either, unless it is the target, as it can have resources to
+ * update or release.
+ */
+static bool is_selectable(ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_nf_type_e target_nf_type, OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option)
+{
+    if (ogs_sbi_discovery_param_is_matched(
+                nf_instance, target_nf_type, requester_nf_type,
+                discovery_option) == false)
+        return false;
+
+    if (discovery_option && discovery_option->target_nf_instance_id)
+        return true;
+    return ogs_sbi_nf_instance_is_discoverable(nf_instance);
+}
+
 ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
         OpenAPI_nf_type_e target_nf_type,
         OpenAPI_nf_type_e requester_nf_type,
@@ -1830,8 +1849,7 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
 
     /* the lowest priority value (the highest priority) */
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
-        if (ogs_sbi_discovery_param_is_matched(
-                    nf_instance, target_nf_type, requester_nf_type,
+        if (is_selectable(nf_instance, target_nf_type, requester_nf_type,
                     discovery_option) == false)
             continue;
 
@@ -1845,8 +1863,7 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
 
     /* the sum of the weights with it, and the first one that has none */
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
-        if (ogs_sbi_discovery_param_is_matched(
-                    nf_instance, target_nf_type, requester_nf_type,
+        if (is_selectable(nf_instance, target_nf_type, requester_nf_type,
                     discovery_option) == false)
             continue;
 
@@ -1866,8 +1883,7 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
         return first_zero;
 
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
-        if (ogs_sbi_discovery_param_is_matched(
-                    nf_instance, target_nf_type, requester_nf_type,
+        if (is_selectable(nf_instance, target_nf_type, requester_nf_type,
                     discovery_option) == false)
             continue;
 

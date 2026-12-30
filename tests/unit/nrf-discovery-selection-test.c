@@ -1412,6 +1412,44 @@ static void test_88abee9def38_the_priority_of_the_service_has_precedence(void)
 }
 
 /*
+ * An NF instance that the consumer knows from before is not selected for a new request when its NF status is SUSPENDED or
+ * UNDISCOVERABLE, but it is still found when the request is for it (it can have resources to update or release).
+ *
+ * TS 29.510 V19.8.0 table 6.1.6.3.7-1: “An NF instance cannot be discovered by other NFs if the NF status is set to "SUSPENDED" or "UNDISCOVERABLE".”
+ */
+static void test_92773b8f5b_a_suspended_or_undiscoverable_nf_is_not_selected(void)
+{
+    static const OpenAPI_nf_status_e states[] = { OpenAPI_nf_status_SUSPENDED, OpenAPI_nf_status_UNDISCOVERABLE };
+    ogs_sbi_discovery_option_t *any = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_t *that = ogs_sbi_discovery_option_new();
+    ogs_sbi_nf_instance_t *a = new_amf_with("92773b8f-0000-0000-0000-000000000001", 0, 100);
+    ogs_sbi_nf_instance_t *b = new_amf_with("92773b8f-0000-0000-0000-000000000002", 1, 100);
+    int i;
+
+    ogs_sbi_discovery_option_set_target_nf_instance_id(that, (char *)a->id);
+    CHECK_STR("92773b8f-0000-0000-0000-000000000001", selected_id(any, 0));
+
+    for (i = 0; i < OGS_ARRAY_SIZE(states); i++) {
+        ogs_sbi_nf_instance_set_status(a, states[i]);
+        CHECK_STR("92773b8f-0000-0000-0000-000000000002", selected_id(any, 0));
+        CHECK_STR("92773b8f-0000-0000-0000-000000000001", selected_id(that, 0));
+
+        /* none of them is discoverable */
+        ogs_sbi_nf_instance_set_status(b, states[i]);
+        CHECK_STR("none", selected_id(any, 0));
+        CHECK_STR("92773b8f-0000-0000-0000-000000000001", selected_id(that, 0));
+        ogs_sbi_nf_instance_set_status(b, OpenAPI_nf_status_REGISTERED);
+    }
+
+    ogs_sbi_nf_instance_set_status(a, OpenAPI_nf_status_REGISTERED);
+    CHECK_STR("92773b8f-0000-0000-0000-000000000001", selected_id(any, 0));
+
+    ogs_sbi_discovery_option_free(any);
+    ogs_sbi_discovery_option_free(that);
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
  * The preferred-collocated-nf-types are the names of the CollocatedNfType separated by commas (form style, no explode), and the
  * NRF prefers the NFs that are collocated with one of them.
  *
@@ -1521,6 +1559,7 @@ int main(void)
     test_bcd1f5dbe768_the_nrf_prefers_the_nfs_collocated_with_the_types();
     test_88abee9def38_the_nf_is_selected_by_priority_and_weight();
     test_88abee9def38_the_priority_of_the_service_has_precedence();
+    test_92773b8f5b_a_suspended_or_undiscoverable_nf_is_not_selected();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
