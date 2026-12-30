@@ -19,6 +19,7 @@
 
 #include "ngap-build.h"
 #include "qmc.h"
+#include "cag.h"
 
 static void ngap_build_plmn_support_list(NGAP_PLMNSupportList_t *PLMNSupportList)
 {
@@ -669,7 +670,53 @@ ogs_pkbuf_t *ngap_build_downlink_nas_transport(
             NGAP_MobileIAB_Authorized_authorized : NGAP_MobileIAB_Authorized_not_authorized;
     }
 
+    /* A change of the Allowed CAG list of the UE goes to the NG-RAN node with the NAS message that tells the UE, and replaces what
+     * the NG-RAN node had. Basis: 3GPP TS 38.413 V19.4.0, clause 8.6.2.2. */
+    if (amf_ue->cag_mrl_pending) {
+        NGAP_MobilityRestrictionList_t *list = amf_ue_build_mobility_restriction_list(amf_ue, ogs_time_now());
+
+        amf_ue->cag_mrl_pending = false;
+        if (list) {
+            ie = CALLOC(1, sizeof(NGAP_DownlinkNASTransport_IEs_t));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(DownlinkNASTransport->protocolIEs, ie);
+
+            ie->id = NGAP_ProtocolIE_ID_id_MobilityRestrictionList;
+            ie->criticality = NGAP_Criticality_ignore;
+            ie->value.present = NGAP_DownlinkNASTransport_IEs__value_PR_MobilityRestrictionList;
+            ie->value.choice.MobilityRestrictionList = list;
+        }
+    }
+
     return ogs_ngap_encode(&pdu);
+}
+
+/*
+ * The Allowed CAG list of the UE goes to the NG-RAN node in the Mobility Restriction List of the INITIAL CONTEXT SETUP REQUEST: the
+ * NG-RAN node allows access to CAG cells (the cell of an MBSR is one) only when it has the list.
+ * Basis: 3GPP TS 38.413 V19.4.0, clause 8.3.1.2, and 3GPP TS 23.501 V19.9.0, clause 5.30.3.4.
+ */
+static void ngap_add_cag_mobility_restriction_list(
+        NGAP_InitialContextSetupRequest_t *InitialContextSetupRequest, amf_ue_t *amf_ue)
+{
+    NGAP_InitialContextSetupRequestIEs_t *ie = NULL;
+    NGAP_MobilityRestrictionList_t *list = NULL;
+
+    ogs_assert(InitialContextSetupRequest);
+    ogs_assert(amf_ue);
+
+    list = amf_ue_build_mobility_restriction_list(amf_ue, ogs_time_now());
+    if (!list)
+        return;
+
+    ie = CALLOC(1, sizeof(NGAP_InitialContextSetupRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(InitialContextSetupRequest->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_MobilityRestrictionList;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present = NGAP_InitialContextSetupRequestIEs__value_PR_MobilityRestrictionList;
+    ie->value.choice.MobilityRestrictionList = list;
 }
 
 /*
@@ -1227,6 +1274,7 @@ ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
     ngap_add_cn_assist_info_for_inactive(
             InitialContextSetupRequest, ran_ue, amf_ue);
     ngap_add_qmc_config_info(InitialContextSetupRequest, amf_ue);
+    ngap_add_cag_mobility_restriction_list(InitialContextSetupRequest, amf_ue);
 
     return ogs_ngap_encode(&pdu);
 }
@@ -1968,6 +2016,7 @@ ogs_pkbuf_t *ngap_sess_build_initial_context_setup_request(
     ngap_add_cn_assist_info_for_inactive(
             InitialContextSetupRequest, ran_ue, amf_ue);
     ngap_add_qmc_config_info(InitialContextSetupRequest, amf_ue);
+    ngap_add_cag_mobility_restriction_list(InitialContextSetupRequest, amf_ue);
 
     return ogs_ngap_encode(&pdu);
 }
@@ -3482,6 +3531,23 @@ ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue)
         ie->value.choice.NoPDUSessionIndication = CALLOC(1, sizeof(NGAP_NoPDUSessionIndication_t));
         ogs_assert(ie->value.choice.NoPDUSessionIndication);
         *ie->value.choice.NoPDUSessionIndication = NGAP_NoPDUSessionIndication_true;
+    }
+
+    /* The target NG-RAN node allows a CAG cell only with the Allowed CAG list in the Mobility Restriction List.
+     * Basis: 3GPP TS 38.413 V19.4.0, clause 8.4.2.2. */
+    {
+        NGAP_MobilityRestrictionList_t *list = amf_ue_build_mobility_restriction_list(amf_ue, ogs_time_now());
+
+        if (list) {
+            ie = CALLOC(1, sizeof(NGAP_HandoverRequestIEs_t));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(HandoverRequest->protocolIEs, ie);
+
+            ie->id = NGAP_ProtocolIE_ID_id_MobilityRestrictionList;
+            ie->criticality = NGAP_Criticality_ignore;
+            ie->value.present = NGAP_HandoverRequestIEs__value_PR_MobilityRestrictionList;
+            ie->value.choice.MobilityRestrictionList = list;
+        }
     }
 
     return ogs_ngap_encode(&pdu);

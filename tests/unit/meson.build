@@ -822,6 +822,8 @@ amf_mbsr_cag_unit_exe = executable('amf-mbsr-cag',
     sources : files('amf-mbsr-cag-test.c'),
     include_directories : include_directories('../../src/amf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_discover_and_send',
+                 '-Wl,--wrap=ogs_sbi_server_send_response'],
     dependencies : libamf_dep)
 
 test('amf-mbsr-cag', amf_mbsr_cag_unit_exe, is_parallel : false, suite: 'unit')

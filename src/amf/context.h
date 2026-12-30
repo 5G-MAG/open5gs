@@ -695,6 +695,25 @@ struct amf_ue_s {
      * clause 6.1.6.2.36); NULL if the subscription has none. See cag.h. */
     OpenAPI_cag_data_t *cag_data;
 
+    /* The Mobility Restriction List with the Allowed CAG list goes to the NG-RAN node in the next DOWNLINK NAS TRANSPORT (it
+     * changed). See cag.h. */
+    bool cag_mrl_pending;
+
+    /* The update of the CAG information of the UE (see cag.h) */
+    struct {
+        /* the time stamp (provisioningTime) of the CAG information that the UE has been given and has not acknowledged yet; the
+         * UDM is told when the UE has acknowledged it; NULL if there is none */
+        char *ack_provisioning_time;
+        /* the NAS signalling connection is released when the UE has acknowledged (a CAG Identifier was removed) */
+        bool release_after_update;
+        /* what the NG-RAN node was given last in the Mobility Restriction List, to find what a change of the time validity
+         * changes: the CAG Identifiers allowed for the serving PLMN and the CAG-only indication */
+        bool ran_known;
+        bool ran_only;
+        int num_of_ran_id;
+        uint32_t ran_id[AMF_MAX_NUM_OF_CELL_CAG_ID];
+    } cag;
+
     uint64_t        am_policy_control_features; /* SBI Features */
 
     /* One entry per multicast MBS session this UE is being paged for, added when the AMF answers

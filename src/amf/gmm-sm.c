@@ -1257,6 +1257,10 @@ void gmm_state_registered(ogs_fsm_t *s, amf_event_t *e)
                         sbi_message->h.resource.component[1]);
             }
 
+            /* the answer to the acknowledgement of the CAG information needs no action */
+            if (amf_cag_is_ack_response(sbi_message))
+                break;
+
             SWITCH(sbi_message->h.resource.component[1])
             CASE(OGS_SBI_RESOURCE_NAME_AM_DATA)
             CASE(OGS_SBI_RESOURCE_NAME_SMF_SELECT_DATA)
@@ -2070,6 +2074,11 @@ static void common_register_state(ogs_fsm_t *s, amf_event_t *e,
             }
 
             CLEAR_AMF_UE_TIMER(amf_ue->t3555);
+
+            /* The UE acknowledged the CAG information, the UDM is told and the NAS signalling connection is released
+             * where an access was removed.
+             * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.4.2. */
+            amf_cag_ue_acknowledged(amf_ue);
             break;
 
         case OGS_NAS_5GS_UL_NAS_TRANSPORT:
@@ -2303,6 +2312,7 @@ void gmm_state_authentication(ogs_fsm_t *s, amf_event_t *e)
                 ogs_assert(r != OGS_ERROR);
             }
             break;
+
         default:
             ogs_error("[%s] Unknown timer[%s:%d]", amf_ue->suci,
                     amf_timer_get_name(e->h.timer_id), e->h.timer_id);
@@ -2895,6 +2905,7 @@ void gmm_state_security_mode(ogs_fsm_t *s, amf_event_t *e)
                 ogs_assert(r != OGS_ERROR);
             }
             break;
+
         default:
             ogs_error("Unknown timer[%s:%d]",
                     amf_timer_get_name(e->h.timer_id), e->h.timer_id);
@@ -3194,6 +3205,10 @@ void gmm_state_initial_context_setup(ogs_fsm_t *s, amf_event_t *e)
 
             CLEAR_AMF_UE_TIMER(amf_ue->t3550);
 
+            /* The UE received the CAG information of the Registration Accept: the UDM is told.
+             * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.2.2.2. */
+            amf_cag_ue_acknowledged(amf_ue);
+
             /*
              * TS24.501
              * 5.3.3 Temporary identities
@@ -3353,6 +3368,7 @@ void gmm_state_initial_context_setup(ogs_fsm_t *s, amf_event_t *e)
                 ogs_assert(r != OGS_ERROR);
             }
             break;
+
         default:
             ogs_error("[%s] Unknown timer[%s:%d]", amf_ue->suci,
                     amf_timer_get_name(e->h.timer_id), e->h.timer_id);

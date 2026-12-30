@@ -21,6 +21,7 @@
 
 #include "namf-handler.h"
 #include "qmc.h"
+#include "cag.h"
 #include "nsmf-handler.h"
 
 #include "nas-path.h"
@@ -1023,6 +1024,70 @@ int amf_namf_update_mbsr_operation_allowed(
 }
 
 /*
+ * The CAG information of the subscription changed: the UDM sends the new cagData, which replaces what the AMF holds. \p *removed is
+ * set when the change ends an access of the UE.
+ * Basis: 3GPP TS 23.501 V19.9.0, clause 5.30.3.3.
+ */
+int amf_namf_update_cag_data(
+        OpenAPI_change_item_t *change_item, amf_ue_t *amf_ue, bool *changed, bool *removed)
+{
+    OpenAPI_cag_data_t *cag_data = NULL;
+    cJSON *json = NULL;
+
+    if (!change_item->path) {
+        ogs_error("No 'path' field present");
+        return OGS_ERROR;
+    }
+
+    switch (change_item->op) {
+    case OpenAPI_change_type_REPLACE:
+    case OpenAPI_change_type_ADD:
+        if (!change_item->new_value || !change_item->new_value->json) {
+            ogs_error("No 'new_value' field present");
+            return OGS_ERROR;
+        }
+        json = change_item->new_value->json;
+
+        if (!strcmp(change_item->path, "")) {
+            if (!cJSON_IsObject(json)) {
+                ogs_error("Invalid type of am-data");
+                return OGS_ERROR;
+            }
+            json = cJSON_GetObjectItemCaseSensitive(json, "cagData");
+            if (!json)
+                return OGS_OK;
+        } else if (strcmp(change_item->path, "/cagData")) {
+            return OGS_OK;
+        }
+
+        if (!cJSON_IsNull(json)) {
+            cag_data = OpenAPI_cag_data_parseFromJSON(json);
+            if (!cag_data) {
+                ogs_error("Invalid cagData");
+                return OGS_ERROR;
+            }
+        }
+        break;
+
+    case OpenAPI_change_type__REMOVE:
+        if (strcmp(change_item->path, "/cagData"))
+            return OGS_OK;
+        break;
+
+    default:
+        return OGS_OK;
+    }
+
+    if (amf_ue_cag_access_removed(amf_ue, cag_data, ogs_time_now()))
+        *removed = true;
+    amf_ue_set_cag_data(amf_ue, cag_data);
+    if (cag_data)
+        OpenAPI_cag_data_free(cag_data);
+    *changed = true;
+    return OGS_OK;
+}
+
+/*
  * Starts the Network-initiated Deregistration of a UE in CM-CONNECTED state: the DEREGISTRATION REQUEST, then the
  * release of the subscription and policy association, which carries the procedure on (the PDU sessions, the signalling
  * connection) as for the other triggers of this file.
@@ -1080,6 +1145,7 @@ int amf_namf_callback_handle_sdm_data_change_notify(
 
     bool mbsr_changed = false;
     bool ambr_changed = false;
+    bool cag_changed = false, cag_removed = false;
     amf_qmc_change_t qmc_change;
 
     ogs_assert(stream);
@@ -1139,6 +1205,11 @@ int amf_namf_callback_handle_sdm_data_change_notify(
                     status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
                     goto cleanup;
                 }
+                if (amf_namf_update_cag_data(
+                            change_item, amf_ue, &cag_changed, &cag_removed)) {
+                    status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+                    goto cleanup;
+                }
             }
             break;
         DEFAULT
@@ -1162,8 +1233,17 @@ int amf_namf_callback_handle_sdm_data_change_notify(
             ogs_expect(r == OGS_OK);
         }
 
+        /* The UE is given the new CAG information (and the NG-RAN node the Allowed CAG list) in the UE Configuration Update
+         * procedure; the AMF holds it for the UE in CM-IDLE state until it registers or serves it. */
+        if (cag_changed && ran_ue) {
+            r = amf_cag_update_ue(amf_ue, cag_removed);
+            ogs_expect(r == OGS_OK);
+        }
+
         if (!ran_ue) {
-            if (qmc_change.configure || qmc_change.deactivate) {
+            if (cag_changed) {
+                ogs_info("[%s] CAG information changed while the UE is in CM-IDLE, given when it registers", amf_ue->supi);
+            } else if (qmc_change.configure || qmc_change.deactivate) {
                 /* the UE is in CM-IDLE: a job it should have is given when it connects (Initial Context Setup) */
                 ogs_info("[%s] QMC job changed while the UE is in CM-IDLE, given when it connects", amf_ue->supi);
             } else {

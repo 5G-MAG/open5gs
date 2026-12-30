@@ -2375,6 +2375,8 @@ void amf_ue_remove(amf_ue_t *amf_ue)
         OpenAPI_qmc_config_info_free(amf_ue->qmc_config_info);
     if (amf_ue->cag_data)
         OpenAPI_cag_data_free(amf_ue->cag_data);
+    if (amf_ue->cag.ack_provisioning_time)
+        ogs_free(amf_ue->cag.ack_provisioning_time);
 
     /* Remove all session context */
     amf_sess_remove_all(amf_ue);

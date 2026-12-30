@@ -50,6 +50,31 @@ ogs_nas_5gmm_cause_t amf_ue_check_cag_access(amf_ue_t *amf_ue, ran_ue_t *ran_ue,
 int amf_ue_build_cag_information_list(amf_ue_t *amf_ue, ogs_time_t now, uint8_t *buf, int size);
 
 /*
+ * The NGAP Mobility Restriction List IE that gives the NG-RAN node the Allowed CAG list of the UE (Allowed PNI-NPN List of the NPN
+ * Mobility Information) for the PLMN the UE is registered through, with the CAG Identifiers that are allowed at the time \p now and
+ * the CAG-only indication. NULL when the UE has no CAG Identifier that is allowed then: the NG-RAN node allows access to CAG cells
+ * only when it has the list. To be put in the IE of the message (the encoder frees it).
+ */
+NGAP_MobilityRestrictionList_t *amf_ue_build_mobility_restriction_list(amf_ue_t *amf_ue, ogs_time_t now);
+
+/*
+ * Whether the CAG information \p new_data, which is to replace what the UE holds, ends the access that the UE had at the time \p now
+ * through the serving PLMN: a CAG Identifier that was allowed no longer is, or the UE is only allowed to access 5GS via CAG cells
+ * and was not. Call it before amf_ue_set_cag_data().
+ */
+bool amf_ue_cag_access_removed(amf_ue_t *amf_ue, OpenAPI_cag_data_t *new_data, ogs_time_t now);
+
+/* The UDM has indicated that the CAG information of the UE changed (\p access_removed: an access of the UE ended): the UE is
+ * updated with the UE Configuration Update procedure. */
+int amf_cag_update_ue(amf_ue_t *amf_ue, bool access_removed);
+
+/* The UE has acknowledged the CAG information that the AMF gave it: the UDM is told (Nudm_SDM_Info), and the NAS signalling
+ * connection is released if an access ended. */
+int amf_cag_ue_acknowledged(amf_ue_t *amf_ue);
+/* Whether \p message is the answer of the UDM to the acknowledgement of the CAG information */
+bool amf_cag_is_ack_response(const ogs_sbi_message_t *message);
+
+/*
  * The Service Request of the UE is rejected for the CAG restrictions: the Service Reject with \p gmm_cause, and the release of
  * the NAS signalling connection (the AN release). The UE stays registered.
  */

@@ -207,8 +207,15 @@ ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
 
     /* The UE is given the CAG information when the UDM has indicated a change of it.
      * Basis: 3GPP TS 23.501 V19.9.0, clause 5.30.3.3. */
-    if (set_cag_information_list(amf_ue, &registration_accept->cag_information_list, cag_information))
+    if (set_cag_information_list(amf_ue, &registration_accept->cag_information_list, cag_information)) {
         registration_accept->presencemask |= OGS_NAS_5GS_REGISTRATION_ACCEPT_CAG_INFORMATION_LIST_PRESENT;
+
+        /* the UE acknowledges with the Registration Complete, and the AMF then tells the UDM */
+        if (amf_ue->cag.ack_provisioning_time)
+            ogs_free(amf_ue->cag.ack_provisioning_time);
+        amf_ue->cag.ack_provisioning_time = ogs_strdup(amf_ue->cag_data->provisioning_time);
+        ogs_assert(amf_ue->cag.ack_provisioning_time);
+    }
 
     pkbuf = nas_5gs_security_encode(amf_ue, &message);
 
@@ -541,6 +548,7 @@ ogs_pkbuf_t *gmm_build_security_mode_command(amf_ue_t *amf_ue)
 ogs_pkbuf_t *gmm_build_configuration_update_command(
         amf_ue_t *amf_ue, gmm_configuration_update_command_param_t *param)
 {
+    uint8_t cag_information[GMM_CAG_INFORMATION_LIST_SIZE];
     ogs_nas_5gs_message_t message;
     ogs_nas_5gs_configuration_update_command_t *configuration_update_command =
         &message.gmm.configuration_update_command;
@@ -658,6 +666,13 @@ ogs_pkbuf_t *gmm_build_configuration_update_command(
         configuration_update_command->feature_authorization_indication.length = 1;
         configuration_update_command->feature_authorization_indication.mbsrai = param->mbsrai;
     }
+
+    /* The UE is given the CAG information when it changed: the AMF includes the CAG information list IE.
+     * Basis: 3GPP TS 24.501 V19.9.0, clause 5.4.4.2. */
+    if (param->cag_information_list &&
+            set_cag_information_list(amf_ue, &configuration_update_command->cag_information_list, cag_information))
+        configuration_update_command->presencemask |=
+            OGS_NAS_5GS_CONFIGURATION_UPDATE_COMMAND_CAG_INFORMATION_LIST_PRESENT;
 
     if (param->guti) {
         configuration_update_command->presencemask |=

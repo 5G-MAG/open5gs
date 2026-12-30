@@ -36,6 +36,10 @@ int amf_namf_network_initiated_deregistration(
 
 int amf_namf_callback_handle_dereg_notify(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+/* A change item of the Access and Mobility Subscription data that notifies the cagData; \p changed is set when it applies to the
+ * UE, and \p removed when it ends an access of the UE */
+int amf_namf_update_cag_data(
+        OpenAPI_change_item_t *change_item, amf_ue_t *amf_ue, bool *changed, bool *removed);
 /* A change item of the Access and Mobility Subscription data that notifies the mbsrOperationAllowed; \p changed is set when
  * it applies to the UE */
 int amf_namf_update_mbsr_operation_allowed(

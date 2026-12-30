@@ -18,6 +18,7 @@
  */
 
 #include "nudm-build.h"
+#include "model/acknowledge_info.h"
 
 ogs_sbi_request_t *amf_nudm_uecm_build_registration(
         amf_ue_t *amf_ue, void *data)
@@ -255,6 +256,53 @@ end:
     OpenAPI_list_free(SDMSubscription.monitored_resource_uris);
     if (SDMSubscription.callback_reference)
         ogs_free(SDMSubscription.callback_reference);
+
+    return request;
+}
+
+/*
+ * The acknowledgement of the UE of the CAG information (Nudm_SDM_Info): the PUT on the CagAck resource of the UE with the time stamp
+ * (provisioningTime) of the CAG information that the UE received; \p data is the time stamp.
+ * Basis: 3GPP TS 29.503 V19.7.0, clause 5.2.2.6.5.
+ */
+ogs_sbi_request_t *amf_nudm_sdm_build_cag_ack(amf_ue_t *amf_ue, void *data)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    OpenAPI_acknowledge_info_t acknowledge_info;
+    cJSON *json = NULL;
+
+    ogs_assert(amf_ue);
+    ogs_assert(amf_ue->supi);
+    ogs_assert(data);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_PUT;
+    message.h.service.name =
+        OpenAPI_service_name_ToString(OpenAPI_service_name_nudm_sdm);
+    message.h.api.version = (char *)OGS_SBI_API_V2;
+    message.h.resource.component[0] = amf_ue->supi;
+    message.h.resource.component[1] = (char *)OGS_SBI_RESOURCE_NAME_AM_DATA;
+    message.h.resource.component[2] = (char *)"cag-ack";
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+    if (!request)
+        return NULL;
+
+    memset(&acknowledge_info, 0, sizeof(acknowledge_info));
+    acknowledge_info.provisioning_time = data;
+    json = OpenAPI_acknowledge_info_convertToJSON(&acknowledge_info);
+    ogs_expect(json);
+    if (!json)
+        return request;
+    request->http.content = cJSON_PrintUnformatted(json);
+    cJSON_Delete(json);
+    ogs_expect(request->http.content);
+    if (!request->http.content)
+        return request;
+    request->http.content_length = strlen(request->http.content);
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
 
     return request;
 }
