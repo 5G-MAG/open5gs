@@ -380,7 +380,8 @@ def t_U01_3_missing_node_id():
 
 @test
 def t_U01_1_pool_exhausted_is_not_a_missing_ie():
-    # max.mbs.mbs_sessions defaults to 20: the 21st session is refused for lack of resources, not for a missing IE
+    # with 20 in max.mbs.mbs_sessions the 21st session is refused for lack of resources, not for a missing IE
+    U.restart(max_mbs_sessions=20)
     seids = []
     try:
         for i in range(20):
@@ -391,6 +392,20 @@ def t_U01_1_pool_exhausted_is_not_a_missing_ie():
         for sid in seids:
             U.delete(sid)
     accepted_and_deleted(U.establish(good(cp_seid=0x2200)), 'after the sessions were deleted')
+    U.restart()
+
+
+@test
+def t_mbs_sessions_do_not_depend_on_the_room_for_gtp_peers():
+    """Each MBS session has the GTP node of its low layer SSM, besides those of the peers (64 by default)."""
+    for limits, n in (({}, 100), ({'max_peer': 4, 'max_mbs_sessions': 40}, 40)):
+        U.restart(**limits)
+        try:
+            answers = [U.establish(good(cp_seid=0xe000 + i)) for i in range(n)]
+            causes = [cause(r) if r else None for r in answers]
+            assert causes == [CAUSE_ACCEPTED] * n, '%s: causes %s' % (limits, causes)
+        finally:
+            U.restart()
 
 
 @test
@@ -3217,11 +3232,12 @@ def t_mbs_multicast_parameters_need_destination_interface_and_outer_header_creat
 @test
 def t_far_node_failure_is_not_a_success_cause():
     """Rule creation/modification Failure (cl. 8.2.1): "if a received Rule failed to be stored and be applied in the UP function"."""
-    U.restart(max_peer=2)       # two GTP nodes in all: two unicast peers take them, the node of an allocated low layer SSM has none
+    # four GTP nodes in all: four unicast peers take them, the node of an allocated low layer SSM has none
+    U.restart(max_peer=2, max_mbs_sessions=2)
     try:
         cfar = ie(T_CREATE_FAR, [ie(T_FAR_ID, struct.pack('>I', 1)), ie(T_APPLY, struct.pack('>H', APPLY_MBSU)),
-                                 add_unicast(1, 0x1111, '127.0.0.41'), add_unicast(2, 0x2222, '127.0.0.42')])
-        s = accepted(U.establish(replace_ie(mc_request(0xfc01, b'\x02' + V4G, None, flags=0x00), T_CREATE_FAR, cfar)), 'two peers')
+                                 *(add_unicast(i, 0x1111 * i, '127.0.0.4%d' % i) for i in range(1, 5))])
+        s = accepted(U.establish(replace_ie(mc_request(0xfc01, b'\x02' + V4G, None, flags=0x00), T_CREATE_FAR, cfar)), 'four peers')
         try:
             r = U.establish(good(0xfc02))
             assert U.alive()

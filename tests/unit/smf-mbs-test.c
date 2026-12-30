@@ -6661,10 +6661,10 @@ static void test_foreign_tmgi(void)
     static const char loc_dep[] = "{\"serviceType\":\"BROADCAST\",\"locationDependent\":true}";
     static const char not_loc_dep[] = "{\"serviceType\":\"BROADCAST\"}";
     OpenAPI_ext_mbs_session_t *dep, *plain;
-    ogs_tmgi_t received, *tmgi = NULL, *found, *filler[256];
+    ogs_tmgi_t received, *tmgi = NULL, *found, **filler;
     ogs_plmn_id_t plmn;
     cJSON *json;
-    int count = smf_tmgi_count(), nfill = 0, i;
+    int count = smf_tmgi_count(), max = ogs_global_conf()->max.mbs.tmgis + 1, nfill = 0, i;
     bool invalid = false;
 
     json = cJSON_Parse(loc_dep);
@@ -6741,18 +6741,21 @@ static void test_foreign_tmgi(void)
 
     /* the pool of TMGIs is full */
     received.mbs_service_id = (char *)"0dEaD1";
-    while (nfill < 256) {
+    filler = ogs_calloc(max, sizeof(*filler));
+    ogs_assert(filler);
+    while (nfill < max) {
         char *expiration = smf_tmgi_gen_expiration_time(60);
         filler[nfill] = smf_tmgi_allocate(expiration);
         ogs_free(expiration);
         if (!filler[nfill]) break;
         nfill++;
     }
-    CHECK(nfill > 0 && nfill < 256);
+    CHECK(nfill > 0 && nfill < max);
     CHECK(smf_nmbsmf_accept_foreign_tmgi(dep, &received, false, &tmgi) == SMF_NMBSMF_FOREIGN_TMGI_NO_ROOM);
     CHECK(smf_tmgi_add_foreign(&received, &invalid) == NULL && !invalid);
     for (i = 0; i < nfill; i++)
         smf_tmgi_deallocate(filler[i]);
+    ogs_free(filler);
     CHECK(smf_tmgi_count() == count);
 
     OpenAPI_ext_mbs_session_free(dep);

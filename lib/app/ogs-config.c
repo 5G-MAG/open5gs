@@ -19,8 +19,8 @@
 
 #include "ogs-app.h"
 
-#define DEFAULT_MAX_NUM_OF_TMGIS 255
-#define DEFAULT_MAX_NUM_OF_MBS_SESSIONS 20
+#define DEFAULT_MAX_NUM_OF_TMGIS 4096
+#define DEFAULT_MAX_NUM_OF_MBS_SESSIONS 512
 
 static ogs_app_global_conf_t global_conf;
 static ogs_app_local_conf_t local_conf;
@@ -89,6 +89,8 @@ static void recalculate_pool_size(void)
     ogs_app()->pool.gtp_node = ogs_app()->pool.nf;
     if (global_conf.max.gtp_peer)
         ogs_app()->pool.gtp_node = global_conf.max.gtp_peer;
+    /* the MB-UPF has one for the low layer SSM of each MBS session */
+    ogs_app()->pool.gtp_node += global_conf.max.mbs.mbs_sessions;
 
     /* Num of TAI-LAI Mapping Table */
     ogs_app()->pool.csmap = ogs_app()->pool.nf;
