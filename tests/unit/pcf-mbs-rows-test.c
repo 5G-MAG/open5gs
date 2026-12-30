@@ -14,6 +14,7 @@
 #include "mbs-policy.h"
 #include "mbs-sbi.h"
 #include "nmbspolicycontrol-handler.h"
+#include "nmbspolicyauth-handler.h"
 
 static int checks, failures;
 extern int __pcf_log_domain;
@@ -530,6 +531,7 @@ typedef struct reply_s {
     int status;
     char *content;
     char *location;
+    char *target;
     char *cause;
 } reply_t;
 static reply_t reply;
@@ -539,6 +541,7 @@ static void reply_clear(void)
 {
     if (reply.content) ogs_free(reply.content);
     if (reply.location) ogs_free(reply.location);
+    if (reply.target) ogs_free(reply.target);
     if (reply.cause) ogs_free(reply.cause);
     memset(&reply, 0, sizeof(reply));
 }
@@ -559,6 +562,7 @@ bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_respo
     reply.status = response->status;
     if (response->http.content) reply.content = ogs_strdup(response->http.content);
     if ((value = ogs_sbi_header_get(response->http.headers, "Location"))) reply.location = ogs_strdup(value);
+    if ((value = ogs_sbi_header_get(response->http.headers, "3gpp-Sbi-Target-Nf-Id"))) reply.target = ogs_strdup(value);
     ogs_sbi_response_free(response);
     return true;
 }
@@ -1529,10 +1533,11 @@ static void test_f4ec926f1f0d_the_rule_has_the_qos_of_its_service_data_flows(voi
 
 /*
  * TS 29.537 V19.3.0 Table 5.2.3.1.1-1: “MBR – Maximum BitRate (DL) | The downlink maximum bitrate authorized for the MBS service data flow. | Optional” (case 27b9fd05e9db)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.8-1: “mbrDl | BitRate | O | 0..1 | Indicates the maximum bandwidth in downlink. |” (case e9a9b5eb8260)
  * The maximum bitrate (DL) of the rule is the mbrDl of its MBS QoS decision: the rate that the component asks for, and the
  * operator's default rate for a component that asks for none.
  */
-static void test_27b9fd05e9db_the_maximum_bitrate_is_the_mbr_dl_of_the_qos_decision(void)
+static void test_27b9fd05e9db_e9a9b5eb8260_the_maximum_bitrate_is_the_mbr_dl_of_the_qos_decision(void)
 {
     pcf_mbs_answer_t answer;
     char *id = create_policy("{" SESSION("000332") "," SERV_INFO(AUDIO_COMP(1, "3 Mbps") "," MEDIA_COMP(2, "APPLICATION", "6 Mbps")) "}", &answer);
@@ -1803,6 +1808,1824 @@ static void test_c44dce5802f4_the_registration_at_the_bsf_is_the_pcf_mbs_binding
     cJSON_Delete(item);
 }
 
+/* The rows of the MBS PCC rule, the MBS QoS decision and the Npcf_MBSPolicyControl resources */
+
+static cJSON *jget(const cJSON *object, const char *name)
+{
+    return object ? cJSON_GetObjectItemCaseSensitive((cJSON *)object, name) : NULL;
+}
+
+static const char *jtext(const cJSON *object, const char *name)
+{
+    const cJSON *item = jget(object, name);
+
+    return cJSON_IsString(item) ? item->valuestring : NULL;
+}
+
+/* The values that the operator gives the standardized 5QI qi instead of those of the table of TS 23.501 */
+static void qos_override(int qi, bool has_priority, int priority, bool has_window, int window, bool has_burst, int burst)
+{
+    pcf_mbs_config_t *config = pcf_mbs_config();
+    pcf_mbs_qos_override_t *over = &config->qos_override[0];
+
+    memset(over, 0, sizeof(*over));
+    over->qi = qi;
+    over->has_priority_level = has_priority;
+    over->priority_level = priority;
+    over->has_aver_window = has_window;
+    over->aver_window = window;
+    over->has_max_data_burst_vol = has_burst;
+    over->max_data_burst_vol = burst;
+    config->num_qos_override = 1;
+}
+
+/* The MBS QoS decision of the media component num in the answer of a Create or an Update, as JSON of the wire */
+static cJSON *qos_json(const pcf_mbs_answer_t *answer, int num)
+{
+    OpenAPI_mbs_qos_dec_t *dec = answer->data ? qos_n(answer->data->mbs_policies, num) : NULL;
+
+    return dec ? OpenAPI_mbs_qos_dec_convertToJSON(dec) : NULL;
+}
+
+#define QOS_REQ_COMP(num, qos) \
+    "\"" #num "\":{\"mbsMedCompNum\":" #num "," FLOW ",\"mbsQoSReq\":{" qos "}}"
+
+/*
+ * TS 29.537 V19.3.0 Table 5.2.3.1.1-1: “Averaging Window | Represents the duration over which the guaranteed and maximum bitrates shall be calculated. | Optional” (case 941b53207a03)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.8-1: “averWindow | AverWindow | O | 0..1 | Represents the duration over which the guaranteed and maximum bitrates shall be calculated. (NOTE 1) |” (case 096959089a7a)
+ * The averaging window that the operator sets for a standardized 5QI is in the MBS QoS decision as averWindow, the window of the
+ * request is the one that stays when both exist, and with neither the attribute is left out.
+ */
+static void test_941b53207a03_096959089a7a_the_averaging_window_is_in_the_qos_decision(void)
+{
+    pcf_mbs_answer_t answer;
+    OpenAPI_mbs_qos_dec_t *dec;
+    cJSON *json;
+    char *id;
+
+    id = create_policy("{" SESSION("000601") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}", &answer);
+    dec = answer.data ? qos_n(answer.data->mbs_policies, 1) : NULL;
+    CHECK(dec != NULL);
+    if (dec) CHECK(!dec->is_aver_window);
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+
+    qos_override(1, false, 0, true, 4000, false, 0);
+    id = create_policy("{" SESSION("000602") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}", &answer);
+    dec = answer.data ? qos_n(answer.data->mbs_policies, 1) : NULL;
+    CHECK(dec != NULL);
+    if (dec) {
+        CHECK(dec->is_aver_window);
+        CHECK_INT(4000, dec->aver_window);
+    }
+    json = qos_json(&answer, 1);
+    CHECK(json != NULL && jget(json, "averWindow") != NULL);
+    if (json) {
+        CHECK_INT(4000, jget(json, "averWindow") ? jget(json, "averWindow")->valueint : 0);
+        cJSON_Delete(json);
+    }
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+
+    qos_override(2, false, 0, true, 4000, false, 0);
+    id = create_policy("{" SESSION("000603") ",\"mbsServInfo\":{\"mbsMediaComps\":{"
+            QOS_REQ_COMP(1, "\"5qi\":2,\"guarBitRate\":\"1 Mbps\",\"maxBitRate\":\"2 Mbps\",\"averWindow\":2000") "}}}", &answer);
+    dec = answer.data ? qos_n(answer.data->mbs_policies, 1) : NULL;
+    CHECK(dec != NULL);
+    if (dec) {
+        CHECK(dec->is_aver_window);
+        CHECK_INT(2000, dec->aver_window);
+    }
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+    config_reset();
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 5.2.3.1.1-1: “Maximum Data Burst Volume | Denotes the largest amount of data that is required to be transferred within a period of 5G-AN PDB. | Optional” (case acb8aee26fc9)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.8-1: “mbsMaxDataBurstVol | MbsMaxDataBurstVol | O | 0..1 | Denotes the largest amount of data that is required to be transferred within a period. (NOTE 1) |” (case 1b71e20a1d04)
+ * The maximum data burst volume that the operator sets for a standardized 5QI is in the MBS QoS decision as mbsMaxDataBurstVol,
+ * and without one of the operator the attribute is left out.
+ */
+static void test_acb8aee26fc9_1b71e20a1d04_the_max_data_burst_volume_is_in_the_qos_decision(void)
+{
+    pcf_mbs_answer_t answer;
+    OpenAPI_mbs_qos_dec_t *dec;
+    cJSON *json;
+    char *id;
+
+    id = create_policy("{" SESSION("000604") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}", &answer);
+    dec = answer.data ? qos_n(answer.data->mbs_policies, 1) : NULL;
+    CHECK(dec != NULL);
+    if (dec) CHECK(!dec->is_mbs_max_data_burst_vol);
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+
+    qos_override(1, false, 0, false, 0, true, 1500);
+    id = create_policy("{" SESSION("000605") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}", &answer);
+    dec = answer.data ? qos_n(answer.data->mbs_policies, 1) : NULL;
+    CHECK(dec != NULL);
+    if (dec) {
+        CHECK(dec->is_mbs_max_data_burst_vol);
+        CHECK_INT(1500, dec->mbs_max_data_burst_vol);
+    }
+    json = qos_json(&answer, 1);
+    CHECK(json != NULL && jget(json, "mbsMaxDataBurstVol") != NULL);
+    if (json) {
+        CHECK_INT(1500, jget(json, "mbsMaxDataBurstVol") ? jget(json, "mbsMaxDataBurstVol")->valueint : 0);
+        cJSON_Delete(json);
+    }
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+    config_reset();
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 5.2.3.1.1-1: “Priority Level | Indicates the level of priority in scheduling resources among MBS QoS flows. | Optional” (case dcda2e1d4bad)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.8-1: “priorityLevel | 5QiPriorityLevel | O | 0..1 | Indicates a priority in scheduling resources among MBS QoS flows. (NOTE 1) |” (case 9dc0bc98be4a)
+ * The priority level that the operator sets for a standardized 5QI is in the MBS QoS decision as priorityLevel, and without one of
+ * the operator the attribute is left out.
+ */
+static void test_dcda2e1d4bad_9dc0bc98be4a_the_priority_level_is_in_the_qos_decision(void)
+{
+    pcf_mbs_answer_t answer;
+    OpenAPI_mbs_qos_dec_t *dec;
+    cJSON *json;
+    char *id;
+
+    id = create_policy("{" SESSION("000606") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}", &answer);
+    dec = answer.data ? qos_n(answer.data->mbs_policies, 1) : NULL;
+    CHECK(dec != NULL);
+    if (dec) CHECK(!dec->is_priority_level);
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+
+    qos_override(1, true, 20, false, 0, false, 0);
+    id = create_policy("{" SESSION("000607") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}", &answer);
+    dec = answer.data ? qos_n(answer.data->mbs_policies, 1) : NULL;
+    CHECK(dec != NULL);
+    if (dec) {
+        CHECK(dec->is_priority_level);
+        CHECK_INT(20, dec->priority_level);
+    }
+    json = qos_json(&answer, 1);
+    CHECK(json != NULL && jget(json, "priorityLevel") != NULL);
+    if (json) {
+        CHECK_INT(20, jget(json, "priorityLevel") ? jget(json, "priorityLevel")->valueint : 0);
+        cJSON_Delete(json);
+    }
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+    config_reset();
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 5.2.3.1.1-1: “The downlink guaranteed bitrate authorized for the MBS service data flow.” (case de88d12ad7b0)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.8-1: “gbrDl | BitRate | O | 0..1 | Indicates the guaranteed bandwidth in downlink. |” (case ad4a74bf0893)
+ * A component of a GBR 5QI gets the downlink guaranteed bandwidth (gbrDl) that it asks for, never above its maximum bandwidth, and a
+ * component of a non-GBR 5QI gets none.
+ */
+static void test_de88d12ad7b0_ad4a74bf0893_the_guaranteed_bitrate_is_in_the_qos_decision_of_a_gbr_5qi(void)
+{
+    pcf_mbs_answer_t answer;
+    OpenAPI_mbs_qos_dec_t *dec;
+    cJSON *json;
+    char *id;
+
+    id = create_policy("{" SESSION("000608") ",\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1," FLOW ","
+            "\"mbsMediaInfo\":{\"mbsMedType\":\"VIDEO\",\"maxReqMbsBwDl\":\"4 Mbps\",\"minReqMbsBwDl\":\"3 Mbps\"}}}}}", &answer);
+    dec = answer.data ? qos_n(answer.data->mbs_policies, 1) : NULL;
+    CHECK(dec != NULL && dec->gbr_dl != NULL);
+    if (dec && dec->gbr_dl) {
+        CHECK_INT(3000000, rate(dec->gbr_dl));
+        CHECK(rate(dec->gbr_dl) <= rate(dec->mbr_dl));
+    }
+    json = qos_json(&answer, 1);
+    CHECK(json != NULL && jtext(json, "gbrDl") != NULL);
+    if (json) cJSON_Delete(json);
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+
+    pcf_mbs_config()->qi_application = 9;
+    id = create_policy("{" SESSION("000609") "," SERV_INFO(MEDIA_COMP(1, "APPLICATION", "2 Mbps")) "}", &answer);
+    dec = answer.data ? qos_n(answer.data->mbs_policies, 1) : NULL;
+    CHECK(dec != NULL);
+    if (dec) {
+        CHECK_INT(9, dec->_5qi);
+        CHECK(dec->gbr_dl == NULL);
+    }
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+    config_reset();
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 5.2.3.1.1-1: “Precedence | Determines the order in which the MBS service data flow template of the MBS PCC rule is applied relative to the MBS service data flow templates of the other MBS PCC rules of the MBS session, during MBS service data flow detection and policy enforcement. | Mandatory” (case b1105485617c)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.7-1: “NOTE 1: The "precedence" attribute is used to specify the precedence of the MBS PCC rule among all MBS PCC rules associated to an MBS session. It includes an integer value in the range of 0 to 255 (decimal).” (case b6f98c17029c)
+ * Each MBS PCC rule carries the precedence of the number of its media component, so that the order of the components is the order
+ * of the rules, and the value stays in the range of 0 to 255 also for a component number that is above it.
+ */
+static void test_b1105485617c_b6f98c17029c_the_precedence_is_the_number_of_the_media_component(void)
+{
+    pcf_mbs_answer_t answer;
+    OpenAPI_mbs_pcc_rule_t *rule;
+    char *id;
+
+    id = create_policy("{" SESSION("000610") "," SERV_INFO(AUDIO_COMP(3, "1 Mbps") "," VIDEO_COMP(7, "2 Mbps")) "}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    rule = answer.data ? rule_n(answer.data->mbs_policies, 3) : NULL;
+    CHECK(rule != NULL);
+    if (rule) {
+        CHECK(rule->is_precedence);
+        CHECK_INT(3, rule->precedence);
+    }
+    rule = answer.data ? rule_n(answer.data->mbs_policies, 7) : NULL;
+    CHECK(rule != NULL);
+    if (rule) {
+        CHECK(rule->is_precedence);
+        CHECK_INT(7, rule->precedence);
+    }
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+
+    id = create_policy("{" SESSION("000611") "," SERV_INFO(AUDIO_COMP(300, "1 Mbps")) "}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    rule = answer.data ? rule_n(answer.data->mbs_policies, 300) : NULL;
+    CHECK(rule != NULL);
+    if (rule) {
+        CHECK(rule->is_precedence);
+        CHECK(rule->precedence >= 0 && rule->precedence <= 255);
+    }
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 5.2.3.1.1-1: “Uniquely identifies the MBS PCC rule, within an MBS Session.” (case b5d8537d2991)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.7-1: “mbsPccRuleId | string | M | 1 | Univocally identifies the MBS PCC rule within the related MBS session. |” (case f1fd7920f58c)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.3-1: “mbsPccRules | map(MbsPccRule) | O | 1..N | A map of MBS PCC rule(s) with the content being the MbsPccRule as described in clause 6.1.6.2.7. The key used in this map for each entry is the "mbsPccRuleId" attribute of the corresponding MbsPccRule instance. |” (case 869bfb67e526)
+ * Each MBS PCC rule has an identifier that is its own within the session, the key of the rule in the mbsPccRules map is that
+ * identifier, and the removal of a rule in an update names it by that key.
+ */
+static void test_b5d8537d2991_f1fd7920f58c_869bfb67e526_the_rule_id_is_unique_and_is_the_map_key(void)
+{
+    pcf_mbs_answer_t answer;
+    OpenAPI_lnode_t *node, *other;
+    cJSON *json, *policies, *rules, *child;
+    char *id;
+    int count = 0;
+
+    id = create_policy("{" SESSION("000612") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps") "," VIDEO_COMP(2, "2 Mbps") "," AUDIO_COMP(3, "1 Mbps")) "}",
+            &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    CHECK(answer.data && answer.data->mbs_policies && map_count(answer.data->mbs_policies->mbs_pcc_rules) == 3);
+    if (answer.data && answer.data->mbs_policies && answer.data->mbs_policies->mbs_pcc_rules) {
+        OpenAPI_list_for_each(answer.data->mbs_policies->mbs_pcc_rules, node) {
+            OpenAPI_map_t *kv = node->data;
+            OpenAPI_mbs_pcc_rule_t *rule = kv->value;
+
+            CHECK(rule != NULL && rule->mbs_pcc_rule_id != NULL);
+            if (!rule || !rule->mbs_pcc_rule_id) continue;
+            CHECK_STR(kv->key, rule->mbs_pcc_rule_id);
+            count++;
+            OpenAPI_list_for_each(answer.data->mbs_policies->mbs_pcc_rules, other) {
+                OpenAPI_map_t *kv2 = other->data;
+
+                if (kv2 != kv) CHECK(strcmp(kv2->key, kv->key) != 0);
+            }
+        }
+    }
+    CHECK_INT(3, count);
+
+    /* the same on the wire: the member name of each rule is its mbsPccRuleId */
+    json = answer.data ? OpenAPI_mbs_policy_data_convertToJSON(answer.data) : NULL;
+    policies = jget(json, "mbsPolicies");
+    rules = jget(policies, "mbsPccRules");
+    CHECK(rules != NULL && cJSON_IsObject(rules));
+    count = 0;
+    for (child = rules ? rules->child : NULL; child; child = child->next) {
+        CHECK_STR(child->string, jtext(child, "mbsPccRuleId"));
+        count++;
+    }
+    CHECK_INT(3, count);
+    if (json) cJSON_Delete(json);
+    pcf_mbs_answer_clear(&answer);
+
+    /* an update that takes the third component away removes the rule by its key */
+    update_policy(id, "{" SERV_INFO(AUDIO_COMP(1, "1 Mbps") "," VIDEO_COMP(2, "2 Mbps")) "}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK(answer.data && answer.data->mbs_policies && map_has(answer.data->mbs_policies->mbs_pcc_rules, "rule-3"));
+    CHECK(answer.data && answer.data->mbs_policies && rule_n(answer.data->mbs_policies, 3) == NULL);
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.1.6.2.8-1: “mbsQosId | string | M | 1 | Univocally identifies the MBS QoS Decision within the related MBS session. |” (case 1a56bde1a9e7)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.3-1: “mbsQosDecs | map(MbsQosDec) | O | 1..N | Map of MBS QoS Decision(s). The key used in this map for each entry is the "mbsQosId" attribute of the corresponding MbsQosDec instance. (NOTE) |” (case 987c320e6a85)
+ * Each MBS QoS decision has an mbsQosId that is its own within the session, the key of the decision in the mbsQosDecs map is that
+ * identifier, and every rule refers to a decision that the map has.
+ */
+static void test_987c320e6a85_1a56bde1a9e7_the_qos_decision_id_is_unique_and_is_the_map_key(void)
+{
+    pcf_mbs_answer_t answer;
+    OpenAPI_lnode_t *node, *other;
+    cJSON *json, *policies, *decs, *child;
+    char *id;
+    int count = 0;
+
+    id = create_policy("{" SESSION("000613") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps") "," VIDEO_COMP(2, "2 Mbps") "," AUDIO_COMP(3, "1 Mbps")) "}",
+            &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    CHECK(answer.data && answer.data->mbs_policies && map_count(answer.data->mbs_policies->mbs_qos_decs) == 3);
+    if (answer.data && answer.data->mbs_policies && answer.data->mbs_policies->mbs_qos_decs) {
+        OpenAPI_list_for_each(answer.data->mbs_policies->mbs_qos_decs, node) {
+            OpenAPI_map_t *kv = node->data;
+            OpenAPI_mbs_qos_dec_t *dec = kv->value;
+
+            CHECK(dec != NULL && dec->mbs_qos_id != NULL);
+            if (!dec || !dec->mbs_qos_id) continue;
+            CHECK_STR(kv->key, dec->mbs_qos_id);
+            count++;
+            OpenAPI_list_for_each(answer.data->mbs_policies->mbs_qos_decs, other) {
+                OpenAPI_map_t *kv2 = other->data;
+
+                if (kv2 != kv) CHECK(strcmp(kv2->key, kv->key) != 0);
+            }
+        }
+    }
+    CHECK_INT(3, count);
+
+    json = answer.data ? OpenAPI_mbs_policy_data_convertToJSON(answer.data) : NULL;
+    policies = jget(json, "mbsPolicies");
+    decs = jget(policies, "mbsQosDecs");
+    CHECK(decs != NULL && cJSON_IsObject(decs));
+    count = 0;
+    for (child = decs ? decs->child : NULL; child; child = child->next) {
+        CHECK_STR(child->string, jtext(child, "mbsQosId"));
+        count++;
+    }
+    CHECK_INT(3, count);
+    if (json) cJSON_Delete(json);
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 5.2.3.1.1-1: “5QI | Identifier of the authorized set of QoS parameters for the MBS service data flow. | Mandatory” (case d7dba46d3727)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.8-1: “5qi | 5Qi | O | 0..1 | Contains the identifier of the authorized QoS parameters for the MBS service data flow. (NOTE 2) |” (case c41d5548681f)
+ * The 5QI of the MBS QoS decision of a component is the one that the operator gives for its media type, or the 5QI of the QoS
+ * requirement that the component has, and the decision carries it as 5qi.
+ */
+static void test_d7dba46d3727_c41d5548681f_the_5qi_of_the_qos_decision_is_derived_for_its_component(void)
+{
+    pcf_mbs_answer_t answer;
+    OpenAPI_mbs_qos_dec_t *dec;
+    cJSON *json;
+    char *id;
+
+    id = create_policy("{" SESSION("000614") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps") "," VIDEO_COMP(2, "2 Mbps")) "}", &answer);
+    CHECK(answer.data && qos_n(answer.data->mbs_policies, 1) && qos_n(answer.data->mbs_policies, 2));
+    if (answer.data && qos_n(answer.data->mbs_policies, 1) && qos_n(answer.data->mbs_policies, 2)) {
+        CHECK(qos_n(answer.data->mbs_policies, 1)->is__5qi);
+        CHECK_INT(pcf_mbs_config()->qi_audio, qos_n(answer.data->mbs_policies, 1)->_5qi);
+        CHECK(qos_n(answer.data->mbs_policies, 2)->is__5qi);
+        CHECK_INT(pcf_mbs_config()->qi_video, qos_n(answer.data->mbs_policies, 2)->_5qi);
+    }
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+
+    /* the 5QI is the operator's, not a fixed value */
+    pcf_mbs_config()->qi_audio = 6;
+    pcf_mbs_config()->qi_video = 8;
+    id = create_policy("{" SESSION("000615") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps") "," VIDEO_COMP(2, "2 Mbps")) "}", &answer);
+    CHECK(answer.data && qos_n(answer.data->mbs_policies, 1) && qos_n(answer.data->mbs_policies, 2));
+    if (answer.data && qos_n(answer.data->mbs_policies, 1) && qos_n(answer.data->mbs_policies, 2)) {
+        CHECK_INT(6, qos_n(answer.data->mbs_policies, 1)->_5qi);
+        CHECK_INT(8, qos_n(answer.data->mbs_policies, 2)->_5qi);
+    }
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+    config_reset();
+
+    /* the requirement of the component names its 5QI */
+    id = create_policy("{" SESSION("000616") ",\"mbsServInfo\":{\"mbsMediaComps\":{"
+            QOS_REQ_COMP(1, "\"5qi\":5,\"maxBitRate\":\"2 Mbps\"") "}}}", &answer);
+    dec = answer.data ? qos_n(answer.data->mbs_policies, 1) : NULL;
+    CHECK(dec != NULL);
+    if (dec) {
+        CHECK(dec->is__5qi);
+        CHECK_INT(5, dec->_5qi);
+    }
+    json = qos_json(&answer, 1);
+    CHECK(json != NULL && jget(json, "5qi") != NULL);
+    if (json) {
+        CHECK_INT(5, jget(json, "5qi") ? jget(json, "5qi")->valueint : 0);
+        cJSON_Delete(json);
+    }
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 5.2.3.1.1-1: “MBS Service Data Flow Template | The list of MBS service data flow filter(s) for the detection of the MBS service data flow. | Mandatory” (case d91b07c49b8f)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.7-1: “mbsDlIpFlowInfo | array(FlowDescription) | C | 1..N | Contains the MBS downlink IP flow packet filter(s) information. (NOTE 3) |” (case 35d229160b4f)
+ * The flow descriptions of a media component are the MBS service data flow template of its MBS PCC rule: the rule has them in
+ * mbsDlIpFlowInfo, each one as the component has it and in its order.
+ */
+static void test_d91b07c49b8f_35d229160b4f_the_flow_template_of_the_rule_is_that_of_its_component(void)
+{
+    pcf_mbs_answer_t answer;
+    OpenAPI_mbs_pcc_rule_t *rule;
+    cJSON *json, *flows;
+    char *id;
+
+    id = create_policy("{" SESSION("000617") ",\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,"
+            "\"mbsFlowDescs\":[\"permit out 17 from 10.0.0.1 to 224.0.0.1 5004\",\"permit out 17 from 10.0.0.1 to 224.0.0.1 5006\"],"
+            "\"mbsMediaInfo\":{\"mbsMedType\":\"AUDIO\",\"maxReqMbsBwDl\":\"1 Mbps\"}}}}}", &answer);
+    rule = answer.data ? rule_n(answer.data->mbs_policies, 1) : NULL;
+    CHECK(rule != NULL && rule->mbs_dl_ip_flow_info != NULL && rule->mbs_dl_ip_flow_info->count == 2);
+    if (rule && rule->mbs_dl_ip_flow_info && rule->mbs_dl_ip_flow_info->count == 2) {
+        CHECK_STR("permit out 17 from 10.0.0.1 to 224.0.0.1 5004", rule->mbs_dl_ip_flow_info->first->data);
+        CHECK_STR("permit out 17 from 10.0.0.1 to 224.0.0.1 5006", rule->mbs_dl_ip_flow_info->first->next->data);
+    }
+    json = rule ? OpenAPI_mbs_pcc_rule_convertToJSON(rule) : NULL;
+    flows = jget(json, "mbsDlIpFlowInfo");
+    CHECK(flows != NULL && cJSON_GetArraySize(flows) == 2);
+    if (json) cJSON_Delete(json);
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.1.6.2.7-1: “refMbsQosDec | array(string) | C | 1..N | A reference to the MbsQosDec policy decision type. It contains the value of the "mbsQosId" attribute of the referred MbsQosDec policy decision defined in clause 6.1.6.2.8. (NOTE 2, NOTE 3) |” (case b5f43b125e72)
+ * Each MBS PCC rule refers to its MBS QoS decision with one entry of refMbsQosDec, the mbsQosId of a decision that the same
+ * decision holds.
+ */
+static void test_b5f43b125e72_the_rule_refers_to_its_qos_decision(void)
+{
+    pcf_mbs_answer_t answer;
+    OpenAPI_mbs_pcc_rule_t *rule;
+    cJSON *json, *refs;
+    int num;
+    char *id;
+
+    id = create_policy("{" SESSION("000618") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps") "," VIDEO_COMP(2, "2 Mbps")) "}", &answer);
+    for (num = 1; num <= 2; num++) {
+        char key[16];
+
+        snprintf(key, sizeof(key), "qos-%d", num);
+        rule = answer.data ? rule_n(answer.data->mbs_policies, num) : NULL;
+        CHECK(rule != NULL && rule->ref_mbs_qos_dec != NULL && rule->ref_mbs_qos_dec->count == 1);
+        if (rule && rule->ref_mbs_qos_dec && rule->ref_mbs_qos_dec->count == 1) {
+            CHECK_STR(key, rule->ref_mbs_qos_dec->first->data);
+            CHECK(map_get(answer.data->mbs_policies->mbs_qos_decs, rule->ref_mbs_qos_dec->first->data) != NULL);
+        }
+        json = rule ? OpenAPI_mbs_pcc_rule_convertToJSON(rule) : NULL;
+        refs = jget(json, "refMbsQosDec");
+        CHECK(refs != NULL && cJSON_GetArraySize(refs) == 1);
+        if (json) cJSON_Delete(json);
+    }
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.1.6.2.8-1: “arp | Arp | O | 0..1 | Indicates the allocation and retention priority. |” (case c042cf412447)
+ * Each MBS QoS decision has an ARP: the one that the request asks for, else the one that the operator gives for the reservation
+ * priority of the component, else the default of the operator.
+ */
+static void test_c042cf412447_the_qos_decision_has_the_arp(void)
+{
+    pcf_mbs_answer_t answer;
+    pcf_mbs_config_t *config = pcf_mbs_config();
+    OpenAPI_mbs_qos_dec_t *dec;
+    cJSON *json;
+    char *id;
+
+    id = create_policy("{" SESSION("000619") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}", &answer);
+    dec = answer.data ? qos_n(answer.data->mbs_policies, 1) : NULL;
+    CHECK(dec != NULL && dec->arp != NULL);
+    if (dec && dec->arp) {
+        CHECK_INT(config->arp_priority_level, dec->arp->priority_level);
+        CHECK_INT(config->arp_preempt_cap, dec->arp->preempt_cap);
+        CHECK_INT(config->arp_preempt_vuln, dec->arp->preempt_vuln);
+    }
+    json = qos_json(&answer, 1);
+    CHECK(json != NULL && jget(json, "arp") != NULL && jget(jget(json, "arp"), "priorityLevel") != NULL);
+    if (json) cJSON_Delete(json);
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+
+    config->sdf_res_prio[2].set = true;
+    config->sdf_res_prio[2].priority_level = 4;
+    config->sdf_res_prio[2].preempt_cap = OpenAPI_preemption_capability_MAY_PREEMPT;
+    config->sdf_res_prio[2].preempt_vuln = OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE;
+    id = create_policy("{" SESSION("000620") ",\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1," FLOW ","
+            "\"mbsSdfResPrio\":\"PRIO_2\",\"mbsMediaInfo\":{\"mbsMedType\":\"AUDIO\",\"maxReqMbsBwDl\":\"1 Mbps\"}}}}}", &answer);
+    dec = answer.data ? qos_n(answer.data->mbs_policies, 1) : NULL;
+    CHECK(dec != NULL && dec->arp != NULL);
+    if (dec && dec->arp) {
+        CHECK_INT(4, dec->arp->priority_level);
+        CHECK_INT(OpenAPI_preemption_capability_MAY_PREEMPT, dec->arp->preempt_cap);
+        CHECK_INT(OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE, dec->arp->preempt_vuln);
+    }
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+    config_reset();
+
+    id = create_policy("{" SESSION("000621") ",\"mbsServInfo\":{\"mbsMediaComps\":{" QOS_REQ_COMP(1,
+            "\"5qi\":2,\"maxBitRate\":\"2 Mbps\",\"reqMbsArp\":{\"priorityLevel\":3,\"preemptCap\":\"MAY_PREEMPT\","
+            "\"preemptVuln\":\"NOT_PREEMPTABLE\"}") "}}}", &answer);
+    dec = answer.data ? qos_n(answer.data->mbs_policies, 1) : NULL;
+    CHECK(dec != NULL && dec->arp != NULL);
+    if (dec && dec->arp) {
+        CHECK_INT(3, dec->arp->priority_level);
+        CHECK_INT(OpenAPI_preemption_capability_MAY_PREEMPT, dec->arp->preempt_cap);
+        CHECK_INT(OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE, dec->arp->preempt_vuln);
+    }
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.1.6.2.3-1: “authMbsSessAmbr | BitRate | O | 0..1 | The Authorized MBS Session-AMBR. |” (case d31d9090c11e)
+ * The authorized MBS Session-AMBR is the operator's value, or else the one of the service information, and an update provisions it
+ * again only when it changed.
+ */
+static void test_d31d9090c11e_the_authorized_session_ambr_is_sent_again_only_when_it_changed(void)
+{
+    pcf_mbs_answer_t answer;
+    char *id;
+
+    id = create_policy("{" SESSION("000622") ",\"mbsServInfo\":{\"mbsSessionAmbr\":\"5 Mbps\",\"mbsMediaComps\":{"
+            AUDIO_COMP(1, "1 Mbps") "}}}", &answer);
+    CHECK_STR("5 Mbps", answer.data && answer.data->mbs_policies ? answer.data->mbs_policies->auth_mbs_sess_ambr : NULL);
+    pcf_mbs_answer_clear(&answer);
+
+    /* the same session AMBR with a changed component: not given again */
+    update_policy(id, "{\"mbsServInfo\":{\"mbsSessionAmbr\":\"5 Mbps\",\"mbsMediaComps\":{" AUDIO_COMP(1, "2 Mbps") "}}}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK(answer.data && answer.data->mbs_policies);
+    CHECK(answer.data && answer.data->mbs_policies && answer.data->mbs_policies->auth_mbs_sess_ambr == NULL);
+    pcf_mbs_answer_clear(&answer);
+
+    /* another value: given */
+    update_policy(id, "{\"mbsServInfo\":{\"mbsSessionAmbr\":\"6 Mbps\",\"mbsMediaComps\":{" AUDIO_COMP(1, "2 Mbps") "}}}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK_STR("6 Mbps", answer.data && answer.data->mbs_policies ? answer.data->mbs_policies->auth_mbs_sess_ambr : NULL);
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+
+    /* the operator's value wins over the one of the service information */
+    pcf_mbs_config()->session_ambr = ogs_strdup("3 Mbps");
+    id = create_policy("{" SESSION("000623") ",\"mbsServInfo\":{\"mbsSessionAmbr\":\"5 Mbps\",\"mbsMediaComps\":{"
+            AUDIO_COMP(1, "1 Mbps") "}}}", &answer);
+    CHECK_STR("3 Mbps", answer.data && answer.data->mbs_policies ? answer.data->mbs_policies->auth_mbs_sess_ambr : NULL);
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+    config_reset();
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.1.6.2.3-1: “NOTE: This attribute shall not be removed if it was provisioned.” (case ea9f28054a95)
+ * The MBS Charging Data that the PCF provisioned is never removed by a later update: an update that takes a component away does
+ * not give mbsChargingData as removed, and a retrieval of the policy still has it.
+ */
+static void test_ea9f28054a95_the_charging_data_is_not_removed_once_it_is_provisioned(void)
+{
+    pcf_mbs_answer_t answer;
+    char *id;
+
+    charging_on(OpenAPI_metering_method_VOLUME);
+    id = create_policy("{" SESSION("000624") ",\"suppFeat\":\"3\"," SERV_INFO(AUDIO_COMP(1, "1 Mbps") "," VIDEO_COMP(2, "2 Mbps")) "}", &answer);
+    CHECK_INT(1, answer.data && answer.data->mbs_policies ? map_count(answer.data->mbs_policies->mbs_charging_data) : 0);
+    pcf_mbs_answer_clear(&answer);
+
+    update_policy(id, "{" SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK(answer.data && answer.data->mbs_policies);
+    CHECK(answer.data && answer.data->mbs_policies && !answer.data->mbs_policies->is_mbs_charging_data_null);
+    CHECK(answer.data && answer.data->mbs_policies && !map_has(answer.data->mbs_policies->mbs_charging_data, "chg-1"));
+    pcf_mbs_answer_clear(&answer);
+
+    pcf_mbs_policy_get(id, &answer);
+    CHECK(answer.data && answer.data->mbs_policies && map_get(answer.data->mbs_policies->mbs_charging_data, "chg-1") != NULL);
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+    config_reset();
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 5.2.3.2.2: “The PCF provisions/updates/removes MBS PCC rule(s) via the "mbsPccRules" attribute of the MbsPolicyDecision data structure as part of the provisioning/update/removal of an MBS Policy Decision (cf. clause 5.2.3.2.1).” (case d820e1722b4a)
+ * TS 29.537 V19.3.0 clause 5.2.3.2.2: “For provisioning or modifying a dynamic PCF-provisioned MBS PCC rule, the corresponding MbsPccRule data structure shall be provided as a map entry value of the "mbsPccRules" attribute within the MbsPolicyDecision data structure representing the related MBS Policy Decision.” (case d820e1722b4a)
+ * An update returns the MBS PCC rules and the MBS QoS decisions that are new or changed, with the key of each rule as the key of
+ * the map entry, and a null value for the rule and the decision that it removes. What did not change is not returned.
+ */
+static void test_d820e1722b4a_the_update_provisions_what_is_new_or_changed_and_removes_with_null(void)
+{
+    pcf_mbs_answer_t answer;
+    const OpenAPI_mbs_policy_decision_t *delta;
+    cJSON *json, *rules;
+    char *id;
+
+    id = create_policy("{" SESSION("000625") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps") "," VIDEO_COMP(2, "2 Mbps") "," AUDIO_COMP(3, "1 Mbps")) "}", &answer);
+    pcf_mbs_answer_clear(&answer);
+
+    /* component 1 stays, component 2 changes its rate, component 3 goes, component 4 is new */
+    update_policy(id, "{" SERV_INFO(AUDIO_COMP(1, "1 Mbps") "," VIDEO_COMP(2, "3 Mbps") "," AUDIO_COMP(4, "1 Mbps")) "}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    delta = answer.data ? answer.data->mbs_policies : NULL;
+    CHECK(delta != NULL);
+    if (delta) {
+        CHECK(!map_has(delta->mbs_pcc_rules, "rule-1") && !map_has(delta->mbs_qos_decs, "qos-1"));
+        CHECK(rule_n(delta, 2) != NULL && qos_n(delta, 2) != NULL);
+        if (qos_n(delta, 2)) CHECK_INT(3000000, rate(qos_n(delta, 2)->mbr_dl));
+        CHECK(rule_n(delta, 4) != NULL && qos_n(delta, 4) != NULL);
+        CHECK(map_has(delta->mbs_pcc_rules, "rule-3") && rule_n(delta, 3) == NULL);
+        CHECK(map_has(delta->mbs_qos_decs, "qos-3") && qos_n(delta, 3) == NULL);
+    }
+    json = answer.data ? OpenAPI_mbs_policy_data_convertToJSON(answer.data) : NULL;
+    rules = jget(jget(json, "mbsPolicies"), "mbsPccRules");
+    CHECK(rules != NULL && jget(rules, "rule-3") != NULL && cJSON_IsNull(jget(rules, "rule-3")));
+    CHECK(rules != NULL && jget(rules, "rule-1") == NULL);
+    if (json) cJSON_Delete(json);
+    pcf_mbs_answer_clear(&answer);
+    drop_policy(id);
+}
+
+/* The Npcf_MBSPolicyControl resources and methods, as the SBI hands the requests to the PCF */
+
+static cJSON *reply_json(void)
+{
+    return reply.content ? cJSON_Parse(reply.content) : NULL;
+}
+
+/* The identifier of the resource that a 201 answer names in its Location header */
+static char *location_id(void)
+{
+    const char *slash = reply.location ? strrchr(reply.location, '/') : NULL;
+
+    return slash ? ogs_strdup(slash + 1) : NULL;
+}
+
+/* The status, the title and the cause that the ProblemDetails of the last answer carries */
+static void check_problem(int status, const char *cause)
+{
+    cJSON *body = reply_json();
+
+    CHECK_INT(status, reply.status);
+    CHECK(body != NULL);
+    CHECK_INT(status, jget(body, "status") ? jget(body, "status")->valueint : 0);
+    CHECK_STR(cause, jtext(body, "cause"));
+    CHECK(jtext(body, "title") != NULL);
+    if (body) cJSON_Delete(body);
+}
+
+/* An Individual MBS Policy that the wire creates; the id is the one of the Location header */
+static char *wire_policy(const char *service)
+{
+    char *body = ogs_msprintf("{\"mbsSessionId\":" TMGI("%s") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}", service);
+    char *id;
+
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, body);
+    ogs_free(body);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    id = location_id();
+    CHECK(id != NULL);
+    return id;
+}
+
+#define UNKNOWN_ID "0e0e0e0e-0e0e-0e0e-0e0e-0e0e0e0e0e0e"
+
+/*
+ * TS 29.537 V19.3.0 clause 6.1.3.2.3.1: “This method shall support the URI query parameters specified in table 6.1.3.2.3.1-1.” (case 04feb13b99da)
+ * TS 29.537 V19.3.0 clause 6.1.3.3.3.2: “This method shall support the URI query parameters specified in table 6.1.3.3.3.2-1.” (case 20d15c893e5c)
+ * TS 29.537 V19.3.0 clause 6.1.3.3.3.1: “This method shall support the URI query parameters specified in table 6.1.3.3.3.1-1.” (case 9f4ba59490f4)
+ * The tables name no URI query parameter for these methods: the Create, the retrieval and the deletion are served with none, and
+ * a POST of the Individual MBS Policy that is not its update operation is refused and changes nothing.
+ */
+static void test_04feb13b99da_20d15c893e5c_9f4ba59490f4_the_requests_need_no_query_parameter(void)
+{
+    char *id = wire_policy("000701");
+
+    if (!id) return;
+    policy_call(OGS_SBI_HTTP_METHOD_GET, id, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, NULL, "{" SESSION("000701") "," SERV_INFO(AUDIO_COMP(1, "2 Mbps")) "}");
+    CHECK(reply.status >= 400 && reply.status < 500);
+    CHECK(pcf_mbs_policy_find(id) != NULL);
+
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, reply.status);
+    CHECK(pcf_mbs_policy_find(id) == NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.1.3.2.3.1-4: “Location | string | M | 1 | Contains the URI of the newly created resource, according to the structure: {apiRoot}/npcf-mbspolicycontrol/<apiVersion>/mbs-policies/{mbsPolicyId}” (case 0bf94a61f9ff)
+ * The 201 answer has the Location header with the URI of the new resource: the apiRoot, the service npcf-mbspolicycontrol, its
+ * version, mbs-policies and the policy id, which is the id of the policy that the PCF holds. Other answers have none.
+ */
+static void test_0bf94a61f9ff_the_201_has_the_location_of_the_new_policy(void)
+{
+    char *id = wire_policy("000702");
+    char *expected;
+
+    if (!id) return;
+    expected = ogs_msprintf("http://pcf.example:7777/npcf-mbspolicycontrol/v1/mbs-policies/%s", id);
+    CHECK_STR(expected, reply.location);
+    ogs_free(expected);
+    CHECK(pcf_mbs_policy_find(id) != NULL);
+
+    policy_call(OGS_SBI_HTTP_METHOD_GET, id, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    CHECK(reply.location == NULL);
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    CHECK(reply.location == NULL);
+    ogs_free(id);
+
+    pcf_mbs_config()->max_bitrate = 1000000;
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000702") "," SERV_INFO(AUDIO_COMP(1, "2 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_FORBIDDEN, reply.status);
+    CHECK(reply.location == NULL);
+    config_reset();
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 6.1.3.2.3.1: “This method shall support the request data structures specified in table 6.1.3.2.3.1-2 and the response data structures and response codes specified in table 6.1.3.2.3.1-3.” (case 1f7ce1929fdc)
+ * TS 29.537 V19.3.0 Table 6.1.3.2.3.1-3: “MbsPolicyData | M | 1 | 201 Created | Successful case. An Individual MBS Policy resource is successfully created.” (case 98459236ee60)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.4-1: “mbsPolicyCtxtData | MbsPolicyCtxtData | M | 1 | Contains the parameters used to request MBS Policy Association creation/update. |” (case 4d661251d302)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.4-1: “mbsPolicies | MbsPolicyDecision | C | 0..1 | Contains the provisioned MBS Policy Decision containing the MBS policies authorized by the PCF. This attribute shall be present in the response to a request to create an MBS Policy Association or a request to retrieve the properties of an existing MBS Policy Association, and may be present in the response to a request to update an existing MBS Policy Association. |” (case b2af6039e028)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.4-1: “suppFeat | SupportedFeatures | C | 0..1 | Contains the list of negotiated supported features defined in clause 6.1.8. This attribute shall be provided by the PCF in the response to a request in which the NF service consumer provided the list of features that it supports. |” (case 98159be45a89)
+ * The Create takes the MbsPolicyCtxtData and a success is the 201 with the MbsPolicyData: the context data of the association,
+ * the policy decision that the PCF authorized, and the negotiated features when the request had a list of them.
+ */
+static void test_1f7ce1929fdc_98459236ee60_4d661251d302_b2af6039e028_98159be45a89_the_201_body_is_the_mbs_policy_data(void)
+{
+    cJSON *body, *ctxt, *policies;
+    char *id;
+
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL,
+            "{" SESSION("000703") ",\"dnn\":\"mbs\",\"suppFeat\":\"1\"," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    body = reply_json();
+    CHECK(body != NULL);
+    ctxt = jget(body, "mbsPolicyCtxtData");
+    CHECK(ctxt != NULL);
+    CHECK(jget(ctxt, "mbsSessionId") != NULL);
+    CHECK_STR("mbs", jtext(ctxt, "dnn"));
+    CHECK(jget(ctxt, "mbsServInfo") != NULL);
+    policies = jget(body, "mbsPolicies");
+    CHECK(policies != NULL && jget(policies, "mbsPccRules") != NULL && jget(policies, "mbsQosDecs") != NULL);
+    CHECK_STR("1", jtext(body, "suppFeat"));
+    if (body) cJSON_Delete(body);
+    id = location_id();
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    ogs_free(id);
+
+    /* no list of features in the request: none in the answer */
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000704") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "mbsPolicyCtxtData") != NULL && jget(body, "mbsPolicies") != NULL);
+    CHECK(jget(body, "suppFeat") == NULL);
+    if (body) cJSON_Delete(body);
+    id = location_id();
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.1.3.2.3.1-2: “MbsPolicyCtxtData | M | 1 | Contains the parameters to request the creation of an MBS Policy Association.” (case 4f7926d630bc)
+ * TS 29.537 V19.3.0 Table 6.1.3.3.4.2.2-1: “MbsPolicyCtxtDataUpdate | M | 1 | Contains the parameters to request the update of the Individual MBS Policy resource.” (case a1f711be688a)
+ * The body is mandatory: a Create without the MbsPolicyCtxtData and an Update without the MbsPolicyCtxtDataUpdate are refused with
+ * the 400 status code and the cause ERROR_INPUT_PARAMETERS, and the association that the Update names stays as it was.
+ */
+static void test_4f7926d630bc_a1f711be688a_the_post_without_its_body_is_refused_with_error_input_parameters(void)
+{
+    char *id;
+
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, reply.status);
+    CHECK_STR("ERROR_INPUT_PARAMETERS", reply.cause);
+
+    id = wire_policy("000705");
+    if (!id) return;
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, reply.status);
+    CHECK_STR("ERROR_INPUT_PARAMETERS", reply.cause);
+    CHECK(pcf_mbs_policy_find(id) != NULL);
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.1.3.2.3.1-3: “ProblemDetails | O | 0..1 | 400 Bad Request | (NOTE 2)” (case bbcbf6ead5d9)
+ * TS 29.537 V19.3.0 Table 6.1.3.2.3.1-3: “ProblemDetails | O | 0..1 | 403 Forbidden | (NOTE 2)” (case ba4c37b6f6b7)
+ * The errors of the POST requests are answered with the ProblemDetails (status, title and cause): 400 for input that is wrong,
+ * service information that is invalid and flow descriptions that are not respected, 403 for service information that is not
+ * authorized and for a context that is denied, and 404 for an Update of an association that does not exist.
+ */
+static void test_bbcbf6ead5d9_ba4c37b6f6b7_the_errors_of_a_post_are_problem_details(void)
+{
+    char *id;
+
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"01\"," PLMN "}}}");
+    check_problem(OGS_SBI_HTTP_STATUS_BAD_REQUEST, "ERROR_INPUT_PARAMETERS");
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000706") ",\"mbsServInfo\":{\"mbsMediaComps\":{\"2\":{\"mbsMedCompNum\":1," FLOW
+            ",\"mbsMediaInfo\":{\"mbsMedType\":\"AUDIO\"}}}}}");
+    check_problem(OGS_SBI_HTTP_STATUS_BAD_REQUEST, "INVALID_MBS_SERVICE_INFO");
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000706") ",\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,"
+            "\"mbsFlowDescs\":[\"deny in 17 from any to any\"],\"mbsMediaInfo\":{\"mbsMedType\":\"AUDIO\"}}}}}");
+    check_problem(OGS_SBI_HTTP_STATUS_BAD_REQUEST, "FILTER_RESTRICTIONS_NOT_RESPECTED");
+
+    pcf_mbs_config()->max_bitrate = 1000000;
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000706") "," SERV_INFO(AUDIO_COMP(1, "2 Mbps")) "}");
+    check_problem(OGS_SBI_HTTP_STATUS_FORBIDDEN, "MBS_SERVICE_INFO_NOT_AUTHORIZED");
+    config_reset();
+    pcf_mbs_config()->deny = true;
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000706") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}");
+    check_problem(OGS_SBI_HTTP_STATUS_FORBIDDEN, "MBS_POLICY_CONTEXT_DENIED");
+    config_reset();
+
+    /* the Update: an association that does not exist, and service information that is invalid */
+    policy_call(OGS_SBI_HTTP_METHOD_POST, UNKNOWN_ID, "update", "{" SERV_INFO(AUDIO_COMP(1, "2 Mbps")) "}");
+    check_problem(OGS_SBI_HTTP_STATUS_NOT_FOUND, "MBS_POLICY_ASSOCIATION_NOT_FOUND");
+    id = wire_policy("000707");
+    if (!id) return;
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{\"mbsServInfo\":{\"mbsMediaComps\":{\"2\":{\"mbsMedCompNum\":1," FLOW
+            ",\"mbsMediaInfo\":{\"mbsMedType\":\"AUDIO\"}}}}}");
+    check_problem(OGS_SBI_HTTP_STATUS_BAD_REQUEST, "INVALID_MBS_SERVICE_INFO");
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.1.3.2.3.1-3: “MbsExtProblemDetails | O | 0..1 | 403 Forbidden | (NOTE 2)” (case d6e5eb6acdd7)
+ * The 403 for service information that is not authorized is the ProblemDetails together with the acceptable MBS service
+ * information, which is the maximum acceptable bandwidth (accMaxMbsBw) of the whole session when the operator limits it. The
+ * 403 of a denied context has none.
+ */
+static void test_d6e5eb6acdd7_the_403_carries_the_acceptable_service_information(void)
+{
+    cJSON *body;
+    char *id;
+
+    pcf_mbs_config()->max_bitrate = 1000000;
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000708") "," SERV_INFO(AUDIO_COMP(1, "2 Mbps")) "}");
+    check_problem(OGS_SBI_HTTP_STATUS_FORBIDDEN, "MBS_SERVICE_INFO_NOT_AUTHORIZED");
+    body = reply_json();
+    CHECK(body != NULL && jtext(body, "accMaxMbsBw") != NULL);
+    if (body && jtext(body, "accMaxMbsBw")) CHECK_INT(1000000, rate(jtext(body, "accMaxMbsBw")));
+    CHECK(body != NULL && jget(body, "accMbsServInfo") == NULL);
+    if (body) cJSON_Delete(body);
+
+    config_reset();
+    id = wire_policy("000709");
+    if (!id) return;
+    pcf_mbs_config()->max_bitrate = 1000000;
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{" SERV_INFO(AUDIO_COMP(1, "3 Mbps")) "}");
+    check_problem(OGS_SBI_HTTP_STATUS_FORBIDDEN, "MBS_SERVICE_INFO_NOT_AUTHORIZED");
+    body = reply_json();
+    CHECK(body != NULL && jtext(body, "accMaxMbsBw") != NULL);
+    if (body) cJSON_Delete(body);
+    config_reset();
+
+    pcf_mbs_config()->deny = true;
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000708") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}");
+    check_problem(OGS_SBI_HTTP_STATUS_FORBIDDEN, "MBS_POLICY_CONTEXT_DENIED");
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "accMaxMbsBw") == NULL && jget(body, "accMbsServInfo") == NULL);
+    if (body) cJSON_Delete(body);
+    config_reset();
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 6.1.3.3.3.2: “This method shall support the request data structures specified in table 6.1.3.3.3.2-2 and the response data structures and response codes specified in table 6.1.3.3.3.2-3.” (case e4803224de41)
+ * TS 29.537 V19.3.0 Table 6.1.3.3.3.2-3: “n/a | | | 204 No Content | Successful response. The Individual MBS Policy resource was successfully deleted.” (case 82f0ef2c284f)
+ * TS 29.537 V19.3.0 Table 6.1.3.3.3.2-3: “ProblemDetails | O | 0..1 | 404 Not Found | (NOTE 2)” (case 9aec2662b3ca)
+ * The deletion has no request body, a success is the 204 status code with no body and the association is gone, and one of an
+ * association that does not exist is the 404 status code with the ProblemDetails.
+ */
+static void test_e4803224de41_82f0ef2c284f_9aec2662b3ca_the_delete_answers_204_without_body_or_404_with_problem_details(void)
+{
+    char *id = wire_policy("000710");
+
+    if (!id) return;
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, reply.status);
+    CHECK(reply.content == NULL);
+    CHECK(pcf_mbs_policy_find(id) == NULL);
+
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    check_problem(OGS_SBI_HTTP_STATUS_NOT_FOUND, "MBS_POLICY_ASSOCIATION_NOT_FOUND");
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.1.3.3.3.1-3: “MbsPolicyData | M | 1 | 200 OK | Successful case. The requested Individual MBS Policy resource is successfully returned in the response body.” (case ca888bdd5a50)
+ * TS 29.537 V19.3.0 clause 6.1.3.3.3.1: “This method shall support the request data structures specified in table 6.1.3.3.3.1-2 and the response data structures and response codes specified in table 6.1.3.3.3.1-3.” (case 4d3f73546a28)
+ * The retrieval has no request body and a success is the 200 status code with the MbsPolicyData that holds the policies that the
+ * PCF keeps, and the triggers that the consumer holds; an association that this PCF does not hold is the 404 status code with the
+ * ProblemDetails, or the redirect to the alternative PCF when the operator named one.
+ */
+static void test_4d3f73546a28_ca888bdd5a50_the_get_answers_the_policy_data_or_a_problem_or_a_redirect(void)
+{
+    cJSON *body, *decision;
+    char *id;
+
+    pcf_mbs_config()->pcrts = 1u << OpenAPI_mbs_pcrt_MBS_SESSION_UPDATE;
+    id = wire_policy("000711");
+    if (!id) return;
+    policy_call(OGS_SBI_HTTP_METHOD_GET, id, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "mbsPolicyCtxtData") != NULL);
+    decision = jget(body, "mbsPolicies");
+    CHECK(decision != NULL && jget(decision, "mbsPccRules") != NULL && jget(decision, "mbsQosDecs") != NULL);
+    CHECK(decision != NULL && jget(decision, "mbsPcrts") != NULL && cJSON_GetArraySize(jget(decision, "mbsPcrts")) == 1);
+    if (body) cJSON_Delete(body);
+    config_reset();
+
+    policy_call(OGS_SBI_HTTP_METHOD_GET, UNKNOWN_ID, NULL, NULL);
+    check_problem(OGS_SBI_HTTP_STATUS_NOT_FOUND, "MBS_POLICY_ASSOCIATION_NOT_FOUND");
+
+    CHECK(pcf_mbs_config_set_alternative(pcf_mbs_config(), ALT_ROOT, ALT_ID, true));
+    policy_call(OGS_SBI_HTTP_METHOD_GET, UNKNOWN_ID, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT, reply.status);
+    CHECK_STR(ALT_ROOT "/npcf-mbspolicycontrol/v1/mbs-policies/" UNKNOWN_ID, reply.location);
+    CHECK_STR("nfinst=" ALT_ID, reply.target);
+    /* a policy that the PCF holds is not redirected */
+    policy_call(OGS_SBI_HTTP_METHOD_GET, id, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    CHECK(pcf_mbs_config_set_alternative(pcf_mbs_config(), NULL, NULL, false));
+
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 6.1.3.3.4.2.2: “This operation shall support the request data structures specified in table 6.1.3.3.4.2.2-1 and the response data structure and response codes specified in table 6.1.3.3.4.2.2-2.” (case df09011644b3)
+ * TS 29.537 V19.3.0 Table 6.1.3.3.4.2.2-2: “MbsPolicyData | M | 1 | 200 OK | Successful case. The targeted Individual MBS Policy resource is successfully updated.” (case e569ad9bcc59)
+ * The Update takes the MbsPolicyCtxtDataUpdate and a success is the 200 status code with the MbsPolicyData: the context data, and
+ * the delta of the policies when something changed (the changed rule and its MBS QoS decision only), and none when nothing did.
+ */
+static void test_df09011644b3_e569ad9bcc59_the_update_answers_200_with_the_policy_data_delta(void)
+{
+    cJSON *body, *decision, *rules;
+    char *id = wire_policy("000712");
+
+    if (!id) return;
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{" SERV_INFO(AUDIO_COMP(1, "2 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "mbsPolicyCtxtData") != NULL);
+    decision = jget(body, "mbsPolicies");
+    CHECK(decision != NULL);
+    rules = jget(decision, "mbsPccRules");
+    CHECK(rules != NULL && jget(rules, "rule-1") != NULL);
+    CHECK(decision != NULL && jget(jget(decision, "mbsQosDecs"), "qos-1") != NULL);
+    CHECK_INT(2000000, rate(jtext(jget(jget(decision, "mbsQosDecs"), "qos-1"), "mbrDl")));
+    if (body) cJSON_Delete(body);
+
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{" SERV_INFO(AUDIO_COMP(1, "2 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "mbsPolicyCtxtData") != NULL);
+    CHECK(body != NULL && jget(body, "mbsPolicies") == NULL);
+    if (body) cJSON_Delete(body);
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.1.3.3.4.1-1: “Update | /mbs-policies/{mbsPolicyId}/update | Update (POST) | Request the update of an existing MBS Policy Association.” (case 7fadbae3253b)
+ * The Update is the custom operation update (POST) of the Individual MBS Policy: it is served at the path of the policy with
+ * update, of a policy that the PCF holds, and one for a policy that it does not hold is the 404 status code.
+ */
+static void test_7fadbae3253b_the_update_operation_is_served_at_the_update_path_of_the_individual_policy(void)
+{
+    pcf_mbs_answer_t answer;
+    char *id = wire_policy("000713");
+
+    if (!id) return;
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{" SERV_INFO(AUDIO_COMP(1, "3 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    memset(&answer, 0, sizeof(answer));
+    pcf_mbs_policy_get(id, &answer);
+    CHECK(answer.data && answer.data->mbs_policies && qos_n(answer.data->mbs_policies, 1) != NULL);
+    if (answer.data && answer.data->mbs_policies && qos_n(answer.data->mbs_policies, 1))
+        CHECK_INT(3000000, rate(qos_n(answer.data->mbs_policies, 1)->mbr_dl));
+    pcf_mbs_answer_clear(&answer);
+
+    policy_call(OGS_SBI_HTTP_METHOD_POST, UNKNOWN_ID, "update", "{" SERV_INFO(AUDIO_COMP(1, "3 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NOT_FOUND, reply.status);
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 6.1.3.2.1: “This resource represents the collection of "Individual MBS Policy" resources managed by the PCF.” (case ae5ac0a44d2e)
+ * TS 29.537 V19.3.0 Table 6.1.3.1-1: “MBS Policies | /mbs-policies | POST | Request the creation of a new Individual MBS Policy resource.” (case a31bdaca6bdc)
+ * TS 29.537 V19.3.0 clause 6.1.3.2.2: “This resource shall support the resource URI variables defined in table 6.1.3.2.2-1.” (case f627f2180f9c)
+ * TS 29.537 V19.3.0 clause 6.1.3.1: “This clause describes the structure for the resource URIs and the resources and methods used for the Npcf_MBSPolicyControl service.” (case 22e80fea95c9)
+ * TS 29.537 V19.3.0 clause 6.1.3.1: “Figure 6.1.3.1-1 depicts the resource URIs structure for the Npcf_MBSPolicyControl API.” (case b79906fceb4b)
+ * The collection of the Individual MBS Policies is served at mbs-policies, under the apiRoot (its only URI variable), the service
+ * npcf-mbspolicycontrol and its version: the POST of it creates a policy, and no other method is served on it.
+ */
+static void test_ae5ac0a44d2e_a31bdaca6bdc_f627f2180f9c_22e80fea95c9_b79906fceb4b_the_collection_of_policies_is_served_at_mbs_policies(void)
+{
+    char *id = wire_policy("000714");
+
+    if (!id) return;
+    CHECK(reply.location != NULL && !strncmp(reply.location, "http://pcf.example:7777/npcf-mbspolicycontrol/v1/mbs-policies/",
+                sizeof("http://pcf.example:7777/npcf-mbspolicycontrol/v1/mbs-policies/") - 1));
+    CHECK(pcf_mbs_policy_find(id) != NULL);
+
+    policy_call(OGS_SBI_HTTP_METHOD_GET, NULL, NULL, NULL);
+    CHECK(reply.status >= 400 && reply.status < 500);
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, NULL, NULL, NULL);
+    CHECK(reply.status >= 400 && reply.status < 500);
+    CHECK(pcf_mbs_policy_find(id) != NULL);
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 6.1.3.3.1: “This resource represents an "Individual MBS Policy" resource managed by the PCF.” (case 8f1ed62fa0bf)
+ * TS 29.537 V19.3.0 clause 6.1.3.3.2: “This resource shall support the resource URI variables defined in table 6.1.3.3.2-1.” (case 25f7dfdd7b46)
+ * TS 29.537 V19.3.0 Table 6.1.3.1-1: “Individual MBS Policy | /mbs-policies/{mbsPolicyId} | GET | Request the retrieval of an existing Individual MBS Policy resource.” (case 126830fbba4e)
+ * TS 29.537 V19.3.0 Table 6.1.3.1-1: “Individual MBS Policy | /mbs-policies/{mbsPolicyId} | DELETE | Request the deletion of an existing Individual MBS Policy resource.” (case b2023df9d51f)
+ * TS 29.537 V19.3.0 Table 6.1.3.1-1: “Individual MBS Policy | /mbs-policies/{mbsPolicyId} | Update (POST) | Request the update of an existing Individual MBS Policy resource.” (case d503ff71263d)
+ * An Individual MBS Policy is served at mbs-policies and its identifier, which is unique to it: the policies of two sessions have
+ * two identifiers, and a GET, the Update and a DELETE of one reach that one only. A PATCH of it is not served.
+ */
+static void test_8f1ed62fa0bf_25f7dfdd7b46_126830fbba4e_b2023df9d51f_d503ff71263d_the_individual_policy_is_served_at_its_id(void)
+{
+    char *first = wire_policy("000715");
+    char *second = wire_policy("000716");
+    cJSON *body;
+
+    if (!first || !second) return;
+    CHECK(strcmp(first, second) != 0);
+
+    policy_call(OGS_SBI_HTTP_METHOD_POST, second, "update", "{" SERV_INFO(AUDIO_COMP(1, "4 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    policy_call(OGS_SBI_HTTP_METHOD_GET, first, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    CHECK(body != NULL);
+    CHECK_STR("000715", jtext(jget(jget(jget(body, "mbsPolicyCtxtData"), "mbsSessionId"), "tmgi"), "mbsServiceId"));
+    CHECK_INT(1000000, rate(jtext(jget(jget(jget(body, "mbsPolicies"), "mbsQosDecs"), "qos-1"), "mbrDl")));
+    if (body) cJSON_Delete(body);
+
+    policy_call(OGS_SBI_HTTP_METHOD_PATCH, first, NULL, NULL);
+    CHECK(reply.status >= 400 && reply.status < 500);
+    CHECK(pcf_mbs_policy_find(first) != NULL);
+
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, first, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, reply.status);
+    CHECK(pcf_mbs_policy_find(first) == NULL && pcf_mbs_policy_find(second) != NULL);
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, second, NULL, NULL);
+    ogs_free(first);
+    ogs_free(second);
+}
+
+/* The Npcf_MBSPolicyAuthorization resources and methods, as the SBI hands the requests to the PCF */
+
+/* One request to the contexts resources as the SBI hands it to the handler: built as a consumer builds it and parsed */
+static void auth_call(const char *method, const char *id, const char *body)
+{
+    ogs_sbi_message_t message, parsed;
+    ogs_sbi_request_t *request;
+    cJSON *item = NULL;
+    char *uri;
+    bool patch = !strcmp(method, OGS_SBI_HTTP_METHOD_PATCH);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)method;
+    message.h.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_npcf_mbspolicyauth);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_CONTEXTS;
+    message.h.resource.component[1] = (char *)id;
+    if (body) {
+        item = json_or_die(body);
+        if (patch) {
+            message.MbsAppSessionCtxtPatch = OpenAPI_mbs_app_session_ctxt_patch_parseFromJSON(item);
+            message.http.content_type = (char *)OGS_SBI_CONTENT_MERGE_PATCH_TYPE;
+        } else {
+            message.MbsAppSessionCtxt = OpenAPI_mbs_app_session_ctxt_parseFromJSON(item);
+        }
+    }
+    request = ogs_sbi_build_request(&message);
+    CHECK(request != NULL);
+    if (item) cJSON_Delete(item);
+    if (message.MbsAppSessionCtxt) OpenAPI_mbs_app_session_ctxt_free(message.MbsAppSessionCtxt);
+    if (message.MbsAppSessionCtxtPatch) OpenAPI_mbs_app_session_ctxt_patch_free(message.MbsAppSessionCtxtPatch);
+    if (!request) exit(2);
+
+    uri = id ? ogs_msprintf("/npcf-mbspolicyauth/v1/contexts/%s", id) : ogs_strdup("/npcf-mbspolicyauth/v1/contexts");
+    ogs_sbi_header_free(&request->h);
+    memset(&request->h, 0, sizeof(request->h));
+    request->h.method = ogs_strdup(method);
+    request->h.uri = uri;
+    CHECK_INT(OGS_OK, ogs_sbi_parse_request(&parsed, request));
+    reply_clear();
+    pcf_nmbspolicyauth_handle((ogs_sbi_stream_t *)&dummy_stream, &parsed);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+}
+
+/* A context that the wire creates for the session of the service id, with the members of extra (a JSON text that starts with a comma) */
+static char *wire_context(const char *service, const char *extra)
+{
+    char *body = ogs_msprintf("{" SESSION("%s") "%s," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}", service, extra);
+    char *id;
+
+    auth_call(OGS_SBI_HTTP_METHOD_POST, NULL, body);
+    ogs_free(body);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    id = location_id();
+    CHECK(id != NULL);
+    return id;
+}
+
+/* The maximum bandwidth of the MBS QoS decision of component 1 that the policy of the session holds */
+static uint64_t held_rate(const char *tmgi_json)
+{
+    char *key = session_key_of(tmgi_json, false, 0);
+    const OpenAPI_mbs_policy_decision_t *decision = pcf_mbs_authorized_decision(key);
+    OpenAPI_mbs_qos_dec_t *dec = qos_n(decision, 1);
+    uint64_t value = dec ? rate(dec->mbr_dl) : 0;
+
+    ogs_free(key);
+    return value;
+}
+
+#define PATCH_BW(bw) "{" SERV_INFO(AUDIO_COMP(1, bw)) "}"
+
+/*
+ * TS 29.537 V19.3.0 clause 6.2.3.2.3.1: “This method shall support the URI query parameters specified in table 6.2.3.2.3.1-1.” (case 0eb130b21f5a)
+ * TS 29.537 V19.3.0 clause 6.2.3.3.3.1: “This method shall support the URI query parameters specified in table 6.2.3.3.3.1-1.” (case 0f5d938a2071)
+ * TS 29.537 V19.3.0 clause 6.2.3.3.3.3: “This method shall support the URI query parameters specified in table 6.2.3.3.3.3-1.” (case 2b43174da517)
+ * TS 29.537 V19.3.0 clause 6.2.3.3.3.2: “This method shall support the URI query parameters specified in table 6.2.3.3.3.2-1.” (case f42b7271ade5)
+ * The tables name no URI query parameter for the Create, the retrieval, the modification and the deletion of an MBS Application
+ * Session Context: each is served with none.
+ */
+static void test_0eb130b21f5a_0f5d938a2071_2b43174da517_f42b7271ade5_the_requests_need_no_query_parameter(void)
+{
+    char *id = wire_context("000801", "");
+
+    if (!id) return;
+    auth_call(OGS_SBI_HTTP_METHOD_GET, id, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    auth_call(OGS_SBI_HTTP_METHOD_PATCH, id, PATCH_BW("2 Mbps"));
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, reply.status);
+    CHECK(pcf_mbs_appctx_find(id) == NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 6.2.3.2.3.1: “This method shall support the request data structures specified in table 6.2.3.2.3.1-2 and the response data structures and response codes specified in table 6.2.3.2.3.1-3.” (case 330498aada5c)
+ * TS 29.537 V19.3.0 clause 6.2.3.3.3.1: “This method shall support the request data structures specified in table 6.2.3.3.3.1-2 and the response data structures and response codes specified in table 6.2.3.3.3.1-3.” (case c712129f6715)
+ * TS 29.537 V19.3.0 clause 6.2.3.3.3.3: “This method shall support the request data structures specified in table 6.2.3.3.3.3-2 and the response data structures and response codes specified in table 6.2.3.3.3.3-3.” (case 504409a18910)
+ * TS 29.537 V19.3.0 clause 6.2.3.3.3.2: “This method shall support the request data structures specified in table 6.2.3.3.3.2-2 and the response data structures and response codes specified in table 6.2.3.3.3.2-3.” (case ba46811336bc)
+ * The Create takes the MbsAppSessionCtxt and answers 201 with it, the retrieval answers 200 with it, the modification takes the
+ * MbsAppSessionCtxtPatch and answers 200 with it or 204, and the deletion answers 204 with no body. A context that does not
+ * exist is the 404 with the ProblemDetails, and the body that the request has to have is mandatory.
+ */
+static void test_330498aada5c_c712129f6715_504409a18910_ba46811336bc_the_operations_take_and_answer_their_data_structures(void)
+{
+    cJSON *body;
+    char *id;
+
+    auth_call(OGS_SBI_HTTP_METHOD_POST, NULL, "{" SESSION("000802") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "mbsSessionId") != NULL && jget(body, "mbsServInfo") != NULL);
+    if (body) cJSON_Delete(body);
+    id = location_id();
+    if (!id) return;
+
+    auth_call(OGS_SBI_HTTP_METHOD_GET, id, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "mbsSessionId") != NULL && jget(body, "mbsServInfo") != NULL);
+    if (body) cJSON_Delete(body);
+
+    auth_call(OGS_SBI_HTTP_METHOD_PATCH, id, PATCH_BW("2 Mbps"));
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "mbsSessionId") != NULL);
+    if (body) cJSON_Delete(body);
+    CHECK_INT(2000000, held_rate(TMGI("000802")));
+    auth_call(OGS_SBI_HTTP_METHOD_PATCH, id, PATCH_BW("2 Mbps"));
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, reply.status);
+    CHECK(reply.content == NULL);
+
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, reply.status);
+    CHECK(reply.content == NULL);
+
+    auth_call(OGS_SBI_HTTP_METHOD_GET, id, NULL);
+    check_problem(OGS_SBI_HTTP_STATUS_NOT_FOUND, "MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND");
+    auth_call(OGS_SBI_HTTP_METHOD_PATCH, id, PATCH_BW("2 Mbps"));
+    check_problem(OGS_SBI_HTTP_STATUS_NOT_FOUND, "MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND");
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL);
+    check_problem(OGS_SBI_HTTP_STATUS_NOT_FOUND, "MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND");
+
+    /* the bodies that are mandatory */
+    auth_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, reply.status);
+    CHECK_STR("MANDATORY_IE_MISSING", reply.cause);
+    ogs_free(id);
+    id = wire_context("000802", "");
+    if (!id) return;
+    auth_call(OGS_SBI_HTTP_METHOD_PATCH, id, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, reply.status);
+    CHECK_STR("MANDATORY_IE_MISSING", reply.cause);
+    CHECK(pcf_mbs_appctx_find(id) != NULL);
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 6.2.3.2.1: “This resource represents the collection of "Individual MBS Application Session Context" resources managed by the PCF.” (case b012c190d960)
+ * TS 29.537 V19.3.0 clause 6.2.3.2.2: “This resource shall support the resource URI variables defined in table 6.2.3.2.2-1.” (case 4a90e6e7121e)
+ * The collection of the contexts is served at contexts, under the apiRoot (its only URI variable), the service
+ * npcf-mbspolicyauth and its version: the POST of it creates a context, and no other method is served on it.
+ */
+static void test_b012c190d960_4a90e6e7121e_the_collection_of_contexts_is_served_at_contexts(void)
+{
+    char *id = wire_context("000803", "");
+
+    if (!id) return;
+    CHECK(reply.location != NULL && !strncmp(reply.location, "http://pcf.example:7777/npcf-mbspolicyauth/v1/contexts/",
+                sizeof("http://pcf.example:7777/npcf-mbspolicyauth/v1/contexts/") - 1));
+    CHECK(pcf_mbs_appctx_find(id) != NULL);
+
+    auth_call(OGS_SBI_HTTP_METHOD_GET, NULL, NULL);
+    CHECK(reply.status >= 400 && reply.status < 500);
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, NULL, NULL);
+    CHECK(reply.status >= 400 && reply.status < 500);
+    auth_call(OGS_SBI_HTTP_METHOD_PATCH, NULL, PATCH_BW("2 Mbps"));
+    CHECK(reply.status >= 400 && reply.status < 500);
+    CHECK(pcf_mbs_appctx_find(id) != NULL && held_rate(TMGI("000803")) == 1000000);
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 6.2.3.3.1: “This resource represents an "Individual MBS Application Session Context" resource managed by the PCF.” (case f2c0d57fda4a)
+ * TS 29.537 V19.3.0 clause 6.2.3.3.2: “This resource shall support the resource URI variables defined in table 6.2.3.3.2-1.” (case 6f299dac9fba)
+ * An Individual MBS Application Session Context is served at contexts and its identifier, which is unique to it: the contexts of
+ * two sessions have two identifiers, and a retrieval, a modification and a deletion of one reach that one only. A POST of it is
+ * not served.
+ */
+static void test_f2c0d57fda4a_6f299dac9fba_the_individual_context_is_served_at_its_id(void)
+{
+    char *first = wire_context("000804", "");
+    char *second = wire_context("000805", "");
+    cJSON *body;
+
+    if (!first || !second) return;
+    CHECK(strcmp(first, second) != 0);
+
+    auth_call(OGS_SBI_HTTP_METHOD_PATCH, second, PATCH_BW("4 Mbps"));
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    auth_call(OGS_SBI_HTTP_METHOD_GET, first, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    CHECK(body != NULL);
+    CHECK_STR("000804", jtext(jget(jget(body, "mbsSessionId"), "tmgi"), "mbsServiceId"));
+    if (body) cJSON_Delete(body);
+    CHECK_INT(1000000, held_rate(TMGI("000804")));
+    CHECK_INT(4000000, held_rate(TMGI("000805")));
+
+    auth_call(OGS_SBI_HTTP_METHOD_POST, first, "{" SESSION("000804") "," SERV_INFO(AUDIO_COMP(1, "9 Mbps")) "}");
+    CHECK(reply.status >= 400 && reply.status < 500);
+    CHECK_INT(1000000, held_rate(TMGI("000804")));
+
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, first, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, reply.status);
+    CHECK(pcf_mbs_appctx_find(first) == NULL && pcf_mbs_appctx_find(second) != NULL);
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, second, NULL);
+    ogs_free(first);
+    ogs_free(second);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.2.6.2.2-1: “mbsSessionId | MbsSessionId | M | 1 | Represents the identifier of the corresponding MBS Session. |” (case 60a233256ddb)
+ * The context is that of the MBS session that the mbsSessionId names (a TMGI or a source specific multicast address), and the
+ * policies are held for that session; an mbsSessionId that names no session is refused with the 400 status code and the cause
+ * MANDATORY_IE_INCORRECT, and creates no context.
+ */
+static void test_60a233256ddb_the_context_is_that_of_the_session_of_its_mbs_session_id(void)
+{
+    char *id = wire_context("000806", "");
+    char *key = session_key_of(TMGI("000806"), false, 0);
+    cJSON *body;
+
+    if (!id) return;
+    CHECK(pcf_mbs_authorized_decision(key) != NULL);
+    auth_call(OGS_SBI_HTTP_METHOD_GET, id, NULL);
+    body = reply_json();
+    CHECK_STR("000806", jtext(jget(jget(body, "mbsSessionId"), "tmgi"), "mbsServiceId"));
+    if (body) cJSON_Delete(body);
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL);
+    CHECK(pcf_mbs_authorized_decision(key) == NULL);
+    ogs_free(id);
+    ogs_free(key);
+
+    auth_call(OGS_SBI_HTTP_METHOD_POST, NULL, "{\"mbsSessionId\":" "{\"tmgi\":{\"mbsServiceId\":\"01\"," PLMN "}}" "," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}");
+    check_problem(OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_IE_INCORRECT");
+
+    /* a source specific multicast address names a session too */
+    auth_call(OGS_SBI_HTTP_METHOD_POST, NULL, "{\"mbsSessionId\":{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.7\"},"
+            "\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.7\"}}}," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    id = location_id();
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.2.6.2.2-1: “contactPcfInd | boolean | O | 0..1 | Indicates whether the PCF shall be contacted or not, i.e.: - "true" means that the PCF shall be contacted. - "false" means that the PCF shall not be contacted. - When this attribute is not present, the default value is "false". This attribute may be present only in the response to an MBS Application Session Context update request. |” (case 1a927ecbbf84)
+ * The contactPcfInd is in the answer to a modification that changed the policies, as true, and in no other body: not in the
+ * answer to the Create or to the retrieval, and a modification that changed nothing has the 204 and no body.
+ */
+static void test_1a927ecbbf84_the_contact_pcf_indication_is_in_the_answer_to_an_update_only(void)
+{
+    cJSON *body;
+    char *id = wire_context("000807", "");
+
+    if (!id) return;
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "mbsSessionId") != NULL && jget(body, "contactPcfInd") == NULL);
+    if (body) cJSON_Delete(body);
+    auth_call(OGS_SBI_HTTP_METHOD_GET, id, NULL);
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "contactPcfInd") == NULL);
+    if (body) cJSON_Delete(body);
+
+    auth_call(OGS_SBI_HTTP_METHOD_PATCH, id, PATCH_BW("3 Mbps"));
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "contactPcfInd") != NULL && cJSON_IsTrue(jget(body, "contactPcfInd")));
+    if (body) cJSON_Delete(body);
+
+    auth_call(OGS_SBI_HTTP_METHOD_GET, id, NULL);
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "contactPcfInd") == NULL);
+    if (body) cJSON_Delete(body);
+    auth_call(OGS_SBI_HTTP_METHOD_PATCH, id, PATCH_BW("3 Mbps"));
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, reply.status);
+    CHECK(reply.content == NULL);
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 5.3.2.2.2: “- the "request for location-dependent MBS session" indication within the "reqForLocDepMbs" attribute, if the "AreaSessPolicy" feature is supported and the request corresponds to an MBS Session that is an instance of a location-dependent MBS service.” (case a31c2332c26b)
+ * TS 29.537 V19.3.0 Table 6.2.8-1: “Support the provisioning of the "request for location dependent MBS session" indication to the PCF for MBS Sessions that are instances of a location-dependent MBS service. - Support that the PCF assigns and returns to the NF service consumer an Area Session Policy ID for an MBS Session that is an instance of a location-dependent MBS service.” (case a5221eb0fa19)
+ * A request for a location-dependent MBS session (reqForLocDepMbs true) with the AreaSessPolicy feature in the supported
+ * features gets an Area Session Policy ID in the 201, a different one for each instance of the service; a request without the
+ * indication, with it false, or without the feature gets none.
+ */
+static void test_a31c2332c26b_a5221eb0fa19_the_request_for_a_location_dependent_session_gets_an_area_session_policy_id(void)
+{
+    cJSON *body;
+    char *first, *second, *third;
+    int area_first, area_second;
+
+    first = wire_context("000808", ",\"suppFeat\":\"1\",\"reqForLocDepMbs\":true");
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "areaSessPolId") != NULL);
+    area_first = body && jget(body, "areaSessPolId") ? jget(body, "areaSessPolId")->valueint : 0;
+    CHECK(body != NULL && jget(body, "reqForLocDepMbs") == NULL);
+    if (body) cJSON_Delete(body);
+    second = wire_context("000808", ",\"suppFeat\":\"1\",\"reqForLocDepMbs\":true");
+    body = reply_json();
+    area_second = body && jget(body, "areaSessPolId") ? jget(body, "areaSessPolId")->valueint : 0;
+    if (body) cJSON_Delete(body);
+    CHECK(area_first > 0 && area_second > 0 && area_first != area_second);
+
+    third = wire_context("000809", ",\"suppFeat\":\"1\",\"reqForLocDepMbs\":false");
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "areaSessPolId") == NULL);
+    if (body) cJSON_Delete(body);
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, third, NULL);
+    ogs_free(third);
+    third = wire_context("000809", ",\"reqForLocDepMbs\":true");
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "areaSessPolId") == NULL);
+    if (body) cJSON_Delete(body);
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, third, NULL);
+    ogs_free(third);
+
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, first, NULL);
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, second, NULL);
+    ogs_free(first);
+    ogs_free(second);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.1.8-1: “Support the provisioning of the Area Session Policy ID to the PCF for MBS Sessions that are instances of a location-dependent MBS service.” (case 7234fbdea372)
+ * With the AreaSessPolicy feature negotiated, the Area Session Policy ID of the MBS Policy Association is part of what names
+ * the MBS session, so the associations of one TMGI with two Area Session Policy IDs are two sessions; without the feature the
+ * Area Session Policy ID is not used.
+ */
+static void test_7234fbdea372_the_area_session_policy_id_of_an_association_names_its_session(void)
+{
+    char *first, *second, *plain;
+    char *key_first = session_key_of(TMGI("000813"), true, 5);
+    char *key_second = session_key_of(TMGI("000813"), true, 6);
+    char *key_base = session_key_of(TMGI("000813"), false, 0);
+
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000813") ",\"suppFeat\":\"1\",\"areaSessPolId\":5,"
+            SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    first = location_id();
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000813") ",\"suppFeat\":\"1\",\"areaSessPolId\":6,"
+            SERV_INFO(AUDIO_COMP(1, "2 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    second = location_id();
+    CHECK(first && second && strcmp(first, second) != 0);
+    CHECK(pcf_mbs_policy_find_by_session(key_first) == pcf_mbs_policy_find(first));
+    CHECK(pcf_mbs_policy_find_by_session(key_second) == pcf_mbs_policy_find(second));
+    CHECK(pcf_mbs_policy_find_by_session(key_first) != NULL && pcf_mbs_policy_find_by_session(key_second) != NULL);
+    CHECK(pcf_mbs_policy_find_by_session(key_base) == NULL);
+
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000813") ",\"areaSessPolId\":7," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    plain = location_id();
+    CHECK(pcf_mbs_policy_find_by_session(key_base) == pcf_mbs_policy_find(plain));
+    CHECK(pcf_mbs_policy_find_by_session(key_base) != NULL);
+
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, first, NULL, NULL);
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, second, NULL, NULL);
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, plain, NULL, NULL);
+    ogs_free(first);
+    ogs_free(second);
+    ogs_free(plain);
+    ogs_free(key_first);
+    ogs_free(key_second);
+    ogs_free(key_base);
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 6.1.8: “The optional features listed in table 6.1.8-1 are defined for the Npcf_MBSPolicyControl API. They shall be negotiated using the extensibility mechanism defined in clause 6.6 of 3GPP TS 29.500 [4].” (case 3b463aa7604c)
+ * The features of the Npcf_MBSPolicyControl API are AreaSessPolicy (1) and 5MBS2 (2): the PCF answers the intersection of the
+ * list that the consumer sent and the list that it supports, which has 5MBS2 only when the operator configured the charging.
+ */
+static void test_3b463aa7604c_the_control_features_are_negotiated_from_the_list_of_the_consumer(void)
+{
+    cJSON *body;
+    char *id;
+
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000814") ",\"suppFeat\":\"3\"," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    body = reply_json();
+    CHECK_STR("1", jtext(body, "suppFeat"));
+    if (body) cJSON_Delete(body);
+    id = location_id();
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    ogs_free(id);
+
+    charging_on(OpenAPI_metering_method_VOLUME);
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000814") ",\"suppFeat\":\"3\"," SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    body = reply_json();
+    CHECK_STR("3", jtext(body, "suppFeat"));
+    if (body) cJSON_Delete(body);
+    id = location_id();
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    ogs_free(id);
+    config_reset();
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 6.2.8: “The optional features listed in table 6.2.8-1 are defined for the Npcf_MBSPolicyAuthorization API. They shall be negotiated using the extensibility mechanism defined in clause 6.6 of 3GPP TS 29.500 [4].” (case 7d20d0c05958)
+ * The feature of the Npcf_MBSPolicyAuthorization API is AreaSessPolicy (1) only: the answer to a list that names 5MBS2 too has
+ * AreaSessPolicy only, whatever the charging of the operator.
+ */
+static void test_7d20d0c05958_the_authorization_feature_is_area_sess_policy_only(void)
+{
+    cJSON *body;
+    char *id;
+
+    charging_on(OpenAPI_metering_method_VOLUME);
+    id = wire_context("000815", ",\"suppFeat\":\"3\"");
+    body = reply_json();
+    CHECK_STR("1", jtext(body, "suppFeat"));
+    if (body) cJSON_Delete(body);
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL);
+    ogs_free(id);
+    config_reset();
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 5.3.2.2.2: “- if errors occur when processing the HTTP POST request, the PCF shall apply the error handling procedures specified in clause 6.2.7;” (case 66eda20a4696)
+ * TS 29.537 V19.3.0 clause 5.3.2.2.2: “- otherwise, when MBS policy authorization is not successful or the required MBS policies are not allowed, the PCF shall reject the request with an appropriate error response as specified below in this clause;” (case fc03c237b84b)
+ * The Create that is not authorized, that has invalid service information or flow descriptions that the PCF cannot handle, is
+ * rejected with the 400 or 403 status code and the ProblemDetails with the cause of the failure, and no context is created
+ * for the session.
+ */
+static void test_66eda20a4696_fc03c237b84b_the_create_that_fails_is_rejected_with_a_problem_and_creates_no_context(void)
+{
+    char *key = session_key_of(TMGI("000816"), false, 0);
+
+    auth_call(OGS_SBI_HTTP_METHOD_POST, NULL, "{" SESSION("000816") ",\"mbsServInfo\":{\"mbsMediaComps\":{\"2\":{\"mbsMedCompNum\":1," FLOW
+            ",\"mbsMediaInfo\":{\"mbsMedType\":\"AUDIO\"}}}}}");
+    check_problem(OGS_SBI_HTTP_STATUS_BAD_REQUEST, "INVALID_MBS_SERVICE_INFO");
+    auth_call(OGS_SBI_HTTP_METHOD_POST, NULL, "{" SESSION("000816") ",\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,"
+            "\"mbsFlowDescs\":[\"deny in 17 from any to any\"],\"mbsMediaInfo\":{\"mbsMedType\":\"AUDIO\"}}}}}");
+    check_problem(OGS_SBI_HTTP_STATUS_BAD_REQUEST, "FILTER_RESTRICTIONS_NOT_RESPECTED");
+    pcf_mbs_config()->max_bitrate = 1000000;
+    auth_call(OGS_SBI_HTTP_METHOD_POST, NULL, "{" SESSION("000816") "," SERV_INFO(AUDIO_COMP(1, "2 Mbps")) "}");
+    check_problem(OGS_SBI_HTTP_STATUS_FORBIDDEN, "MBS_SERVICE_INFO_NOT_AUTHORIZED");
+    config_reset();
+
+    CHECK(pcf_mbs_authorized_decision(key) == NULL);
+    CHECK(!pcf_mbs_session_in_use(key));
+    ogs_free(key);
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 5.3.2.4.2: “If errors occur when processing the HTTP DELETE request, the PCF shall apply the error handling procedures specified in clause 6.2.7.” (case 5c6cae52479a)
+ * A deletion that fails, of a context that the PCF does not hold, is the 404 status code with the ProblemDetails (cause
+ * MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND), and it changes nothing of the other contexts.
+ */
+static void test_5c6cae52479a_the_delete_that_fails_is_answered_with_the_problem_details(void)
+{
+    char *kept = wire_context("000817", "");
+    char *gone = wire_context("000818", "");
+
+    if (!kept || !gone) return;
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, gone, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, reply.status);
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, gone, NULL);
+    check_problem(OGS_SBI_HTTP_STATUS_NOT_FOUND, "MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND");
+    CHECK(pcf_mbs_appctx_find(kept) != NULL);
+    CHECK_INT(1000000, held_rate(TMGI("000817")));
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, kept, NULL);
+    ogs_free(kept);
+    ogs_free(gone);
+}
+
+/*
+ * TS 29.537 V19.3.0 Table 6.2.6.4.1-1: “ProblemDetails | 1 | Contains the details of the encountered problem, as defined in 3GPP TS 29.571 [15]. |” (case f7bc94ec092a)
+ * TS 29.537 V19.3.0 Table 6.2.6.4.1-1: “AcceptableMbsServInfo | 0..1 | Contains the MBS Service Information that can be accepted by the PCF. |” (case 09b3aaded138)
+ * TS 29.537 V19.3.0 Table 6.2.6.4.1-1: “AcceptableMbsServInfo | 0..1 | Contains the MBS Service Information that can be accepted by the PCF. |” (case 0a052b1b5c27)
+ * TS 29.537 V19.3.0 Table 6.2.6.2.4-1: “accMaxMbsBw | BitRate | C | 0..1 | Contains the maximum acceptable bandwidth. (NOTE) |” (case b68cce3e4a47)
+ * TS 29.537 V19.3.0 Table 6.2.6.2.4-1: “NOTE: When the acceptable MBS bandwidth is per MBS media component, only the "accMbsServInfo" attribute shall be present. When the acceptable MBS bandwidth applies to all the MBS media components, only the "accMaxMbsBw" attribute shall be present.” (case 9f3666cffd90)
+ * The 403 for service information that is not authorized is the MbsExtProblemDetails: the ProblemDetails (status, title and
+ * cause) and the AcceptableMbsServInfo, which here is the maximum acceptable bandwidth of the whole session (accMaxMbsBw) as the
+ * operator limits the session as a whole, and then no accMbsServInfo. The Create and the modification are answered so.
+ */
+static void test_f7bc94ec092a_09b3aaded138_0a052b1b5c27_b68cce3e4a47_9f3666cffd90_the_403_is_the_problem_details_with_the_acceptable_bandwidth(void)
+{
+    cJSON *body;
+    char *id;
+
+    pcf_mbs_config()->max_bitrate = 1000000;
+    auth_call(OGS_SBI_HTTP_METHOD_POST, NULL, "{" SESSION("000819") "," SERV_INFO(AUDIO_COMP(1, "2 Mbps")) "}");
+    check_problem(OGS_SBI_HTTP_STATUS_FORBIDDEN, "MBS_SERVICE_INFO_NOT_AUTHORIZED");
+    body = reply_json();
+    CHECK(body != NULL && jtext(body, "accMaxMbsBw") != NULL);
+    if (body && jtext(body, "accMaxMbsBw")) CHECK_INT(1000000, rate(jtext(body, "accMaxMbsBw")));
+    CHECK(body != NULL && jget(body, "accMbsServInfo") == NULL);
+    if (body) cJSON_Delete(body);
+    config_reset();
+
+    id = wire_context("000819", "");
+    if (!id) return;
+    pcf_mbs_config()->max_bitrate = 1000000;
+    auth_call(OGS_SBI_HTTP_METHOD_PATCH, id, PATCH_BW("3 Mbps"));
+    check_problem(OGS_SBI_HTTP_STATUS_FORBIDDEN, "MBS_SERVICE_INFO_NOT_AUTHORIZED");
+    body = reply_json();
+    CHECK(body != NULL && jtext(body, "accMaxMbsBw") != NULL && jget(body, "accMbsServInfo") == NULL);
+    if (body) cJSON_Delete(body);
+    config_reset();
+    CHECK_INT(1000000, held_rate(TMGI("000819")));
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL);
+    ogs_free(id);
+}
+
+/* The Update of an MBS Policy Association: what the PCF takes, rejects and answers */
+
+/*
+ * TS 29.537 V19.3.0 clause 5.2.2.3.2: “- if the MBS Policy Control Request Trigger "MBS_SESSION_UPDATE" is triggered and no updated MBS Service Information is provided, then the PCF may identify whether there are any updated MBS policies that need to be applied” (case 597556afc838)
+ * An Update with no service information is answered with the policies that the MBS Application Session Context of the AF side
+ * holds for the session now, as the difference to those of the association; when there is none, the answer has no policies.
+ */
+static void test_597556afc838_the_update_without_service_information_takes_the_policies_of_the_af_side_context(void)
+{
+    cJSON *body, *qos;
+    char *context, *id;
+
+    context = wire_context("000820", "");
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000820") "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    id = location_id();
+    body = reply_json();
+    qos = jget(jget(jget(body, "mbsPolicies"), "mbsQosDecs"), "qos-1");
+    CHECK(qos != NULL);
+    CHECK_INT(1000000, rate(jtext(qos, "mbrDl")));
+    if (body) cJSON_Delete(body);
+    if (!context || !id) return;
+
+    auth_call(OGS_SBI_HTTP_METHOD_PATCH, context, PATCH_BW("5 Mbps"));
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{\"mbsPcrts\":[\"MBS_SESSION_UPDATE\"]}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    qos = jget(jget(jget(body, "mbsPolicies"), "mbsQosDecs"), "qos-1");
+    CHECK(qos != NULL);
+    CHECK_INT(5000000, rate(jtext(qos, "mbrDl")));
+    if (body) cJSON_Delete(body);
+
+    /* nothing new on the AF side: nothing to apply */
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{\"mbsPcrts\":[\"MBS_SESSION_UPDATE\"]}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "mbsPolicies") == NULL);
+    if (body) cJSON_Delete(body);
+
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    auth_call(OGS_SBI_HTTP_METHOD_DELETE, context, NULL);
+    ogs_free(id);
+    ogs_free(context);
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 5.2.2.3.2: “- if MBS policy authorization is not successful or the required updated MBS policies, if any, are not allowed, the PCF shall reject the request with an appropriate error response as specified below in this clause;” (case 68ed4afdf987)
+ * An Update whose service information is not authorized, or whose context is denied, is rejected with the 403 status code and
+ * its cause, an Update of an association that does not exist with the 404, and the association keeps the policies that it had.
+ */
+static void test_68ed4afdf987_the_update_that_is_not_authorized_is_rejected_and_the_policies_stay(void)
+{
+    cJSON *body;
+    char *id = wire_policy("000821");
+
+    if (!id) return;
+    pcf_mbs_config()->max_bitrate = 1000000;
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{" SERV_INFO(AUDIO_COMP(1, "2 Mbps")) "}");
+    check_problem(OGS_SBI_HTTP_STATUS_FORBIDDEN, "MBS_SERVICE_INFO_NOT_AUTHORIZED");
+    config_reset();
+    pcf_mbs_config()->deny = true;
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{" SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}");
+    check_problem(OGS_SBI_HTTP_STATUS_FORBIDDEN, "MBS_POLICY_CONTEXT_DENIED");
+    config_reset();
+
+    policy_call(OGS_SBI_HTTP_METHOD_GET, id, NULL, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    CHECK_INT(1000000, rate(jtext(jget(jget(jget(body, "mbsPolicies"), "mbsQosDecs"), "qos-1"), "mbrDl")));
+    if (body) cJSON_Delete(body);
+
+    policy_call(OGS_SBI_HTTP_METHOD_POST, UNKNOWN_ID, "update", "{" SERV_INFO(AUDIO_COMP(1, "1 Mbps")) "}");
+    check_problem(OGS_SBI_HTTP_STATUS_NOT_FOUND, "MBS_POLICY_ASSOCIATION_NOT_FOUND");
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 5.2.2.3.2: “- if updated MBS Service Information is provided but is invalid, incorrect or insufficient for the PCF to perform MBS policy authorization, the PCF shall reject the request with an HTTP "400 Bad Request" response message” (case f513f6d7ec65)
+ * Updated service information that is invalid (a key of the media components that is not the number of the component),
+ * or insufficient (a component with nothing to derive its QoS from) is rejected with the 400 status code and the cause
+ * INVALID_MBS_SERVICE_INFO, and the association keeps the policies that it had.
+ */
+static void test_f513f6d7ec65_the_update_with_invalid_service_information_is_rejected_with_400(void)
+{
+    cJSON *body;
+    char *id = wire_policy("000822");
+
+    if (!id) return;
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{\"mbsServInfo\":{\"mbsMediaComps\":{\"2\":{\"mbsMedCompNum\":1," FLOW
+            ",\"mbsMediaInfo\":{\"mbsMedType\":\"AUDIO\"}}}}}");
+    check_problem(OGS_SBI_HTTP_STATUS_BAD_REQUEST, "INVALID_MBS_SERVICE_INFO");
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1," FLOW "}}}}");
+    check_problem(OGS_SBI_HTTP_STATUS_BAD_REQUEST, "INVALID_MBS_SERVICE_INFO");
+
+    policy_call(OGS_SBI_HTTP_METHOD_GET, id, NULL, NULL);
+    body = reply_json();
+    CHECK_INT(1000000, rate(jtext(jget(jget(jget(body, "mbsPolicies"), "mbsQosDecs"), "qos-1"), "mbrDl")));
+    if (body) cJSON_Delete(body);
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 5.2.2.3.2: “If the PCF determines that the received HTTP POST request needs to be redirected, the PCF shall respond with an HTTP redirect response, as specified in clause 6.10.9 of 3GPP TS 29.500 [4].” (case c7fc10fa16dd)
+ * TS 29.537 V19.3.0 clause 5.2.2.4.2: “If the PCF determines that the received HTTP DELETE request needs to be redirected, the PCF shall respond with an HTTP redirect response, as specified in clause 6.10.9 of 3GPP TS 29.500 [4].” (case 3d6a01aa7139)
+ * The redirect that the PCF determines is answered as an HTTP redirect: the 307 or the 308 status code, the Location header with
+ * the apiRoot of the PCF that serves the session, and the 3gpp-Sbi-Target-Nf-Id header with its instance. This is the answer
+ * that the service builds for any of its requests (here for the Create and for the DELETE). The cases in which the PCF
+ * determines a redirect are those of the BSF binding and of the alternative PCF that the operator names; the specification
+ * does not say more about the determination.
+ */
+static void test_c7fc10fa16dd_3d6a01aa7139_the_redirect_is_answered_as_an_http_redirect_with_location_and_target(void)
+{
+    cJSON *existing = cJSON_Parse("{\"pcfFqdn\":\"pcf2.example.org\",\"pcfId\":\"" ALT_ID "\"}");
+    pcf_mbs_answer_t answer;
+
+    CHECK(existing != NULL);
+    memset(&answer, 0, sizeof(answer));
+    answer.status = OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT;
+    answer.location = pcf_mbs_binding_api_root("https", existing);
+    answer.target_nf_id = pcf_mbs_binding_target_nf_id(existing);
+    reply_clear();
+    pcf_mbs_send_answer((ogs_sbi_stream_t *)&dummy_stream, NULL, &answer, OpenAPI_service_name_npcf_mbspolicycontrol,
+            OGS_SBI_RESOURCE_NAME_MBS_POLICIES, NULL);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT, reply.status);
+    CHECK_STR("https://pcf2.example.org", reply.location);
+    CHECK_STR("nfinst=" ALT_ID, reply.target);
+
+    memset(&answer, 0, sizeof(answer));
+    answer.status = OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT;
+    answer.location = ogs_strdup("https://pcf2.example.org/npcf-mbspolicycontrol/v1/mbs-policies/" UNKNOWN_ID);
+    answer.target_nf_id = ogs_strdup("nfinst=" ALT_ID);
+    reply_clear();
+    pcf_mbs_send_answer((ogs_sbi_stream_t *)&dummy_stream, NULL, &answer, OpenAPI_service_name_npcf_mbspolicycontrol,
+            OGS_SBI_RESOURCE_NAME_MBS_POLICIES, UNKNOWN_ID);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT, reply.status);
+    CHECK_STR("https://pcf2.example.org/npcf-mbspolicycontrol/v1/mbs-policies/" UNKNOWN_ID, reply.location);
+    CHECK_STR("nfinst=" ALT_ID, reply.target);
+    if (existing) cJSON_Delete(existing);
+}
+
+/*
+ * TS 29.537 V19.3.0 clause 5.2.2.3.2: “- if MBS error reporting is present in the request and contains a set of MBS Policy Decision installation and/or enforcement failure(s), the PCF may take it into account when deriving the required updated MBS policies as specified in clause 5.2.4.1;” (case 7412f4283890)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.12-1: “mbsPccRuleIds | array(string) | C | 1..N | Contains the identifier(s) of the affected MBS PCC rule(s). This attribute shall be present if the reported failure is related to the MBS PCC rule(s) installation. (NOTE) |” (case 31dc1fcbd3e1)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.12-1: “failureCode | MbsFailureCode | C | 0..1 | Indicates the reason of the failure of the MBS Policy Decision or the MBS PCC rule(s) identified by the "mbsPccRuleIds" attribute. This attribute shall be present when available. (NOTE) |” (case 6f3cefa54659)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.12-1: “mbsPccRuleStatus | MbsPccRuleStatus | C | 0..1 | Indicates the status of the MBS PCC rule(s) identified by the "mbsPccRuleIds" attribute. This attribute shall be present only if the "mbsPccRuleIds" attribute is present. |” (case c7b38a131706)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.12-1: “NOTE: If the reported failure is due to MBS Policy Decision failure, then the "mbsPccRuleIds" attribute shall not be present and the "failureCode" attribute indicates the appropriate failure cause illustrating the MBS Policy Decision failure that occurred.” (case f28e823a6c65)
+ * The PCF takes the error report of an Update into account: the failure code of a report selects the action that the operator
+ * configured for it (here to provision the rules again), the rules that the report names (mbsPccRuleIds) are the ones that
+ * it acts on, a report of a failure of the decision as a whole (no rule ids) reaches all the rules, a report whose failure
+ * code has no action, or that has no failure code, changes nothing, and so does one that names a rule that the policy does not
+ * hold. The PCF takes the status of a rule in its stride: the specification leaves what to do with it to the PCF.
+ */
+static void test_7412f4283890_31dc1fcbd3e1_6f3cefa54659_c7b38a131706_f28e823a6c65_the_error_report_is_acted_on_by_failure_code_and_rule_ids(void)
+{
+    cJSON *body, *rules;
+    char *id;
+
+    pcf_mbs_config()->failure_action[OpenAPI_mbs_failure_code_RESOURCE_ALLOCATION_FAILURE] = PCF_MBS_FAILURE_REINSTALL;
+    policy_call(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "{" SESSION("000826") "," SERV_INFO(AUDIO_COMP(1, "1 Mbps") "," VIDEO_COMP(2, "4 Mbps")) "}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, reply.status);
+    id = location_id();
+    if (!id) return;
+
+    /* the rule that the report names, with its status, is provisioned again, and the other is left alone */
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{\"mbsErrorReport\":{\"mbsReports\":[{\"failureCode\":\"RESOURCE_ALLOCATION_FAILURE\","
+            "\"mbsPccRuleIds\":[\"rule-2\"],\"mbsPccRuleStatus\":\"INACTIVE\"}]}}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    rules = jget(jget(body, "mbsPolicies"), "mbsPccRules");
+    CHECK(rules != NULL && jget(rules, "rule-2") != NULL && jget(rules, "rule-1") == NULL);
+    if (body) cJSON_Delete(body);
+
+    /* a failure of the decision as a whole names no rule and reaches all of them */
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{\"mbsErrorReport\":{\"mbsReports\":[{\"failureCode\":\"RESOURCE_ALLOCATION_FAILURE\"}]}}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    rules = jget(jget(body, "mbsPolicies"), "mbsPccRules");
+    CHECK(rules != NULL && jget(rules, "rule-1") != NULL && jget(rules, "rule-2") != NULL);
+    if (body) cJSON_Delete(body);
+
+    /* a failure code with no action, a report with no failure code, and a rule that is not held: nothing changes */
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{\"mbsErrorReport\":{\"mbsReports\":[{\"failureCode\":\"NF_MALFUNCTION\","
+            "\"mbsPccRuleIds\":[\"rule-2\"]}]}}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "mbsPolicies") == NULL);
+    if (body) cJSON_Delete(body);
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{\"mbsErrorReport\":{\"mbsReports\":[{\"mbsPccRuleIds\":[\"rule-2\"],"
+            "\"mbsPccRuleStatus\":\"INACTIVE\"}]}}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "mbsPolicies") == NULL);
+    if (body) cJSON_Delete(body);
+    policy_call(OGS_SBI_HTTP_METHOD_POST, id, "update", "{\"mbsErrorReport\":{\"mbsReports\":[{\"failureCode\":\"RESOURCE_ALLOCATION_FAILURE\","
+            "\"mbsPccRuleIds\":[\"rule-9\"]}]}}");
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, reply.status);
+    body = reply_json();
+    CHECK(body != NULL && jget(body, "mbsPolicies") == NULL);
+    if (body) cJSON_Delete(body);
+
+    policy_call(OGS_SBI_HTTP_METHOD_DELETE, id, NULL, NULL);
+    ogs_free(id);
+    config_reset();
+}
+
 int main(void)
 {
     char dir[] = "/tmp/pcf-mbs-rows-test-XXXXXX";
@@ -1869,7 +3692,7 @@ int main(void)
     test_df52f9742809_the_5qi_keeps_the_originally_assigned_value_when_a_flow_is_removed();
     test_4cf0e1dbf1e7_the_5qi_of_an_added_flow_takes_the_existing_flows_into_account();
     test_f4ec926f1f0d_the_rule_has_the_qos_of_its_service_data_flows();
-    test_27b9fd05e9db_the_maximum_bitrate_is_the_mbr_dl_of_the_qos_decision();
+    test_27b9fd05e9db_e9a9b5eb8260_the_maximum_bitrate_is_the_mbr_dl_of_the_qos_decision();
     test_587340f0c086_the_create_with_service_information_is_authorized_within_the_udr_data();
     test_7376cb61dc73_the_create_with_an_error_is_answered_with_the_problem_details();
     test_a4327059b63a_the_create_that_is_not_authorized_or_not_allowed_is_rejected();
@@ -1880,6 +3703,51 @@ int main(void)
     test_16644bed0caf_the_modification_with_an_error_is_answered_with_the_problem_details();
     test_326a888e0d77_the_deletion_with_an_error_is_answered_with_the_problem_details();
     test_c44dce5802f4_the_registration_at_the_bsf_is_the_pcf_mbs_binding();
+
+    test_941b53207a03_096959089a7a_the_averaging_window_is_in_the_qos_decision();
+    test_acb8aee26fc9_1b71e20a1d04_the_max_data_burst_volume_is_in_the_qos_decision();
+    test_dcda2e1d4bad_9dc0bc98be4a_the_priority_level_is_in_the_qos_decision();
+    test_de88d12ad7b0_ad4a74bf0893_the_guaranteed_bitrate_is_in_the_qos_decision_of_a_gbr_5qi();
+    test_b1105485617c_b6f98c17029c_the_precedence_is_the_number_of_the_media_component();
+    test_b5d8537d2991_f1fd7920f58c_869bfb67e526_the_rule_id_is_unique_and_is_the_map_key();
+    test_987c320e6a85_1a56bde1a9e7_the_qos_decision_id_is_unique_and_is_the_map_key();
+    test_d7dba46d3727_c41d5548681f_the_5qi_of_the_qos_decision_is_derived_for_its_component();
+    test_d91b07c49b8f_35d229160b4f_the_flow_template_of_the_rule_is_that_of_its_component();
+    test_b5f43b125e72_the_rule_refers_to_its_qos_decision();
+    test_c042cf412447_the_qos_decision_has_the_arp();
+    test_d31d9090c11e_the_authorized_session_ambr_is_sent_again_only_when_it_changed();
+    test_ea9f28054a95_the_charging_data_is_not_removed_once_it_is_provisioned();
+    test_d820e1722b4a_the_update_provisions_what_is_new_or_changed_and_removes_with_null();
+    test_04feb13b99da_20d15c893e5c_9f4ba59490f4_the_requests_need_no_query_parameter();
+    test_0bf94a61f9ff_the_201_has_the_location_of_the_new_policy();
+    test_1f7ce1929fdc_98459236ee60_4d661251d302_b2af6039e028_98159be45a89_the_201_body_is_the_mbs_policy_data();
+    test_4f7926d630bc_a1f711be688a_the_post_without_its_body_is_refused_with_error_input_parameters();
+    test_bbcbf6ead5d9_ba4c37b6f6b7_the_errors_of_a_post_are_problem_details();
+    test_d6e5eb6acdd7_the_403_carries_the_acceptable_service_information();
+    test_e4803224de41_82f0ef2c284f_9aec2662b3ca_the_delete_answers_204_without_body_or_404_with_problem_details();
+    test_4d3f73546a28_ca888bdd5a50_the_get_answers_the_policy_data_or_a_problem_or_a_redirect();
+    test_df09011644b3_e569ad9bcc59_the_update_answers_200_with_the_policy_data_delta();
+    test_7fadbae3253b_the_update_operation_is_served_at_the_update_path_of_the_individual_policy();
+    test_ae5ac0a44d2e_a31bdaca6bdc_f627f2180f9c_22e80fea95c9_b79906fceb4b_the_collection_of_policies_is_served_at_mbs_policies();
+    test_8f1ed62fa0bf_25f7dfdd7b46_126830fbba4e_b2023df9d51f_d503ff71263d_the_individual_policy_is_served_at_its_id();
+    test_0eb130b21f5a_0f5d938a2071_2b43174da517_f42b7271ade5_the_requests_need_no_query_parameter();
+    test_330498aada5c_c712129f6715_504409a18910_ba46811336bc_the_operations_take_and_answer_their_data_structures();
+    test_b012c190d960_4a90e6e7121e_the_collection_of_contexts_is_served_at_contexts();
+    test_f2c0d57fda4a_6f299dac9fba_the_individual_context_is_served_at_its_id();
+    test_60a233256ddb_the_context_is_that_of_the_session_of_its_mbs_session_id();
+    test_1a927ecbbf84_the_contact_pcf_indication_is_in_the_answer_to_an_update_only();
+    test_a31c2332c26b_a5221eb0fa19_the_request_for_a_location_dependent_session_gets_an_area_session_policy_id();
+    test_7234fbdea372_the_area_session_policy_id_of_an_association_names_its_session();
+    test_3b463aa7604c_the_control_features_are_negotiated_from_the_list_of_the_consumer();
+    test_7d20d0c05958_the_authorization_feature_is_area_sess_policy_only();
+    test_66eda20a4696_fc03c237b84b_the_create_that_fails_is_rejected_with_a_problem_and_creates_no_context();
+    test_5c6cae52479a_the_delete_that_fails_is_answered_with_the_problem_details();
+    test_f7bc94ec092a_09b3aaded138_0a052b1b5c27_b68cce3e4a47_9f3666cffd90_the_403_is_the_problem_details_with_the_acceptable_bandwidth();
+    test_597556afc838_the_update_without_service_information_takes_the_policies_of_the_af_side_context();
+    test_68ed4afdf987_the_update_that_is_not_authorized_is_rejected_and_the_policies_stay();
+    test_f513f6d7ec65_the_update_with_invalid_service_information_is_rejected_with_400();
+    test_c7fc10fa16dd_3d6a01aa7139_the_redirect_is_answered_as_an_http_redirect_with_location_and_target();
+    test_7412f4283890_31dc1fcbd3e1_6f3cefa54659_c7b38a131706_f28e823a6c65_the_error_report_is_acted_on_by_failure_code_and_rule_ids();
 
     reply_clear();
     ogs_sbi_message_final();

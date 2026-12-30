@@ -584,7 +584,10 @@ static void decision_add_comp(OpenAPI_mbs_policy_decision_t *decision, const com
     rule->mbs_pcc_rule_id = ogs_strdup(id);
     rule->mbs_dl_ip_flow_info = flows;
     rule->is_precedence = true;
-    rule->precedence = qos->num;
+    /* The precedence is the number of the media component, kept in the range that the attribute has: a component number above 255
+     * gets 255, the lowest precedence.
+     * Basis: TS 29.537 V19.3.0 clause 6.1.6.2.7: "It includes an integer value in the range of 0 to 255 (decimal)." */
+    rule->precedence = qos->num > 255 ? 255 : qos->num;
     rule->ref_mbs_qos_dec = refs;
     OpenAPI_list_add(decision->mbs_pcc_rules, OpenAPI_map_create(ogs_strdup(id), rule));
 }

@@ -143,8 +143,11 @@ static bool no_pcrts(const pcf_mbs_answer_t *answer)
 
 /*
  * TS 29.537 V19.4.0 clause 5.2.3.2.5: “The PCF may provision one or more MBS Policy Control Request Triggers(s) to the NF service consumer (MB-SMF). In order to do so, the PCF shall include the "mbsPcrts" attribute containing one or more MBS Policy Control Request Triggers(s) within the MbsPolicyDecision data structure.” (cases f4c11585093f, 939ed49bdd38)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.3-1: “mbsPcrts | array(MbsPcrt) | O | 1..N | The MBS Policy Control Request Triggers(s) that the PCF requests to subscribe to. |” (case 40f92f7c71fb)
+ * The PCF subscribes the triggers of the operator in the mbsPcrts attribute of the decision (one or more of them), and the answer
+ * that has none when the operator set none.
  */
-static void test_triggers_provisioned_in_the_decision_f4c11585093f(void)
+static void test_40f92f7c71fb_triggers_provisioned_in_the_decision_f4c11585093f(void)
 {
     pcf_mbs_config_t *config = pcf_mbs_config();
     pcf_mbs_answer_t answer;
@@ -353,7 +356,7 @@ int main(void)
     ogs_log_install_domain(&__ogs_sbi_domain, "sbi", OGS_LOG_ERROR);
     ogs_sbi_message_init(32, 32);
 
-    test_triggers_provisioned_in_the_decision_f4c11585093f();
+    test_40f92f7c71fb_triggers_provisioned_in_the_decision_f4c11585093f();
     test_triggers_combine_with_preconfigured_ones_3e802a64af25();
     test_triggers_updated_and_removed_bc05838ce4d6();
     test_triggers_configuration();
