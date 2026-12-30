@@ -287,7 +287,7 @@ def t_05ff793c3650_1a50608a5ece_c1b72e761385_N19mb_data_is_replicated_to_all_ass
 # A packet that the UPF forwards from one data forwarding tunnel to the next (the PDR has the Access as source and the FAR the Access
 # as destination) has the DL MBS QFI Sequence Number of the packet it received, as the packet of the individual delivery has it.
 @test
-def t_8ace1c90c4a7_a_data_forwarding_tunnel_keeps_the_dl_mbs_qfi_sequence_number():
+def t_8ace1c90c4a7_6e1a524bd29e_a_data_forwarding_tunnel_keeps_the_dl_mbs_qfi_sequence_number():
     peer, = peers('127.0.0.44')
     try:
         r = H.U.establish(smf_request(0xa0f1, dl_pdr(1, None, src_if=0), fwd_far(1, '127.0.0.44', 0x4444)))

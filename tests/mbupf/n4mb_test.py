@@ -629,7 +629,7 @@ S6 = bytes.fromhex('20010db8000000000000000000000001')
 
 
 @test
-def t_U03_12_U03_13_ipv6_addressing():
+def t_f23c7b4bac3d_U03_12_U03_13_ipv6_addressing():
     s = accepted(U.establish(mc_request(0x7001, b'\x01' + G6, b'\x01' + S6)), 'IPv6 group and source')
     assert 'destination [ff3e::1234] source [2001:db8::1]' in U.log_text(), 'IPv6 addressing not read'
     U.delete(s)
@@ -673,7 +673,7 @@ def t_U03_12_U03_13_invalid_addressing():
 
 
 @test
-def t_U03_16_U03_17_traffic_endpoint_addressing():
+def t_ccd1e3ec6453_U03_16_U03_17_traffic_endpoint_addressing():
     s = accepted(U.establish(mc_request(0x7031, b'\x01' + G6, b'\x01' + S6, te_id=9)), 'addressing in the Create Traffic Endpoint')
     assert 'destination [ff3e::1234] source [2001:db8::1]' in U.log_text(), 'Traffic Endpoint addressing not read'
     U.delete(s)
@@ -849,7 +849,7 @@ def t_U03_15_source_ip_address_is_mandatory_on_n4mb():
 
 
 @test
-def t_U03_14_range_and_any_flags():
+def t_5b269396c22f_6df3a3e695ab_U03_14_range_and_any_flags():
     # R: the group range 232.1.1.1 to 232.1.1.9
     s, group = data_session(0x9021, b'\x06' + socket.inet_aton('232.1.1.1') + socket.inet_aton('232.1.1.9'), None)
     lst = N3mbListener(group)
@@ -1255,7 +1255,7 @@ def c_teid_of(r):
 
 
 @test
-def t_704382553e9c_2dc2535d7a22_U12_6_U12_8_gpdu_header_and_pdu_session_container():
+def t_704382553e9c_2dc2535d7a22_6e1a524bd29e_6b6e6cc464c5_U12_6_U12_8_gpdu_header_and_pdu_session_container():
     r = U.establish(mc_request(0xe001, b'\x02' + V4G, None))
     s = accepted(r, 'session')
     lst = N3mbListener(mc_group_of(r))
@@ -1734,7 +1734,7 @@ def smreq_flags(v):
 
 
 @test
-def t_U08_7_deteid_deletes_all_provisioned_f_teids():
+def t_6f3dc43a269c_U08_7_deteid_deletes_all_provisioned_f_teids():
     r, s = drop_session(0xe401)
     peers = [GtpuPeer('127.0.0.41'), GtpuPeer('127.0.0.42')]
     try:
@@ -3384,7 +3384,7 @@ T_REPORT_TYPE, T_DLDR, T_UP_INACT = 39, 83, 117
 
 
 @test
-def t_downlink_data_report_of_a_buffering_far_that_notifies():
+def t_c1ef63edf866_downlink_data_report_of_a_buffering_far_that_notifies():
     """TS 29.244 cl. 5.2.3: "When instructed to buffer and notify the CP function about the arrival of a DL packet, the UP function shall notify
     the CP function, when it receives a first downlink packet for each QoS flow for a given FAR (in 5GC), by sending a PFCP Session Report
     Request including a Downlink Data Report IE identifying the PDR(s) for which downlink packets have been received" (BUFF with NOCP)."""
@@ -3442,7 +3442,7 @@ def t_downlink_data_report_of_a_buffering_far_that_notifies():
 
 
 @test
-def t_user_plane_inactivity_is_reported_once_and_follows_updates():
+def t_f4771c5c6745_user_plane_inactivity_is_reported_once_and_follows_updates():
     """TS 29.244 cl. 5.11.2: "the UP function shall monitor the user plane activity of the PFCP session and report any user plane inactivity
     exceeding the duration indicated by this IE by sending a PFCP Session Report Request with the Report Type set to UPIR"; "After sending the
     User Plane Inactivity Report, the UP function shall stop monitoring"; an updated timer is used at once, and reported at once if exceeded."""
@@ -3997,7 +3997,7 @@ def upfd_refuses(n3mb):
 
 
 @test
-def t_N3mb_low_layer_ssm_group_range():
+def t_317a354d69e4_N3mb_low_layer_ssm_group_range():
     """TS 29.281 clause 4.2.6.2: the destination of the N3mb G-PDUs "shall be an address in the multicast address range as
     specified in IETF RFC 4607" (232.0.0.0/8). The group comes from upf.mbs.n3mb.llssm, 232.0.0.4 by default; a base
     outside 232/8 is a configuration error."""
@@ -4028,12 +4028,41 @@ def t_N3mb_ttl():
         U.restart()
 
 
+# TS 29.281 V19.2.0 clause 7.1: "- because of the point-to-multipoint characteristics of IP Multicast Distribution, the path management messages Echo Request and Echo Response, the tunnel management message Error Indication, the message Supported Extension Headers Notification and the message End Marker shall not be used."
+# What the MB-UPF puts on the N3mb group in the whole life of a session (set up, forwarding, dropping, forwarding again, deleted) is G-PDUs
+# only: none of the message types 1 (Echo Request), 2 (Echo Response), 26 (Error Indication), 31 (Supported Extension Headers
+# Notification) and 254 (End Marker) is on the group. The path management of the unicast peers is configured off the multicast path (see
+# t_gtpu_path_management_is_off_unless_configured_and_for_multicast_only).
+@test
+def t_131eab136dba_the_group_of_a_session_sees_g_pdus_only_from_the_setup_to_the_deletion():
+    s, group = data_session(0xf891, b'\x02' + V4G, b'\x02' + socket.inet_aton('10.46.0.1'))
+    lst = N3mbListener(group)
+    seen = []
+    try:
+        for _ in range(3):
+            send_multicast('10.46.0.1', '232.1.1.1')
+        seen += lst.packets()
+        assert inner_payload_seen(seen), 'no data on the group'
+        assert modify(s, update_far(apply=APPLY_DROP))
+        send_multicast('10.46.0.1', '232.1.1.1')
+        assert modify(s, update_far(apply=APPLY_FSSM))
+        send_multicast('10.46.0.1', '232.1.1.1')
+        seen += lst.packets()
+        U.delete(s)
+        seen += lst.packets()
+    finally:
+        lst.close()
+    types = sorted({p[1] for p in seen})
+    assert types == [255], 'message types %s on the group, G-PDU (255) only expected' % types
+    assert not [p for p in seen if p[1] in (1, 2, 26, 31, 254)]
+
+
 # TS 29.244 V19.6.0 clause 5.34.2.1A: “- PLLSSM (Provide Low Layer Source Specific Multicast address) flag in the MBS Session N4mb Control Information IE in the PFCP Session Establishment Request. If set, the MB-UPF shall provide a LLSSM address and a GTP-U Common Tunnel EndPoint Identifier (C-TEID) to the MB-SMF.”
 # TS 29.244 V19.6.0 clause 8.2.208: “- Bit 1 – PLLSSM (Provide Lower Layer SSM): if this bit is set to "1", it indicates that the MB-UPF shall allocate a lower layer SSM (i.e. multicast destination address and related source IP address) and a GTP-U Common Tunnel EndPoint Identifier (C-TEID) in the Multicast Transport Address IE. See clause 5.34.2.2.”
 # With bit 1 of the MBSN4mbReq-Flags set the response has the Multicast Transport Information (C-TEID, a multicast destination address of 232/8 and
 # the source address, one of the GTP-U addresses of the MB-UPF); without it the response has none.
 @test
-def t_376ab0432e53_4d9957743738_906914f55cfc_421daf9485d9_pllssm_gives_the_low_layer_ssm_and_the_c_teid():
+def t_376ab0432e53_4d9957743738_906914f55cfc_421daf9485d9_22d8f7f2d949_7f508e2ffbdf_pllssm_gives_the_low_layer_ssm_and_the_c_teid():
     r = U.establish(mc_request(0xe801, b'\x02' + V4G, None, flags=0x01))
     s = accepted(r, 'PLLSSM set')
     try:

@@ -214,7 +214,7 @@ done:
  * TS 29.244 V19.6.0 clause 7.5.2.2: “Several IEs with the same IE type may be present to represent multiple IP multicast flows.”
  * TS 29.244 V19.6.0 clause 7.5.2.2: “Several IEs with the same IE type may be present to represent multiple source specific addresses.”
  */
-static void test_aea01910ad81_several_ip_multicast_addressing_info_in_a_create_pdr_are_all_kept(void)
+static void test_aea01910ad81_5b269396c22f_6df3a3e695ab_several_ip_multicast_addressing_info_in_a_create_pdr_are_all_kept(void)
 {
     ogs_pfcp_sess_t sender, receiver;
     ogs_pfcp_pdr_t *pdr, *received;
@@ -433,7 +433,7 @@ int main(void)
     }
 
     test_149981b85376_47f136f57bf0_the_update_pdr_stores_the_ip_multicast_addressing_info();
-    test_aea01910ad81_several_ip_multicast_addressing_info_in_a_create_pdr_are_all_kept();
+    test_aea01910ad81_5b269396c22f_6df3a3e695ab_several_ip_multicast_addressing_info_in_a_create_pdr_are_all_kept();
     test_aea01910ad81_the_update_pdr_with_several_flows_replaces_all_the_flows_of_the_pdr();
     test_aea01910ad81_an_ip_multicast_address_that_is_not_valid_is_refused();
 
