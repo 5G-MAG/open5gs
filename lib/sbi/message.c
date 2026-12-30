@@ -1145,6 +1145,9 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
         if (discovery_option->requester_nf_instance_fqdn)
             ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_REQUESTER_NF_INSTANCE_FQDN,
                     discovery_option->requester_nf_instance_fqdn);
+        if (discovery_option->nef_id)
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_NEF_ID,
+                    discovery_option->nef_id);
         if (discovery_option->num_of_requester_snssais) {
             char *v = ogs_sbi_discovery_option_build_snssai_array_ext(
                     discovery_option->requester_snssais, discovery_option->requester_snssais_ext,
@@ -1943,6 +1946,12 @@ int ogs_sbi_parse_request(
             char *v = ogs_hash_this_val(hi);
             if (v) {
                 ogs_sbi_discovery_option_set_hnrf_uri(discovery_option, v);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_NEF_ID)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                ogs_sbi_discovery_option_set_nef_id(discovery_option, v);
                 discovery_option_presence = true;
             }
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_REQUESTER_NF_INSTANCE_FQDN)) {
@@ -5862,6 +5871,8 @@ void ogs_sbi_discovery_option_free(
         ogs_free(discovery_option->hnrf_uri);
     if (discovery_option->requester_nf_instance_fqdn)
         ogs_free(discovery_option->requester_nf_instance_fqdn);
+    if (discovery_option->nef_id)
+        ogs_free(discovery_option->nef_id);
 
     if (discovery_option->required_pfcp_features)
         ogs_free(discovery_option->required_pfcp_features);
@@ -6985,6 +6996,18 @@ void ogs_sbi_discovery_option_set_requester_nf_instance_fqdn(
         ogs_free(discovery_option->requester_nf_instance_fqdn);
     discovery_option->requester_nf_instance_fqdn = ogs_strdup(fqdn);
     ogs_assert(discovery_option->requester_nf_instance_fqdn);
+}
+
+void ogs_sbi_discovery_option_set_nef_id(
+        ogs_sbi_discovery_option_t *discovery_option, const char *nef_id)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(nef_id);
+
+    if (discovery_option->nef_id)
+        ogs_free(discovery_option->nef_id);
+    discovery_option->nef_id = ogs_strdup(nef_id);
+    ogs_assert(discovery_option->nef_id);
 }
 
 void ogs_sbi_discovery_option_add_requester_snssais(

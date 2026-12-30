@@ -2160,6 +2160,9 @@ void ogs_sbi_nf_info_remove(ogs_list_t *list, ogs_sbi_nf_info_t *nf_info)
     case OpenAPI_nf_type_MFAF:
         nf_info->tai_scope.num_of_nr_tai = 0;
         nf_info->tai_scope.num_of_nr_tai_range = 0;
+        if (nf_info->tai_scope.nef_id)
+            ogs_free(nf_info->tai_scope.nef_id);
+        nf_info->tai_scope.nef_id = NULL;
         break;
     case OpenAPI_nf_type_SCP:
         scp_info_free(&nf_info->scp);
@@ -3035,6 +3038,19 @@ static bool tai_list_is_matched(
     return true;
 }
 
+/* The NF instance is an NEF with that NEF ID in its NefInfo */
+static bool nf_instance_has_nef_id(ogs_sbi_nf_instance_t *nf_instance, const char *nef_id)
+{
+    ogs_sbi_nf_info_t *nf_info = NULL;
+
+    ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
+        if (nf_info->nf_type == OpenAPI_nf_type_NEF && nf_info->tai_scope.nef_id &&
+                strcmp(nf_info->tai_scope.nef_id, nef_id) == 0)
+            return true;
+    }
+    return false;
+}
+
 /* The NF instance is a combined SMF/PGW-C: one of its SmfInfo has the pgwFqdn */
 static bool nf_instance_is_combined_smf_pgw(ogs_sbi_nf_instance_t *nf_instance)
 {
@@ -3272,6 +3288,14 @@ bool ogs_sbi_discovery_option_is_matched(
 
     if (discovery_option->num_of_tai_list &&
         tai_list_is_matched(nf_instance, discovery_option) == false)
+        return false;
+
+    /*
+     * Why: the requester looks for the NEF that has the NEF ID it gave; an NEF without that NEF ID in its NefInfo is not the one.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+     */
+    if (discovery_option->nef_id &&
+        nf_instance_has_nef_id(nf_instance, discovery_option->nef_id) == false)
         return false;
 
     if (nf_instance->nf_type == OpenAPI_nf_type_NRF &&

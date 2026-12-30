@@ -1348,6 +1348,9 @@ static void build_default_discovery_parameter(
         if (discovery_option->requester_nf_instance_fqdn)
             ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_NF_INSTANCE_FQDN,
                     discovery_option->requester_nf_instance_fqdn);
+        if (discovery_option->nef_id)
+            ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_NEF_ID,
+                    discovery_option->nef_id);
         if (discovery_option->num_of_requester_snssais) {
             char *v = ogs_sbi_discovery_option_build_snssai_array_ext(
                     discovery_option->requester_snssais, discovery_option->requester_snssais_ext,

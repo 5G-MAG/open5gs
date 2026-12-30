@@ -1661,6 +1661,68 @@ static void test_88abee9def38_a_replacement_of_the_profile_notifies_the_subscrib
     ogs_sbi_nf_instance_remove_all();
 }
 
+/*
+ * An NEF that supports the NIDD service registers its NEF ID in its NefInfo, and a requester that looks for the NEF with a NEF ID (nef-id)
+ * is given the NEFs with that NEF ID: the SMF discovers the anchor NEF for NIDD with the SCEF ID that it received from EPS.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.48: “This IE shall be present and contain the NEF ID of the NEF if NIDD service is supported.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “When present, this IE shall contain the NEF ID of the NEF to be discovered.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “During EPS to 5GS idle mobility procedure, the Requester NF (i.e. SMF) discovers the anchor NEF for NIDD using the SCEF ID received from EPS as the value of the NEF ID, as specified in clause 4.11.1.3.3 of TS 23.502 [3].”
+ */
+static void test_bcd1f5dbe768_the_nrf_returns_the_nef_with_the_nef_id_of_the_query(void)
+{
+    ogs_sbi_discovery_option_t *option;
+
+    register_json('a', OpenAPI_nf_type_NEF, ",\"nefInfo\":{\"nefId\":\"scef-1.example.net\"}");
+    register_json('b', OpenAPI_nf_type_NEF, ",\"nefInfo\":{\"nefId\":\"scef-2.example.net\",\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000001\"}]}");
+    register_json('c', OpenAPI_nf_type_NEF, "");
+    register_json('d', OpenAPI_nf_type_NEF, ",\"nefInfo\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000001\"}]}");
+
+    /* no nef-id: every NEF */
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("abcd", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* the consumer sets it, builds the query, the NRF parses the query: the NEF with that NEF ID, and no other */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_nef_id(option, "scef-1.example.net");
+    CHECK_STR("a", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_nef_id(option, "scef-2.example.net");
+    CHECK_STR("b", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_nef_id(option, "scef-3.example.net");
+    CHECK_STR("", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* the NEF ID is held together with the other parameters of the query */
+    {
+        ogs_5gs_tai_t served, not_served;
+
+        memset(&served, 0, sizeof(served));
+        memset(&not_served, 0, sizeof(not_served));
+        served.plmn_id = plmn(1, 1);
+        served.tac.v = 1;
+        not_served.plmn_id = plmn(1, 1);
+        not_served.tac.v = 2;
+
+        option = ogs_sbi_discovery_option_new();
+        ogs_sbi_discovery_option_set_nef_id(option, "scef-2.example.net");
+        ogs_sbi_discovery_option_add_tai_list(option, &served);
+        CHECK_STR("b", discover(OpenAPI_nf_type_NEF, option));
+        ogs_sbi_discovery_option_free(option);
+        option = ogs_sbi_discovery_option_new();
+        ogs_sbi_discovery_option_set_nef_id(option, "scef-2.example.net");
+        ogs_sbi_discovery_option_add_tai_list(option, &not_served);
+        CHECK_STR("", discover(OpenAPI_nf_type_NEF, option));
+        ogs_sbi_discovery_option_free(option);
+    }
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -1684,6 +1746,7 @@ int main(void)
     test_88abee9def38_the_profile_of_a_notification_has_no_authorization_attributes();
     test_88abee9def38_a_change_that_makes_an_nf_start_or_stop_being_authorized_for_a_subscriber_is_notified();
     test_88abee9def38_a_replacement_of_the_profile_notifies_the_subscribers_that_start_or_stop_being_authorized();
+    test_bcd1f5dbe768_the_nrf_returns_the_nef_with_the_nef_id_of_the_query();
 
     forget_answer();
     forget_sent();

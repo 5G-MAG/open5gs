@@ -400,6 +400,8 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_REQUESTER_PLMN_LIST
 #define OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_NF_INSTANCE_FQDN  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_REQUESTER_NF_INSTANCE_FQDN
+#define OGS_SBI_CUSTOM_DISCOVERY_NEF_ID  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_NEF_ID
 #define OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_SNSSAIS  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_REQUESTER_SNSSAIS
 #define OGS_SBI_CUSTOM_DISCOVERY_PLMN_SPECIFIC_SNSSAI_LIST  \
@@ -478,6 +480,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_TARGET_PLMN_LIST              "target-plmn-list"
 #define OGS_SBI_PARAM_REQUESTER_PLMN_LIST           "requester-plmn-list"
 #define OGS_SBI_PARAM_REQUESTER_NF_INSTANCE_FQDN   "requester-nf-instance-fqdn"
+#define OGS_SBI_PARAM_NEF_ID                        "nef-id"
 #define OGS_SBI_PARAM_REQUESTER_SNSSAIS             "requester-snssais"
 #define OGS_SBI_PARAM_PLMN_SPECIFIC_SNSSAI_LIST     "plmn-specific-snssai-list"
 #define OGS_SBI_PARAM_REQUESTER_PLMN_SPECIFIC_SNSSAI_LIST \
@@ -721,6 +724,12 @@ typedef struct ogs_sbi_discovery_option_s {
      * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
      */
     char *requester_nf_instance_fqdn;
+
+    /*
+     * The NEF ID of the NEF to be discovered (nef-id). The target NF type is NEF.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+     */
+    char *nef_id;
     int num_of_requester_snssais;
     ogs_s_nssai_t requester_snssais[OGS_MAX_NUM_OF_SLICE];
     ogs_sbi_snssai_ext_t requester_snssais_ext[OGS_MAX_NUM_OF_SLICE];
@@ -1259,6 +1268,8 @@ int ogs_sbi_discovery_option_parse_plmn_list(
  */
 void ogs_sbi_discovery_option_set_requester_nf_instance_fqdn(
         ogs_sbi_discovery_option_t *discovery_option, const char *fqdn);
+void ogs_sbi_discovery_option_set_nef_id(
+        ogs_sbi_discovery_option_t *discovery_option, const char *nef_id);
 void ogs_sbi_discovery_option_add_requester_snssais(
         ogs_sbi_discovery_option_t *discovery_option, const ogs_s_nssai_t *s_nssai);
 void ogs_sbi_discovery_option_add_plmn_specific_snssai_list(

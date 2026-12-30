@@ -642,6 +642,9 @@ typedef struct ogs_sbi_amf_info_s {
  * which the tai-list of a discovery is held against.
  */
 typedef struct ogs_sbi_tai_scope_info_s {
+    /* the NEF ID of an NEF (nefId of its NefInfo), which a discovery with a nef-id looks for; NULL when it has none */
+    char *nef_id;
+
     int num_of_nr_tai;
     ogs_5gs_tai_t nr_tai[OGS_MAX_NUM_OF_TAI];
 

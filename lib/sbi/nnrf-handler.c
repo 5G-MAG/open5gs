@@ -501,10 +501,25 @@ bool ogs_nnrf_nfm_handle_nf_profile(
      * The TAIs that an NEF, an NWDAF, a DCCF and an MFAF serve, which the tai-list of a discovery is held against.
      * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
      */
-    if (NFProfile->nef_info &&
-            handle_tai_scope_info(nf_instance, OpenAPI_nf_type_NEF,
+    if (NFProfile->nef_info) {
+        ogs_sbi_nf_info_t *nf_info = NULL, *nef_info = NULL;
+
+        if (handle_tai_scope_info(nf_instance, OpenAPI_nf_type_NEF,
                 NFProfile->nef_info->tai_list, NFProfile->nef_info->tai_range_list) == false)
-        return false;
+            return false;
+
+        /* the NEF ID of the NEF, which a discovery with a nef-id looks for. Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.48. */
+        if (NFProfile->nef_info->nef_id) {
+            ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
+                if (nf_info->nf_type == OpenAPI_nf_type_NEF)
+                    nef_info = nf_info;
+            }
+            ogs_assert(nef_info);
+            if (nef_info->tai_scope.nef_id)
+                ogs_free(nef_info->tai_scope.nef_id);
+            nef_info->tai_scope.nef_id = ogs_strdup(NFProfile->nef_info->nef_id);
+        }
+    }
     if (NFProfile->nwdaf_info &&
             handle_tai_scope_info(nf_instance, OpenAPI_nf_type_NWDAF,
                 NFProfile->nwdaf_info->tai_list, NFProfile->nwdaf_info->tai_range_list) == false)
