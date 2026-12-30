@@ -1167,7 +1167,7 @@ static bool only_conditional_member(cJSON *report, const char *only)
  * ContextStatusNotifyReqData with the report of the event (and the correlation id of the subscription): one POST for the event, to
  * the URI that the subscription gave and not to another one.
  */
-static void test_08c7177705c8_cc9bf5e1c498_the_context_status_notify_is_a_post_to_the_notification_uri_of_the_subscription(void)
+static void test_08c7177705c8_cc9bf5e1c498_28ee368059a8_the_context_status_notify_is_a_post_to_the_notification_uri_of_the_subscription(void)
 {
     smf_mbs_sess_t *mbs_sess = new_multicast_session();
     smf_mbs_ctx_subsc_t *subsc;
@@ -1623,7 +1623,7 @@ int main(void)
     test_c044e084ef9f_the_start_time_is_that_of_the_multicast_session();
     test_26ae3332b627_the_mbs_service_area_is_present_for_a_local_mbs_session();
     test_91e045ce7a52_the_service_area_info_list_has_an_entry_for_each_area_of_a_location_dependent_session();
-    test_08c7177705c8_cc9bf5e1c498_the_context_status_notify_is_a_post_to_the_notification_uri_of_the_subscription();
+    test_08c7177705c8_cc9bf5e1c498_28ee368059a8_the_context_status_notify_is_a_post_to_the_notification_uri_of_the_subscription();
     test_77fc2a01d076_d9d0741ff5fd_each_report_has_its_event_type_and_the_time_in_utc_of_the_event();
     test_7901a6a17957_b7f064e3aeb5_8e772d35eb1a_53d5695b44de_f63608cf0d44_the_qos_info_lists_the_flows_to_add_modify_and_release();
     test_cb47efd53734_the_report_of_a_status_info_event_has_the_status_info();

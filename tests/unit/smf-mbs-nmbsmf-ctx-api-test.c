@@ -503,7 +503,7 @@ static void test_5dd1b2a32923_1635abaae8b0_7de797d30c62_bb93fcbba261_28df517a528
 - TS 29.532 V19.3.0 Table 6.2.3.7.3.2-3: "n/a | | | 204 No Content | Successful deletion"
  * The DELETE of an individual subscription ends it: 204 No Content, and the subscription is gone.
  */
-static void test_761b4ac5f0b6_a_delete_of_the_subscription_answers_204_and_ends_it(void)
+static void test_761b4ac5f0b6_4f1e10ce6e1f_a87ad67a443a_db52ed9ed387_a_delete_of_the_subscription_answers_204_and_ends_it(void)
 {
     smf_mbs_sess_t *mbs_sess = new_multicast_session();
     smf_mbs_ctx_subsc_t *subsc;
@@ -581,7 +581,7 @@ int main(void)
     test_2eace716cebd_661113dd9a63_5cd65694c1fd_the_subscribe_refusals_and_the_collection_have_the_documented_form();
     test_252ca921d000_f35a9b4b3bd1_a15c946635dc_584179b2c3d0_f6ddbf8950a6_a_one_time_subscription_with_an_immediate_report_is_not_notified_again();
     test_5dd1b2a32923_1635abaae8b0_7de797d30c62_bb93fcbba261_28df517a528b_a_patch_of_the_subscription_answers_200_with_the_updated_subscription();
-    test_761b4ac5f0b6_a_delete_of_the_subscription_answers_204_and_ends_it();
+    test_761b4ac5f0b6_4f1e10ce6e1f_a87ad67a443a_db52ed9ed387_a_delete_of_the_subscription_answers_204_and_ends_it();
     test_51bc6c2cf70b_436839373930_the_resource_uri_structure_has_the_context_subscriptions_besides_the_others();
 
     answer_clear();
