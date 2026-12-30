@@ -41,6 +41,7 @@
 #include "mbs-config.h"
 #include "mbs-qos.h"
 #include "mbs-redirect.h"
+#include "mbs-removal.h"
 #include "mbs-upf.h"
 #include "mbs-upf-group.h"
 #include "mbs-upf-nrf.h"
@@ -6250,6 +6251,7 @@ void smf_mbs_upf_remove(smf_mbs_upf_t *upf)
     ogs_assert(mbs_sess);
 
     smf_nmbsmf_mbs_upf_removed(upf);
+    smf_mbs_flow_removals_forget(upf);
     ogs_list_remove(&mbs_sess->upf_list, upf);
     smf_mbs_sess_set_first_upf(mbs_sess);
     ogs_list_for_each(&mbs_sess->amf_list, amf)
@@ -6655,7 +6657,7 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
     smf_mbs_qos_flow_t *flow = NULL, *next = NULL, *old = NULL;
     uint64_t used_qfi = 0;      /* bit q: QFI q is the QFI of a flow that stays or was added */
     uint32_t precedence = 0;
-    int num_kept = 0, num_new = 0, num_old = 0;
+    int num_kept = 0, num_new = 0, num_old = 0, tries;
     uint64_t ambr = smf_mbs_qos_flows_session_ambr(new_flows);
     ogs_pfcp_pdr_t *pdr = NULL;
 
@@ -6703,8 +6705,12 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
 
         if (flow->qfi)
             continue;
-        for (qfi = 1; qfi <= 63 && (used_qfi & ((uint64_t)1 << qfi)); qfi++)
+        /* one that no MB-UPF gives to a flow that left, if there is any */
+        for (qfi = 1; qfi <= 63 && ((used_qfi & ((uint64_t)1 << qfi)) || smf_mbs_flow_removals_have_qfi(mbs_sess, qfi)); qfi++)
             ;
+        if (qfi > 63)
+            for (qfi = 1; qfi <= 63 && (used_qfi & ((uint64_t)1 << qfi)); qfi++)
+                ;
         if (qfi > 63) {
             ogs_error("No free QFI for an MBS QoS flow");
             return false;
@@ -6738,7 +6744,16 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
     ogs_list_for_each(new_flows, flow) {
         if (flow->pdr)
             continue;
-        pdr = smf_mbs_sess_add_flow_forwarding(mbs_sess, flow, ++precedence);
+        /* TS 29.244 V19.6.0 clause 6.3.3.2: “The CP function shall not include multiple updates in a PFCP Modification Request message, e.g. Create PDR, Update PDR and Remove PDR, for the same rule identified by the Rule ID.”
+         * An MB-UPF that has not removed a rule yet does not take another one with its ID. The IDs are given in turn. */
+        for (precedence++, tries = 0;; tries++) {
+            pdr = smf_mbs_sess_add_flow_forwarding(mbs_sess, flow, precedence);
+            if (tries == 2 * OGS_MAX_NUM_OF_PDR || !smf_mbs_flow_removals_have_rules_of(mbs_sess, pdr))
+                break;
+            ogs_pfcp_far_remove(pdr->far);
+            ogs_pfcp_qer_remove(pdr->qer);
+            ogs_pfcp_pdr_remove(pdr);
+        }
         flow->pdr = pdr;
         change->added[change->num_added++] = pdr;
     }

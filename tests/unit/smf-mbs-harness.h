@@ -422,6 +422,7 @@ static int num_of_pfcp_sent = 0;
 static ogs_pfcp_node_t *association_asked_to = NULL;    /* by the last PFCP Association Setup Request */
 /* The first CP PFCP Entity IP Address of the PFCP Session Retention Information of that one, 0 without the IE */
 static uint32_t retention_asked_for = 0;
+static uint16_t mb_upf_offending_ie = 0;    /* of its answers to a PFCP Session Modification Request, 0 without the IE */
 static uint8_t mb_upf_report_cause = 0;     /* of the answer to its last PFCP Session Report Request */
 #define MB_UPF_INGRESS_PORT 5000             /* of the ingress tunnel address of its sessions, if they are asked for one */
 static uint32_t mb_upf_c_teid = 0x100;      /* the Common TEID of the last session the MB-UPF took in */
@@ -531,6 +532,8 @@ static inline void mb_upf_answer(pfcp_request_t *r, uint8_t cause)
         message->h.seid = r->message->h.seid - 0x1000;
         message->pfcp_session_modification_response.cause.presence = 1;
         message->pfcp_session_modification_response.cause.u8 = cause;
+        message->pfcp_session_modification_response.offending_ie.presence = mb_upf_offending_ie != 0;
+        message->pfcp_session_modification_response.offending_ie.u16 = mb_upf_offending_ie;
         break;
     case OGS_PFCP_SESSION_DELETION_REQUEST_TYPE:
         message->h.seid = r->message->h.seid - 0x1000;

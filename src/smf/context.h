@@ -1262,6 +1262,9 @@ struct smf_mbs_upf_s {
      * is accepted, the MB-UPF is told of what is different by then (smf_mbs_upf_send_missing_tunnels()) */
     uint16_t given_tunnel_id[SMF_N4MB_MAX_UNICAST_PARAMS];
     int num_of_given_tunnels;
+
+    ogs_list_t removal_list;        /* the QoS flows that left the session and it may still have (mbs-removal.h) */
+    ogs_timer_t *t_removal;
 };
 
 typedef struct smf_mbs_sess_s {

@@ -23,6 +23,7 @@
 #include "n4mb-handler.h"
 #include "mbs-chf.h"
 #include "mbs-n3mb.h"
+#include "mbs-removal.h"
 #include "nmbsmf-handler.h"
 #include "mbs-individual.h"
 #include "mbs-upf-group.h"
@@ -1320,6 +1321,7 @@ static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
         ogs_assert(strerror);
 
         ogs_error("%s", strerror);
+        smf_mbs_flow_removals_answered(upf, xact->id, 0, 0);
         if (xact->modify_flags & OGS_PFCP_MODIFY_MBS_SHARED_SETUP) {
             smf_nmbsmf_shared_tunnel_answered(upf, xact->modify_flags, xact->assoc_stream_id,
                     OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT);
@@ -1432,6 +1434,7 @@ int smf_5gc_pfcp_n4mb_send_session_modification_request(
         ogs_error("The MBS session has no N4mb session at the MB-UPF to modify");
         return OGS_ERROR;
     }
+    smf_mbs_flow_removals_keep(upf, mod->flows);
 
     xact = ogs_pfcp_xact_local_create(
             upf->pfcp_node, mbs_sess_5gc_timeout, OGS_UINT_TO_POINTER(mbs_sess->id));
@@ -1461,6 +1464,7 @@ int smf_5gc_pfcp_n4mb_send_session_modification_request(
         return OGS_ERROR;
     }
 
+    smf_mbs_flow_removals_sent(upf, mod->flows, xact->id);
     rv = ogs_pfcp_xact_commit(xact);
     ogs_expect(rv == OGS_OK);
 
@@ -1486,6 +1490,9 @@ int smf_5gc_pfcp_n4mb_send_session_establishment_request(
         ogs_error("ogs_pfcp_xact_local_create() failed");
         return OGS_ERROR;
     }
+
+    /* it has the rules that the session has now */
+    smf_mbs_flow_removals_forget(upf);
 
     xact->local_seid = upf->smf_n4mb_seid;
     xact->create_flags = flags;

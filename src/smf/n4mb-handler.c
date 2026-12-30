@@ -36,6 +36,7 @@
 #include "mbs-individual.h"
 #include "mbs-pcc.h"
 #include "mbs-pcf.h"
+#include "mbs-removal.h"
 #include "mbs-upf-group.h"
 
 static const char *_pfcp_cause_to_problem_cause(uint8_t pfcp_cause);
@@ -482,7 +483,7 @@ uint8_t smf_n4mb_handle_session_modification_response(
     smf_mbs_sess_t *mbs_sess = NULL;
     uint8_t cause_value = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
     uint64_t modify_flags;
-    ogs_pool_id_t stream_id;
+    ogs_pool_id_t stream_id, xact_id;
     smf_mbs_upf_t *charging_upf = NULL;
 
     ogs_assert(upf);
@@ -494,6 +495,7 @@ uint8_t smf_n4mb_handle_session_modification_response(
 
     modify_flags = xact->modify_flags;
     stream_id = xact->assoc_stream_id;
+    xact_id = xact->id;
     ogs_pfcp_xact_commit(xact);
 
     if (rsp->cause.presence) {
@@ -507,6 +509,8 @@ uint8_t smf_n4mb_handle_session_modification_response(
         cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
     }
 
+    smf_mbs_flow_removals_answered(upf, xact_id, cause_value, rsp->offending_ie.presence ? rsp->offending_ie.u16 : 0);
+
     smf_nmbsmf_shared_tunnel_answered(
             upf, modify_flags, stream_id,
             cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED ? 0 : OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
@@ -519,8 +523,8 @@ uint8_t smf_n4mb_handle_session_modification_response(
      * session to apply it to. A Modification left without answer after the PFCP retransmissions is not sent again: a
      * restarted MB-UPF has the session restored with the state of the MB-SMF, or released (pfcp_mbs_restoration()). */
     /* [Implementation-defined] Jaime (UPV): after a refused change of the QoS flows the MB-SMF keeps its flows, and the
-     * MB-UPF keeps the ones it had until a later modification of those rules or a restoration. The PCF is told that the
-     * rules it gave are not enforced. */
+     * MB-UPF keeps the ones it had until a later modification of those rules or a restoration, but for those that were
+     * removed (mbs-removal.h). The PCF is told that the rules it gave are not enforced. */
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED && (modify_flags & OGS_PFCP_MODIFY_MBS_FLOWS)) {
         smf_mbs_pcc_not_enforced(mbs_sess);
         smf_mbs_pcf_report_failures(mbs_sess);

@@ -23,6 +23,7 @@
 #include "n4mb-handler.h"
 #include "mbs-chf.h"
 #include "mbs-pcf.h"
+#include "mbs-removal.h"
 #include "mbs-restore.h"
 #include "mbs-upf-group.h"
 
@@ -874,6 +875,137 @@ static void test_updates_of_all(void)
     release_session();
 }
 
+#define FLOW(n) "\"" n "\":{\"mbsMedCompNum\":" n ",\"mbsFlowDescs\":[\"permit out 17 from 10.0.0.1 to 232.0.0.1 500" n "\"]," \
+    "\"mbsQoSReq\":{\"5qi\":7}}"
+#define PATCH_FLOWS(flows) CHECK(PATCH("/mbsServInfo", "{\"mbsMediaComps\":{" flows "}}") == OGS_SBI_HTTP_STATUS_NO_CONTENT)
+
+/* The PDR ID of the flow that the request removes, 0 for none, and that it has nothing else */
+static int only_removes(const pfcp_request_t *r)
+{
+    const ogs_pfcp_session_modification_request_t *req = r ? &r->message->pfcp_session_modification_request : NULL;
+
+    if (!req || !req->remove_pdr[0].presence || !req->remove_far[0].presence || !req->remove_qer[0].presence)
+        return 0;
+    CHECK(!req->remove_pdr[1].presence && !req->create_pdr[0].presence && !req->update_far[0].presence);
+    return req->remove_pdr[0].pdr_id.u16;
+}
+
+/* The MB-UPF does not answer */
+static void no_answer(pfcp_request_t *r)
+{
+    ogs_pfcp_xact_t *xact = NULL;
+
+    ogs_assert(r);
+    r->answered = true;
+    ogs_list_for_each(&r->node->local_list, xact)
+        if (OGS_PFCP_XID_TO_SQN(xact->xid) == r->message->h.sqn)
+            break;
+    ogs_assert(xact && xact->cb);
+    xact->cb(xact, xact->data);
+    ogs_pfcp_xact_delete(xact);
+}
+
+/* TS 29.537 V19.4.0 clause 5.2.4.1: “the removal of MBS PCC rule(s) shall not fail. The NF service consumer (MB-SMF) shall retain the MBS PCC rule(s) removal request and perform the related necessary actions/procedures in the network when it is possible.” */
+static void test_flow_that_an_mb_upf_does_not_remove(void)
+{
+    const ogs_pfcp_session_modification_request_t *req = NULL;
+    ogs_pfcp_pdr_t *pdr = NULL;
+    smf_mbs_qos_flow_t *flow = NULL;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_upf_t *first = NULL, *second = NULL;
+    int removed, i;
+
+    create_session("MULTICAST", AREA(TAI("1") "," TAI("2") "," TAI("3")));
+    first = smf_mbs_upf_find_by_seid(seid[7]);
+    second = smf_mbs_upf_find_by_seid(seid[8]);
+    mbs_sess = first->mbs_sess;
+    PATCH_FLOWS(FLOW("1") "," FLOW("2"));
+    mb_upf_accepts_all();
+
+    /* one removes it, the other one refuses it twice */
+    PATCH_FLOWS(FLOW("1"));
+    removed = only_removes(MODIFICATION(7));
+    CHECK(removed && num_of_pfcp_sent == 2 && only_removes(MODIFICATION(8)) == removed);
+    ACCEPTS(MODIFICATION(7));
+    upf_answers(MODIFICATION(8), OGS_PFCP_CAUSE_SYSTEM_FAILURE);
+    forget_pfcp_sent();
+    smf_mbs_flow_removals_send_again(first);
+    CHECK(num_of_pfcp_sent == 0);
+    smf_mbs_flow_removals_send_again(second);
+    CHECK(num_of_pfcp_sent == 1 && only_removes(MODIFICATION(8)) == removed);
+    CHECK(second->t_removal && second->t_removal->running);
+    /* it is on its way */
+    smf_mbs_flow_removals_send_again(second);
+    CHECK(num_of_pfcp_sent == 1);
+    upf_answers(MODIFICATION(8), OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE);
+
+    /* no flow that comes has the QFI or the rules that it still has */
+    for (i = 0; i < 40; i++) {
+        PATCH_FLOWS(FLOW("1") "," FLOW("3"));
+        req = MODIFICATION(8) ? &MODIFICATION(8)->message->pfcp_session_modification_request : NULL;
+        CHECK(req && req->create_pdr[0].presence && req->create_pdr[0].pdr_id.u16 != removed);
+        ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, flow)
+            CHECK(flow->qfi != 2);
+        mb_upf_accepts_all();
+        PATCH_FLOWS(FLOW("1"));
+        mb_upf_accepts_all();
+    }
+    smf_mbs_flow_removals_send_again(second);
+    CHECK(num_of_pfcp_sent == 1 && only_removes(MODIFICATION(8)) == removed);
+    mb_upf_accepts_all();
+    smf_mbs_flow_removals_send_again(second);
+    CHECK(num_of_pfcp_sent == 0);
+    PATCH_FLOWS(FLOW("1") "," FLOW("2"));
+    ogs_list_for_each(&mbs_sess->pfcp.pdr_list, pdr)
+        CHECK(pdr->qer->qfi <= 2);
+    mb_upf_accepts_all();
+
+    /* it does not answer: it may have removed it */
+    PATCH_FLOWS(FLOW("1"));
+    ACCEPTS(MODIFICATION(7));
+    removed = only_removes(MODIFICATION(8));
+    no_answer(MODIFICATION(8));
+    forget_pfcp_sent();
+    smf_mbs_flow_removals_send_again(second);
+    CHECK(num_of_pfcp_sent == 1 && only_removes(MODIFICATION(8)) == removed);
+    mb_upf_offending_ie = OGS_PFCP_PDR_ID_TYPE;
+    upf_answers(MODIFICATION(8), OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT);
+    mb_upf_offending_ie = 0;
+    forget_pfcp_sent();
+    smf_mbs_flow_removals_send_again(second);
+    CHECK(num_of_pfcp_sent == 0);
+
+    /* a restored N4mb session has the flows that the MBS session has */
+    PATCH_FLOWS(FLOW("1") "," FLOW("2"));
+    mb_upf_accepts_all();
+    PATCH_FLOWS(FLOW("1"));
+    ACCEPTS(MODIFICATION(7));
+    upf_answers(MODIFICATION(8), OGS_PFCP_CAUSE_SYSTEM_FAILURE);
+    CHECK(smf_mbs_sess_restore_n4mb(second) == OGS_OK);
+    CHECK(ESTABLISHMENT(8) && !ESTABLISHMENT(8)->message->pfcp_session_establishment_request.create_pdr[1].presence);
+    mb_upf_accepts_all();
+    smf_mbs_flow_removals_send_again(second);
+    CHECK(num_of_pfcp_sent == 0);
+
+    /* an MB-UPF without the N4mb session has none of its flows */
+    PATCH_FLOWS(FLOW("1") "," FLOW("2"));
+    mb_upf_accepts_all();
+    PATCH_FLOWS(FLOW("1"));
+    ACCEPTS(MODIFICATION(7));
+    upf_answers(MODIFICATION(8), OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND);
+    forget_pfcp_sent();
+    smf_mbs_flow_removals_send_again(second);
+    CHECK(num_of_pfcp_sent == 0);
+
+    /* and the MBS session is released with one that is still there */
+    PATCH_FLOWS(FLOW("1") "," FLOW("2"));
+    mb_upf_accepts_all();
+    PATCH_FLOWS(FLOW("1"));
+    upf_answers(MODIFICATION(7), OGS_PFCP_CAUSE_SYSTEM_FAILURE);
+    mb_upf_accepts_all();
+    release_session();
+}
+
 /* The Maximum Bitrate of the QER without a QFI, 0 for none, and that it is of the only PDR */
 static uint64_t session_ambr_of(const pfcp_request_t *r)
 {
@@ -1475,6 +1607,7 @@ int main(void)
     test_mb_upf_that_changes_meanwhile();
     test_mb_upf_that_fails_meanwhile();
     test_updates_of_all();
+    test_flow_that_an_mb_upf_does_not_remove();
     test_session_ambr();
     test_reports();
     test_area_that_needs_another_mb_upf();
