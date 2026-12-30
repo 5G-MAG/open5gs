@@ -1256,7 +1256,7 @@ static void forget_in(ogs_list_t *list, const ogs_tmgi_t *tmgi)
 
     ogs_list_for_each_safe(list, next, info) {
         if (memcmp(&info->tmgi.plmn_id, &tmgi->plmn_id, OGS_PLMN_ID_LEN) ||
-                strcmp(info->tmgi.mbs_service_id, tmgi->mbs_service_id))
+                ogs_strcasecmp(info->tmgi.mbs_service_id, tmgi->mbs_service_id))
             continue;
         ogs_list_remove(list, &info->lnode);
         smf_mbs_nas_session_info_free(info);

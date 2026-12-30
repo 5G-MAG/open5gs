@@ -604,8 +604,7 @@ static void build_whole_mbs_service_area(smf_mbs_sess_t *mbs_sess,
         OpenAPI_lnode_t *node = NULL;
 
         if (!part->location_dependent || !part->tmgi || !has_mbs_service_area(part) ||
-                strcmp(part->tmgi->mbs_service_id, mbs_sess->tmgi->mbs_service_id) ||
-                memcmp(&part->tmgi->plmn_id, &mbs_sess->tmgi->plmn_id, sizeof(part->tmgi->plmn_id)))
+                !smf_mbs_sess_same_tmgi(part, mbs_sess->tmgi))
             continue;
         smf_namf_build_mbs_service_area(part, "EnableGroupReachability", mbs_service_area, &info_list);
         if (!*mbs_service_area_info_list)

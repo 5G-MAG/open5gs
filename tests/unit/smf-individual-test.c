@@ -3625,6 +3625,36 @@ static void test_pending_removal_of_a_ue_that_moves_to_eps(void)
     end();
 }
 
+/* The UE joins again before it is told of its removal: it is not told of it any more, whatever the case of the hexadecimal digits of
+ * the TMGI (TS 29.571 V19.8.0 table 5.9.4.2-1) */
+static void test_join_with_a_pending_removal(void)
+{
+    static const char *service_id[] = { "A1B2C3", "a1b2c3" };
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        smf_sess_t *sess = pdu_session(1);
+        smf_mbs_sess_t *mbs_sess = mbs_session(service_id[i]);
+
+        mbs_sess->any_ue_ind = true;
+        requested(sess, JOIN, "A1B2C3");
+        sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+        smf_nmbsmf_mbs_session_release_start(mbs_sess, NULL);
+        CHECK(!ogs_list_empty(&sess->mbs_removal_list));
+        mbs_sess->upf->pfcp_node = NULL;
+        smf_mbs_sess_release(mbs_sess);
+
+        mbs_sess = mbs_session(service_id[i]);
+        mbs_sess->any_ue_ind = true;
+        requested(sess, JOIN, "A1B2C3");
+        CHECK(smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+        CHECK(ogs_list_empty(&sess->mbs_removal_list));
+
+        remove_pdu_session(sess);
+        end();
+    }
+}
+
 /* TS 23.247 V19.3.0 clause 7.4.1, without N26: the PDU session that the attach names leaves, and not another one */
 static void test_move_to_eps_without_n26(void)
 {
@@ -4318,6 +4348,7 @@ int main(void)
     test_return_to_the_area_without_user_plane();
     test_move_to_eps_with_n26();
     test_pending_removal_of_a_ue_that_moves_to_eps();
+    test_join_with_a_pending_removal();
     test_move_to_eps_without_n26();
     test_without_the_policy_nothing_is_prepared();
     test_activation_tells_the_amf_where_to_page();

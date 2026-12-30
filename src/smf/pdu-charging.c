@@ -351,7 +351,7 @@ static joined_t *joined_find(smf_pdu_charging_t *charging, const ogs_tmgi_t *tmg
     joined_t *joined = NULL;
 
     ogs_list_for_each(&charging->joined_list, joined)
-        if (!strcmp(joined->id.tmgi.mbs_service_id, tmgi->mbs_service_id) &&
+        if (!ogs_strcasecmp(joined->id.tmgi.mbs_service_id, tmgi->mbs_service_id) &&
                 !memcmp(&joined->id.tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)))
             return joined;
     return NULL;
