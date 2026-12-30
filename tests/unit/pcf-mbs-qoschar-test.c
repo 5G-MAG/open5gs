@@ -588,7 +588,7 @@ static void test_standardized_5qi_with_other_values_985268913721_c4eee7cfe32a(vo
 }
 
 /* The values of qosOverride are those of the MbsQosDec of TS 29.537 V19.4.0 clause 6.1.6.2.8, for a standardized 5QI only */
-static void test_config_of_qos_override_985268913721(void)
+static void test_a3929cdfcd5d_config_of_qos_override_985268913721(void)
 {
     pcf_mbs_config_t *config = pcf_mbs_config();
 
@@ -775,7 +775,7 @@ int main(void)
     test_no_chars_for_a_standardized_5qi_6dd2c5d7564b();
     test_config_of_qos_chars_4afd4632b9fe();
     test_standardized_5qi_with_other_values_985268913721_c4eee7cfe32a();
-    test_config_of_qos_override_985268913721();
+    test_a3929cdfcd5d_config_of_qos_override_985268913721();
     test_sdf_res_prio_gives_the_arp_8d95ab8d151a();
     test_config_of_sdf_res_prio_8d95ab8d151a();
 

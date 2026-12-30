@@ -1510,7 +1510,7 @@ static void test_4cf0e1dbf1e7_the_5qi_of_an_added_flow_takes_the_existing_flows_
  * The QoS information of an MBS PCC rule is that of the service data flows that it describes: the rule of a component refers to
  * one MBS QoS decision that has the rates and the 5QI of the component, for the flow descriptions of the rule together.
  */
-static void test_f4ec926f1f0d_the_rule_has_the_qos_of_its_service_data_flows(void)
+static void test_f4ec926f1f0d_2b5d81416550_the_rule_has_the_qos_of_its_service_data_flows(void)
 {
     pcf_mbs_answer_t answer;
     char *id = create_policy("{" SESSION("000331") ",\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,"
@@ -1593,7 +1593,7 @@ static void test_587340f0c086_the_create_with_service_information_is_authorized_
  * A Create that has an MBS Session ID that cannot be handled is answered with the 400 status code and the cause
  * ERROR_INPUT_PARAMETERS of the ProblemDetails, and no association is made.
  */
-static void test_7376cb61dc73_the_create_with_an_error_is_answered_with_the_problem_details(void)
+static void test_7376cb61dc73_9d9499dccbe5_the_create_with_an_error_is_answered_with_the_problem_details(void)
 {
     pcf_mbs_answer_t answer;
     char *id = create_policy("{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"01\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}}", &answer);
@@ -1856,7 +1856,7 @@ static cJSON *qos_json(const pcf_mbs_answer_t *answer, int num)
  * The averaging window that the operator sets for a standardized 5QI is in the MBS QoS decision as averWindow, the window of the
  * request is the one that stays when both exist, and with neither the attribute is left out.
  */
-static void test_941b53207a03_096959089a7a_the_averaging_window_is_in_the_qos_decision(void)
+static void test_941b53207a03_096959089a7a_6c51ccb4d713_the_averaging_window_is_in_the_qos_decision(void)
 {
     pcf_mbs_answer_t answer;
     OpenAPI_mbs_qos_dec_t *dec;
@@ -2528,7 +2528,7 @@ static void test_04feb13b99da_20d15c893e5c_9f4ba59490f4_the_requests_need_no_que
  * The 201 answer has the Location header with the URI of the new resource: the apiRoot, the service npcf-mbspolicycontrol, its
  * version, mbs-policies and the policy id, which is the id of the policy that the PCF holds. Other answers have none.
  */
-static void test_0bf94a61f9ff_the_201_has_the_location_of_the_new_policy(void)
+static void test_0bf94a61f9ff_ae0fb77ef096_the_201_has_the_location_of_the_new_policy(void)
 {
     char *id = wire_policy("000702");
     char *expected;
@@ -2562,7 +2562,7 @@ static void test_0bf94a61f9ff_the_201_has_the_location_of_the_new_policy(void)
  * The Create takes the MbsPolicyCtxtData and a success is the 201 with the MbsPolicyData: the context data of the association,
  * the policy decision that the PCF authorized, and the negotiated features when the request had a list of them.
  */
-static void test_1f7ce1929fdc_98459236ee60_4d661251d302_b2af6039e028_98159be45a89_the_201_body_is_the_mbs_policy_data(void)
+static void test_1f7ce1929fdc_98459236ee60_4d661251d302_b2af6039e028_98159be45a89_7d95f4a29b45_c68f2008e264_the_201_body_is_the_mbs_policy_data(void)
 {
     cJSON *body, *ctxt, *policies;
     char *id;
@@ -2628,7 +2628,7 @@ static void test_4f7926d630bc_a1f711be688a_the_post_without_its_body_is_refused_
  * service information that is invalid and flow descriptions that are not respected, 403 for service information that is not
  * authorized and for a context that is denied, and 404 for an Update of an association that does not exist.
  */
-static void test_bbcbf6ead5d9_ba4c37b6f6b7_the_errors_of_a_post_are_problem_details(void)
+static void test_bbcbf6ead5d9_ba4c37b6f6b7_0680aa5b3690_the_errors_of_a_post_are_problem_details(void)
 {
     char *id;
 
@@ -2711,7 +2711,7 @@ static void test_d6e5eb6acdd7_the_403_carries_the_acceptable_service_information
  * The deletion has no request body, a success is the 204 status code with no body and the association is gone, and one of an
  * association that does not exist is the 404 status code with the ProblemDetails.
  */
-static void test_e4803224de41_82f0ef2c284f_9aec2662b3ca_the_delete_answers_204_without_body_or_404_with_problem_details(void)
+static void test_e4803224de41_82f0ef2c284f_9aec2662b3ca_71eccff5801b_the_delete_answers_204_without_body_or_404_with_problem_details(void)
 {
     char *id = wire_policy("000710");
 
@@ -2733,7 +2733,7 @@ static void test_e4803224de41_82f0ef2c284f_9aec2662b3ca_the_delete_answers_204_w
  * PCF keeps, and the triggers that the consumer holds; an association that this PCF does not hold is the 404 status code with the
  * ProblemDetails, or the redirect to the alternative PCF when the operator named one.
  */
-static void test_4d3f73546a28_ca888bdd5a50_the_get_answers_the_policy_data_or_a_problem_or_a_redirect(void)
+static void test_4d3f73546a28_ca888bdd5a50_7f6e3d1e7e6a_the_get_answers_the_policy_data_or_a_problem_or_a_redirect(void)
 {
     cJSON *body, *decision;
     char *id;
@@ -2774,7 +2774,7 @@ static void test_4d3f73546a28_ca888bdd5a50_the_get_answers_the_policy_data_or_a_
  * The Update takes the MbsPolicyCtxtDataUpdate and a success is the 200 status code with the MbsPolicyData: the context data, and
  * the delta of the policies when something changed (the changed rule and its MBS QoS decision only), and none when nothing did.
  */
-static void test_df09011644b3_e569ad9bcc59_the_update_answers_200_with_the_policy_data_delta(void)
+static void test_df09011644b3_e569ad9bcc59_9d6a97e8728b_a9857bd94132_the_update_answers_200_with_the_policy_data_delta(void)
 {
     cJSON *body, *decision, *rules;
     char *id = wire_policy("000712");
@@ -2807,7 +2807,7 @@ static void test_df09011644b3_e569ad9bcc59_the_update_answers_200_with_the_polic
  * The Update is the custom operation update (POST) of the Individual MBS Policy: it is served at the path of the policy with
  * update, of a policy that the PCF holds, and one for a policy that it does not hold is the 404 status code.
  */
-static void test_7fadbae3253b_2196cc41f061_the_update_operation_is_served_at_the_update_path_of_the_individual_policy(void)
+static void test_7fadbae3253b_2196cc41f061_fe1c496166d7_the_update_operation_is_served_at_the_update_path_of_the_individual_policy(void)
 {
     pcf_mbs_answer_t answer;
     char *id = wire_policy("000713");
@@ -2864,7 +2864,7 @@ static void test_ae5ac0a44d2e_a31bdaca6bdc_f627f2180f9c_22e80fea95c9_b79906fceb4
  * An Individual MBS Policy is served at mbs-policies and its identifier, which is unique to it: the policies of two sessions have
  * two identifiers, and a GET, the Update and a DELETE of one reach that one only. A PATCH of it is not served.
  */
-static void test_8f1ed62fa0bf_25f7dfdd7b46_126830fbba4e_b2023df9d51f_d503ff71263d_the_individual_policy_is_served_at_its_id(void)
+static void test_8f1ed62fa0bf_25f7dfdd7b46_126830fbba4e_b2023df9d51f_d503ff71263d_489e6ecf9900_7700e7c27226_9d317e24b2e8_the_individual_policy_is_served_at_its_id(void)
 {
     char *first = wire_policy("000715");
     char *second = wire_policy("000716");
@@ -3691,10 +3691,10 @@ int main(void)
     test_b9fb809ada23_the_guaranteed_rate_of_a_component_with_codec_information_is_the_requested_one();
     test_df52f9742809_the_5qi_keeps_the_originally_assigned_value_when_a_flow_is_removed();
     test_4cf0e1dbf1e7_the_5qi_of_an_added_flow_takes_the_existing_flows_into_account();
-    test_f4ec926f1f0d_the_rule_has_the_qos_of_its_service_data_flows();
+    test_f4ec926f1f0d_2b5d81416550_the_rule_has_the_qos_of_its_service_data_flows();
     test_27b9fd05e9db_e9a9b5eb8260_the_maximum_bitrate_is_the_mbr_dl_of_the_qos_decision();
     test_587340f0c086_the_create_with_service_information_is_authorized_within_the_udr_data();
-    test_7376cb61dc73_the_create_with_an_error_is_answered_with_the_problem_details();
+    test_7376cb61dc73_9d9499dccbe5_the_create_with_an_error_is_answered_with_the_problem_details();
     test_a4327059b63a_the_create_that_is_not_authorized_or_not_allowed_is_rejected();
     test_2bffa7ecdf31_the_update_that_is_denied_or_of_an_unknown_association_is_rejected();
     test_3712e5f79e8f_the_update_with_a_flow_description_that_cannot_be_handled_is_rejected();
@@ -3704,7 +3704,7 @@ int main(void)
     test_326a888e0d77_the_deletion_with_an_error_is_answered_with_the_problem_details();
     test_c44dce5802f4_the_registration_at_the_bsf_is_the_pcf_mbs_binding();
 
-    test_941b53207a03_096959089a7a_the_averaging_window_is_in_the_qos_decision();
+    test_941b53207a03_096959089a7a_6c51ccb4d713_the_averaging_window_is_in_the_qos_decision();
     test_acb8aee26fc9_1b71e20a1d04_the_max_data_burst_volume_is_in_the_qos_decision();
     test_dcda2e1d4bad_9dc0bc98be4a_the_priority_level_is_in_the_qos_decision();
     test_de88d12ad7b0_ad4a74bf0893_the_guaranteed_bitrate_is_in_the_qos_decision_of_a_gbr_5qi();
@@ -3719,17 +3719,17 @@ int main(void)
     test_ea9f28054a95_the_charging_data_is_not_removed_once_it_is_provisioned();
     test_d820e1722b4a_the_update_provisions_what_is_new_or_changed_and_removes_with_null();
     test_04feb13b99da_20d15c893e5c_9f4ba59490f4_the_requests_need_no_query_parameter();
-    test_0bf94a61f9ff_the_201_has_the_location_of_the_new_policy();
-    test_1f7ce1929fdc_98459236ee60_4d661251d302_b2af6039e028_98159be45a89_the_201_body_is_the_mbs_policy_data();
+    test_0bf94a61f9ff_ae0fb77ef096_the_201_has_the_location_of_the_new_policy();
+    test_1f7ce1929fdc_98459236ee60_4d661251d302_b2af6039e028_98159be45a89_7d95f4a29b45_c68f2008e264_the_201_body_is_the_mbs_policy_data();
     test_4f7926d630bc_a1f711be688a_the_post_without_its_body_is_refused_with_error_input_parameters();
-    test_bbcbf6ead5d9_ba4c37b6f6b7_the_errors_of_a_post_are_problem_details();
+    test_bbcbf6ead5d9_ba4c37b6f6b7_0680aa5b3690_the_errors_of_a_post_are_problem_details();
     test_d6e5eb6acdd7_the_403_carries_the_acceptable_service_information();
-    test_e4803224de41_82f0ef2c284f_9aec2662b3ca_the_delete_answers_204_without_body_or_404_with_problem_details();
-    test_4d3f73546a28_ca888bdd5a50_the_get_answers_the_policy_data_or_a_problem_or_a_redirect();
-    test_df09011644b3_e569ad9bcc59_the_update_answers_200_with_the_policy_data_delta();
-    test_7fadbae3253b_2196cc41f061_the_update_operation_is_served_at_the_update_path_of_the_individual_policy();
+    test_e4803224de41_82f0ef2c284f_9aec2662b3ca_71eccff5801b_the_delete_answers_204_without_body_or_404_with_problem_details();
+    test_4d3f73546a28_ca888bdd5a50_7f6e3d1e7e6a_the_get_answers_the_policy_data_or_a_problem_or_a_redirect();
+    test_df09011644b3_e569ad9bcc59_9d6a97e8728b_a9857bd94132_the_update_answers_200_with_the_policy_data_delta();
+    test_7fadbae3253b_2196cc41f061_fe1c496166d7_the_update_operation_is_served_at_the_update_path_of_the_individual_policy();
     test_ae5ac0a44d2e_a31bdaca6bdc_f627f2180f9c_22e80fea95c9_b79906fceb4b_the_collection_of_policies_is_served_at_mbs_policies();
-    test_8f1ed62fa0bf_25f7dfdd7b46_126830fbba4e_b2023df9d51f_d503ff71263d_the_individual_policy_is_served_at_its_id();
+    test_8f1ed62fa0bf_25f7dfdd7b46_126830fbba4e_b2023df9d51f_d503ff71263d_489e6ecf9900_7700e7c27226_9d317e24b2e8_the_individual_policy_is_served_at_its_id();
     test_0eb130b21f5a_0f5d938a2071_2b43174da517_f42b7271ade5_the_requests_need_no_query_parameter();
     test_330498aada5c_c712129f6715_504409a18910_ba46811336bc_the_operations_take_and_answer_their_data_structures();
     test_b012c190d960_4a90e6e7121e_the_collection_of_contexts_is_served_at_contexts();
