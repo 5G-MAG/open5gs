@@ -318,6 +318,14 @@ bool nrf_nnrf_profile_has_changed(OpenAPI_nf_status_e old_status, const char *ol
 #define PATCH_PATH_SHUTDOWN_TIME "/shutdownTime"
 #define PATCH_PATH_SERVICE_LIST "/nfServiceList/"
 
+/* the item adds, replaces or removes the plmnList of the NF profile */
+static bool is_plmn_list_item(const OpenAPI_patch_item_t *item)
+{
+    return item && item->path && strcmp(item->path, OGS_SBI_PATCH_PATH_PLMN_LIST) == 0 &&
+            (item->op == OpenAPI_patch_operation_add || item->op == OpenAPI_patch_operation_replace ||
+             item->op == OpenAPI_patch_operation__remove);
+}
+
 /*
  * The target of a PATCH item that acts on a shutdownTime: 0 when the path is not one of those, 1 for the shutdownTime of the NF profile
  * (/shutdownTime), 2 for the one of an NF service (/nfServiceList/<id>/shutdownTime, set in *service), 3 for a path of an NF service
@@ -439,6 +447,111 @@ static int handle_shutdown_time_patch(ogs_sbi_nf_instance_t *nf_instance, OpenAP
     return status;
 }
 
+/* the value of a plmnList: the PLMNs in the order of the request, up to max (0, or the status to send with the reason in *detail) */
+static int plmn_list_from_json(const cJSON *array, ogs_plmn_id_t *list, int max, int *num, const char **detail)
+{
+    const cJSON *plmn_item;
+    bool valid = false;
+    int i;
+
+    *num = 0;
+    if (!cJSON_IsArray(array)) {
+        *detail = "The plmnList is an array of PlmnId";
+        return OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+    }
+
+    /* every item is read: the list is kept whole, and every item of it has to be a PlmnId */
+    cJSON_ArrayForEach(plmn_item, array) {
+        const cJSON *mcc = cJSON_GetObjectItemCaseSensitive(plmn_item, "mcc");
+        const cJSON *mnc = cJSON_GetObjectItemCaseSensitive(plmn_item, "mnc");
+        OpenAPI_plmn_id_t plmn_id;
+
+        if (*num >= max) {
+            *detail = "Too many PLMN IDs";
+            return OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        }
+        if (!cJSON_IsString(mcc) || !cJSON_IsString(mnc)) {
+            *detail = "Invalid PLMN item";
+            return OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        }
+
+        memset(&plmn_id, 0, sizeof(plmn_id));
+        plmn_id.mcc = mcc->valuestring;
+        plmn_id.mnc = mnc->valuestring;
+        ogs_sbi_parse_plmn_id(&list[*num], &plmn_id);
+        (*num)++;
+
+        /* one PLMN of the NRF among them is enough, as for a registration */
+        for (i = 0; i < ogs_local_conf()->num_of_serving_plmn_id; i++)
+            if (ogs_sbi_compare_plmn_list(&ogs_local_conf()->serving_plmn_id[i], &plmn_id) == true)
+                valid = true;
+    }
+
+    if (!valid) {
+        *detail = "PLMN-ID not allowed";
+        return OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+    }
+    return 0;
+}
+
+/*
+ * Why: a partial update of the plmnList adds, replaces or removes the plmnList as a whole, so the NRF keeps the list that the request
+ * carries; the operations of one request are executed in order, all or none, and one on a plmnList that the profile has not is a conflict.
+ * Basis: 3GPP TS 29.510 V19.8.0, clauses 5.2.2.3.1B and 6.1.6.2.2.
+ * The items of the PATCH on /plmnList are checked in order (commit false: the answer is 0 or the status to send, with the reason in
+ * *detail) and applied (commit true, after every other check has passed).
+ */
+static int handle_plmn_list_patch(ogs_sbi_nf_instance_t *nf_instance, OpenAPI_list_t *PatchItemList, bool commit, const char **detail)
+{
+    ogs_plmn_id_t list[OGS_ARRAY_SIZE(nf_instance->plmn_id)];
+    OpenAPI_lnode_t *node;
+    int num = nf_instance->num_of_plmn_id, status = 0;
+    bool touched = false;
+
+    memcpy(list, nf_instance->plmn_id, sizeof(list));
+    *detail = NULL;
+
+    OpenAPI_list_for_each(PatchItemList, node) {
+        const OpenAPI_patch_item_t *item = node->data;
+        ogs_plmn_id_t new_list[OGS_ARRAY_SIZE(list)];
+        int new_num = 0;
+
+        if (!is_plmn_list_item(item))
+            continue;
+        memset(new_list, 0, sizeof(new_list));
+
+        if (item->op == OpenAPI_patch_operation__remove) {
+            if (num == 0) {
+                status = OGS_SBI_HTTP_STATUS_CONFLICT;
+                *detail = "No plmnList to remove";
+                break;
+            }
+            num = 0;
+            touched = true;
+            continue;
+        }
+
+        /* an add of a member that exists replaces its value (RFC 6902, clause 4.1); a replace needs the target to exist (clause 4.3) */
+        if (item->op == OpenAPI_patch_operation_replace && num == 0) {
+            status = OGS_SBI_HTTP_STATUS_CONFLICT;
+            *detail = "No plmnList to replace";
+            break;
+        }
+        status = plmn_list_from_json(item->value ? item->value->json : NULL, new_list, OGS_ARRAY_SIZE(new_list), &new_num, detail);
+        if (status)
+            break;
+        memcpy(list, new_list, sizeof(list));
+        num = new_num;
+        touched = true;
+    }
+
+    if (!status && commit && touched) {
+        memcpy(nf_instance->plmn_id, list, sizeof(list));
+        nf_instance->num_of_plmn_id = num;
+    }
+    return status;
+}
+
 /*
  * Why: the NRF notifies the NFs subscribed to the changes of a profile when the recovery time of the profile or its status changes,
  * which tells them that an NF has restarted or has stopped being available.
@@ -490,9 +603,6 @@ static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
     ogs_assert(stream);
     ogs_assert(recvmsg);
 
-    cJSON *plmn_array = NULL, *plmn_item = NULL;
-    bool plmn_valid = false;
-    int i;
     int mbs_status = 0;
     const char *mbs_detail = NULL;
     ogs_sbi_nf_service_t *shutdown_service = NULL;
@@ -541,6 +651,18 @@ static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
             return false;
         }
 
+        /* the plmnList items too are applied together with the others or not at all */
+        mbs_status = handle_plmn_list_patch(
+                nf_instance, PatchItemList, false, &mbs_detail);
+        if (mbs_status) {
+            ogs_error("[%s] NFUpdate of the plmnList refused [%d:%s]",
+                    nf_instance->id, mbs_status, mbs_detail);
+            ogs_assert(true == ogs_sbi_server_send_error(
+                stream, mbs_status, recvmsg,
+                "Invalid plmnList update", mbs_detail, NULL));
+            return false;
+        }
+
         /* Iterate through the PatchItemList */
         OpenAPI_list_for_each(PatchItemList, node) {
             OpenAPI_patch_item_t *patch_item = node->data;
@@ -556,6 +678,8 @@ static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
                 continue;
 
             /* applied after the loop, when nothing else has failed */
+            if (is_plmn_list_item(patch_item))
+                continue;
             if (shutdown_time_target(nf_instance, patch_item->path,
                         &shutdown_service) &&
                     (patch_item->op == OpenAPI_patch_operation_add ||
@@ -587,117 +711,19 @@ static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
                 break;
             CASE(OGS_SBI_PATCH_PATH_LOAD)
                 break;
-            CASE(OGS_SBI_PATCH_PATH_PLMN_LIST)
-                /* Ensure the value is not null and is a valid JSON array */
-                if (patch_item->value && patch_item->value->json) {
-                    ogs_plmn_id_t new_plmn_id[
-                        OGS_ARRAY_SIZE(nf_instance->plmn_id)];
-                    int new_num_of_plmn_id = 0;
-
-                    /* Set PLMN status to invalid */
-                    plmn_valid = false;
-                    memset(new_plmn_id, 0, sizeof(new_plmn_id));
-
-                    plmn_array = patch_item->value->json;
-                    if (!cJSON_IsArray(plmn_array)) {
-                        ogs_error("Value for /plmnList is not a JSON array");
-                        ogs_assert(true == ogs_sbi_server_send_error(
-                            stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
-                            "Invalid value for /plmnList", NULL, NULL));
-                        return false;
-                    }
-
-                    /* Iterate through the JSON array of PLMN IDs */
-                    cJSON_ArrayForEach(plmn_item, plmn_array) {
-                        OpenAPI_plmn_id_t plmn_id;
-                        memset(&plmn_id, 0, sizeof(plmn_id));
-
-                        if (new_num_of_plmn_id >=
-                                OGS_ARRAY_SIZE(new_plmn_id)) {
-                            ogs_error("Exceeded maximum number of PLMN IDs");
-                            ogs_assert(true == ogs_sbi_server_send_error(
-                                stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                                recvmsg,
-                                "Too many PLMN IDs", NULL, NULL));
-                            return false;
-                        }
-
-                        /* Parse the PLMN item */
-                        plmn_id.mcc = cJSON_GetObjectItem(plmn_item, "mcc")
-                                           ? cJSON_GetStringValue(
-                                                 cJSON_GetObjectItem(
-                                                     plmn_item, "mcc"))
-                                           : NULL;
-                        plmn_id.mnc = cJSON_GetObjectItem(plmn_item, "mnc")
-                                           ? cJSON_GetStringValue(
-                                                 cJSON_GetObjectItem(
-                                                     plmn_item, "mnc"))
-                                           : NULL;
-
-                        if (!plmn_id.mcc || !plmn_id.mnc) {
-                            ogs_error(
-                                "Invalid PLMN item in /plmnList update");
-                            ogs_assert(true ==
-                                       ogs_sbi_server_send_error(
-                                           stream,
-                                           OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                                           recvmsg,
-                                           "Invalid PLMN item", NULL,
-                                           NULL));
-                            return false;
-                        }
-
-                        /* Convert OpenAPI_plmn_id_t to temporary PLMN list */
-                        ogs_sbi_parse_plmn_id(
-                                &new_plmn_id[new_num_of_plmn_id],
-                                &plmn_id);
-                        new_num_of_plmn_id++;
-
-                        /* Compare with the serving PLMN list */
-                        for (i = 0;
-                             i < ogs_local_conf()->num_of_serving_plmn_id;
-                             i++) {
-                            if (ogs_sbi_compare_plmn_list(
-                                        &ogs_local_conf()->serving_plmn_id[i],
-                                        &plmn_id) == true) {
-                                plmn_valid = true;
-                                break;
-                            }
-                        }
-                        if (plmn_valid) {
-                            break;
-                        }
-                    }
-
-                    /* Reject the update if PLMN-ID is invalid */
-                    if (!plmn_valid) {
-                        ogs_error("PLMN-ID in NFProfile update is not allowed");
-                        ogs_assert(true == ogs_sbi_server_send_error(
-                            stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
-                            "PLMN-ID not allowed", NULL, NULL));
-                        return false;
-                    }
-
-                    /*
-                     * Commit the new PLMN list only after all validation
-                     * succeeds. This keeps rejected PATCH requests from
-                     * modifying the stored NF instance state.
-                     */
-                    memcpy(nf_instance->plmn_id, new_plmn_id,
-                            sizeof(new_plmn_id));
-                    nf_instance->num_of_plmn_id = new_num_of_plmn_id;
-                }
-                break;
             DEFAULT
                 ogs_error("Unknown PatchItem.Path [%s]", patch_item->path);
             END
         }
 
-        /* nothing failed: the mbsSessionList and shutdownTime items are kept */
+        /* nothing failed: the mbsSessionList, shutdownTime and plmnList items are kept */
         mbs_status = ogs_nnrf_handle_mb_smf_patch(
                 nf_instance, PatchItemList, true, &mbs_detail);
         ogs_assert(mbs_status == 0);
         mbs_status = handle_shutdown_time_patch(
+                nf_instance, PatchItemList, true, &mbs_detail);
+        ogs_assert(mbs_status == 0);
+        mbs_status = handle_plmn_list_patch(
                 nf_instance, PatchItemList, true, &mbs_detail);
         ogs_assert(mbs_status == 0);
 
