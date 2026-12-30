@@ -2589,6 +2589,107 @@ static void test_5cadd0c984db_the_qos_flows_and_the_qers_are_those_of_each_mbs_s
 }
 
 
+/* ---- NR RedCap UE information (TS 23.247 clause 6.19, 7.3.1; TS 38.413 clause 9.3.5.3) ---- */
+
+/* The Supported UE Types of the MBS Session Setup or Modification Request Transfer of a session; -1 when the transfer has no
+ * Supported UE Type List, else the number of types in it. */
+static int supported_ue_types_of(smf_mbs_sess_t *mbs_sess, long *types, int max)
+{
+    ogs_pkbuf_t *pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess);
+    NGAP_MBSSessionSetupOrModRequestTransfer_t message;
+    int i, count = -1;
+
+    CHECK(pkbuf != NULL);
+    if (!pkbuf)
+        return -1;
+    memset(&message, 0, sizeof(message));
+    CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &message, sizeof(message), pkbuf) == OGS_OK);
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_MBSSessionSetupOrModRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+
+        if (ie->id == NGAP_ProtocolIE_ID_id_SupportedUETypeList) {
+            int n;
+
+            count = ie->value.choice.SupportedUETypeList->list.count;
+            for (n = 0; n < count && n < max; n++)
+                types[n] = *ie->value.choice.SupportedUETypeList->list.array[n];
+        }
+    }
+    ogs_asn_free(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &message);
+    ogs_pkbuf_free(pkbuf);
+    return count;
+}
+
+/* The Create request of a broadcast session with the nrRedCapUeInfo \p info (NULL: none); the session it made */
+static smf_mbs_sess_t *broadcast_with_red_cap_info(const char *info)
+{
+    int before = ogs_list_count(&smf_self()->smf_mbs_sess_list);
+    char *members = ogs_msprintf("\"tmgiAllocReq\":true," AREA_OF_TAC("1") "%s%s%s", info ? ",\"nrRedCapUeInfo\":\"" : "", info ? info : "",
+            info ? "\"" : "");
+    smf_mbs_sess_t *mbs_sess;
+
+    post_create("BROADCAST", members);
+    ogs_free(members);
+    if (ogs_list_count(&smf_self()->smf_mbs_sess_list) != before + 1)
+        return NULL;
+    mbs_sess = ogs_list_last(&smf_self()->smf_mbs_sess_list);
+    return mbs_sess;
+}
+
+/*
+ * - TS 23.247 V19.3.0 clause 7.3.1: “If the MB-SMF receives the "NR RedCap UE Information" parameter (as defined in clause 6.19) from the AF (which may be via NEF/MBSF), the MB-SMF includes the "NR RedCap UE Information" parameter in N2 SM information.”
+ * - TS 23.247 V19.3.0 clause 6.19: “The "NR RedCap UE information" parameter comprises an indication for a broadcast MBS session that can take the following values: "MBS session expected to be received only by (e)RedCap UEs", "MBS session expected to be received by any kind of UEs", or "MBS session expected to be received only by UEs that are neither RedCap UEs nor eRedCap UEs".”
+ * - TS 38.413 V19.4.0 clause 9.3.5.3: ">Supported UE Type | M | | ENUMERATED (Non-(e)RedCap UE, (e)RedCap UE, ...) | | - |"
+ * The Create request of a broadcast session may carry the NR RedCap UE information, as one of the three values of the
+ * NrRedCapUeInfo type of TS 29.571. The MB-SMF keeps it with the session and gives it in the N2 SM information of the MBS
+ * Session Setup or Modification Request Transfer, as the Supported UE Type List: the UEs that are only (e)RedCap UEs give
+ * the (e)RedCap UE type, the UEs that are neither give the Non-(e)RedCap UE type, any kind of UEs gives both (the reading
+ * of the three values; no clause lists the mapping). A Create request without the information gives no list.
+ */
+static void test_dc4465d40523_the_nr_red_cap_ue_information_of_the_create_goes_into_the_n2_sm_information(void)
+{
+    static const struct {
+        const char *value;
+        int expected_enum;
+        int count;
+        long types[2];
+    } cases[] = {
+        { "NR_REDCAP_UE_ONLY", SMF_MBS_NR_RED_CAP_UE_ONLY, 1, { NGAP_SupportedUEType_redCap_eRedCap_UE, 0 } },
+        { "BOTH_NR_REDCAP_UE_AND_NON_REDCAP_UE", SMF_MBS_NR_RED_CAP_BOTH, 2,
+            { NGAP_SupportedUEType_non_RedCap_eRedCap_UE, NGAP_SupportedUEType_redCap_eRedCap_UE } },
+        { "NON_REDCAP_UE_ONLY", SMF_MBS_NR_RED_CAP_NON_REDCAP_UE_ONLY, 1, { NGAP_SupportedUEType_non_RedCap_eRedCap_UE, 0 } },
+    };
+    size_t i;
+    smf_mbs_sess_t *mbs_sess;
+    long types[4] = { -1, -1, -1, -1 };
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int n, k;
+
+        mbs_sess = broadcast_with_red_cap_info(cases[i].value);
+        CHECK(mbs_sess != NULL);
+        if (!mbs_sess)
+            continue;
+        CHECK(mbs_sess->nr_red_cap_ue_info == (int)cases[i].expected_enum);
+        n = supported_ue_types_of(mbs_sess, types, 4);
+        CHECK(n == cases[i].count);
+        for (k = 0; k < n && k < 2; k++)
+            CHECK(types[k] == cases[i].types[k]);
+        release_quietly(mbs_sess);
+        cleanup_tmgis();
+    }
+
+    mbs_sess = broadcast_with_red_cap_info(NULL);
+    CHECK(mbs_sess != NULL);
+    if (mbs_sess) {
+        CHECK(mbs_sess->nr_red_cap_ue_info == SMF_MBS_NR_RED_CAP_NONE);
+        CHECK(supported_ue_types_of(mbs_sess, types, 4) == -1);
+        release_quietly(mbs_sess);
+        cleanup_tmgis();
+    }
+}
+
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -2650,6 +2751,7 @@ int main(void)
     test_b4202221f659_f4b61aff5278_the_establishment_request_provisions_the_volume_urr_when_the_mb_upf_supports_mbs_charging();
     test_06edd0c2b44f_the_modification_for_a_new_ng_ran_connection_sets_the_qaurr_flag_for_a_charged_session();
     test_5cadd0c984db_the_qos_flows_and_the_qers_are_those_of_each_mbs_session();
+    test_dc4465d40523_the_nr_red_cap_ue_information_of_the_create_goes_into_the_n2_sm_information();
 
     answer_clear();
     printf("smf-mbs-nmbsmf-rows2: %d checks, %d failures\n", checks, failures);
