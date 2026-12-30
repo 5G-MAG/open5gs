@@ -55,7 +55,7 @@ static bool is_tmgi(cJSON *item, const char *service_id, const char *mcc, const 
  * TS 29.503 V19.7.0 clause 6.1.6.2.84: “This IE indicates whether the UE is authorized to receive multicast MBS session data.”
  * TS 29.503 V19.7.0 clause 6.1.6.2.84: “If present, this IE identifies the MBS Session(s) that the UE is allowed to join.”
  */
-static void test_mbs_allowed_and_session_ids(void)
+static void test_6af983d2bb41_870b601d7317_mbs_allowed_and_session_ids(void)
 {
     ogs_subscription_data_t sd;
     OpenAPI_mbs_subscription_data_t *data;
@@ -489,7 +489,7 @@ int main(void)
     ogs_core_initialize();
     ogs_log_install_domain(&__ogs_sbi_domain, "sbi", OGS_LOG_FATAL);
 
-    test_mbs_allowed_and_session_ids();
+    test_6af983d2bb41_870b601d7317_mbs_allowed_and_session_ids();
     test_a9dc8787e6f7_ue_mbs_assistance_info();
     test_6b45069f2105_provisioned_data_sets_member();
     test_6b45069f2105_all_provisioned_data_sets();

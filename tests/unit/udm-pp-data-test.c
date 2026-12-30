@@ -259,7 +259,7 @@ static void test_26e08bac20a4_48e1e59a5ffd_5mbs_authorization_info(void)
  * TS 29.503 V19.7.0 clause 5.6.2.2.2: “If MTC Provider or AF are not allowed to perform this operation for the UE, HTTP status code”
  * TS 29.503 V19.7.0 clause 6.5.6.2.2: “Before the mbsAssistanceInfo for a MBS session can be provisioned using the external group id, an external group shall be selected by the AF/NEF.”
  */
-static void test_the_request_and_the_answers(void)
+static void test_8bc7085d4777_1d925d82e9bc_the_request_and_the_answers(void)
 {
     const char *body = "{\"mbsAssistanceInfo\":{\"mbsSessionId\":" SESSION "}}";
 
@@ -391,7 +391,7 @@ int main(void)
     test_36e261c8f12c_mbs_session_id();
     test_5a753e69c674_assistance_info();
     test_26e08bac20a4_48e1e59a5ffd_5mbs_authorization_info();
-    test_the_request_and_the_answers();
+    test_8bc7085d4777_1d925d82e9bc_the_request_and_the_answers();
     test_the_requests_are_read_by_the_sbi_library();
 
     udm_pp_data_plan_clear(&plan);

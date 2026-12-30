@@ -60,7 +60,7 @@ static cJSON *map(const char *provisioned_json)
  * TS 29.503 V19.7.0 clause 6.1.6.2.15: “mbsData | MbsSubscriptionData | O | 0..1 | 5MBS Subscription Data”
  * TS 29.505 V19.6.0 clause 5.4.2.8: “mbsSubscriptionData | MbsSubscriptionData | O | 0..1 | 5MBS Subscription Data”
  */
-static void test_6b45069f2105_mbs_data_of_the_subscription_data_sets(void)
+static void test_6b45069f2105_60d28e111b05_f42a0ad94bd9_mbs_data_of_the_subscription_data_sets(void)
 {
     cJSON *out = map(PROVISIONED);
     cJSON *mbs, *list;
@@ -116,7 +116,7 @@ int main(void)
     ogs_core_initialize();
     ogs_log_install_domain(&__ogs_sbi_domain, "sbi", OGS_LOG_FATAL);
 
-    test_6b45069f2105_mbs_data_of_the_subscription_data_sets();
+    test_6b45069f2105_60d28e111b05_f42a0ad94bd9_mbs_data_of_the_subscription_data_sets();
     test_2718bd799cba_mbs_data_along_with_the_session_management_data();
     test_no_mbs_data_when_the_udr_gave_none();
 

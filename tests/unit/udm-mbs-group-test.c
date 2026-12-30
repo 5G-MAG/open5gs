@@ -93,7 +93,7 @@ static void respond(const char *method, int status, const char *content)
  * TS 29.503 V19.7.0 clause 6.5.6.2.23: “Shall be present in successful PUT requests and GET responses on Nudr; otherwise shall be absent.”
  * Case 82272c06470e, e7cd22d9a870 (PUT).
  */
-static void test_put_creates_the_group_with_an_internal_group_id(void)
+static void test_c6a3f01b5a6a_23a06822a324_put_creates_the_group_with_an_internal_group_id(void)
 {
     cJSON *content, *members;
 
@@ -164,7 +164,7 @@ static void test_the_internal_group_ids_are_unique_and_of_the_plmn(void)
  * TS 29.503 V19.7.0 clause 6.5.6.2.23: “When present, this IE shall indicate a list of multicast group members, each member is identified by GPSI.”
  * Case e7cd22d9a870, 2a9a50f6c2b2.
  */
-static void test_the_body_is_a_multicast_mbs_group_memb(void)
+static void test_4073416fe05a_the_body_is_a_multicast_mbs_group_memb(void)
 {
     config_set("999", "70", 1001);
     CHECK(!request("PUT", EXT, JSON, "{\"multicastGroupMemb\":[\"msisdn-1\"],\"internalGroupIdentifier\":\"00000001-001-01-0a0b0c0d\"}", NULL));
@@ -225,7 +225,7 @@ static void test_the_ext_group_id_has_its_pattern(void)
  * TS 29.503 V19.7.0 clause 6.5.3.5.3.1: “The "cause" attribute may be used to indicate one of the following application errors: - CREATION_NOT_ALLOWED - AF_NOT_ALLOWED”
  * Case b02b56ed682a, ed857b8c5e65.
  */
-static void test_put_checks_the_af(void)
+static void test_6e2d6d2ddd27_put_checks_the_af(void)
 {
     const char *body = "{\"multicastGroupMemb\":[\"msisdn-1\"],\"afInstanceId\":\"af-2\"}";
 
@@ -254,7 +254,7 @@ static void test_put_checks_the_af(void)
  * TS29503_Nudm_PP.yaml (V19.7.0): the PATCH body is application/merge-patch+json of MulticastMbsGroupMemb; the UDR takes the instructions as a JSON Patch.
  * Case 3a38cf0fe2d4, 4f8f0735df47.
  */
-static void test_patch_goes_to_the_udr_as_instructions(void)
+static void test_6b22b00e0c58_df1129a19051_58986ff48b96_patch_goes_to_the_udr_as_instructions(void)
 {
     cJSON *patch, *op;
 
@@ -314,7 +314,7 @@ static void test_patch_goes_to_the_udr_as_instructions(void)
  * TS 29.503 V19.7.0 clause 5.6.2.4.4: “2c. If AF are not allowed to perform this operation for the UE, HTTP status code "403 Forbidden" shall be returned including additional error information in the response body (in the "ProblemDetails" element).”
  * Case 708adb2cf943, 46e9f5be9e72.
  */
-static void test_delete_checks_the_af_of_the_query(void)
+static void test_ecba0ae25e13_b86a4b0dbf6b_58986ff48b96_delete_checks_the_af_of_the_query(void)
 {
     config_set("999", "70", 1001);
     CHECK(request("DELETE", EXT, NULL, NULL, NULL));
@@ -347,7 +347,7 @@ static void test_get_goes_to_the_udr(void)
  * TS 29.503 V19.7.0 clause 5.6.2.3.4: “2b. If the creation can't be accepted (e.g. AF are not allowed to perform this operation for the UE), HTTP status code "403 Forbidden" should be returned including additional error information in the response body (in the "ProblemDetails" element).”
  * Case b02b56ed682a, ed857b8c5e65.
  */
-static void test_put_response(void)
+static void test_ec75fb547f1e_put_response(void)
 {
     respond("PUT", 201, "{\"multicastGroupMemb\":[\"msisdn-1\"],\"internalGroupIdentifier\":\"00000001-001-01-0a0b0c0d\"}");
     CHECK(answer.status == 201);
@@ -374,7 +374,7 @@ static void test_put_response(void)
  * TS 29.503 V19.7.0 clause 6.5.3.5.3.3: “The "cause" attribute may be used to indicate one of the following application errors: - MODIFICATION_NOT_ALLOWED - AF_NOT_ALLOWED”
  * Case 43b84b86e0ee, ab987886f277.
  */
-static void test_patch_response(void)
+static void test_df1129a19051_patch_response(void)
 {
     respond("PATCH", 204, NULL);
     CHECK(answer.status == 204);
@@ -416,7 +416,7 @@ static void test_delete_response(void)
  * TS 29.503 V19.7.0 clause 5.6.2.5.4: “2b. If the external group id does not exist in the UDM, HTTP status code "404 Not Found" shall be returned including additional error information in the response body (in the "ProblemDetails" element).”
  * Case e6708811dc45, b94fb96337ac, e7cd22d9a870.
  */
-static void test_get_response(void)
+static void test_7cb2700d3510_get_response(void)
 {
     cJSON *group;
 
@@ -507,18 +507,18 @@ int main(void)
     ogs_log_install_domain(&__ogs_sbi_domain, "sbi", OGS_LOG_FATAL);
     ogs_sbi_message_init(8, 8);
 
-    test_put_creates_the_group_with_an_internal_group_id();
+    test_c6a3f01b5a6a_23a06822a324_put_creates_the_group_with_an_internal_group_id();
     test_the_internal_group_ids_are_unique_and_of_the_plmn();
-    test_the_body_is_a_multicast_mbs_group_memb();
+    test_4073416fe05a_the_body_is_a_multicast_mbs_group_memb();
     test_the_ext_group_id_has_its_pattern();
-    test_put_checks_the_af();
-    test_patch_goes_to_the_udr_as_instructions();
-    test_delete_checks_the_af_of_the_query();
+    test_6e2d6d2ddd27_put_checks_the_af();
+    test_6b22b00e0c58_df1129a19051_58986ff48b96_patch_goes_to_the_udr_as_instructions();
+    test_ecba0ae25e13_b86a4b0dbf6b_58986ff48b96_delete_checks_the_af_of_the_query();
     test_get_goes_to_the_udr();
-    test_put_response();
-    test_patch_response();
+    test_ec75fb547f1e_put_response();
+    test_df1129a19051_patch_response();
     test_delete_response();
-    test_get_response();
+    test_7cb2700d3510_get_response();
     test_the_problem_details();
     test_the_configuration();
 
