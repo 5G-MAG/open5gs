@@ -619,7 +619,7 @@ static void test_969f7a090f1f_the_individual_subscription_is_updated_with_patch_
  * after the change: the event list is the one that the PATCH set, the expiry time is the new one, the MBS session ID names
  * the session, and every event of the list has its eventType.
  */
-static void test_9967244a62c6_the_patch_of_a_subscription_is_answered_with_the_updated_mbs_session_subscription(void)
+static void test_9967244a62c6_2a2ad6b9a864_the_patch_of_a_subscription_is_answered_with_the_updated_mbs_session_subscription(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     smf_mbs_subsc_t *subsc;
@@ -791,7 +791,7 @@ static void test_afed2fc84204_the_patch_of_the_individual_mbs_session_takes_a_li
  * The Location of the 201 is the URI of the new resource, {apiRoot}/nmbsmf-mbssession/<apiVersion>/mbs-sessions/subscriptions/{subscriptionId}:
  * what follows the apiRoot is the resource path of the subscription, so that a request to it reaches that subscription.
  */
-static void test_c15726092f33_the_location_of_the_201_is_the_uri_of_the_new_subscription(void)
+static void test_c15726092f33_59f6cacbe11d_the_location_of_the_201_is_the_uri_of_the_new_subscription(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     smf_mbs_subsc_t *subsc;
@@ -821,7 +821,7 @@ static void test_c15726092f33_the_location_of_the_201_is_the_uri_of_the_new_subs
  * applies it to the subscription; a path that the consumer may not change is refused with 403, one that the MbsSessionSubscription
  * does not have with 400, and a body that is no list with 400; a refused list changes nothing.
  */
-static void test_c27b087de5bb_the_patch_of_the_subscription_takes_a_list_of_patch_items(void)
+static void test_c27b087de5bb_2a2ad6b9a864_the_patch_of_the_subscription_takes_a_list_of_patch_items(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     smf_mbs_subsc_t *subsc;
@@ -1069,7 +1069,7 @@ static void test_0bfa43d35729_the_event_notification_reports_the_observed_event_
  * more reports, each with its eventType; notifyCorrelationId): the report names the event that happened, with its status and
  * its time, and the list carries the correlation ID of the subscription.
  */
-static void test_49b5c3978c9e_the_status_notify_carries_the_event_list_with_the_reported_event(void)
+static void test_49b5c3978c9e_d52e98d19cba_the_status_notify_carries_the_event_list_with_the_reported_event(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     smf_mbs_subsc_t *subsc;
@@ -1103,7 +1103,7 @@ static void test_49b5c3978c9e_the_status_notify_carries_the_event_list_with_the_
  * The body of the POST to the notification URI is the StatusNotifyReqData and nothing else (TS29532_Nmbsmf_MBSSession.yaml:
  * the eventList is its only property, and required); it is JSON.
  */
-static void test_ce3a26c70ad3_the_post_to_the_notification_uri_carries_the_status_notify_req_data(void)
+static void test_ce3a26c70ad3_d52e98d19cba_the_post_to_the_notification_uri_carries_the_status_notify_req_data(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     smf_mbs_subsc_t *subsc;
@@ -2783,21 +2783,21 @@ int main(void)
     fake_server->actions = &fake_actions;
 
     test_969f7a090f1f_the_individual_subscription_is_updated_with_patch_and_deleted_with_delete();
-    test_9967244a62c6_the_patch_of_a_subscription_is_answered_with_the_updated_mbs_session_subscription();
+    test_9967244a62c6_2a2ad6b9a864_the_patch_of_a_subscription_is_answered_with_the_updated_mbs_session_subscription();
     test_a10d93dc23ae_6a639a20341c_the_delete_deletes_the_individual_mbs_session_resource();
     test_a1c8e1131b27_the_status_subscribe_request_data_is_mandatory_in_the_post_on_the_subscriptions();
     test_98c156fdbe50_the_subscription_of_the_request_is_the_subscription_that_is_created();
     test_afed2fc84204_the_patch_of_the_individual_mbs_session_takes_a_list_of_patch_items();
-    test_c15726092f33_the_location_of_the_201_is_the_uri_of_the_new_subscription();
-    test_c27b087de5bb_the_patch_of_the_subscription_takes_a_list_of_patch_items();
+    test_c15726092f33_59f6cacbe11d_the_location_of_the_201_is_the_uri_of_the_new_subscription();
+    test_c27b087de5bb_2a2ad6b9a864_the_patch_of_the_subscription_takes_a_list_of_patch_items();
     test_dbe3205c8330_the_delete_of_a_subscription_has_no_query_parameter();
     test_dc6f8bbc4e3c_the_delete_of_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session();
     test_de0315bdec6d_the_patch_of_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session();
     test_eb9e8991ff2b_the_individual_resource_is_the_session_that_the_create_made();
     test_f411e0f67be8_the_individual_subscription_is_found_by_the_subscription_id_that_the_mb_smf_assigned();
     test_0bfa43d35729_the_event_notification_reports_the_observed_event_to_the_subscribed_consumer();
-    test_49b5c3978c9e_the_status_notify_carries_the_event_list_with_the_reported_event();
-    test_ce3a26c70ad3_the_post_to_the_notification_uri_carries_the_status_notify_req_data();
+    test_49b5c3978c9e_d52e98d19cba_the_status_notify_carries_the_event_list_with_the_reported_event();
+    test_ce3a26c70ad3_d52e98d19cba_the_post_to_the_notification_uri_carries_the_status_notify_req_data();
     test_49672d8e738c_the_status_subscribe_rsp_data_carries_the_subscription_created();
     test_ad13c4cec2d8_the_create_req_data_needs_the_mbs_session();
     test_29f25dded3c8_the_create_rsp_data_carries_the_representation_of_the_created_session();

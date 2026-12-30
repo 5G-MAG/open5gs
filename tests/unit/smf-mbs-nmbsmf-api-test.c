@@ -374,7 +374,7 @@ static void cleanup_tmgis(void)
 /*
  * - TS 29.532 V19.3.0 Table 6.1.3.1-1: "TMGI collection | /tmgi | POST | Allocate |"
  */
-static void test_a74b44b1e33e_post_on_the_tmgi_collection_is_the_allocate(void)
+static void test_a74b44b1e33e_52f073ac21fa_post_on_the_tmgi_collection_is_the_allocate(void)
 {
     int before = smf_tmgi_count();
 
@@ -495,7 +495,7 @@ static void test_aacc007eea8f_an_invalid_tmgi_number_is_a_403_with_mandatory_ie_
 /*
  * - TS 29.532 V19.3.0 Table 6.1.3.2.3.1-2: "TmgiAllocate | M | 1 | Representation of one or more TMGIs to be allocated by the MB-SMF. The Request Body shall contain: - the requested number of TMGIs (one or more), if TMGIs are requested to be allocated; or - a list of TMGIs, if the expiration time of previously allocated TMGI(s) needs to be refreshed."
  */
-static void test_9c1bc879e4cb_the_request_body_has_the_number_of_tmgis_or_a_list_of_them(void)
+static void test_9c1bc879e4cb_52f073ac21fa_the_request_body_has_the_number_of_tmgis_or_a_list_of_them(void)
 {
     char tmgi[256], expiration[64], body[320];
 
@@ -583,7 +583,7 @@ static void test_ed40261e0ac6_a_tmgi_to_refresh_that_is_unknown_or_expired_is_a_
 /*
  * - TS 29.532 V19.3.0 Table 6.1.3.2.3.1-3: "TmgiAllocated | C | 1 | 200 OK | Successful allocation of one or more TMGI(s) and their expiration time. Alternatively, if the expiration time of the previously allocated TMGI(s) needs to be refreshed, the Response Body shall contain the list of the TMGI(s) and their new expiration time."
  */
-static void test_bdeb1ea579aa_the_200_holds_the_tmgis_and_their_expiration_time_for_an_allocation_and_a_refresh(void)
+static void test_bdeb1ea579aa_a7ac339ee8cb_the_200_holds_the_tmgis_and_their_expiration_time_for_an_allocation_and_a_refresh(void)
 {
     char tmgi[256], expiration[64], body[320], refreshed[64];
 
@@ -911,7 +911,7 @@ static smf_mbs_subsc_t *subscribe_ok(smf_mbs_sess_t *mbs_sess)
  * - TS 29.532 V19.3.0 Table 6.2.3.4.3.1-5: "Location | string | M | 1 | Contains the URI of the newly created resource, according to the structure: {apiRoot}/nmbsmf-mbssession/<apiVersion>/mbs-sessions/subscriptions/{subscriptionId}"
  * - TS 29.532 V19.3.0 Table 6.2.3.4.3.1-3: "StatusSubscribeRspData | M | 1 | 201 Created | Data within the StatusSubscribe Response"
  */
-static void test_26265f0ef4b7_eecea3a80d54_93b2800ae691_post_on_the_subscriptions_creates_one_and_answers_201_with_its_location_and_data(void)
+static void test_26265f0ef4b7_eecea3a80d54_93b2800ae691_bd0499e751ff_59f6cacbe11d_post_on_the_subscriptions_creates_one_and_answers_201_with_its_location_and_data(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     smf_mbs_subsc_t *subsc;
@@ -1973,17 +1973,17 @@ int main(void)
     ogs_assert(fake_server);
     fake_server->actions = &fake_actions;
 
-    test_a74b44b1e33e_post_on_the_tmgi_collection_is_the_allocate();
+    test_a74b44b1e33e_52f073ac21fa_post_on_the_tmgi_collection_is_the_allocate();
     test_0538241d2ddb_delete_on_the_tmgi_collection_is_the_deallocate();
     test_0735a4a372f6_a_successful_deallocation_answers_204_with_no_body();
 
     test_03b51354555b_the_allocated_tmgis_carry_the_nid_of_the_snpn_of_the_mb_smf();
     test_983656e4dc0a_tmgi_number_is_taken_from_1_to_255();
     test_aacc007eea8f_an_invalid_tmgi_number_is_a_403_with_mandatory_ie_incorrect();
-    test_9c1bc879e4cb_the_request_body_has_the_number_of_tmgis_or_a_list_of_them();
+    test_9c1bc879e4cb_52f073ac21fa_the_request_body_has_the_number_of_tmgis_or_a_list_of_them();
     test_603851942539_the_tmgi_list_refreshes_the_expiration_time_of_the_tmgis();
     test_ed40261e0ac6_a_tmgi_to_refresh_that_is_unknown_or_expired_is_a_404_with_unknown_tmgi();
-    test_bdeb1ea579aa_the_200_holds_the_tmgis_and_their_expiration_time_for_an_allocation_and_a_refresh();
+    test_bdeb1ea579aa_a7ac339ee8cb_the_200_holds_the_tmgis_and_their_expiration_time_for_an_allocation_and_a_refresh();
     test_d9f832e75bc4_the_expiration_time_is_a_utc_date_time_of_the_validity_of_the_mb_smf();
     test_e93bbb0bc877_the_tmgi_allocated_always_has_a_tmgi_list_of_one_or_more();
     test_9821c1957576_one_expiration_time_goes_with_all_the_allocated_tmgis();
@@ -1998,7 +1998,7 @@ int main(void)
     test_54885f1aef60_the_resource_uri_structure_is_nmbsmf_tmgi_api_version_tmgi();
     test_109556b692bc_the_tmgi_collection_is_served_under_the_api_root_of_the_server();
 
-    test_26265f0ef4b7_eecea3a80d54_93b2800ae691_post_on_the_subscriptions_creates_one_and_answers_201_with_its_location_and_data();
+    test_26265f0ef4b7_eecea3a80d54_93b2800ae691_bd0499e751ff_59f6cacbe11d_post_on_the_subscriptions_creates_one_and_answers_201_with_its_location_and_data();
     test_08277d96c7cf_post_on_the_subscriptions_has_no_query_parameter();
     test_23749ebd09c9_post_creates_an_individual_status_subscription_for_the_mbs_session();
     test_7fc508d96c68_the_subscriptions_collection_is_routed_and_post_creates();

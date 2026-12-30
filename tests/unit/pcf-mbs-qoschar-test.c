@@ -192,7 +192,7 @@ static void remove_policy(const char *id)
  * TS 29.537 V19.4.0 clause 6.1.6.2.3: “Map of QoS characteristics for non-standard 5QIs and non-preconfigured 5QIs. The key of the map is the 5QI value within the "5qi" attribute of the corresponding MbsQosChar instance.” (case 54e4c5e12ea5)
  * TS 29.537 V19.4.0 clause 6.1.6.2.3: “This attribute shall not be removed if it was provisioned.” (the NOTE of mbsQosChars)
  */
-static void test_qos_chars_provisioned_24b463b8fdcb(void)
+static void test_qos_chars_provisioned_24b463b8fdcb_1f777de59f55_c4eee7cfe32a(void)
 {
     pcf_mbs_answer_t answer;
     pcf_mbs_policy_t *policy;
@@ -526,7 +526,7 @@ static void test_config_of_qos_chars_4afd4632b9fe(void)
 /*
  * TS 29.537 V19.4.0 clause 5.2.3.2.3: “- when the PCF provisions a standardized 5QI value, but the Priority Level, the Averaging Window and/or the Maximum Data Burst Volume shall be different from the standardized values defined in the table 5.7.4-1 of 3GPP TS 23.501 [2], the PCF shall include within the corresponding MbsQosDec data structure the required Priority Level within the "priorityLevel" attribute, the Averaging Window within the "averWindow" attribute and/or the MBS Maximum Data Burst Volume within the "mbsMaxDataBurstVol" attribute;” (case 985268913721)
  */
-static void test_standardized_5qi_with_other_values_985268913721(void)
+static void test_standardized_5qi_with_other_values_985268913721_c4eee7cfe32a(void)
 {
     pcf_mbs_answer_t answer;
     pcf_mbs_policy_t *policy;
@@ -768,13 +768,13 @@ int main(void)
     ogs_log_install_domain(&__ogs_sbi_domain, "sbi", OGS_LOG_ERROR);
     ogs_sbi_message_init(32, 32);
 
-    test_qos_chars_provisioned_24b463b8fdcb();
+    test_qos_chars_provisioned_24b463b8fdcb_1f777de59f55_c4eee7cfe32a();
     test_operator_5qi_is_dynamic_8657fc1801d6();
     test_qos_chars_not_updated_nor_removed_24b463b8fdcb();
     test_qos_chars_of_an_application_context_04d19b73dd9a();
     test_no_chars_for_a_standardized_5qi_6dd2c5d7564b();
     test_config_of_qos_chars_4afd4632b9fe();
-    test_standardized_5qi_with_other_values_985268913721();
+    test_standardized_5qi_with_other_values_985268913721_c4eee7cfe32a();
     test_config_of_qos_override_985268913721();
     test_sdf_res_prio_gives_the_arp_8d95ab8d151a();
     test_config_of_sdf_res_prio_8d95ab8d151a();

@@ -185,7 +185,7 @@ static void test_eea4dc637a48_udr_key_ff04451cc307(void)
  * TS 29.519 V19.9.0 Table 5.4.2.31-1: “maxMbsSessionAmbr | BitRate | O | 0..1 | Contains the maximum MBS Session-AMBR for all non-GBR QoS flows of an MBS session in the downlink. |” (case 9d60d18e2abd)
  * TS 29.519 V19.9.0 Table 5.4.2.31-1: “maxGbr | BitRate | O | 0..1 | Contains the maximum aggregated bitrate that can be provided across all the GBR QoS Flows for an MBS session in the downlink. |” (case 4b74a1ac9de8)
  */
-static void test_30d3d394b145_c0b466fa33d0_dd4c199c7fda_udr_data_authorization_ee7638a3f1a9(void)
+static void test_30d3d394b145_c0b466fa33d0_dd4c199c7fda_dbd7058a8cf2_2ea783505f54_udr_data_authorization_ee7638a3f1a9(void)
 {
     const char *ambr = "{\"mbsMediaComps\":{" AUDIO_COMP(1, "1 Mbps") "},\"mbsSessionAmbr\":\"8 Mbps\"}";
 
@@ -424,7 +424,7 @@ int main(void)
     ogs_sbi_message_init(32, 32);
 
     test_eea4dc637a48_udr_key_ff04451cc307();
-    test_30d3d394b145_c0b466fa33d0_dd4c199c7fda_udr_data_authorization_ee7638a3f1a9();
+    test_30d3d394b145_c0b466fa33d0_dd4c199c7fda_dbd7058a8cf2_2ea783505f54_udr_data_authorization_ee7638a3f1a9();
     test_udr_max_arp_level_ac722b8b1e3d();
     test_max_arp_level_configuration();
     test_udr_data_in_the_operations_ee7638a3f1a9();
