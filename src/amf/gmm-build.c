@@ -32,7 +32,6 @@ static void build_mbsr(ogs_nas_5gs_tracking_area_identity_list_t *tai_list,
 ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
 {
     int rv, served_tai_index = 0;
-    ogs_pkbuf_t *pkbuf = NULL;
 
     ogs_nas_5gs_message_t message;
     ogs_nas_5gs_registration_accept_t *registration_accept =
@@ -57,11 +56,6 @@ ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
     ogs_assert(amf_ue);
 
     memset(&message, 0, sizeof(message));
-    message.h.security_header_type =
-        OGS_NAS_SECURITY_HEADER_INTEGRITY_PROTECTED_AND_CIPHERED;
-    message.h.extended_protocol_discriminator =
-        OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GMM;
-
     message.gmm.h.extended_protocol_discriminator =
         OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GMM;
     message.gmm.h.message_type = OGS_NAS_5GS_REGISTRATION_ACCEPT;
@@ -185,9 +179,7 @@ ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
                 amf_ue->supi, pdu_session_reactivation_result->psi);
     }
 
-    pkbuf = nas_5gs_security_encode(amf_ue, &message);
-
-    return pkbuf;
+    return ogs_nas_5gs_plain_encode(&message);
 }
 
 ogs_pkbuf_t *gmm_build_registration_reject(
@@ -327,11 +319,6 @@ ogs_pkbuf_t *gmm_build_de_registration_request(
     ogs_assert(amf_ue);
 
     memset(&message, 0, sizeof(message));
-    message.h.security_header_type =
-        OGS_NAS_SECURITY_HEADER_INTEGRITY_PROTECTED_AND_CIPHERED;
-    message.h.extended_protocol_discriminator =
-        OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GMM;
-
     message.gmm.h.extended_protocol_discriminator =
         OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GMM;
     message.gmm.h.message_type = OGS_NAS_5GS_DEREGISTRATION_REQUEST_TO_UE;
@@ -346,7 +333,7 @@ ogs_pkbuf_t *gmm_build_de_registration_request(
         dereg_req->gmm_cause = gmm_cause;
     }
 
-    return nas_5gs_security_encode(amf_ue, &message);
+    return ogs_nas_5gs_plain_encode(&message);
 }
 
 ogs_pkbuf_t *gmm_build_identity_request(amf_ue_t *amf_ue)
@@ -434,11 +421,6 @@ ogs_pkbuf_t *gmm_build_security_mode_command(amf_ue_t *amf_ue)
     ogs_assert(amf_ue);
 
     memset(&message, 0, sizeof(message));
-    message.h.security_header_type =
-        OGS_NAS_SECURITY_HEADER_INTEGRITY_PROTECTED_AND_NEW_SECURITY_CONTEXT;
-    message.h.extended_protocol_discriminator =
-        OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GMM;
-
     message.gmm.h.extended_protocol_discriminator =
         OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GMM;
     message.gmm.h.message_type = OGS_NAS_5GS_SECURITY_MODE_COMMAND;
@@ -497,7 +479,11 @@ ogs_pkbuf_t *gmm_build_security_mode_command(amf_ue_t *amf_ue)
     ogs_kdf_nas_5gs(OGS_KDF_NAS_ENC_ALG, amf_ue->selected_enc_algorithm,
             amf_ue->kamf, amf_ue->knas_enc);
 
-    return nas_5gs_security_encode(amf_ue, &message);
+    /* TS 24.501 V19.8.0 clause 5.4.2.2: “The AMF shall reset the downlink NAS COUNT counter and use it to integrity protect the initial SECURITY MODE COMMAND message” */
+    amf_ue->dl_count = 0;
+    amf_ue->ul_count.i32 = 0;
+
+    return ogs_nas_5gs_plain_encode(&message);
 }
 
 ogs_pkbuf_t *gmm_build_configuration_update_command(
@@ -527,11 +513,6 @@ ogs_pkbuf_t *gmm_build_configuration_update_command(
     ogs_assert(param);
 
     memset(&message, 0, sizeof(message));
-    message.h.security_header_type =
-        OGS_NAS_SECURITY_HEADER_INTEGRITY_PROTECTED_AND_CIPHERED;
-    message.h.extended_protocol_discriminator =
-        OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GMM;
-
     message.gmm.h.extended_protocol_discriminator =
         OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GMM;
     message.gmm.h.message_type = OGS_NAS_5GS_CONFIGURATION_UPDATE_COMMAND;
@@ -636,7 +617,7 @@ ogs_pkbuf_t *gmm_build_configuration_update_command(
                 &configuration_update_command->feature_authorization_indication, amf_ue);
     }
 
-    return nas_5gs_security_encode(amf_ue, &message);
+    return ogs_nas_5gs_plain_encode(&message);
 }
 
 ogs_pkbuf_t *gmm_build_dl_nas_transport(amf_sess_t *sess,

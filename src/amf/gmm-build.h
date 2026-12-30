@@ -26,6 +26,10 @@
 extern "C" {
 #endif
 
+/*
+ * The messages that a timer repeats, REGISTRATION ACCEPT, DEREGISTRATION REQUEST, SECURITY MODE COMMAND and CONFIGURATION UPDATE COMMAND, come
+ * without protection: each time that they are sent, they are protected with another NAS COUNT.
+ */
 ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue);
 ogs_pkbuf_t *gmm_build_registration_reject(
         amf_ue_t *amf_ue, ogs_nas_5gmm_cause_t gmm_cause);

@@ -21,6 +21,7 @@
 #include "ngap-build.h"
 #include "gmm-build.h"
 #include "nas-path.h"
+#include "nas-security.h"
 #include "sbi-path.h"
 #include "mbsr.h"
 
@@ -81,6 +82,23 @@ static void mbs_reachability_notify(amf_ue_t *amf_ue)
         amf_sbi_send_ue_reachability_info_notify(amf_ue);
 }
 
+/*
+ * TS 24.501 V19.8.0 clause 4.4.3.1: “After each new or retransmitted outbound SECURITY PROTECTED 5GS NAS MESSAGE message, the sender shall increase the NAS COUNT number by one”
+ * A message that a timer repeats, is_kept, stays without protection, and a copy of it goes out.
+ */
+static ogs_pkbuf_t *protect(amf_ue_t *amf_ue, uint8_t security_header_type,
+        ogs_pkbuf_t *message, bool is_kept)
+{
+    if (is_kept) {
+        message = ogs_pkbuf_copy(message);
+        if (!message) {
+            ogs_error("ogs_pkbuf_copy() failed");
+            return NULL;
+        }
+    }
+    return nas_5gs_security_protect(amf_ue, security_header_type, message);
+}
+
 int nas_5gs_send_registration_accept(amf_ue_t *amf_ue)
 {
     int rv;
@@ -89,7 +107,7 @@ int nas_5gs_send_registration_accept(amf_ue_t *amf_ue)
     ran_ue_t *ran_ue = NULL;
 
     ogs_pkbuf_t *ngapbuf = NULL;
-    ogs_pkbuf_t *gmmbuf = NULL;
+    ogs_pkbuf_t *message = NULL, *gmmbuf = NULL;
 
     if (!amf_ue) {
         ogs_error("UE(amf-ue) context has already been removed");
@@ -104,34 +122,26 @@ int nas_5gs_send_registration_accept(amf_ue_t *amf_ue)
 
     ogs_debug("[%s] Registration accept", amf_ue->supi);
 
-    if (amf_ue->next.m_tmsi) {
-        if (amf_ue->t3550.pkbuf) {
-            gmmbuf = amf_ue->t3550.pkbuf;
-        } else {
-            amf_mbsr_authorize(amf_ue);
-            gmmbuf = gmm_build_registration_accept(amf_ue);
-            if (!gmmbuf) {
-                ogs_error("gmm_build_registration_accept() failed");
-                return OGS_ERROR;
-            }
-        }
-
-        amf_ue->t3550.pkbuf = ogs_pkbuf_copy(gmmbuf);
-        if (!amf_ue->t3550.pkbuf) {
-            ogs_error("ogs_pkbuf_copy(amf_ue->t3550.pkbuf) failed");
-            ogs_pkbuf_free(gmmbuf);
-            return OGS_ERROR;
-        }
-        ogs_timer_start(amf_ue->t3550.timer,
-                amf_timer_cfg(AMF_TIMER_T3550)->duration);
+    if (amf_ue->next.m_tmsi && amf_ue->t3550.pkbuf) {
+        message = amf_ue->t3550.pkbuf;
     } else {
         amf_mbsr_authorize(amf_ue);
-        gmmbuf = gmm_build_registration_accept(amf_ue);
-        if (!gmmbuf) {
+        message = gmm_build_registration_accept(amf_ue);
+        if (!message) {
             ogs_error("gmm_build_registration_accept() failed");
             return OGS_ERROR;
         }
     }
+    if (amf_ue->next.m_tmsi) {
+        amf_ue->t3550.pkbuf = message;
+        ogs_timer_start(amf_ue->t3550.timer,
+                amf_timer_cfg(AMF_TIMER_T3550)->duration);
+    }
+    gmmbuf = protect(amf_ue,
+            OGS_NAS_SECURITY_HEADER_INTEGRITY_PROTECTED_AND_CIPHERED,
+            message, amf_ue->next.m_tmsi != NULL);
+    if (!gmmbuf)
+        return OGS_ERROR;
 
     /*
      * Previously, AMF would sends PDUSessionResourceSetupRequest
@@ -420,23 +430,19 @@ int nas_5gs_send_de_registration_request(
 
     ogs_debug("[%s] De-registration request", amf_ue->supi);
 
-    if (amf_ue->t3522.pkbuf) {
-        gmmbuf = amf_ue->t3522.pkbuf;
-    } else {
-        gmmbuf = gmm_build_de_registration_request(
+    if (!amf_ue->t3522.pkbuf) {
+        amf_ue->t3522.pkbuf = gmm_build_de_registration_request(
                 amf_ue, dereg_reason, gmm_cause);
-        if (!gmmbuf) {
+        if (!amf_ue->t3522.pkbuf) {
             ogs_error("gmm_build_de_registration_request() failed");
             return OGS_ERROR;
         }
     }
-
-    amf_ue->t3522.pkbuf = ogs_pkbuf_copy(gmmbuf);
-    if (!amf_ue->t3522.pkbuf) {
-        ogs_error("ogs_pkbuf_copy(amf_ue->t3522.pkbuf) failed");
-        ogs_pkbuf_free(gmmbuf);
+    gmmbuf = protect(amf_ue,
+            OGS_NAS_SECURITY_HEADER_INTEGRITY_PROTECTED_AND_CIPHERED,
+            amf_ue->t3522.pkbuf, true);
+    if (!gmmbuf)
         return OGS_ERROR;
-    }
     ogs_timer_start(amf_ue->t3522.timer,
             amf_timer_cfg(AMF_TIMER_T3522)->duration);
 
@@ -588,22 +594,18 @@ int nas_5gs_send_security_mode_command(amf_ue_t *amf_ue)
 
     ogs_debug("[%s] Security mode command", amf_ue->supi);
 
-    if (amf_ue->t3560.pkbuf) {
-        gmmbuf = amf_ue->t3560.pkbuf;
-    } else {
-        gmmbuf = gmm_build_security_mode_command(amf_ue);
-        if (!gmmbuf) {
+    if (!amf_ue->t3560.pkbuf) {
+        amf_ue->t3560.pkbuf = gmm_build_security_mode_command(amf_ue);
+        if (!amf_ue->t3560.pkbuf) {
             ogs_error("gmm_build_security_mode_command() failed");
             return OGS_ERROR;
         }
     }
-
-    amf_ue->t3560.pkbuf = ogs_pkbuf_copy(gmmbuf);
-    if (!amf_ue->t3560.pkbuf) {
-        ogs_error("ogs_pkbuf_copy(amf_ue->t3560.pkbuf) failed");
-        ogs_pkbuf_free(gmmbuf);
+    gmmbuf = protect(amf_ue,
+            OGS_NAS_SECURITY_HEADER_INTEGRITY_PROTECTED_AND_NEW_SECURITY_CONTEXT,
+            amf_ue->t3560.pkbuf, true);
+    if (!gmmbuf)
         return OGS_ERROR;
-    }
     ogs_timer_start(amf_ue->t3560.timer,
             amf_timer_cfg(AMF_TIMER_T3560)->duration);
 
@@ -618,7 +620,7 @@ int nas_5gs_send_configuration_update_command(
 {
     int rv;
     ran_ue_t *ran_ue = NULL;
-    ogs_pkbuf_t *gmmbuf = NULL, *ngapbuf = NULL;
+    ogs_pkbuf_t *message = NULL, *gmmbuf = NULL, *ngapbuf = NULL;
 
     if (!amf_ue) {
         ogs_error("UE(amf-ue) context has already been removed");
@@ -634,39 +636,28 @@ int nas_5gs_send_configuration_update_command(
     ogs_info("[%s] Configuration update command", amf_ue->supi);
 
     if (amf_ue->t3555.pkbuf) {
-        gmmbuf = amf_ue->t3555.pkbuf;
-
-        amf_ue->t3555.pkbuf = ogs_pkbuf_copy(gmmbuf);
-        if (!amf_ue->t3555.pkbuf) {
-            ogs_error("ogs_pkbuf_copy(amf_ue->t3555.pkbuf) failed");
-            ogs_pkbuf_free(gmmbuf);
-            return OGS_ERROR;
-        }
-        ogs_timer_start(amf_ue->t3555.timer,
-                amf_timer_cfg(AMF_TIMER_T3555)->duration);
-
+        message = amf_ue->t3555.pkbuf;
     } else {
         if (!param) {
             ogs_error("No param");
             return OGS_ERROR;
         }
-        gmmbuf = gmm_build_configuration_update_command(amf_ue, param);
-        if (!gmmbuf) {
+        message = gmm_build_configuration_update_command(amf_ue, param);
+        if (!message) {
             ogs_error("gmm_build_configuration_update_command() failed");
             return OGS_ERROR;
         }
-
-        if (param->acknowledgement_requested) {
-            amf_ue->t3555.pkbuf = ogs_pkbuf_copy(gmmbuf);
-            if (!amf_ue->t3555.pkbuf) {
-                ogs_error("ogs_pkbuf_copy(amf_ue->t3555.pkbuf) failed");
-                ogs_pkbuf_free(gmmbuf);
-                return OGS_ERROR;
-            }
-            ogs_timer_start(amf_ue->t3555.timer,
-                    amf_timer_cfg(AMF_TIMER_T3555)->duration);
-        }
+        if (param->acknowledgement_requested)
+            amf_ue->t3555.pkbuf = message;
     }
+    if (amf_ue->t3555.pkbuf)
+        ogs_timer_start(amf_ue->t3555.timer,
+                amf_timer_cfg(AMF_TIMER_T3555)->duration);
+    gmmbuf = protect(amf_ue,
+            OGS_NAS_SECURITY_HEADER_INTEGRITY_PROTECTED_AND_CIPHERED,
+            message, amf_ue->t3555.pkbuf != NULL);
+    if (!gmmbuf)
+        return OGS_ERROR;
 
     amf_metrics_inst_global_inc(AMF_METR_GLOB_CTR_MM_CONF_UPDATE);
 

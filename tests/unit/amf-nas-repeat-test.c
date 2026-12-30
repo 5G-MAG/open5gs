@@ -193,6 +193,88 @@ static int send_configuration_update_command(amf_ue_t *amf_ue)
 
 /* === Tests === */
 
+typedef struct repeated_s {
+    amf_timer_e timer;
+    void *state;                /* of the UE when the timer expires */
+    int (*send)(amf_ue_t *amf_ue);
+    uint8_t message_type;
+    uint8_t security_header_type;
+    uint32_t first_count;       /* NAS COUNT of the first one */
+} repeated_t;
+
+/* The UE takes the message with this NAS COUNT: the sequence number, the MAC and, once deciphered, the plain message, that is left in nas */
+static bool is_protected(amf_ue_t *amf_ue, ogs_pkbuf_t *nas, uint8_t security_header_type, uint32_t count)
+{
+    uint8_t mac[4], received[4];
+
+    if (nas->len < 10 || nas->data[0] != OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GMM || nas->data[1] != security_header_type ||
+            nas->data[6] != (count & 0xff))
+        return false;
+    memcpy(received, nas->data + 2, sizeof(received));
+    ogs_pkbuf_pull(nas, 6);
+    ogs_nas_mac_calculate(amf_ue->selected_int_algorithm, amf_ue->knas_int, count, OGS_ACCESS_TYPE_3GPP, OGS_NAS_SECURITY_DOWNLINK_DIRECTION, nas, mac);
+    ogs_pkbuf_pull(nas, 1);
+    if (security_header_type == OGS_NAS_SECURITY_HEADER_INTEGRITY_PROTECTED_AND_CIPHERED)
+        ogs_nas_encrypt(amf_ue->selected_enc_algorithm, amf_ue->knas_enc, count, OGS_ACCESS_TYPE_3GPP, OGS_NAS_SECURITY_DOWNLINK_DIRECTION, nas);
+    return !memcmp(mac, received, sizeof(mac));
+}
+
+static int send_de_registration_request(amf_ue_t *amf_ue)
+{
+    return nas_5gs_send_de_registration_request(amf_ue, OpenAPI_deregistration_reason_REREGISTRATION_REQUIRED, 0);
+}
+
+/* TS 24.501 V19.8.0 clause 4.4.3.1: “After each new or retransmitted outbound SECURITY PROTECTED 5GS NAS MESSAGE message, the sender shall increase the NAS COUNT number by one” */
+static void test_each_copy_has_another_nas_count(amf_gnb_t *gnb)
+{
+#define CIPHERED OGS_NAS_SECURITY_HEADER_INTEGRITY_PROTECTED_AND_CIPHERED
+#define NEW_CONTEXT OGS_NAS_SECURITY_HEADER_INTEGRITY_PROTECTED_AND_NEW_SECURITY_CONTEXT
+#define PLAIN OGS_NAS_SECURITY_HEADER_PLAIN_NAS_MESSAGE
+#define COUNT 0x1ff             /* the sequence number is 0 in the second copy */
+    static const repeated_t cases[] = {
+        { AMF_TIMER_T3522, gmm_state_registered, send_de_registration_request, OGS_NAS_5GS_DEREGISTRATION_REQUEST_TO_UE, CIPHERED, COUNT },
+        { AMF_TIMER_T3550, gmm_state_initial_context_setup, nas_5gs_send_registration_accept, OGS_NAS_5GS_REGISTRATION_ACCEPT, CIPHERED, COUNT },
+        { AMF_TIMER_T3555, gmm_state_registered, send_configuration_update_command, OGS_NAS_5GS_CONFIGURATION_UPDATE_COMMAND, CIPHERED, COUNT },
+        { AMF_TIMER_T3560, gmm_state_security_mode, nas_5gs_send_security_mode_command, OGS_NAS_5GS_SECURITY_MODE_COMMAND, NEW_CONTEXT, 0 },
+        { AMF_TIMER_T3560, gmm_state_authentication, nas_5gs_send_authentication_request, OGS_NAS_5GS_AUTHENTICATION_REQUEST, PLAIN, COUNT },
+        { AMF_TIMER_T3570, gmm_state_registered, nas_5gs_send_identity_request, OGS_NAS_5GS_IDENTITY_REQUEST, PLAIN, COUNT },
+    };
+    int i, copy;
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(cases); i++) {
+        const repeated_t *c = &cases[i];
+        amf_ue_t *amf_ue = add_ue(gnb, c->state);
+        ogs_pkbuf_t *first = NULL;
+
+        amf_ue->dl_count = COUNT;
+        CHECK(c->send(amf_ue) == OGS_OK);
+        amf_ue->ul_count.i32 = 7;
+        for (copy = 0; copy < 3; copy++) {
+            ogs_pkbuf_t *nas = nas_sent(gnb);
+            uint32_t count = c->first_count + copy;
+            bool good = nas && (c->security_header_type == PLAIN || is_protected(amf_ue, nas, c->security_header_type, count)) &&
+                nas->len > 2 && nas->data[1] == PLAIN && nas->data[2] == c->message_type &&
+                (!first || (nas->len == first->len && !memcmp(nas->data, first->data, nas->len)));
+
+            if (!good)
+                fprintf(stderr, "copy %d of the message 0x%02x of %s\n", copy, c->message_type, amf_timer_get_name(c->timer));
+            CHECK(good);
+            CHECK(amf_ue->dl_count == (c->security_header_type == PLAIN ? COUNT : count + 1));
+            if (!first)
+                first = nas;
+            else if (nas)
+                ogs_pkbuf_free(nas);
+            wait_timers(gnb, 200);
+        }
+        CHECK(amf_ue->ul_count.i32 == 7);
+        if (first)
+            ogs_pkbuf_free(first);
+        remove_ue(amf_ue);
+        while ((first = nas_sent(gnb)))
+            ogs_pkbuf_free(first);
+    }
+}
+
 /* TS 24.501 V19.8.0 clause 5.4.4.6: “This retransmission is repeated four times, i.e. on the fifth expiry of timer T3555, the procedure shall be aborted.” */
 static void test_configuration_update_command_is_repeated(amf_gnb_t *gnb)
 {
@@ -241,6 +323,7 @@ int main(void)
     ogs_assert(gnb);
     gnb->max_num_of_ostreams = 2;
 
+    test_each_copy_has_another_nas_count(gnb);
     test_configuration_update_command_is_repeated(gnb);
 
     amf_gnb_remove(gnb);

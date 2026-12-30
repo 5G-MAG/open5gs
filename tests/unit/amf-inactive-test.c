@@ -392,7 +392,6 @@ static int negotiated_drx(amf_ue_t *amf_ue)
     CHECK(pkbuf != NULL);
     if (!pkbuf)
         return -1;
-    ogs_pkbuf_pull(pkbuf, sizeof(ogs_nas_5gs_security_header_t));
     CHECK(ogs_nas_5gmm_decode(&message, pkbuf) == OGS_OK);
     if (message.gmm.registration_accept.presencemask &
             OGS_NAS_5GS_REGISTRATION_ACCEPT_NEGOTIATED_DRX_PARAMETERS_PRESENT)
