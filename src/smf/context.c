@@ -2679,6 +2679,11 @@ smf_sess_t *smf_sess_add_by_gtp2_message(ogs_gtp2_message_t *message)
             return NULL;
     }
 
+    /* The UE attaches in E-UTRAN: its PDU sessions in 5GC are out of the multicast MBS sessions they joined (the AMF releases them later).
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.4.1. */
+    if (req->rat_type.u8 == OGS_GTP2_RAT_TYPE_EUTRAN)
+        smf_ue_leave_mbs_sessions_of_5gs_sessions(smf_ue);
+
     sess = smf_sess_find_by_apn(smf_ue, apn, req->rat_type.u8);
     if (sess) {
         ogs_info("OLD Session Will Release [IMSI:%s,APN:%s]",
@@ -3058,6 +3063,20 @@ void smf_sess_leave_mbs_sessions(smf_sess_t *sess)
     smf_mbs_removal_forget(sess->id);
     /* and it has no Area Of Interest of a session it is no longer in */
     smf_mbs_aoi_sess_removed(sess);
+}
+
+/* The UE that attaches in E-UTRAN without N26 is removed from the multicast MBS sessions its PDU sessions in 5GC joined: the SMF+PGW-C sees the
+ * UE in EPS by the Create Session Request of the attach (TS 23.502 clause 4.11.2.4.1), and the PDU sessions stay until the AMF releases them.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.4.1. */
+void smf_ue_leave_mbs_sessions_of_5gs_sessions(smf_ue_t *smf_ue)
+{
+    smf_sess_t *sess = NULL;
+
+    ogs_assert(smf_ue);
+
+    ogs_list_for_each(&smf_ue->sess_list, sess)
+        if (!sess->epc)
+            smf_sess_leave_mbs_sessions(sess);
 }
 
 void smf_sess_remove(smf_sess_t *sess)

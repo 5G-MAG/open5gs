@@ -21475,6 +21475,109 @@ static void test_f4d8ba2a6783_the_modify_bearer_request_of_the_sgw_removes_the_u
     ci_final(&c);
 }
 
+/* The Create Session Request that the SGW sends to the SMF+PGW-C over S5/S8 when the UE attaches in E-UTRAN: the IMSI of the UE of the
+ * fixtures, the APN of its PDU session and the RAT Type */
+static smf_sess_t *create_session_request_from_sgw(uint8_t rat_type)
+{
+    ogs_gtp2_message_t message;
+    ogs_gtp2_create_session_request_t *req = &message.create_session_request;
+    uint8_t imsi[OGS_MAX_IMSI_LEN];
+    int imsi_len = 0;
+    char apn[OGS_MAX_APN_LEN + 1];
+    int apn_len;
+
+    memset(&message, 0, sizeof(message));
+    ogs_bcd_to_buffer("001011234567892", imsi, &imsi_len);
+    req->imsi.presence = 1;
+    req->imsi.data = imsi;
+    req->imsi.len = imsi_len;
+    apn_len = ogs_fqdn_build(apn, "internet", strlen("internet"));
+    req->access_point_name.presence = 1;
+    req->access_point_name.data = apn;
+    req->access_point_name.len = apn_len;
+    req->rat_type.presence = 1;
+    req->rat_type.u8 = rat_type;
+    return smf_sess_add_by_gtp2_message(&message);
+}
+
+static smf_sess_t *eps_session_of(smf_ue_t *smf_ue)
+{
+    smf_sess_t *sess = NULL;
+
+    ogs_list_for_each(&smf_ue->sess_list, sess)
+        if (sess->epc)
+            return sess;
+    return NULL;
+}
+
+/* Case f4d8ba2a6783 (5GS to EPS idle mode mobility without N26), from these clauses:
+ * TS 23.247 V19.3.0 clause 7.4.1: "The SMF+PGW-C removes the UE from the Multicast MBS session context(s), if it exists, upon receiving a tracking area update from the UE."
+ * TS 23.502 V19.10.0 clause 4.11.2.4.1: "The SMF+PGW-C uses the PDU Session ID received from the UE in PCO to correlate the transferred PDN connection with the PDU Session in 5GC."
+ * Without N26 the UE does not move its PDU session by a handover: it attaches in E-UTRAN, and the first thing the SMF+PGW-C receives is the Create Session
+ * Request of the PDN connection of the attach (the clause names no other message that the SMF+PGW-C receives from the UE in EPS). The PDU session
+ * of the UE in 5GC, which is not released by it (the AMF releases it on the time-out of the reachability), is then no longer in the multicast
+ * MBS sessions it joined, nor in the contexts of another MB-SMF, and a removal that waited for its user plane is forgotten. A Create Session Request of
+ * another UE, one with a RAT Type that is not E-UTRAN, and one of a UE that joined nothing change nothing. */
+static void test_f4d8ba2a6783_the_create_session_request_of_the_e_utran_attach_removes_the_ue_from_the_multicast_sessions(void)
+{
+    join_fixture_t f;
+    ci_fixture_t c;
+    ogs_sbi_nf_instance_t *amf = add_events_amf_instance();
+    const char *pra[1] = { "0" };
+    OpenAPI_presence_state_e presence[1] = { OpenAPI_presence_state_IN_AREA };
+    ogs_sbi_xact_t *xact;
+    smf_sess_t *eps;
+
+    /* a session of this SMF, and a removal that waits for the user plane */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    CHECK(smf_mbs_removal_tell_ue_removed(f.sess, &f.tmgi_a, SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA));
+
+    /* the attach is not in E-UTRAN: the UE stays in the session */
+    CHECK(create_session_request_from_sgw(OGS_GTP2_RAT_TYPE_WLAN) != NULL);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+
+    /* the attach is in E-UTRAN: the PDU session of the UE is out of the session, and the PDN connection is a new session of the UE */
+    eps = create_session_request_from_sgw(OGS_GTP2_RAT_TYPE_EUTRAN);
+    CHECK(eps != NULL && eps != f.sess && eps->epc && eps->smf_ue_id == f.smf_ue_id);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(smf_sess_find_by_id(f.sess_id) == f.sess && !f.sess->epc);    /* the PDU session itself is not released by it */
+    CHECK(eps_session_of(f.smf_ue) != NULL);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    CHECK(smf_mbs_removal_up_activated(f.sess) == 0 && removal_sent.count == 0);
+
+    /* a UE that joined nothing: nothing changes (the request replaces the PDN connection of the same APN and RAT Type) */
+    CHECK(create_session_request_from_sgw(OGS_GTP2_RAT_TYPE_EUTRAN) != NULL);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id) && smf_sess_find_by_id(f.sess_id) == f.sess);
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    join_fixture_final(&f);
+
+    /* a session of another MB-SMF, with its Area Of Interest: the context goes with its last UE */
+    ci_init(&c);
+    memset(&aoi_unsubscribed, 0, sizeof(aoi_unsubscribed));
+    ogs_plmn_id_build(&c.sess->nr_tai.plmn_id, 1, 1, 2);
+    c.sess->nr_tai.tac.v = 2;
+    c.cons->service_area_json = ogs_strdup("{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]}");
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(c.cons, c.sess->id));
+    aoi_cons_join_or_leave(&c, SMF_MBS_NAS_OPERATION_JOIN);
+    xact = aoi_subscribe_xact(c.sess);
+    CHECK(xact != NULL);
+    if (xact)
+        aoi_amf_created(c.sess, xact, "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-csr", 1, pra, presence);
+    CHECK(create_session_request_from_sgw(OGS_GTP2_RAT_TYPE_EUTRAN) != NULL);
+    CHECK(smf_mbs_ctx_cons_find_by_tmgi(&c.tmgi) == NULL);
+    c.cons = NULL;
+    CHECK(smf_mbs_aoi_find(c.sess, &c.tmgi) == NULL);
+    CHECK(aoi_unsubscribed.count == 1 && strcmp(aoi_unsubscribed.uri[0], "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-csr") == 0);
+    ogs_sbi_nf_instance_remove(amf);
+    ci_final(&c);
+}
+
 /* The MBS service area(s) of a session of another MB-SMF as the MB-SMF reports them: one area (a local session), or a list of areas with their
  * Area Session IDs (a location dependent session) */
 #define CONS_AREA_LOCAL_TAC1 "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}]}"
@@ -23631,6 +23734,7 @@ int main(void)
     test_839e599f4fa3_the_flows_of_a_session_of_another_mb_smf_go_and_come_back_with_the_ue();
     test_aoi_ends_with_the_release_of_the_session();
     test_f4d8ba2a6783_the_modify_bearer_request_of_the_sgw_removes_the_ue_from_the_multicast_sessions();
+    test_f4d8ba2a6783_the_create_session_request_of_the_e_utran_attach_removes_the_ue_from_the_multicast_sessions();
     test_bcef8dcd9ec0_a_ue_outside_the_area_of_a_session_of_another_mb_smf_is_refused_the_join();
     test_6179cbcf8a36_the_join_with_the_establishment_of_a_local_or_location_dependent_session_follows_the_location();
     test_68fb0ceafe23_individual_delivery_follows_the_ue_to_the_new_area();
