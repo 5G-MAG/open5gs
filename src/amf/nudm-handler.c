@@ -21,6 +21,59 @@
 
 #include "sbi-path.h"
 #include "nas-path.h"
+#include "namf-reroute.h"
+
+/*
+ * The Registration continues when the subscription data of the UE are known, and (when the AMF asked the NSSF) when the NSSF
+ * has named this AMF, or no AMF, as the one to serve the UE: the MBSR check, the Allowed NSSAI and the RAT restrictions, then
+ * the SMF selection data.
+ */
+int amf_nudm_sdm_am_data_continue(amf_ue_t *amf_ue, int state)
+{
+    int r;
+
+    ogs_assert(amf_ue);
+
+    if (amf_ue_mbsr_registration_refused(amf_ue)) {
+        ogs_error("[%s] Registration rejected: the PLMN does not allow the MBSR-UE that is not authorized",
+                amf_ue->supi);
+        r = nas_5gs_send_gmm_reject(
+                ran_ue_find_by_id(amf_ue->ran_ue_id), amf_ue,
+                amf_self()->mbsr.reject_cause);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+        return OGS_ERROR;
+    }
+
+    if (amf_update_allowed_nssai(amf_ue) == false) {
+        ogs_error("No Allowed-NSSAI");
+        r = nas_5gs_send_gmm_reject(
+                ran_ue_find_by_id(amf_ue->ran_ue_id), amf_ue,
+                OGS_5GMM_CAUSE_NO_NETWORK_SLICES_AVAILABLE);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+        return OGS_ERROR;
+    }
+
+    if (amf_ue_is_rat_restricted(amf_ue)) {
+        ogs_error("Registration rejected due to RAT restrictions");
+        r = nas_5gs_send_gmm_reject(
+                ran_ue_find_by_id(amf_ue->ran_ue_id), amf_ue,
+                OGS_5GMM_CAUSE_5GS_SERVICES_NOT_ALLOWED);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+        return OGS_ERROR;
+    }
+
+    r = amf_ue_sbi_discover_and_send(
+            OpenAPI_service_name_nudm_sdm, NULL,
+            amf_nudm_sdm_build_get,
+            amf_ue, state, (char *)OGS_SBI_RESOURCE_NAME_SMF_SELECT_DATA);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+
+    return OGS_OK;
+}
 
 int amf_nudm_sdm_handle_provisioned(
         amf_ue_t *amf_ue, int state, ogs_sbi_message_t *recvmsg)
@@ -202,44 +255,13 @@ int amf_nudm_sdm_handle_provisioned(
             }
         }
 
-        if (amf_ue_mbsr_registration_refused(amf_ue)) {
-            ogs_error("[%s] Registration rejected: the PLMN does not allow the MBSR-UE that is not authorized",
-                    amf_ue->supi);
-            r = nas_5gs_send_gmm_reject(
-                    ran_ue_find_by_id(amf_ue->ran_ue_id), amf_ue,
-                    amf_self()->mbsr.reject_cause);
-            ogs_expect(r == OGS_OK);
-            ogs_assert(r != OGS_ERROR);
-            return OGS_ERROR;
-        }
+        /* The AMF that cannot serve the S-NSSAI(s) of the Requested NSSAI that the subscription permits asks the NSSF, and the
+         * Registration resumes when the NSSF has answered (amf_reroute_handle_nssf_answer()).
+         * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.2.2.3. */
+        if (amf_reroute_consult_nssf(amf_ue, state))
+            break;
 
-        if (amf_update_allowed_nssai(amf_ue) == false) {
-            ogs_error("No Allowed-NSSAI");
-            r = nas_5gs_send_gmm_reject(
-                    ran_ue_find_by_id(amf_ue->ran_ue_id), amf_ue,
-                    OGS_5GMM_CAUSE_NO_NETWORK_SLICES_AVAILABLE);
-            ogs_expect(r == OGS_OK);
-            ogs_assert(r != OGS_ERROR);
-            return OGS_ERROR;
-        }
-
-        if (amf_ue_is_rat_restricted(amf_ue)) {
-            ogs_error("Registration rejected due to RAT restrictions");
-            r = nas_5gs_send_gmm_reject(
-                    ran_ue_find_by_id(amf_ue->ran_ue_id), amf_ue,
-                    OGS_5GMM_CAUSE_5GS_SERVICES_NOT_ALLOWED);
-            ogs_expect(r == OGS_OK);
-            ogs_assert(r != OGS_ERROR);
-            return OGS_ERROR;
-        }
-
-        r = amf_ue_sbi_discover_and_send(
-                OpenAPI_service_name_nudm_sdm, NULL,
-                amf_nudm_sdm_build_get,
-                amf_ue, state, (char *)OGS_SBI_RESOURCE_NAME_SMF_SELECT_DATA);
-        ogs_expect(r == OGS_OK);
-        ogs_assert(r != OGS_ERROR);
-        break;
+        return amf_nudm_sdm_am_data_continue(amf_ue, state);
 
     CASE(OGS_SBI_RESOURCE_NAME_SMF_SELECT_DATA)
         if (recvmsg->SmfSelectionSubscriptionData) {

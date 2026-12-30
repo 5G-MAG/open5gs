@@ -451,6 +451,27 @@ static NGAP_MobileIAB_Authorized_t *build_mobile_iab_authorized(amf_ue_t *amf_ue
     return MobileIAB_Authorized;
 }
 
+/*
+ * The first message of this AMF to the NG-RAN node, after the Initial AMF forwarded the Registration Request with
+ * Namf_Communication_N1MessageNotify, carries the AMF name of the initial AMF in the Old AMF IE (the NG-RAN node then
+ * updates its N2 termination point for the UE); the AMF name is given once.
+ * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.2.2.3.
+ */
+static NGAP_AMFName_t *take_old_amf_name(ran_ue_t *ran_ue)
+{
+    NGAP_AMFName_t *old_amf = NULL;
+
+    if (!ran_ue || !ran_ue->initial_amf_name)
+        return NULL;
+
+    old_amf = CALLOC(1, sizeof(*old_amf));
+    ogs_assert(old_amf);
+    ogs_asn_buffer_to_OCTET_STRING(ran_ue->initial_amf_name, strlen(ran_ue->initial_amf_name), old_amf);
+    ogs_free(ran_ue->initial_amf_name);
+    ran_ue->initial_amf_name = NULL;
+    return old_amf;
+}
+
 ogs_pkbuf_t *ngap_build_downlink_nas_transport(
     ran_ue_t *ran_ue, amf_ue_t *amf_ue,
     ogs_pkbuf_t *gmmbuf, bool ue_ambr, bool allowed_nssai)
@@ -526,6 +547,21 @@ ogs_pkbuf_t *ngap_build_downlink_nas_transport(
     NAS_PDU = CALLOC(1, sizeof(*NAS_PDU));
     ogs_assert(NAS_PDU);
     ie->value.choice.NAS_PDU = NAS_PDU;
+
+    {
+        NGAP_AMFName_t *OldAMF = take_old_amf_name(ran_ue);
+
+        if (OldAMF) {
+            ie = CALLOC(1, sizeof(NGAP_DownlinkNASTransport_IEs_t));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(DownlinkNASTransport->protocolIEs, ie);
+
+            ie->id = NGAP_ProtocolIE_ID_id_OldAMF;
+            ie->criticality = NGAP_Criticality_reject;
+            ie->value.present = NGAP_DownlinkNASTransport_IEs__value_PR_AMFName;
+            ie->value.choice.AMFName = OldAMF;
+        }
+    }
 
     ogs_debug("    RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld]",
             (long long)ran_ue->ran_ue_ngap_id,
@@ -879,6 +915,21 @@ ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
     RAN_UE_NGAP_ID = CALLOC(1, sizeof(*RAN_UE_NGAP_ID));
     ogs_assert(RAN_UE_NGAP_ID);
     ie->value.choice.RAN_UE_NGAP_ID = RAN_UE_NGAP_ID;
+
+    {
+        NGAP_AMFName_t *OldAMF = take_old_amf_name(ran_ue);
+
+        if (OldAMF) {
+            ie = CALLOC(1, sizeof(NGAP_InitialContextSetupRequestIEs_t));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(InitialContextSetupRequest->protocolIEs, ie);
+
+            ie->id = NGAP_ProtocolIE_ID_id_OldAMF;
+            ie->criticality = NGAP_Criticality_reject;
+            ie->value.present = NGAP_InitialContextSetupRequestIEs__value_PR_AMFName;
+            ie->value.choice.AMFName = OldAMF;
+        }
+    }
 
     /*
      *
@@ -1624,6 +1675,21 @@ ogs_pkbuf_t *ngap_sess_build_initial_context_setup_request(
     RAN_UE_NGAP_ID = CALLOC(1, sizeof(*RAN_UE_NGAP_ID));
     ogs_assert(RAN_UE_NGAP_ID);
     ie->value.choice.RAN_UE_NGAP_ID = RAN_UE_NGAP_ID;
+
+    {
+        NGAP_AMFName_t *OldAMF = take_old_amf_name(ran_ue);
+
+        if (OldAMF) {
+            ie = CALLOC(1, sizeof(NGAP_InitialContextSetupRequestIEs_t));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(InitialContextSetupRequest->protocolIEs, ie);
+
+            ie->id = NGAP_ProtocolIE_ID_id_OldAMF;
+            ie->criticality = NGAP_Criticality_reject;
+            ie->value.present = NGAP_InitialContextSetupRequestIEs__value_PR_AMFName;
+            ie->value.choice.AMFName = OldAMF;
+        }
+    }
 
     /*
      *

@@ -46,6 +46,11 @@ int amf_namf_comm_handle_ue_context_transfer_request(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 int amf_namf_comm_handle_ue_context_transfer_response(
         ogs_sbi_message_t *recvmsg, amf_ue_t *amf_ue);
+/* The UeContext of \p amf_ue as the Initial AMF of a Registration with AMF re-allocation gives it to the target AMF (SUPI and MM
+ * Context, the content of the UE context transfer answer without the PDU sessions), with its own allocations: free it with
+ * OpenAPI_ue_context_free(). NULL when it cannot be built. */
+OpenAPI_ue_context_t *amf_namf_comm_build_ue_context(amf_ue_t *amf_ue);
+
 /* The UE context of a UeContext that a source or old AMF gave, put in the UE context \p amf_ue */
 int amf_namf_comm_decode_ue_context(
         amf_ue_t *amf_ue, OpenAPI_ue_context_t *UeContext);

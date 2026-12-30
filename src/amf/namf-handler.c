@@ -1634,6 +1634,90 @@ static char *amf_namf_comm_base64_encode_ue_security_capability(
     return enc;
 }
 
+OpenAPI_ue_context_t *amf_namf_comm_build_ue_context(amf_ue_t *amf_ue)
+{
+    OpenAPI_ue_context_t UeContext, *copy = NULL;
+    OpenAPI_ambr_t *UeAmbr = NULL;
+    OpenAPI_list_t *MmContextList = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    OpenAPI_seaf_data_t SeafData;
+    OpenAPI_ng_ksi_t Ng_ksi;
+    OpenAPI_key_amf_t Key_amf;
+    ogs_sbi_nf_instance_t *pcf_nf_instance = NULL;
+    char *encoded_gmm_capability = NULL;
+    char hxkamf_string[OGS_KEYSTRLEN(OGS_SHA256_DIGEST_SIZE)];
+
+    ogs_assert(amf_ue);
+
+    memset(&UeContext, 0, sizeof(UeContext));
+
+    /* The same content as the UE context of the answer to UEContextTransfer, without the PDU sessions: the UE context of the
+     * UE is the one that the Initial AMF gives to the target AMF with the Registration Request (SUPI and MM Context).
+     * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.2.2.3. */
+    if (amf_ue->supi) {
+        UeContext.supi = amf_ue->supi;
+        if (amf_ue->auth_result != OpenAPI_auth_result_AUTHENTICATION_SUCCESS) {
+            UeContext.is_supi_unauth_ind = true;
+            UeContext.supi_unauth_ind = amf_ue->auth_result;
+        }
+    }
+    if (amf_ue->pei)
+        UeContext.pei = amf_ue->pei;
+
+    if ((amf_ue->ue_ambr.uplink > 0) || (amf_ue->ue_ambr.downlink > 0)) {
+        UeAmbr = ogs_calloc(1, sizeof(*UeAmbr));
+        ogs_assert(UeAmbr);
+        if (amf_ue->ue_ambr.uplink > 0)
+            UeAmbr->uplink = ogs_sbi_bitrate_to_string(amf_ue->ue_ambr.uplink, OGS_SBI_BITRATE_KBPS);
+        if (amf_ue->ue_ambr.downlink > 0)
+            UeAmbr->downlink = ogs_sbi_bitrate_to_string(amf_ue->ue_ambr.downlink, OGS_SBI_BITRATE_KBPS);
+        UeContext.sub_ue_ambr = UeAmbr;
+    }
+
+    if ((amf_ue->nas.ue.ksi != 0) && (amf_ue->nas.ue.tsc != 0)) {
+        memset(&SeafData, 0, sizeof(SeafData));
+        memset(&Ng_ksi, 0, sizeof(Ng_ksi));
+        SeafData.ng_ksi = &Ng_ksi;
+        Ng_ksi.tsc = (amf_ue->nas.ue.tsc == 0) ? OpenAPI_sc_type_NATIVE : OpenAPI_sc_type_MAPPED;
+        Ng_ksi.ksi = (int)amf_ue->nas.ue.ksi;
+
+        memset(&Key_amf, 0, sizeof(Key_amf));
+        SeafData.key_amf = &Key_amf;
+        Key_amf.key_type = OpenAPI_key_amf_type_KAMF;
+        ogs_hex_to_ascii(amf_ue->kamf, sizeof(amf_ue->kamf), hxkamf_string, sizeof(hxkamf_string));
+        Key_amf.key_val = hxkamf_string;
+        UeContext.seaf_data = &SeafData;
+    }
+
+    encoded_gmm_capability = amf_namf_comm_base64_encode_5gmm_capability(amf_ue);
+    UeContext._5g_mm_capability = encoded_gmm_capability;
+
+    pcf_nf_instance = OGS_SBI_GET_NF_INSTANCE(amf_ue->sbi.service_name_array[OpenAPI_service_name_npcf_am_policy_control]);
+    if (pcf_nf_instance)
+        UeContext.pcf_id = pcf_nf_instance->id;
+
+    MmContextList = amf_namf_comm_encode_ue_mm_context_list(amf_ue);
+    UeContext.mm_context_list = MmContextList;
+
+    UeContext.mbsr_operation_allowed = amf_ue->mbsr.operation_allowed;
+
+    copy = OpenAPI_ue_context_copy(NULL, &UeContext);
+    if (!copy)
+        ogs_error("[%s] Cannot copy the UE context", amf_ue->supi ? amf_ue->supi : "unknown");
+
+    if (encoded_gmm_capability)
+        ogs_free(encoded_gmm_capability);
+    if (UeAmbr)
+        OpenAPI_ambr_free(UeAmbr);
+    if (MmContextList) {
+        OpenAPI_list_for_each(MmContextList, node)
+            OpenAPI_mm_context_free(node->data);
+        OpenAPI_list_free(MmContextList);
+    }
+
+    return copy;
+}
+
 static char *amf_namf_comm_base64_encode_5gmm_capability(amf_ue_t *amf_ue)
 {
     ogs_nas_5gmm_capability_t nas_gmm_capability;

@@ -24,6 +24,41 @@
 #include "namf-build.h"
 #include "namf-handler.h"
 
+/*
+ * A target AMF of the Registration with AMF re-allocation registers a default notification subscription for the N1 message
+ * notifications of the 5GMM class, with the callback URI of the N1MessageNotify of this AMF, at the NRF.
+ * Basis: 3GPP TS 29.518 V19.8.0, clause 5.2.2.3.5.2.
+ */
+bool amf_sbi_add_n1_default_notification_subscription(ogs_sbi_nf_instance_t *nf_instance)
+{
+    ogs_sbi_server_t *server = ogs_sbi_server_first();
+    ogs_sbi_header_t header;
+    char *callback_uri = NULL;
+    bool rc = false;
+
+    ogs_assert(nf_instance);
+    if (!amf_self()->reroute.accept)
+        return false;
+
+    if (!server || !nf_instance->id) {
+        ogs_error("amf.reroute.accept: no SBI server or no NF instance id, no default notification subscription");
+        return false;
+    }
+
+    memset(&header, 0, sizeof(header));
+    header.service.name = (char *)OGS_SBI_SERVICE_NAME_NAMF_CALLBACK;
+    header.api.version = (char *)OGS_SBI_API_V1;
+    header.resource.component[0] = nf_instance->id;
+    header.resource.component[1] = (char *)OGS_SBI_RESOURCE_NAME_N1_MESSAGE_NOTIFY;
+    callback_uri = ogs_sbi_server_uri(server, &header);
+    if (callback_uri) {
+        rc = ogs_sbi_nf_instance_add_default_notification_subscription(nf_instance,
+                OpenAPI_notification_type_N1_MESSAGES, callback_uri, OpenAPI_n1_message_class_5GMM);
+        ogs_free(callback_uri);
+    }
+    return rc;
+}
+
 int amf_sbi_open(void)
 {
     ogs_sbi_nf_instance_t *nf_instance = NULL;
@@ -50,6 +85,8 @@ int amf_sbi_open(void)
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AMF);
     }
+
+    amf_sbi_add_n1_default_notification_subscription(nf_instance);
 
     /* Build NF service information. It will be transmitted to NRF.
      * TS 29.518 cl.5.3: Namf_EventExposure, with which an NF service consumer (e.g. the SMF for the UE presence in an

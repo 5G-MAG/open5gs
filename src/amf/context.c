@@ -798,6 +798,19 @@ int amf_context_parse_config(void)
                         } else
                             ogs_warn("unknown key `%s`", mbs_key);
                     }
+                } else if (!strcmp(amf_key, "reroute")) {
+                    ogs_yaml_iter_t reroute_iter;
+                    ogs_yaml_iter_recurse(&amf_iter, &reroute_iter);
+                    while (ogs_yaml_iter_next(&reroute_iter)) {
+                        const char *reroute_key = ogs_yaml_iter_key(&reroute_iter);
+                        ogs_assert(reroute_key);
+                        if (!strcmp(reroute_key, "accept"))
+                            self.reroute.accept = ogs_yaml_iter_bool(&reroute_iter);
+                        else if (!strcmp(reroute_key, "nssf"))
+                            self.reroute.nssf = ogs_yaml_iter_bool(&reroute_iter);
+                        else
+                            ogs_warn("unknown key `%s`", reroute_key);
+                    }
                 } else if (!strcmp(amf_key, "mbsr")) {
                     ogs_yaml_iter_t mbsr_iter;
                     ogs_yaml_iter_recurse(&amf_iter, &mbsr_iter);
@@ -2054,6 +2067,9 @@ void ran_ue_remove(ran_ue_t *ran_ue)
     ogs_assert(ran_ue->t_ng_holding);
     ogs_timer_delete(ran_ue->t_ng_holding);
 
+    if (ran_ue->initial_amf_name)
+        ogs_free(ran_ue->initial_amf_name);
+
     ogs_pool_id_free(&ran_ue_pool, ran_ue);
 
     stats_remove_ran_ue();
@@ -2413,6 +2429,8 @@ void amf_ue_remove(amf_ue_t *amf_ue)
     OGS_ASN_CLEAR_DATA(&amf_ue->handover.dummy_transfer);
     if (amf_ue->handover.relocation.n2_notify_uri)
         ogs_free(amf_ue->handover.relocation.n2_notify_uri);
+    if (amf_ue->registration_request)
+        ogs_pkbuf_free(amf_ue->registration_request);
 
     if (amf_ue->mbsr.operation_allowed)
         OpenAPI_mbsr_operation_allowed_free(amf_ue->mbsr.operation_allowed);
@@ -3943,6 +3961,35 @@ static bool gnb_ta_is_supported(
     return false;
 }
 
+
+/*
+ * True when the AMF cannot serve one of the S-NSSAIs of the Requested NSSAI that the subscription permits (the S-NSSAI is not
+ * supported at the tracking area of the UE). This is the need for slice selection of the initial AMF.
+ * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.2.2.3.
+ */
+bool amf_ue_requested_slice_not_served(amf_ue_t *amf_ue)
+{
+    int i;
+    amf_gnb_t *gnb = NULL;
+    ran_ue_t *ran_ue = NULL;
+
+    ogs_assert(amf_ue);
+    ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    if (!ran_ue)
+        return false;
+    gnb = amf_gnb_find_by_id(ran_ue->gnb_id);
+    if (!gnb)
+        return false;
+
+    for (i = 0; i < amf_ue->requested_nssai.num_of_s_nssai; i++) {
+        ogs_slice_data_t *slice = ogs_slice_find_by_s_nssai(
+                amf_ue->slice, amf_ue->num_of_slice, (ogs_s_nssai_t *)&amf_ue->requested_nssai.s_nssai[i]);
+
+        if (slice && gnb_ta_is_supported(gnb, &amf_ue->nr_tai.plmn_id, amf_ue->nr_tai.tac, &slice->s_nssai) == false)
+            return true;
+    }
+    return false;
+}
 
 bool amf_update_allowed_nssai(amf_ue_t *amf_ue)
 {

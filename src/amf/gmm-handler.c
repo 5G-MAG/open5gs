@@ -25,6 +25,7 @@
 #include "namf-evts.h"
 #include "namf-handler.h"
 #include "ngap-build.h"
+#include "namf-reroute.h"
 
 #include "gmm-handler.h"
 
@@ -423,6 +424,12 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_update(
                 ran_ue, amf_ue, OGS_NAS_5GS_REGISTRATION_REQUEST,
                 &registration_request->nas_message_container);
     }
+
+    /* The Registration Request in clear text is kept for the target AMF of a reroute (the message of the NAS message
+     * container, when there is one, is the one that comes here again).
+     * Basis: 3GPP TS 29.518 V19.8.0, clause 5.2.2.3.5.2. */
+    if (amf_self()->reroute.nssf)
+        amf_reroute_save_registration_request(amf_ue, registration_request);
 
     if (registration_request->presencemask &
             OGS_NAS_5GS_REGISTRATION_REQUEST_5GMM_CAPABILITY_PRESENT) {

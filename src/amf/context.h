@@ -182,6 +182,23 @@ typedef struct amf_context_s {
         char        oam_dnn[OGS_MAX_DNN_LEN + 1];
     } mbsr;
 
+    /*
+     * Registration with AMF re-allocation (TS 23.502 V19.10.0 clause 4.2.2.2.3).
+     *
+     * accept: amf.reroute.accept, this AMF is a target AMF: it registers a default notification subscription for the
+     *         N1_MESSAGES notification type and the 5GMM N1 message class at the NRF (TS 29.518 V19.8.0 clause
+     *         5.2.2.3.5.2), and continues the Registration of a UE with the Registration Request that an initial AMF
+     *         forwards with Namf_Communication_N1MessageNotify.
+     * nssf:   amf.reroute.nssf, this AMF is an initial AMF: when it cannot serve the S-NSSAI(s) of the Requested NSSAI that
+     *         the subscription permits, it asks the NSSF (Nnssf_NSSelection_Get) and forwards the Registration Request to a
+     *         target AMF of the AMF Set that the NSSF names.
+     * No document gives a value of either, so both are false unless configured.
+     */
+    struct {
+        bool        accept;
+        bool        nssf;
+    } reroute;
+
     /* Generator for unique identification */
     uint64_t        amf_ue_ngap_id; /* amf_ue_ngap_id generator */
 
@@ -287,6 +304,11 @@ struct ran_ue_s {
 
     /* The NG-RAN node sent the Mobile IAB Node Indication of this NG connection (the UE is a mobile IAB-MT, an MBSR) */
     bool            mobile_iab_node;
+
+    /* The AMF name of the initial AMF that forwarded the Registration Request to this AMF with Namf_Communication_N1MessageNotify:
+     * the first message of this AMF to the NG-RAN node carries it in the Old AMF IE, then it is cleared. NULL when none.
+     * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.2.2.3. */
+    char            *initial_amf_name;
 
 #define CONTEXT_SETUP_ESTABLISHED(__aMF) \
     CM_CONNECTED(__aMF) && \
@@ -469,6 +491,11 @@ struct amf_ue_s {
         ogs_nas_5gmm_cause_t dereg_cause;
         OpenAPI_mbsr_operation_allowed_t *operation_allowed; /* the data as the subscription (or the old AMF) gave them */
     } mbsr;
+
+    /* Registration with AMF re-allocation, the initial AMF: the Registration Request of the UE as the AMF received it
+     * (kept only when amf.reroute.nssf is set), the one that is forwarded to the target AMF */
+    ogs_pkbuf_t     *registration_request;
+    int             registration_state; /* the state of the Registration that waits for the NSSF */
 
     struct {
         amf_m_tmsi_t *m_tmsi;
@@ -1633,6 +1660,7 @@ void amf_ue_restore_memento(amf_ue_t *amf_ue, const amf_ue_memento_t *memento);
 void amf_clear_subscribed_info(amf_ue_t *amf_ue);
 
 bool amf_update_allowed_nssai(amf_ue_t *amf_ue);
+bool amf_ue_requested_slice_not_served(amf_ue_t *amf_ue);
 bool amf_ue_is_rat_restricted(amf_ue_t *amf_ue);
 int amf_instance_get_load(void);
 void amf_ue_save_to_release_session_list(amf_ue_t *amf_ue);

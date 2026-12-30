@@ -40,6 +40,14 @@ typedef struct amf_nnssf_nsselection_param_s {
 ogs_sbi_request_t *amf_nnssf_nsselection_build_get(
         amf_sess_t *sess, void *data);
 
+/*
+ * Nnssf_NSSelection_Get of the Registration procedure: the Requested NSSAI of the UE and the subscribed S-NSSAIs with the
+ * default indication (the slice-info-request-for-registration query parameter), the TAI and, for a roamer, the PLMN ID of the
+ * SUPI, with the NF type and the NF instance id of this AMF.
+ */
+ogs_sbi_request_t *amf_nnssf_nsselection_build_get_registration(
+        amf_ue_t *amf_ue, void *data);
+
 #ifdef __cplusplus
 }
 #endif

@@ -87,6 +87,15 @@ bool amf_sbi_send_request(
 #define AMF_SMF_SELECTION_IN_VPLMN_IN_HOME_ROUTED           2
 #define AMF_SMF_SELECTION_IN_HPLMN_IN_HOME_ROUTED           3
 
+/*
+ * TS23.502
+ * 4.2.2.2.3 Registration with AMF re-allocation: Nnssf_NSSelection_Get of the Registration
+ */
+#define AMF_NSSF_SELECTION_FOR_REGISTRATION                 4
+
+/* The default notification subscription for the N1 messages of the class 5GMM at the NF profile of this AMF, when it is configured to accept a Registration with AMF re-allocation */
+bool amf_sbi_add_n1_default_notification_subscription(ogs_sbi_nf_instance_t *nf_instance);
+
 int amf_ue_sbi_discover_and_send(
         OpenAPI_service_name_e service_name,
         ogs_sbi_discovery_option_t *discovery_option,

@@ -30,6 +30,7 @@
 #include "nsmf-handler.h"
 #include "nnssf-handler.h"
 #include "namf-reloc.h"
+#include "namf-reroute.h"
 #include "nas-security.h"
 
 void amf_state_initial(ogs_fsm_t *s, amf_event_t *e)
@@ -308,6 +309,10 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
 
             CASE(OGS_SBI_RESOURCE_NAME_DEREG_NOTIFY)
                 amf_namf_callback_handle_dereg_notify(stream, &sbi_message);
+                break;
+
+            CASE(OGS_SBI_RESOURCE_NAME_N1_MESSAGE_NOTIFY)
+                amf_namf_callback_handle_n1_message_notify(stream, &sbi_message);
                 break;
 
             CASE(OGS_SBI_RESOURCE_NAME_SDMSUBSCRIPTION_NOTIFY)
@@ -867,6 +872,17 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
             state = sbi_xact->state;
 
             ogs_sbi_xact_remove(sbi_xact);
+
+            /* The Nnssf_NSSelection_Get of the Registration belongs to the UE, not to a PDU session */
+            if (state == AMF_NSSF_SELECTION_FOR_REGISTRATION) {
+                amf_ue = amf_ue_find_by_id(sbi_object_id);
+                if (!amf_ue) {
+                    ogs_error("UE(amf-ue) context has already been removed");
+                    break;
+                }
+                amf_reroute_handle_nssf_answer(amf_ue, &sbi_message);
+                break;
+            }
 
             sess = amf_sess_find_by_id(sbi_object_id);
             if (!sess) {

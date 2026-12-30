@@ -29,6 +29,9 @@ extern "C" {
 int amf_nudm_sdm_handle_provisioned(
         amf_ue_t *amf_ue, int state, ogs_sbi_message_t *recvmsg);
 
+/* The Registration after the Access and Mobility subscription data of the UE are known */
+int amf_nudm_sdm_am_data_continue(amf_ue_t *amf_ue, int state);
+
 #ifdef __cplusplus
 }
 #endif
