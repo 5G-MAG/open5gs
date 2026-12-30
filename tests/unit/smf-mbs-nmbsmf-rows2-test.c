@@ -2071,7 +2071,7 @@ static void test_669391b6f2cf_each_flow_has_a_create_qer_with_its_qfi_and_the_iq
  * When the AF gave an SSM address (multicast transport over N6mb) every downlink PDR of the Establishment Request has an IP
  * Multicast Addressing Info IE with the multicast address and the source address; without an SSM address it has none.
  */
-static void test_bc3ff41be15e_the_downlink_pdr_has_the_ip_multicast_addressing_info_of_the_ssm_address(void)
+static void test_bc3ff41be15e_c3b7888f535c_2806b0f0bb2f_265f657e562b_59c40244b8ca_the_downlink_pdr_has_the_ip_multicast_addressing_info_of_the_ssm_address(void)
 {
     smf_mbs_sess_t *mbs_sess = create_waiting("\"tmgiAllocReq\":true," SSM_MEMBER("232.1.2.3", "10.0.0.9") ","
             MBS_FLOWS(FLOW_COMP(1, "\"5qi\":9") "," FLOW_COMP(2, "\"5qi\":5")));
@@ -2394,7 +2394,7 @@ static void test_b72589447128_the_apply_action_is_drop_until_a_downlink_f_teid_i
  * Request has the Apply Action MBSU and an Add MBS Unicast Parameters IE for each tunnel (Destination Interface Access, the
  * MBS Unicast Parameters ID and the Outer Header Creation with the TEID and address of the tunnel).
  */
-static void test_c618e8a690f5_the_restoration_gives_the_known_downlink_tunnels_in_the_create_far(void)
+static void test_c618e8a690f5_96f3cf5f30c8_0601075c5dd0_the_restoration_gives_the_known_downlink_tunnels_in_the_create_far(void)
 {
     smf_mbs_sess_t *mbs_sess = create_answered("\"tmgiAllocReq\":true");
     smf_mbs_dl_tunnel_t *tunnel[2];
@@ -2818,14 +2818,14 @@ int main(void)
     test_9edafe9b08dd_2974c51d4a51_each_area_of_a_location_dependent_session_has_its_own_pfcp_session();
     test_bc3350e29b5a_the_establishment_request_identifies_the_session_by_its_tmgi_and_nid_and_ssm();
     test_669391b6f2cf_each_flow_has_a_create_qer_with_its_qfi_and_the_iqfisn_flag();
-    test_bc3ff41be15e_the_downlink_pdr_has_the_ip_multicast_addressing_info_of_the_ssm_address();
+    test_bc3ff41be15e_c3b7888f535c_2806b0f0bb2f_265f657e562b_59c40244b8ca_the_downlink_pdr_has_the_ip_multicast_addressing_info_of_the_ssm_address();
     test_66355bc704c6_101daf8dc266_the_jmbssm_flag_is_set_for_an_ssm_address_without_a_tunnel_and_resti_for_a_restoration();
     test_d96f568ca60b_the_pllssm_flag_is_set_and_is_not_set_when_the_session_is_restored();
     test_08fc5ab1fe49_the_create_far_forwards_to_the_low_layer_ssm_with_the_mbs_multicast_parameters();
     test_ed0e810f055a_the_ingress_tunnel_is_one_traffic_endpoint_with_the_choose_bit_for_all_flows();
     test_20cbf204d832_ed01a72a92bb_a_downlink_f_teid_makes_the_mbsu_apply_action_with_the_add_mbs_unicast_parameters();
     test_b72589447128_the_apply_action_is_drop_until_a_downlink_f_teid_is_known();
-    test_c618e8a690f5_the_restoration_gives_the_known_downlink_tunnels_in_the_create_far();
+    test_c618e8a690f5_96f3cf5f30c8_0601075c5dd0_the_restoration_gives_the_known_downlink_tunnels_in_the_create_far();
     test_b4202221f659_f4b61aff5278_the_establishment_request_provisions_the_volume_urr_when_the_mb_upf_supports_mbs_charging();
     test_06edd0c2b44f_the_modification_for_a_new_ng_ran_connection_sets_the_qaurr_flag_for_a_charged_session();
     test_5cadd0c984db_the_qos_flows_and_the_qers_are_those_of_each_mbs_session();

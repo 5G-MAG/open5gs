@@ -1749,7 +1749,7 @@ static void test_8e8bffff2aac_a4fa3da2a0c4_aa6a4edb0678_f8c1c7fb23ff_the_context
  * A ContextUpdate that starts the data reception of a multicast session is answered 200 OK with the ContextUpdateRspData: the
  * multicast transport address of the MB-UPF and its C-TEID (implementation choice, the specification is silent on the values).
  */
-static void test_7acd78ec831c_the_context_update_that_starts_the_reception_is_answered_200_with_the_context_update_rsp_data(void)
+static void test_7acd78ec831c_7f508e2ffbdf_22d8f7f2d949_the_context_update_that_starts_the_reception_is_answered_200_with_the_context_update_rsp_data(void)
 {
     smf_mbs_sess_t *mbs_sess = create_answered("\"tmgiAllocReq\":true");
     char *body;
@@ -2029,7 +2029,7 @@ int main(void)
     test_6b49d9e7a973_1340f9f8e164_9380fafcaafd_the_create_refusals_are_403_with_their_application_errors();
     test_7cf746a7f434_the_create_refusals_are_400_with_their_application_errors();
     test_8e8bffff2aac_a4fa3da2a0c4_aa6a4edb0678_f8c1c7fb23ff_the_context_update_of_a_leave_is_answered_204();
-    test_7acd78ec831c_the_context_update_that_starts_the_reception_is_answered_200_with_the_context_update_rsp_data();
+    test_7acd78ec831c_7f508e2ffbdf_22d8f7f2d949_the_context_update_that_starts_the_reception_is_answered_200_with_the_context_update_rsp_data();
     test_f92c5d534902_235fc6215c7d_the_context_update_names_its_session_and_its_failures_are_the_404_causes();
     test_48a6db73fa96_ad77f011a24f_881568fd6692_61e58b95976d_0b8089d1d446_the_subscriber_is_notified_by_post_when_the_start_is_complete();
 

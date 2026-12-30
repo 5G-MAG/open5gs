@@ -337,7 +337,7 @@ static ogs_pfcp_message_t *build_and_parse_establishment(smf_mbs_sess_t *mbs_ses
 
 /* TS 23.003 V18.8.0 clause 12.7.1: "The NID shall consist of 11 hexadecimal digits"; TS 29.244 V18.10.0
  * clause 8.2.206: the NID field of the MBS Session Identifier. */
-static void test_77677b1106fb_nid(void)
+static void test_77677b1106fb_4e88de98cac7_nid(void)
 {
     uint8_t octets[6];
     smf_mbs_sess_t *mbs_sess;
@@ -5006,7 +5006,7 @@ static void test_8632d3b0fc34_drop_until_dl_tunnels(void)
  * MB-UPF "to change the Apply Action IE from "FSSM and/or MBSU" to "DROP" or "BUFF" in the FAR of the PFCP session
  * corresponding to the MBS session, if the deactivation is requested by the AF;", and at the (re)activation "by setting the
  * Apply Action IE from "BUFF" (with or without NOCP") or "DROP" to "FSSM and/or MBSU" in the FAR of the PFCP session;" */
-static void test_4fc67beaf008_5c79932cf5a6_56bb631d557b_e0c55ae6718d_deactivation_stops_forwarding(void)
+static void test_4fc67beaf008_5c79932cf5a6_56bb631d557b_e0c55ae6718d_13df8cc1b82d_c0567f25b731_54c8f40b3bea_7fa58eb3d015_deactivation_stops_forwarding(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_n4mb_modification_t mod;
@@ -5085,7 +5085,7 @@ static void test_4fc67beaf008_5c79932cf5a6_56bb631d557b_e0c55ae6718d_deactivatio
     smf_mbs_sess_release(mbs_sess);
 }
 
-static void test_f0afd6b1ecc8_1c9a3c08412c_unicast_tunnel_modification(void)
+static void test_f0afd6b1ecc8_1c9a3c08412c_4ac9dbca4e7d_58040ef1e93c_cbd578ed65d7_26e09d4650f8_b79804439d94_037a05d728a4_unicast_tunnel_modification(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_n4mb_modification_t mod;
@@ -5182,7 +5182,7 @@ static void test_f0afd6b1ecc8_1c9a3c08412c_unicast_tunnel_modification(void)
  * octet 6 "MCC digit 2 | MCC digit 1", octet 7 "MNC digit 3 | MCC digit 3", octet 8 "MNC digit 2 | MNC digit 1"
  * (a two-digit MNC leaves digit 3 as F, as the identity form of the IE says: "If a network operator decides to use
  * only two digits in the MNC, bits 5 to 8 of octet 6b shall be coded as "1111"."). */
-static void test_77677b1106fb_tmgi_octets(void)
+static void test_77677b1106fb_fcff5261b324_tmgi_octets(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_pfcp_message_t *msg;
@@ -5201,6 +5201,13 @@ static void test_77677b1106fb_tmgi_octets(void)
         d = id->data;
         CHECK(id->len == 7);
         CHECK(d[4] == 0x00 && d[5] == 0xF1 && d[6] == 0x10);
+        /* the octets 3 to 5 of the figure are the MBS Service ID, most significant octet first, and then come the three octets of the PLMN */
+        {
+            unsigned int a = 0, b = 0, c = 0;
+
+            CHECK(sscanf(mbs_sess->tmgi->mbs_service_id, "%2x%2x%2x", &a, &b, &c) == 3);
+            CHECK(d[1] == a && d[2] == b && d[3] == c);
+        }
     }
 
     /* PLMN 310/014: MCC digits 3 1 0, MNC digits 0 1 4 */
@@ -14772,7 +14779,7 @@ int main(void)
     test_pick_mbs_service_id();
     test_tmgi_pool_default_holds_a_maximal_request();
     test_tmgi_plmn();
-    test_77677b1106fb_nid();
+    test_77677b1106fb_4e88de98cac7_nid();
     test_a1a2a6ce3af6_dnn_snssai();
     test_default_s_nssai();
     test_tmgi_index_after_refresh();
@@ -14825,9 +14832,9 @@ int main(void)
     test_f5f0129401a1_d753311a0033_transport_requests();
     test_transport_request_bound();
     test_release_response_transfer();
-    test_f0afd6b1ecc8_1c9a3c08412c_unicast_tunnel_modification();
+    test_f0afd6b1ecc8_1c9a3c08412c_4ac9dbca4e7d_58040ef1e93c_cbd578ed65d7_26e09d4650f8_b79804439d94_037a05d728a4_unicast_tunnel_modification();
     test_8632d3b0fc34_drop_until_dl_tunnels();
-    test_4fc67beaf008_5c79932cf5a6_56bb631d557b_e0c55ae6718d_deactivation_stops_forwarding();
+    test_4fc67beaf008_5c79932cf5a6_56bb631d557b_e0c55ae6718d_13df8cc1b82d_c0567f25b731_54c8f40b3bea_7fa58eb3d015_deactivation_stops_forwarding();
     test_98d31e9d77ec_64d18c7eeda2_context_update_request();
     test_f41844233143_shared_delivery_of_a_multicast_session();
     test_context_update_takes_the_part_of_its_area_session_id();
@@ -14858,7 +14865,7 @@ int main(void)
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();
     test_5805ff611607_ip_multicast_addressing_info_layout();
-    test_77677b1106fb_tmgi_octets();
+    test_77677b1106fb_fcff5261b324_tmgi_octets();
     test_find_by_tmgi_ignores_the_case_of_the_service_id();
     test_notification_routing();
     test_ngu_failure_indication();
