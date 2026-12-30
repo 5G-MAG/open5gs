@@ -437,6 +437,27 @@ typedef struct ogs_sbi_nf_service_s {
     int num_of_allowed_nf_type;
     OpenAPI_nf_type_e allowed_nf_type[OGS_SBI_MAX_NUM_OF_NF_TYPE];
 
+    /*
+     * What the NFService has of its own as the NFProfile has it: the PLMNs, the NF domains (patterns) and the slices that may access
+     * the service (allowedPlmns, allowedNfDomains, allowedNssais), the S-NSSAIs it supports (sNssais, and perPlmnSnssaiList, which
+     * overrides sNssais; allocated for num_of_per_plmn_snssai entries when the service has the list) and the time of its planned
+     * shutdown (shutdownTime). An attribute that the service has prevails over the one of the profile.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.3.
+     */
+    int num_of_allowed_plmn;
+    ogs_plmn_id_t allowed_plmn[OGS_MAX_NUM_OF_PLMN];
+    int num_of_allowed_nf_domain;
+    char *allowed_nf_domain[OGS_SBI_MAX_NUM_OF_NF_DOMAIN];
+    int num_of_allowed_nssai;
+    ogs_s_nssai_t allowed_nssai[OGS_MAX_NUM_OF_SLICE];
+    ogs_sbi_snssai_ext_t allowed_nssai_ext[OGS_MAX_NUM_OF_SLICE];
+    int num_of_s_nssai;
+    ogs_s_nssai_t s_nssai[OGS_MAX_NUM_OF_SLICE];
+    ogs_sbi_snssai_ext_t s_nssai_ext[OGS_MAX_NUM_OF_SLICE];
+    int num_of_per_plmn_snssai;
+    ogs_sbi_plmn_snssai_t *per_plmn_snssai;
+    char *shutdown_time;
+
     /* the priority and the capacity were registered with the NF service (they have precedence over those of the NF profile) */
     bool is_priority;
     bool is_capacity;
@@ -948,6 +969,20 @@ bool ogs_sbi_discovery_option_plmn_specific_snssai_list_is_matched(
  */
 bool ogs_sbi_discovery_option_requester_is_authorized(
         ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_discovery_option_t *discovery_option);
+/*
+ * The same for one NF service of the NF instance, with the type of the requester: an attribute that the NF service has (allowedNfTypes,
+ * allowedPlmns, allowedNfDomains, allowedNssais) prevails over the one of the profile, and the profile applies to a service that has none.
+ */
+bool ogs_sbi_nf_service_requester_is_authorized(
+        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_nf_service_t *nf_service,
+        OpenAPI_nf_type_e requester_nf_type, ogs_sbi_discovery_option_t *discovery_option);
+/* The requester is allowed by at least one NF service that the query asks for (by the profile alone for an NF without NF services) */
+bool ogs_sbi_nf_instance_allows_requester(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_type_e requester_nf_type, ogs_sbi_discovery_option_t *discovery_option);
+/* The S-NSSAI is one that the NF service supports: its own S-NSSAIs prevail over those of the NF instance */
+bool ogs_sbi_nf_service_serves_s_nssai_ext(
+        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_nf_service_t *nf_service,
+        const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *s_nssai_ext, const ogs_plmn_id_t *plmn_id);
 
 bool ogs_sbi_discovery_option_requester_plmn_list_is_matched(
         ogs_sbi_nf_instance_t *nf_instance,

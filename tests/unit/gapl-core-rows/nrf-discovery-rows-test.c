@@ -1021,6 +1021,169 @@ static void test_bcd1f5dbe768_the_sd_ranges_and_the_wildcard_sd_serve_the_slices
     ogs_sbi_nf_instance_remove_all();
 }
 
+
+/* the text of an NFService (an element of nfServices) with the extra members after nfServiceStatus (a comma first, or empty) */
+#define SERVICE(__id, __name, __extra) \
+    "{\"serviceInstanceId\":\"" __id "\",\"serviceName\":\"" __name "\",\"versions\":[{\"apiVersionInUri\":\"v1\"," \
+    "\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\"" __extra "}"
+
+/*
+ * An NF service has its own allowedNfTypes, allowedPlmns, allowedNfDomains and allowedNssais. The attribute of the NF service prevails
+ * over the one of the profile, the profile applies to a service that has none, and the PLMNs of the profile are allowed to a service
+ * that has allowedPlmns. The NRF returns the NF when one of its NF services that the query asks for allows the requester, and the
+ * profile it returns has the NF services that allow the requester.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.3: “If this attribute is present in the NFService and in the NF profile, the attribute from the NFService shall prevail.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.3: “If this attribute is absent in the NF Service, but it is present in the NF Profile, the attribute from the NF Profile shall be applied.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.3: “When included, the allowedPlmns attribute needs not include the PLMN ID(s) registered in the plmnList attribute of the NF Profile, i.e. the PLMN ID(s) registered in the NF Profile shall be considered to be allowed to access the service instance.”
+ */
+static void test_88abee9def38_an_nf_service_has_its_own_allowed_attributes_that_prevail_over_the_profile(void)
+{
+    ogs_sbi_discovery_option_t *option;
+    ogs_plmn_id_t p1 = plmn(1, 1), p3 = plmn(3, 3), p4 = plmn(4, 4);
+    ogs_s_nssai_t s11 = snssai(1, 1), s12 = snssai(1, 2);
+    char *text;
+
+    /* the domain: the profile allows another one than the service does, the service of c that does not allow it is left out */
+    register_json('a', OpenAPI_nf_type_NEF, ",\"allowedNfDomains\":[\"^other\\\\.net$\"],\"nfServices\":["
+            SERVICE("s1", "nnef-eventexposure", ",\"allowedNfDomains\":[\"^amf1\\\\.region1\\\\.example\\\\.net$\"]") "]");
+    register_json('b', OpenAPI_nf_type_NEF, ",\"nfServices\":["
+            SERVICE("s1", "nnef-eventexposure", ",\"allowedNfDomains\":[\"^x$\"]") "]");
+    register_json('c', OpenAPI_nf_type_NEF, ",\"nfServices\":["
+            SERVICE("s1", "nnef-eventexposure", ",\"allowedNfDomains\":[\"^x$\"]") ","
+            SERVICE("s2", "nnef-pfdmanagement", "") "]");
+    /* the profile applies to the service that has no domain of its own */
+    register_json('d', OpenAPI_nf_type_NEF, ",\"allowedNfDomains\":[\"^x$\"],\"nfServices\":["
+            SERVICE("s1", "nnef-eventexposure", "") "]");
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_requester_nf_instance_fqdn(option, "amf1.region1.example.net");
+    CHECK_STR("ac", discover(OpenAPI_nf_type_NEF, option));
+    text = members_in_answer('c', "nfServices");
+    CHECK(text != NULL && strstr(text, "\"s2\"") != NULL && strstr(text, "\"s1\"") == NULL);
+    if (text)
+        cJSON_free(text);
+    text = members_in_answer('a', "nfServices");
+    CHECK(text != NULL && strstr(text, "\"allowedNfDomains\"") != NULL);
+    if (text)
+        cJSON_free(text);
+    ogs_sbi_discovery_option_free(option);
+    ogs_sbi_nf_instance_remove_all();
+
+    /* the service that the query asks for is the one that has to allow the requester */
+    register_json('c', OpenAPI_nf_type_NEF, ",\"nfServices\":["
+            SERVICE("s1", "nnef-eventexposure", ",\"allowedNfDomains\":[\"^x$\"]") ","
+            SERVICE("s2", "nnef-pfdmanagement", "") "]");
+    register_json('e', OpenAPI_nf_type_NEF, ",\"nfServices\":[" SERVICE("s1", "nnef-eventexposure", "") "]");
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_service_names(option, OpenAPI_service_name_nnef_eventexposure);
+    ogs_sbi_discovery_option_set_requester_nf_instance_fqdn(option, "amf1.region1.example.net");
+    CHECK_STR("e", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+    ogs_sbi_nf_instance_remove_all();
+
+    /* the PLMNs: the service allows 003/03 and the PLMNs of the profile (001/01), not 004/04 */
+    register_json('a', OpenAPI_nf_type_NEF, ",\"plmnList\":[{\"mcc\":\"001\",\"mnc\":\"01\"}],\"allowedPlmns\":[{\"mcc\":\"002\",\"mnc\":\"02\"}],"
+            "\"nfServices\":[" SERVICE("s1", "nnef-eventexposure", ",\"allowedPlmns\":[{\"mcc\":\"003\",\"mnc\":\"03\"}]") "]");
+    new_nf('e', OpenAPI_nf_type_NEF);
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_requester_plmn_list(option, &p3);
+    CHECK_STR("ae", discover(OpenAPI_nf_type_NEF, option));
+    text = members_in_answer('a', "nfServices");
+    CHECK(text != NULL && strstr(text, "\"allowedPlmns\":[{\"mcc\":\"003\"") != NULL);
+    if (text)
+        cJSON_free(text);
+    ogs_sbi_discovery_option_free(option);
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_requester_plmn_list(option, &p1);
+    CHECK_STR("ae", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_requester_plmn_list(option, &p4);
+    CHECK_STR("e", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+    ogs_sbi_nf_instance_remove_all();
+
+    /* the slices: the service allows 1/000001 whatever the profile allows */
+    register_json('a', OpenAPI_nf_type_NEF, ",\"allowedNssais\":[{\"sst\":1,\"sd\":\"000002\"}],\"nfServices\":["
+            SERVICE("s1", "nnef-eventexposure", ",\"allowedNssais\":[{\"sst\":1,\"sd\":\"000001\"}]") "]");
+    new_nf('e', OpenAPI_nf_type_NEF);
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_requester_snssais(option, &s11);
+    CHECK_STR("ae", discover(OpenAPI_nf_type_NEF, option));
+    text = members_in_answer('a', "nfServices");
+    CHECK(text != NULL && strstr(text, "\"allowedNssais\":[{\"sst\":1,\"sd\":\"000001\"}]") != NULL);
+    if (text)
+        cJSON_free(text);
+    ogs_sbi_discovery_option_free(option);
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_requester_snssais(option, &s12);
+    CHECK_STR("e", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+    ogs_sbi_nf_instance_remove_all();
+
+    /* the NF type (the requester of the test is an AMF): the service allows the AMF, the profile does not */
+    register_json('a', OpenAPI_nf_type_NEF, ",\"allowedNfTypes\":[\"SMF\"],\"nfServices\":["
+            SERVICE("s1", "nnef-eventexposure", ",\"allowedNfTypes\":[\"AMF\"]") "]");
+    register_json('b', OpenAPI_nf_type_NEF, ",\"allowedNfTypes\":[\"AMF\"],\"nfServices\":["
+            SERVICE("s1", "nnef-eventexposure", ",\"allowedNfTypes\":[\"SMF\"]") "]");
+    new_nf('e', OpenAPI_nf_type_NEF);
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("ae", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
+ * The S-NSSAIs of an NF service prevail over those of the NF instance (its perPlmnSnssaiList overrides its sNssais): the NRF returns
+ * the NF for an S-NSSAI that one of its NF services supports, and the NF service of the profile it returns has the S-NSSAIs that the
+ * query asked for and the service supports.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.3: “When present, this IE shall represent the list of S-NSSAIs supported by the NF Service in all the PLMNs listed in the plmnList IE and all the SNPNs listed in the snpnList and it shall prevail over the list of S-NSSAIs supported by the NF instance.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.3: “When present, this IE shall include the S-NSSAIs supported by the NF Service for each PLMN and it shall prevail over the list of S-NSSAIs supported per PLMN by the NF instance.”
+ */
+static void test_bcd1f5dbe768_the_snssais_of_an_nf_service_prevail_over_those_of_the_nf(void)
+{
+    ogs_sbi_discovery_option_t *option;
+    char *text;
+
+    /* a: the NF supports 1/000001, its service 2/000002; b: the service has the per PLMN list, over its sNssais */
+    register_json('a', OpenAPI_nf_type_NEF, ",\"sNssais\":[{\"sst\":1,\"sd\":\"000001\"}],\"nfServices\":["
+            SERVICE("s1", "nnef-eventexposure", ",\"sNssais\":[{\"sst\":2,\"sd\":\"000002\"},{\"sst\":5,\"sd\":\"000005\"}]") "]");
+    register_json('b', OpenAPI_nf_type_NEF, ",\"plmnList\":[{\"mcc\":\"001\",\"mnc\":\"01\"}],\"nfServices\":["
+            SERVICE("s1", "nnef-eventexposure", ",\"sNssais\":[{\"sst\":4,\"sd\":\"000004\"}],\"perPlmnSnssaiList\":"
+                "[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"sNssaiList\":[{\"sst\":3,\"sd\":\"000003\"}]}]") "]");
+    new_nf('e', OpenAPI_nf_type_NEF);
+
+    option = option_with_snssai(2, 0x000002);
+    CHECK_STR("ae", discover(OpenAPI_nf_type_NEF, option));
+    /* the service of a that the answer has: the S-NSSAI that was asked for, not the 5/000005 that the service has too */
+    text = members_in_answer('a', "nfServices");
+    CHECK(text != NULL && strstr(text, "\"sd\":\"000002\"") != NULL && strstr(text, "\"sd\":\"000005\"") == NULL);
+    if (text)
+        cJSON_free(text);
+    ogs_sbi_discovery_option_free(option);
+
+    /* the S-NSSAI of the profile of a is not one that its service supports */
+    option = option_with_snssai(1, 0x000001);
+    CHECK_STR("e", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    option = option_with_snssai(3, 0x000003);
+    CHECK_STR("be", discover(OpenAPI_nf_type_NEF, option));
+    text = members_in_answer('b', "nfServices");
+    CHECK(text != NULL && strstr(text, "\"perPlmnSnssaiList\"") != NULL);
+    if (text)
+        cJSON_free(text);
+    ogs_sbi_discovery_option_free(option);
+
+    /* the perPlmnSnssaiList overrides the sNssais of the service */
+    option = option_with_snssai(4, 0x000004);
+    CHECK_STR("e", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -1038,6 +1201,8 @@ int main(void)
     test_88abee9def38_the_sd_ranges_and_the_wildcard_sd_of_the_profile_serve_the_snssais_of_the_query();
     test_bcd1f5dbe768_the_sd_ranges_and_the_wildcard_sd_serve_the_per_plmn_list_of_the_query();
     test_bcd1f5dbe768_the_sd_ranges_and_the_wildcard_sd_serve_the_slices_of_the_requester();
+    test_88abee9def38_an_nf_service_has_its_own_allowed_attributes_that_prevail_over_the_profile();
+    test_bcd1f5dbe768_the_snssais_of_an_nf_service_prevail_over_those_of_the_nf();
 
     forget_answer();
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);

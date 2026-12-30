@@ -1955,6 +1955,23 @@ void ogs_sbi_nf_service_clear(ogs_sbi_nf_service_t *nf_service)
 
     nf_service->num_of_allowed_nf_type = 0;
 
+    nf_service->num_of_allowed_plmn = 0;
+    for (i = 0; i < nf_service->num_of_allowed_nf_domain; i++) {
+        if (nf_service->allowed_nf_domain[i])
+            ogs_free(nf_service->allowed_nf_domain[i]);
+        nf_service->allowed_nf_domain[i] = NULL;
+    }
+    nf_service->num_of_allowed_nf_domain = 0;
+    nf_service->num_of_allowed_nssai = 0;
+    nf_service->num_of_s_nssai = 0;
+    if (nf_service->per_plmn_snssai)
+        ogs_free(nf_service->per_plmn_snssai);
+    nf_service->per_plmn_snssai = NULL;
+    nf_service->num_of_per_plmn_snssai = 0;
+    if (nf_service->shutdown_time)
+        ogs_free(nf_service->shutdown_time);
+    nf_service->shutdown_time = NULL;
+
     if (nf_service->supported_features)
     {
         ogs_free(nf_service->supported_features);
@@ -3746,19 +3763,18 @@ static bool plmn_is_in(const ogs_plmn_id_t *list, int num, const ogs_plmn_id_t *
     return false;
 }
 
-bool ogs_sbi_nf_instance_serves_s_nssai_ext(
-        ogs_sbi_nf_instance_t *nf_instance, const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *s_nssai_ext,
-        const ogs_plmn_id_t *plmn_id)
+static bool serves_s_nssai_with_lists(
+        ogs_sbi_nf_instance_t *nf_instance,
+        const ogs_sbi_plmn_snssai_t *per_plmn, int num_of_per_plmn,
+        const ogs_s_nssai_t *list, const ogs_sbi_snssai_ext_t *list_ext, int num_of_list,
+        const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *s_nssai_ext, const ogs_plmn_id_t *plmn_id)
 {
     int i;
 
-    ogs_assert(nf_instance);
-    ogs_assert(s_nssai);
-
     /* the perPlmnSnssaiList overrides the sNssais */
-    if (nf_instance->num_of_per_plmn_snssai) {
-        for (i = 0; i < nf_instance->num_of_per_plmn_snssai; i++) {
-            const ogs_sbi_plmn_snssai_t *entry = &nf_instance->per_plmn_snssai[i];
+    if (num_of_per_plmn) {
+        for (i = 0; i < num_of_per_plmn; i++) {
+            const ogs_sbi_plmn_snssai_t *entry = &per_plmn[i];
 
             if (plmn_id && memcmp(&entry->plmn_id, plmn_id, OGS_PLMN_ID_LEN) != 0)
                 continue;
@@ -3780,14 +3796,79 @@ bool ogs_sbi_nf_instance_serves_s_nssai_ext(
     }
 
     /* the NF can serve any S-NSSAI when it gave neither list */
-    return nf_instance->num_of_s_nssai == 0 ||
-        s_nssai_is_in_ext(nf_instance->s_nssai, nf_instance->s_nssai_ext, nf_instance->num_of_s_nssai, s_nssai, s_nssai_ext);
+    return num_of_list == 0 || s_nssai_is_in_ext(list, list_ext, num_of_list, s_nssai, s_nssai_ext);
+}
+
+bool ogs_sbi_nf_instance_serves_s_nssai_ext(
+        ogs_sbi_nf_instance_t *nf_instance, const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *s_nssai_ext,
+        const ogs_plmn_id_t *plmn_id)
+{
+    ogs_assert(nf_instance);
+    ogs_assert(s_nssai);
+
+    return serves_s_nssai_with_lists(nf_instance, nf_instance->per_plmn_snssai, nf_instance->num_of_per_plmn_snssai,
+            nf_instance->s_nssai, nf_instance->s_nssai_ext, nf_instance->num_of_s_nssai, s_nssai, s_nssai_ext, plmn_id);
 }
 
 bool ogs_sbi_nf_instance_serves_s_nssai(
         ogs_sbi_nf_instance_t *nf_instance, const ogs_s_nssai_t *s_nssai, const ogs_plmn_id_t *plmn_id)
 {
     return ogs_sbi_nf_instance_serves_s_nssai_ext(nf_instance, s_nssai, NULL, plmn_id);
+}
+
+bool ogs_sbi_nf_service_serves_s_nssai_ext(
+        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_nf_service_t *nf_service,
+        const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *s_nssai_ext, const ogs_plmn_id_t *plmn_id)
+{
+    ogs_assert(nf_instance);
+    ogs_assert(nf_service);
+    ogs_assert(s_nssai);
+
+    /*
+     * Why: the S-NSSAIs of the NF service prevail over those of the NF instance, and its perPlmnSnssaiList overrides its sNssais.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.3.
+     */
+    if (nf_service->num_of_per_plmn_snssai)
+        return serves_s_nssai_with_lists(nf_instance, nf_service->per_plmn_snssai, nf_service->num_of_per_plmn_snssai,
+                NULL, NULL, 0, s_nssai, s_nssai_ext, plmn_id);
+    if (nf_service->num_of_s_nssai)
+        return serves_s_nssai_with_lists(nf_instance, NULL, 0, nf_service->s_nssai, nf_service->s_nssai_ext,
+                nf_service->num_of_s_nssai, s_nssai, s_nssai_ext, plmn_id);
+    return ogs_sbi_nf_instance_serves_s_nssai_ext(nf_instance, s_nssai, s_nssai_ext, plmn_id);
+}
+
+/* The NF service is one that the query is about: any when it has no service-names, else one of those */
+static bool nf_service_is_asked_for(ogs_sbi_nf_service_t *nf_service, const ogs_sbi_discovery_option_t *discovery_option)
+{
+    int i;
+
+    if (!discovery_option || !discovery_option->num_of_service_names)
+        return true;
+    for (i = 0; i < discovery_option->num_of_service_names; i++)
+        if (nf_service->name == discovery_option->service_names[i])
+            return true;
+    return false;
+}
+
+/*
+ * The NF (service) instance supports the S-NSSAI in the PLMN: one of the NF services that the query is about does, with the S-NSSAIs
+ * of the NF instance for a service that has none of its own; an NF instance without NF services, by its own.
+ */
+static bool nf_serves_s_nssai(
+        ogs_sbi_nf_instance_t *nf_instance, const ogs_sbi_discovery_option_t *discovery_option,
+        const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *s_nssai_ext, const ogs_plmn_id_t *plmn_id)
+{
+    ogs_sbi_nf_service_t *nf_service = NULL;
+    bool any = false;
+
+    ogs_list_for_each(&nf_instance->nf_service_list, nf_service) {
+        if (!nf_service_is_asked_for(nf_service, discovery_option))
+            continue;
+        any = true;
+        if (ogs_sbi_nf_service_serves_s_nssai_ext(nf_instance, nf_service, s_nssai, s_nssai_ext, plmn_id))
+            return true;
+    }
+    return any ? false : ogs_sbi_nf_instance_serves_s_nssai_ext(nf_instance, s_nssai, s_nssai_ext, plmn_id);
 }
 
 bool ogs_sbi_discovery_option_snssais_is_matched(
@@ -3801,13 +3882,13 @@ bool ogs_sbi_discovery_option_snssais_is_matched(
     for (i = 0; i < discovery_option->num_of_snssais; i++) {
         /* the PLMNs of target-plmn-list; the NRF assumes any of the PLMNs it supports when the query has none */
         if (!discovery_option->num_of_target_plmn_list) {
-            if (ogs_sbi_nf_instance_serves_s_nssai(nf_instance, &discovery_option->snssais[i], NULL))
+            if (nf_serves_s_nssai(nf_instance, discovery_option, &discovery_option->snssais[i], NULL, NULL))
                 return true;
             continue;
         }
         for (j = 0; j < discovery_option->num_of_target_plmn_list; j++)
-            if (ogs_sbi_nf_instance_serves_s_nssai(
-                        nf_instance, &discovery_option->snssais[i], &discovery_option->target_plmn_list[j]))
+            if (nf_serves_s_nssai(
+                        nf_instance, discovery_option, &discovery_option->snssais[i], NULL, &discovery_option->target_plmn_list[j]))
                 return true;
     }
     return false;
@@ -3825,7 +3906,7 @@ bool ogs_sbi_discovery_option_plmn_specific_snssai_list_is_matched(
         const ogs_sbi_plmn_snssai_t *entry = &discovery_option->plmn_specific_snssai_list[i];
 
         for (j = 0; j < entry->num_of_s_nssai; j++)
-            if (ogs_sbi_nf_instance_serves_s_nssai_ext(nf_instance, &entry->s_nssai[j], &entry->s_nssai_ext[j], &entry->plmn_id))
+            if (nf_serves_s_nssai(nf_instance, discovery_option, &entry->s_nssai[j], &entry->s_nssai_ext[j], &entry->plmn_id))
                 return true;
     }
     return false;
@@ -3851,19 +3932,62 @@ static bool nf_domain_pattern_is_found(const char *pattern, const char *fqdn)
 }
 
 /*
- * Why: the profile of an NF limits the PLMNs, the NF domains and the slices that may discover it, and the NRF returns it to
- * those only. Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+ * Why: the profile of an NF limits the PLMNs, the NF types, the NF domains and the slices that may discover it, and the NRF returns it
+ * to those only; an attribute of the NF service prevails over the one of the profile, and the profile applies to a service that has
+ * none (the PLMNs of the profile are allowed to a service that has allowedPlmns).
+ * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.2.3.2.3.1 and 6.1.6.2.3, NOTE 5.
  */
-bool ogs_sbi_discovery_option_requester_is_authorized(
-        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_discovery_option_t *discovery_option)
+static bool requester_is_authorized(
+        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_nf_service_t *nf_service,
+        OpenAPI_nf_type_e requester_nf_type, ogs_sbi_discovery_option_t *discovery_option)
 {
     ogs_sbi_nf_instance_t *requester = NULL;
     const char *fqdn = NULL;
     const ogs_plmn_id_t *plmn_list = NULL;
+    const ogs_plmn_id_t *allowed_plmn = nf_instance->allowed_plmn;
+    int num_of_allowed_plmn = nf_instance->num_of_allowed_plmn;
+    char **allowed_nf_domain = nf_instance->allowed_nf_domain;
+    int num_of_allowed_nf_domain = nf_instance->num_of_allowed_nf_domain;
+    const ogs_s_nssai_t *allowed_nssai = nf_instance->allowed_nssai;
+    const ogs_sbi_snssai_ext_t *allowed_nssai_ext = nf_instance->allowed_nssai_ext;
+    int num_of_allowed_nssai = nf_instance->num_of_allowed_nssai;
+    const OpenAPI_nf_type_e *allowed_nf_type = nf_instance->allowed_nf_type;
+    int num_of_allowed_nf_type = nf_instance->num_of_allowed_nf_type;
+    bool service_plmns = false;
     int num_of_plmn = 0, i, j;
     bool same_plmn = true;
 
-    ogs_assert(nf_instance);
+    if (nf_service) {
+        if (nf_service->num_of_allowed_plmn) {
+            allowed_plmn = nf_service->allowed_plmn;
+            num_of_allowed_plmn = nf_service->num_of_allowed_plmn;
+            service_plmns = true;
+        }
+        if (nf_service->num_of_allowed_nf_domain) {
+            allowed_nf_domain = nf_service->allowed_nf_domain;
+            num_of_allowed_nf_domain = nf_service->num_of_allowed_nf_domain;
+        }
+        if (nf_service->num_of_allowed_nssai) {
+            allowed_nssai = nf_service->allowed_nssai;
+            allowed_nssai_ext = nf_service->allowed_nssai_ext;
+            num_of_allowed_nssai = nf_service->num_of_allowed_nssai;
+        }
+        if (nf_service->num_of_allowed_nf_type) {
+            allowed_nf_type = nf_service->allowed_nf_type;
+            num_of_allowed_nf_type = nf_service->num_of_allowed_nf_type;
+        }
+    }
+
+    /* the type of the NF that may access the NF (the requester gives its type) */
+    if (requester_nf_type && num_of_allowed_nf_type) {
+        bool allowed = false;
+
+        for (i = 0; i < num_of_allowed_nf_type; i++)
+            if (allowed_nf_type[i] == requester_nf_type)
+                allowed = true;
+        if (!allowed)
+            return false;
+    }
 
     if (discovery_option && discovery_option->requester_nf_instance_id)
         requester = ogs_sbi_nf_instance_find(discovery_option->requester_nf_instance_id);
@@ -3882,13 +4006,21 @@ bool ogs_sbi_discovery_option_requester_is_authorized(
         num_of_plmn = ogs_local_conf()->num_of_serving_plmn_id;
     }
 
-    /* the PLMNs that may access the NF */
-    if (nf_instance->num_of_allowed_plmn) {
+    /* the PLMNs that may access the NF (the PLMNs of the profile too, for a service that has allowedPlmns) */
+    if (num_of_allowed_plmn) {
         bool allowed = false;
 
-        for (i = 0; i < num_of_plmn; i++)
-            if (plmn_is_in(nf_instance->allowed_plmn, nf_instance->num_of_allowed_plmn, &plmn_list[i]))
+        for (i = 0; i < num_of_plmn; i++) {
+            if (plmn_is_in(allowed_plmn, num_of_allowed_plmn, &plmn_list[i]))
                 allowed = true;
+            if (service_plmns) {
+                if (nf_instance->num_of_plmn_id ?
+                        plmn_is_in(nf_instance->plmn_id, nf_instance->num_of_plmn_id, &plmn_list[i]) :
+                        (!ogs_local_conf()->num_of_serving_plmn_id ||
+                         plmn_is_in(ogs_local_conf()->serving_plmn_id, ogs_local_conf()->num_of_serving_plmn_id, &plmn_list[i])))
+                    allowed = true;
+            }
+        }
         if (!allowed)
             return false;
     }
@@ -3897,7 +4029,7 @@ bool ogs_sbi_discovery_option_requester_is_authorized(
      * The NF domains that may access the NF: the FQDN of the requester of the query, else the one it registered; a requester of
      * another PLMN has no domain among those of the PLMN of the NRF (the IE is ignored when it comes from another PLMN).
      */
-    if (nf_instance->num_of_allowed_nf_domain) {
+    if (num_of_allowed_nf_domain) {
         bool allowed = false;
 
         if (same_plmn) {
@@ -3907,30 +4039,29 @@ bool ogs_sbi_discovery_option_requester_is_authorized(
         }
         if (!fqdn)
             return false;
-        for (i = 0; i < nf_instance->num_of_allowed_nf_domain; i++)
-            if (nf_domain_pattern_is_found(nf_instance->allowed_nf_domain[i], fqdn))
+        for (i = 0; i < num_of_allowed_nf_domain; i++)
+            if (nf_domain_pattern_is_found(allowed_nf_domain[i], fqdn))
                 allowed = true;
         if (!allowed)
             return false;
     }
 
     /* the slices that may access the NF, when the requester gave its slices (a query without them is left to the S-NSSAIs of the query) */
-    if (nf_instance->num_of_allowed_nssai && discovery_option &&
+    if (num_of_allowed_nssai && discovery_option &&
             (discovery_option->num_of_requester_snssais || discovery_option->num_of_requester_plmn_specific_snssai_list)) {
         bool allowed = false;
 
         for (i = 0; i < discovery_option->num_of_requester_snssais; i++)
-            if (s_nssai_is_in_ext(nf_instance->allowed_nssai, nf_instance->allowed_nssai_ext, nf_instance->num_of_allowed_nssai,
+            if (s_nssai_is_in_ext(allowed_nssai, allowed_nssai_ext, num_of_allowed_nssai,
                         &discovery_option->requester_snssais[i], &discovery_option->requester_snssais_ext[i]))
                 allowed = true;
         for (i = 0; i < discovery_option->num_of_requester_plmn_specific_snssai_list; i++) {
             const ogs_sbi_plmn_snssai_t *entry = &discovery_option->requester_plmn_specific_snssai_list[i];
 
-            if (nf_instance->num_of_allowed_plmn &&
-                    !plmn_is_in(nf_instance->allowed_plmn, nf_instance->num_of_allowed_plmn, &entry->plmn_id))
+            if (num_of_allowed_plmn && !plmn_is_in(allowed_plmn, num_of_allowed_plmn, &entry->plmn_id))
                 continue;
             for (j = 0; j < entry->num_of_s_nssai; j++)
-                if (s_nssai_is_in_ext(nf_instance->allowed_nssai, nf_instance->allowed_nssai_ext, nf_instance->num_of_allowed_nssai,
+                if (s_nssai_is_in_ext(allowed_nssai, allowed_nssai_ext, num_of_allowed_nssai,
                             &entry->s_nssai[j], &entry->s_nssai_ext[j]))
                     allowed = true;
         }
@@ -3939,6 +4070,46 @@ bool ogs_sbi_discovery_option_requester_is_authorized(
     }
 
     return true;
+}
+
+bool ogs_sbi_discovery_option_requester_is_authorized(
+        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_assert(nf_instance);
+
+    return requester_is_authorized(nf_instance, NULL, OpenAPI_nf_type_NULL, discovery_option);
+}
+
+bool ogs_sbi_nf_service_requester_is_authorized(
+        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_nf_service_t *nf_service,
+        OpenAPI_nf_type_e requester_nf_type, ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_assert(nf_instance);
+    ogs_assert(nf_service);
+
+    return requester_is_authorized(nf_instance, nf_service, requester_nf_type, discovery_option);
+}
+
+bool ogs_sbi_nf_instance_allows_requester(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_type_e requester_nf_type, ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_sbi_nf_service_t *nf_service = NULL;
+    bool any = false;
+
+    ogs_assert(nf_instance);
+
+    /*
+     * Why: a profile is returned when it includes at least one NF service that allows the requester, one that the query asks for.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+     */
+    ogs_list_for_each(&nf_instance->nf_service_list, nf_service) {
+        if (!nf_service_is_asked_for(nf_service, discovery_option))
+            continue;
+        any = true;
+        if (requester_is_authorized(nf_instance, nf_service, requester_nf_type, discovery_option))
+            return true;
+    }
+    return any ? false : requester_is_authorized(nf_instance, NULL, requester_nf_type, discovery_option);
 }
 
 bool ogs_sbi_discovery_option_requester_plmn_list_is_matched(

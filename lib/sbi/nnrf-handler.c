@@ -35,6 +35,92 @@ static bool handle_tai_scope_info(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_type_e nf_type,
         OpenAPI_list_t *TaiList, OpenAPI_list_t *TaiRangeList);
 
+/*
+ * The attributes of an NFProfile and of an NFService that give the slices, the PLMNs and the NF domains: the same type in both, read
+ * the same way. Each returns the number of entries it took (at most \p max).
+ * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.1.6.2.2 and 6.1.6.2.3.
+ */
+static int handle_ext_snssai_list(OpenAPI_list_t *list, ogs_s_nssai_t *s_nssai, ogs_sbi_snssai_ext_t *ext, int max, const char *what)
+{
+    OpenAPI_lnode_t *node = NULL;
+    int n = 0;
+
+    OpenAPI_list_for_each(list, node) {
+        OpenAPI_ext_snssai_t *ExtSnssai = node->data;
+
+        if (!ExtSnssai)
+            continue;
+        if (n >= max) {
+            ogs_warn("Overflow: %s exceeds %d", what, max);
+            break;
+        }
+        /* the ranges of SD and the wildcard of an ExtSnssai. Basis: 3GPP TS 29.571 V19.8.0, clause 5.4.4.66. */
+        ogs_sbi_snssai_ext_parse(&s_nssai[n], &ext[n], ExtSnssai);
+        n++;
+    }
+    return n;
+}
+
+static int handle_per_plmn_snssai_list(OpenAPI_list_t *list, ogs_sbi_plmn_snssai_t *entries, int max, const char *what)
+{
+    OpenAPI_lnode_t *node = NULL;
+    int n = 0;
+
+    OpenAPI_list_for_each(list, node) {
+        OpenAPI_plmn_snssai_t *PlmnSnssai = node->data;
+
+        if (!PlmnSnssai || !PlmnSnssai->plmn_id)
+            continue;
+        if (n >= max) {
+            ogs_warn("Overflow: %s exceeds %d", what, max);
+            break;
+        }
+        memset(&entries[n], 0, sizeof(entries[n]));
+        ogs_sbi_parse_plmn_id(&entries[n].plmn_id, PlmnSnssai->plmn_id);
+        entries[n].num_of_s_nssai = handle_ext_snssai_list(PlmnSnssai->s_nssai_list, entries[n].s_nssai,
+                entries[n].s_nssai_ext, OGS_MAX_NUM_OF_SLICE, what);
+        n++;
+    }
+    return n;
+}
+
+static int handle_allowed_plmn_list(OpenAPI_list_t *list, ogs_plmn_id_t *plmn_id, int max, const char *what)
+{
+    OpenAPI_lnode_t *node = NULL;
+    int n = 0;
+
+    OpenAPI_list_for_each(list, node) {
+        OpenAPI_plmn_id_t *PlmnId = node->data;
+
+        if (!PlmnId)
+            continue;
+        if (n >= max) {
+            ogs_warn("Overflow: %s exceeds %d", what, max);
+            break;
+        }
+        ogs_sbi_parse_plmn_id(&plmn_id[n], PlmnId);
+        n++;
+    }
+    return n;
+}
+
+static int handle_allowed_nf_domain_list(OpenAPI_list_t *list, char **domain, int max, const char *what)
+{
+    OpenAPI_lnode_t *node = NULL;
+    int n = 0;
+
+    OpenAPI_list_for_each(list, node) {
+        if (!node->data)
+            continue;
+        if (n >= max) {
+            ogs_warn("Overflow: %s exceeds %d", what, max);
+            break;
+        }
+        domain[n++] = ogs_strdup(node->data);
+    }
+    return n;
+}
+
 void ogs_nnrf_nfm_handle_nf_register(
         ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_message_t *recvmsg)
 {
@@ -214,95 +300,27 @@ bool ogs_nnrf_nfm_handle_nf_profile(
      * authorization.  sNssais identifies the slices this NF serves;
      * allowedNssais restricts for which slices the NF may be discovered.
      */
-    nf_instance->num_of_s_nssai = 0;
-    OpenAPI_list_for_each(NFProfile->s_nssais, node) {
-        OpenAPI_ext_snssai_t *sNssai = node->data;
-        if (sNssai) {
-            if (nf_instance->num_of_s_nssai >= OGS_MAX_NUM_OF_SLICE) {
-                ogs_warn("Overflow: NFProfile.sNssais exceeds %d",
-                        OGS_MAX_NUM_OF_SLICE);
-                break;
-            }
-            /* the ranges of SD and the wildcard of an ExtSnssai. Basis: 3GPP TS 29.571 V19.8.0, clause 5.4.4.66. */
-            ogs_sbi_snssai_ext_parse(&nf_instance->s_nssai[nf_instance->num_of_s_nssai],
-                    &nf_instance->s_nssai_ext[nf_instance->num_of_s_nssai], sNssai);
-            nf_instance->num_of_s_nssai++;
-        }
-    }
+    nf_instance->num_of_s_nssai = handle_ext_snssai_list(NFProfile->s_nssais, nf_instance->s_nssai,
+            nf_instance->s_nssai_ext, OGS_MAX_NUM_OF_SLICE, "NFProfile.sNssais");
 
     /*
      * The S-NSSAIs per PLMN, the PLMNs and the NF domains that are allowed to access the NF, and the time of the planned
      * shutdown. Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2.
      */
-    nf_instance->num_of_per_plmn_snssai = 0;
-    OpenAPI_list_for_each(NFProfile->per_plmn_snssai_list, node) {
-        OpenAPI_plmn_snssai_t *PlmnSnssai = node->data;
-        ogs_sbi_plmn_snssai_t *entry = NULL;
-        OpenAPI_lnode_t *snode = NULL;
+    nf_instance->num_of_per_plmn_snssai = handle_per_plmn_snssai_list(NFProfile->per_plmn_snssai_list,
+            nf_instance->per_plmn_snssai, OGS_MAX_NUM_OF_PLMN, "NFProfile.perPlmnSnssaiList");
 
-        if (!PlmnSnssai || !PlmnSnssai->plmn_id)
-            continue;
-        if (nf_instance->num_of_per_plmn_snssai >= OGS_MAX_NUM_OF_PLMN) {
-            ogs_warn("Overflow: NFProfile.perPlmnSnssaiList exceeds %d", OGS_MAX_NUM_OF_PLMN);
-            break;
-        }
-        entry = &nf_instance->per_plmn_snssai[nf_instance->num_of_per_plmn_snssai];
-        memset(entry, 0, sizeof(*entry));
-        ogs_sbi_parse_plmn_id(&entry->plmn_id, PlmnSnssai->plmn_id);
-        OpenAPI_list_for_each(PlmnSnssai->s_nssai_list, snode) {
-            OpenAPI_ext_snssai_t *sNssai = snode->data;
+    nf_instance->num_of_allowed_plmn = handle_allowed_plmn_list(NFProfile->allowed_plmns,
+            nf_instance->allowed_plmn, OGS_MAX_NUM_OF_PLMN, "NFProfile.allowedPlmns");
 
-            if (!sNssai || entry->num_of_s_nssai >= OGS_MAX_NUM_OF_SLICE)
-                continue;
-            ogs_sbi_snssai_ext_parse(&entry->s_nssai[entry->num_of_s_nssai],
-                    &entry->s_nssai_ext[entry->num_of_s_nssai], sNssai);
-            entry->num_of_s_nssai++;
-        }
-        nf_instance->num_of_per_plmn_snssai++;
-    }
-
-    nf_instance->num_of_allowed_plmn = 0;
-    OpenAPI_list_for_each(NFProfile->allowed_plmns, node) {
-        OpenAPI_plmn_id_t *PlmnId = node->data;
-
-        if (!PlmnId)
-            continue;
-        if (nf_instance->num_of_allowed_plmn >= OGS_MAX_NUM_OF_PLMN) {
-            ogs_warn("Overflow: NFProfile.allowedPlmns exceeds %d", OGS_MAX_NUM_OF_PLMN);
-            break;
-        }
-        ogs_sbi_parse_plmn_id(&nf_instance->allowed_plmn[nf_instance->num_of_allowed_plmn], PlmnId);
-        nf_instance->num_of_allowed_plmn++;
-    }
-
-    nf_instance->num_of_allowed_nf_domain = 0;
-    OpenAPI_list_for_each(NFProfile->allowed_nf_domains, node) {
-        if (!node->data)
-            continue;
-        if (nf_instance->num_of_allowed_nf_domain >= OGS_SBI_MAX_NUM_OF_NF_DOMAIN) {
-            ogs_warn("Overflow: NFProfile.allowedNfDomains exceeds %d", OGS_SBI_MAX_NUM_OF_NF_DOMAIN);
-            break;
-        }
-        nf_instance->allowed_nf_domain[nf_instance->num_of_allowed_nf_domain++] = ogs_strdup(node->data);
-    }
+    nf_instance->num_of_allowed_nf_domain = handle_allowed_nf_domain_list(NFProfile->allowed_nf_domains,
+            nf_instance->allowed_nf_domain, OGS_SBI_MAX_NUM_OF_NF_DOMAIN, "NFProfile.allowedNfDomains");
 
     if (NFProfile->shutdown_time)
         nf_instance->shutdown_time = ogs_strdup(NFProfile->shutdown_time);
 
-    nf_instance->num_of_allowed_nssai = 0;
-    OpenAPI_list_for_each(NFProfile->allowed_nssais, node) {
-        OpenAPI_ext_snssai_t *sNssai = node->data;
-        if (sNssai) {
-            if (nf_instance->num_of_allowed_nssai >= OGS_MAX_NUM_OF_SLICE) {
-                ogs_warn("Overflow: NFProfile.allowedNssais exceeds %d",
-                        OGS_MAX_NUM_OF_SLICE);
-                break;
-            }
-            ogs_sbi_snssai_ext_parse(&nf_instance->allowed_nssai[nf_instance->num_of_allowed_nssai],
-                    &nf_instance->allowed_nssai_ext[nf_instance->num_of_allowed_nssai], sNssai);
-            nf_instance->num_of_allowed_nssai++;
-        }
-    }
+    nf_instance->num_of_allowed_nssai = handle_ext_snssai_list(NFProfile->allowed_nssais, nf_instance->allowed_nssai,
+            nf_instance->allowed_nssai_ext, OGS_MAX_NUM_OF_SLICE, "NFProfile.allowedNssais");
 
     OpenAPI_list_for_each(NFProfile->default_notification_subscriptions, node) {
         OpenAPI_default_notification_subscription_t *Subscription = node->data;
@@ -575,6 +593,28 @@ static void handle_nf_service(
             nf_service->num_of_allowed_nf_type++;
         }
     }
+
+    /*
+     * What the NFService gives as the NFProfile does: the PLMNs, the NF domains and the slices that may access the service, the
+     * S-NSSAIs it supports and the time of its planned shutdown.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.3.
+     */
+    nf_service->num_of_allowed_plmn = handle_allowed_plmn_list(NFService->allowed_plmns,
+            nf_service->allowed_plmn, OGS_MAX_NUM_OF_PLMN, "NFService.allowedPlmns");
+    nf_service->num_of_allowed_nf_domain = handle_allowed_nf_domain_list(NFService->allowed_nf_domains,
+            nf_service->allowed_nf_domain, OGS_SBI_MAX_NUM_OF_NF_DOMAIN, "NFService.allowedNfDomains");
+    nf_service->num_of_allowed_nssai = handle_ext_snssai_list(NFService->allowed_nssais, nf_service->allowed_nssai,
+            nf_service->allowed_nssai_ext, OGS_MAX_NUM_OF_SLICE, "NFService.allowedNssais");
+    nf_service->num_of_s_nssai = handle_ext_snssai_list(NFService->s_nssais, nf_service->s_nssai,
+            nf_service->s_nssai_ext, OGS_MAX_NUM_OF_SLICE, "NFService.sNssais");
+    if (NFService->per_plmn_snssai_list && NFService->per_plmn_snssai_list->count) {
+        nf_service->per_plmn_snssai = ogs_calloc(OGS_MAX_NUM_OF_PLMN, sizeof(*nf_service->per_plmn_snssai));
+        ogs_assert(nf_service->per_plmn_snssai);
+        nf_service->num_of_per_plmn_snssai = handle_per_plmn_snssai_list(NFService->per_plmn_snssai_list,
+                nf_service->per_plmn_snssai, OGS_MAX_NUM_OF_PLMN, "NFService.perPlmnSnssaiList");
+    }
+    if (NFService->shutdown_time)
+        nf_service->shutdown_time = ogs_strdup(NFService->shutdown_time);
 
     if (NFService->is_priority == true) {
         nf_service->priority = NFService->priority;

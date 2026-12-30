@@ -1132,6 +1132,54 @@ bool nrf_nnrf_handle_nf_profile_retrieval(
     return true;
 }
 
+/*
+ * The NF services of the profile that the NRF returns are those that allow the requester: the NFService that does not is taken out,
+ * with the entry of its map when the profile has an nfServiceList.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.3, NOTE 5.
+ */
+static void drop_services_that_refuse(
+        OpenAPI_nf_profile_t *NFProfile, ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_nf_type_e requester_nf_type, ogs_sbi_discovery_option_t *discovery_option)
+{
+    OpenAPI_list_t **lists[2] = { &NFProfile->nf_services, &NFProfile->nf_service_list };
+    int l;
+
+    for (l = 0; l < 2; l++) {
+        OpenAPI_list_t *list = *lists[l], *kept = NULL;
+        OpenAPI_lnode_t *node = NULL;
+        bool dropped = false;
+
+        if (!list)
+            continue;
+        kept = OpenAPI_list_create();
+        ogs_assert(kept);
+        OpenAPI_list_for_each(list, node) {
+            OpenAPI_map_t *map = l == 1 ? node->data : NULL;
+            OpenAPI_nf_service_t *NFService = l == 1 ? (map ? map->value : NULL) : node->data;
+            ogs_sbi_nf_service_t *nf_service = NFService && NFService->service_instance_id ?
+                ogs_sbi_nf_service_find_by_id(nf_instance, NFService->service_instance_id) : NULL;
+
+            if (nf_service && ogs_sbi_nf_service_requester_is_authorized(
+                        nf_instance, nf_service, requester_nf_type, discovery_option) == false) {
+                dropped = true;
+                ogs_nnrf_nfm_free_nf_service(NFService);
+                if (map)
+                    ogs_free(map);      /* its key is the id of the NF service of the NF instance */
+                continue;
+            }
+            OpenAPI_list_add(kept, node->data);
+        }
+        if (!dropped) {
+            OpenAPI_list_free(kept);
+            continue;
+        }
+        OpenAPI_list_free(list);
+        *lists[l] = kept->count ? kept : NULL;
+        if (!kept->count)
+            OpenAPI_list_free(kept);
+    }
+}
+
 bool nrf_nnrf_handle_nf_discover(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -1323,10 +1371,6 @@ again:
         if (nf_instance->nf_type != recvmsg->param.target_nf_type)
             continue;
 
-        if (ogs_sbi_nf_instance_is_allowed_nf_type(
-                nf_instance, recvmsg->param.requester_nf_type) == false)
-            continue;
-
         /*
          * Why: an NF instance whose nfStatus is SUSPENDED or UNDISCOVERABLE cannot be discovered by other NFs.
          * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.3.7.
@@ -1335,11 +1379,12 @@ again:
             continue;
 
         /*
-         * Why: the PLMN, the NF domain and the slices of the requester have to be allowed by the profile of the NF.
-         * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1, NOTE 12.
+         * Why: the type, the PLMN, the NF domain and the slices of the requester have to be allowed by the NF services of the NF
+         * that the query asks for (by the profile of the NF for what a service does not have).
+         * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1, NOTE 12, and clause 6.1.6.2.3, NOTE 5.
          */
-        if (ogs_sbi_discovery_option_requester_is_authorized(
-                nf_instance, discovery_option) == false)
+        if (ogs_sbi_nf_instance_allows_requester(
+                nf_instance, recvmsg->param.requester_nf_type, discovery_option) == false)
             continue;
 
         /* the second pass names the AMFs that act as a backup for the GUAMI (see below) */
@@ -1382,6 +1427,9 @@ again:
             ogs_error("No NFProfile");
             continue;
         }
+
+        /* the NF services that do not allow the requester are not in the profile returned */
+        drop_services_that_refuse(NFProfile, nf_instance, recvmsg->param.requester_nf_type, discovery_option);
 
         OpenAPI_list_add(SearchResult->nf_instances, NFProfile);
 
