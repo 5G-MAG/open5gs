@@ -42,7 +42,9 @@ static const char *test_config =
     "      - address: 127.0.0.7\n"
     "  session:\n"
     "    - subnet: 10.45.0.0/16\n"
-    "      gateway: 10.45.0.1\n";
+    "      gateway: 10.45.0.1\n"
+    "    - subnet: 2001:db8:cafe::/48\n"
+    "      gateway: 2001:db8:cafe::1\n";
 
 static int upf_context_setup(void)
 {
@@ -72,6 +74,7 @@ static int upf_context_setup(void)
     if (ogs_pfcp_context_parse_config("upf", "smf") != OGS_OK) return OGS_ERROR;
     if (ogs_sbi_context_parse_config("upf", "nrf", "scp") != OGS_OK) return OGS_ERROR;
     if (upf_context_parse_config() != OGS_OK) return OGS_ERROR;
+    if (ogs_pfcp_ue_pool_generate() != OGS_OK) return OGS_ERROR;
     return OGS_OK;
 }
 
@@ -284,6 +287,29 @@ static void test_same_seid_of_two_smfs(void)
         upf_sess_remove(second);
 }
 
+/* A PFCP session that is established again with another PDU session type keeps no UE IP address of the type that it had: the one that was
+ * freed is forgotten, and is not freed a second time with the session. */
+static void test_another_session_type(void)
+{
+    upf_sess_t *sess = session(88);
+    ogs_pfcp_pdr_t pdr;
+
+    memset(&pdr, 0, sizeof(pdr));
+    pdr.ue_ip_addr_len = sizeof(pdr.ue_ip_addr);
+    pdr.ue_ip_addr.ipv4 = 1;
+    pdr.ue_ip_addr.ipv6 = 1;
+    CHECK(sess != NULL);
+    if (!sess)
+        return;
+    CHECK(upf_sess_set_ue_ip(sess, OGS_PDU_SESSION_TYPE_IPV4V6, &pdr) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(sess->ipv4 && sess->ipv6);
+    CHECK(upf_sess_set_ue_ip(sess, OGS_PDU_SESSION_TYPE_IPV4, &pdr) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(sess->ipv4 && !sess->ipv6);
+    CHECK(upf_sess_set_ue_ip(sess, OGS_PDU_SESSION_TYPE_IPV6, &pdr) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(!sess->ipv4 && sess->ipv6);
+    upf_sess_remove(sess);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -296,6 +322,7 @@ int main(void)
     test_the_usage_of_a_removed_urr_is_reported();
     test_session_of_a_cp_f_seid();
     test_same_seid_of_two_smfs();
+    test_another_session_type();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
