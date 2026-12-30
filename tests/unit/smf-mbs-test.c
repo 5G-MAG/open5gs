@@ -8156,6 +8156,97 @@ static void select_area_set(smf_mbs_sess_t *mbs_sess, const char *text)
     OpenAPI_mbs_service_area_free(api_area);
 }
 
+/*
+ * TS 23.247 V19.3.0 clause 7.2.4.2.0: "- The MB-SMF configures the MB-UPF separately for each service area. The MB-SMF may select the MB-UPF based on the MBS service area."
+ *
+ * Acceptance criterion: the two service areas of one location dependent session are two parts of the session at the MB-SMF; each part is
+ * given the MB-UPF that serves its own service area, and is configured at the MB-UPF by an N4mb Session Establishment Request of its
+ * own, with its own CP F-SEID and its own Area Session ID.
+ * Case 2bd8f4262951.
+ */
+static void test_2bd8f4262951_each_service_area_of_a_location_dependent_session_is_configured_at_the_mb_upf_on_its_own(void)
+{
+    static const char *const area_a = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000002\"}]}";
+    static const char *const area_b = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000005\"}]}";
+    ogs_pfcp_node_t n[2];
+    ogs_pfcp_node_t *saved = ogs_pfcp_self()->pfcp_node;
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2];
+    ogs_pfcp_message_t *msg;
+    uint64_t seid[2] = { 0, 0 };
+    int area_session_id[2] = { -1, -1 };
+    int i;
+
+    CHECK(tmgi != NULL);
+    if (!tmgi) return;
+    part[0] = create_session(tmgi, true, true, "2", NULL, &result);
+    CHECK(part[0] != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    part[1] = create_session(tmgi, false, true, "5", NULL, &result);
+    CHECK(part[1] != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    if (!part[0] || !part[1]) {
+        if (part[0]) smf_mbs_sess_release(part[0]);
+        if (part[1]) smf_mbs_sess_release(part[1]);
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        ogs_list_init(&part[i]->mbs_qos_flow_list);
+        ogs_list_init(&part[i]->mbs_fsa_id_list);
+        smf_mbs_sess_create_mbs_data_forwarding(part[i]);
+    }
+    select_area_set(part[0], area_a);
+    select_area_set(part[1], area_b);
+
+    memset(n, 0, sizeof(n));
+    for (i = 0; i < 2; i++) {
+        n[i].sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
+        ogs_list_add(&ogs_pfcp_self()->pfcp_peer_list, &n[i]);
+    }
+    n[0].num_of_tac = 1;
+    n[0].tac[0] = 5;
+    n[1].num_of_tac = 1;
+    n[1].tac[0] = 2;
+    ogs_pfcp_self()->pfcp_node = NULL;
+
+    /* the parts are two sessions of the MB-SMF, of the one TMGI, each with the MB-UPF that serves its own area */
+    CHECK(part[0] != part[1] && part[0]->location_dependent && part[1]->location_dependent);
+    CHECK(part[0]->area_session_id != part[1]->area_session_id);
+    smf_mbs_sess_select_upf(part[0]);
+    smf_mbs_sess_select_upf(part[1]);
+    CHECK(part[0]->pfcp_node == &n[1]);
+    CHECK(part[1]->pfcp_node == &n[0]);
+
+    /* each part is configured by the Establishment Request of its own */
+    for (i = 0; i < 2; i++) {
+        msg = build_and_parse_establishment(part[i]);
+        CHECK(msg != NULL);
+        if (msg) {
+            const ogs_pfcp_f_seid_t *f_seid = msg->pfcp_session_establishment_request.cp_f_seid.data;
+            const ogs_tlv_octet_t *id = &msg->pfcp_session_establishment_request.mbs_session_n4mb_control_information
+                .area_session_id;
+
+            CHECK(msg->pfcp_session_establishment_request.cp_f_seid.presence && f_seid != NULL);
+            if (f_seid)
+                seid[i] = be64toh(f_seid->seid);
+            CHECK(id->presence && id->len == 2);
+            if (id->presence && id->len == 2)
+                area_session_id[i] = (((const uint8_t *)id->data)[0] << 8) | ((const uint8_t *)id->data)[1];
+        }
+        CHECK(seid[i] != 0 && seid[i] == part[i]->smf_n4mb_seid);
+        CHECK(area_session_id[i] == (int)part[i]->area_session_id);
+    }
+    CHECK(seid[0] != seid[1]);
+    CHECK(area_session_id[0] != area_session_id[1]);
+
+    for (i = 0; i < 2; i++)
+        ogs_list_remove(&ogs_pfcp_self()->pfcp_peer_list, &n[i]);
+    ogs_pfcp_self()->pfcp_node = saved;
+    for (i = 0; i < 2; i++) {
+        part[i]->pfcp_node = NULL;
+        smf_mbs_sess_release(part[i]);
+    }
+}
+
 /* How often each of the nodes is the selected one in \p rounds selections for the session */
 static void select_area_count(smf_mbs_sess_t *mbs_sess, ogs_pfcp_node_t *nodes, int num_nodes, int rounds, int *picked)
 {
@@ -23356,6 +23447,7 @@ int main(void)
     test_1dfc6f56ec12_a_create_for_another_tai_that_fails_keeps_the_session();
     test_mb_upf_selection();
     test_50541ee9eb58_mb_upf_is_selected_by_the_service_area();
+    test_2bd8f4262951_each_service_area_of_a_location_dependent_session_is_configured_at_the_mb_upf_on_its_own();
     test_7ba40fb27217_mb_upf_selection_by_service_area();
     test_7ba40fb27217_the_mb_upfs_that_serve_the_whole_area();
     test_mbs_policy_control_config();

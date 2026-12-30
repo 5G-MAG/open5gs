@@ -355,6 +355,16 @@ smf_mbs_unit_exe = executable('smf-mbs',
 
 test('smf-mbs', smf_mbs_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_nmbsmf_ctx_api_unit_exe = executable('smf-mbs-nmbsmf-ctx-api',
+    sources : files('smf-mbs-nmbsmf-ctx-api-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-nmbsmf-ctx-api', smf_mbs_nmbsmf_ctx_api_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_mobility_unit_exe = executable('smf-mbs-mobility',
     sources : files('smf-mbs-mobility-test.c'),
     include_directories : include_directories('../../src/smf'),
