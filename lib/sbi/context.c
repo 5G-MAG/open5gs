@@ -1623,6 +1623,8 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find(char *id)
 static bool is_overloaded(const ogs_sbi_nf_instance_t *nf_instance,
         const ogs_sbi_discovery_option_t *discovery_option);
 static bool is_refused_by(const OpenAPI_list_t *refused_by, const char *id);
+static bool is_discoverable(const ogs_sbi_nf_instance_t *nf_instance,
+        const ogs_sbi_discovery_option_t *discovery_option);
 
 /* One of the NF instances that match, among those that are overloaded or not */
 static ogs_sbi_nf_instance_t *select_nf_instance(
@@ -1645,6 +1647,7 @@ static ogs_sbi_nf_instance_t *select_nf_instance(
         if (ogs_sbi_discovery_param_is_matched(
                     nf_instance, target_nf_type, requester_nf_type,
                     discovery_option) &&
+            is_discoverable(nf_instance, discovery_option) &&
             is_overloaded(nf_instance, discovery_option) == overloaded &&
             !is_refused_by(refused_by, nf_instance->id))
             ogs_sbi_candidate_from_nf_instance(
@@ -1711,6 +1714,20 @@ static bool is_refused_by(const OpenAPI_list_t *refused_by, const char *id)
         if (id && !strcmp(node->data, id))
             return true;
     return false;
+}
+
+/*
+ * TS 29.510 V19.8.0 table 6.1.6.3.7-1: “An NF instance cannot be discovered by other NFs if the NF status is set to "SUSPENDED" or "UNDISCOVERABLE".”
+ * [Implementation-defined] Jaime (UPV): one that is known from before is not selected either, unless it is the target, as it can have resources to
+ * update or release.
+ */
+static bool is_discoverable(const ogs_sbi_nf_instance_t *nf_instance,
+        const ogs_sbi_discovery_option_t *discovery_option)
+{
+    if (discovery_option && discovery_option->target_nf_instance_id)
+        return true;
+    return nf_instance->nf_status != OpenAPI_nf_status_SUSPENDED &&
+        nf_instance->nf_status != OpenAPI_nf_status_UNDISCOVERABLE;
 }
 
 /* One of the services that are looked for is, or any if there are none */

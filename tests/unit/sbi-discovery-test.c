@@ -601,6 +601,32 @@ static int notify(const char *event, const char *more, const char *status, const
     "\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}]" AT("127.0.0.21") "}"
 #define OF(condition) ",\"subscriptionContext\":{\"subscriptionId\":\"1\",\"subscrCond\":{" condition "}}"
 
+/* TS 29.510 V19.8.0 table 6.1.6.3.7-1: “An NF instance cannot be discovered by other NFs if the NF status is set to "SUSPENDED" or "UNDISCOVERABLE".” */
+static void test_undiscoverable(void)
+{
+    static const char *const states[] = { "UNDISCOVERABLE", "SUSPENDED" };
+    ogs_sbi_discovery_option_t *any = option_of(OpenAPI_service_name_nmbsmf_mbssession);
+    ogs_sbi_discovery_option_t *that = option_of(OpenAPI_service_name_nmbsmf_mbssession);
+    ogs_sbi_nf_instance_t *a = NULL;
+    int i;
+
+    ogs_sbi_discovery_option_set_target_nf_instance_id(that, (char *)ID_A);
+    for (i = 0; i < OGS_ARRAY_SIZE(states); i++) {
+        CHECK(notify("NF_REGISTERED", "", "REGISTERED", SESSION) == 204);
+        a = ogs_sbi_nf_instance_find((char *)ID_A);
+        CHECK(a && ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, any) == a);
+
+        CHECK(notify("NF_PROFILE_CHANGED", "", states[i], SESSION) == 204);
+        CHECK(!ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, any));
+        CHECK(!ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, NULL));
+        /* what it already has can still be released */
+        CHECK(a && ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, that) == a);
+    }
+    ogs_sbi_discovery_option_free(any);
+    ogs_sbi_discovery_option_free(that);
+    forget_all();
+}
+
 /* A notification only has the service of its subscription */
 static void test_notifications_of_two_services(void)
 {
@@ -661,6 +687,7 @@ int main(void)
     test_backup_amf();
     test_preferences();
     test_restart();
+    test_undiscoverable();
     test_notifications_of_two_services();
 
     ogs_sbi_context_final();
