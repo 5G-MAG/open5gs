@@ -412,6 +412,27 @@ static void test_broadcast_in_two_areas(void)
     release_part(&one);
 }
 
+/* TS 23.247 V19.3.0 clause 6.2.3: “MB-SMF needs to further ensure there is no MBS service area overlapping with other MBS service areas that share the same MBS Session ID.” */
+static void test_update_to_the_area_of_another_part(void)
+{
+    part_t one, two;
+    cJSON *json = NULL;
+
+    create_part(&one, "MULTICAST", AREA(TAI("000001")), true);
+    create_part(&two, "MULTICAST", AREA(TAI("000002")), false);
+    CHECK(receive_request("PATCH", one.uri, "[{\"op\":\"replace\",\"path\":\"/mbsServiceArea\",\"value\":"
+                AREA(TAI("000001") "," TAI("000002")) "}]", OGS_SBI_CONTENT_PATCH_TYPE) == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    json = answer_json();
+    CHECK(json && jpath(json, "cause") && !strcmp(jpath(json, "cause")->valuestring, "OVERLAPPING_MBS_SERVICE_AREA"));
+    cJSON_Delete(json);
+
+    /* its own area does not count */
+    CHECK(receive_request("PATCH", one.uri, "[{\"op\":\"replace\",\"path\":\"/mbsServiceArea\",\"value\":"
+                AREA(TAI("000001") "," TAI("000003")) "}]", OGS_SBI_CONTENT_PATCH_TYPE) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    release_part(&two);
+    release_part(&one);
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -421,6 +442,7 @@ int main(void)
 
     test_shared_delivery_of_two_areas();
     test_broadcast_in_two_areas();
+    test_update_to_the_area_of_another_part();
 
     printf("smf-mbs-areas: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

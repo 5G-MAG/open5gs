@@ -6941,63 +6941,82 @@ static bool smf_mbs_sess_list_service_areas_overlap(ogs_list_t *mbs_sess_list, s
     return false;
 }
 
+static bool service_areas_overlap(const ogs_mbs_service_area_t *a, const ogs_mbs_service_area_t *b)
+{
+    if (a->ncgi_tai_list) {
+        ogs_ncgi_tai_t *a_ncgi_tai;
+        ogs_list_for_each(a->ncgi_tai_list, a_ncgi_tai) {
+            if (b->ncgi_tai_list) {
+                ogs_ncgi_tai_t *b_ncgi_tai;
+                ogs_list_for_each(b->ncgi_tai_list, b_ncgi_tai) {
+                    if (smf_tai_equal(&a_ncgi_tai->tai, &b_ncgi_tai->tai)) {
+                        ogs_ncgi_t *a_ncgi;
+                        ogs_list_for_each(&a_ncgi_tai->cell_list, a_ncgi) {
+                            ogs_ncgi_t *b_ncgi;
+                            ogs_list_for_each(&b_ncgi_tai->cell_list, b_ncgi) {
+                                if (smf_ncgi_equal(a_ncgi, b_ncgi)) return true;
+                            }
+                        }
+                    }
+                }
+            }
+            if (b->tai_list) {
+                ogs_tai_t *b_tai;
+                ogs_list_for_each(b->tai_list, b_tai) {
+                    if (smf_tai_equal(&a_ncgi_tai->tai, b_tai)) return true;
+                }
+            }
+        }
+    }
+    if (a->tai_list) {
+        ogs_tai_t *a_tai;
+        ogs_list_for_each(a->tai_list, a_tai) {
+            if (b->ncgi_tai_list) {
+                ogs_ncgi_tai_t *b_ncgi_tai;
+                ogs_list_for_each(b->ncgi_tai_list, b_ncgi_tai) {
+                    if (smf_tai_equal(a_tai, &b_ncgi_tai->tai)) return true;
+                }
+            }
+            if (b->tai_list) {
+                ogs_tai_t *b_tai;
+                ogs_list_for_each(b->tai_list, b_tai) {
+                    if (smf_tai_equal(a_tai, b_tai)) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 static bool smf_mbs_sess_service_areas_overlap(smf_mbs_sess_t *a, smf_mbs_sess_t *b)
 {
     // If either MBS Session is for the global Service Area, then there's an overlap.
     if (!a->mbs_service_area && !a->ext_mbs_service_area) return true;
     // if (!b->mbs_service_area && !b->ext_mbs_service_area) return true; // Already tested
 
-    if (a->mbs_service_area && b->mbs_service_area) {
-        // check MBS Service Areas overlap
-        if (a->mbs_service_area->ncgi_tai_list) {
-            ogs_ncgi_tai_t *a_ncgi_tai;
-            ogs_list_for_each(a->mbs_service_area->ncgi_tai_list, a_ncgi_tai) {
-                if (b->mbs_service_area->ncgi_tai_list) {
-                    ogs_ncgi_tai_t *b_ncgi_tai;
-                    ogs_list_for_each(b->mbs_service_area->ncgi_tai_list, b_ncgi_tai) {
-                        if (smf_tai_equal(&a_ncgi_tai->tai, &b_ncgi_tai->tai)) {
-                            ogs_ncgi_t *a_ncgi;
-                            ogs_list_for_each(&a_ncgi_tai->cell_list, a_ncgi) {
-                                ogs_ncgi_t *b_ncgi;
-                                ogs_list_for_each(&b_ncgi_tai->cell_list, b_ncgi) {
-                                    if (smf_ncgi_equal(a_ncgi, b_ncgi)) return true;
-                                }
-                            }
-                        }
-                    }
-                }
-                if (b->mbs_service_area->tai_list) {
-                    ogs_tai_t *b_tai;
-                    ogs_list_for_each(b->mbs_service_area->tai_list, b_tai) {
-                        if (smf_tai_equal(&a_ncgi_tai->tai, b_tai)) return true;
-                    }
-                }
-            }
-        }
-        if (a->mbs_service_area->tai_list) {
-            ogs_tai_t *a_tai;
-            ogs_list_for_each(a->mbs_service_area->tai_list, a_tai) {
-                if (b->mbs_service_area->ncgi_tai_list) {
-                    ogs_ncgi_tai_t *b_ncgi_tai;
-                    ogs_list_for_each(b->mbs_service_area->ncgi_tai_list, b_ncgi_tai) {
-                        if (smf_tai_equal(a_tai, &b_ncgi_tai->tai)) return true;
-                    }
-                }
-                if (b->mbs_service_area->tai_list) {
-                    ogs_tai_t *b_tai;
-                    ogs_list_for_each(b->mbs_service_area->tai_list, b_tai) {
-                        if (smf_tai_equal(a_tai, b_tai)) return true;
-                    }
-                }
-            }
-        }
-    }
+    if (a->mbs_service_area && b->mbs_service_area && service_areas_overlap(a->mbs_service_area, b->mbs_service_area))
+        return true;
 
     if (a->ext_mbs_service_area && b->ext_mbs_service_area) {
         // TODO: check External MBS Service Areas overlap
         ogs_warn("smf_mbs_sess_service_areas_overlap: External MBS Service Area comparison not implemented yet!");
     }
 
+    return false;
+}
+
+bool smf_mbs_sess_area_overlaps_another_part(const smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area)
+{
+    smf_mbs_sess_t *part = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(area);
+
+    if (!mbs_sess->location_dependent)
+        return false;
+    while ((part = smf_mbs_sess_next_part(mbs_sess, part)))
+        if (part->mbs_service_area && service_areas_overlap(part->mbs_service_area, area))
+            return true;
     return false;
 }
 

@@ -644,6 +644,14 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
         nr_red_cap = smf_mbs_nr_red_cap_from_string(member->valuestring);
     }
 
+    /* TS 23.247 V19.3.0 clause 6.2.3: “MB-SMF needs to further ensure there is no MBS service area overlapping with other MBS service areas that share the same MBS Session ID.” */
+    if (area && smf_mbs_sess_area_overlaps_another_part(mbs_sess, area)) {
+        if (detail)
+            *detail = "the MBS service area overlaps that of another part of the MBS session";
+        result = SMF_MBS_UPDATE_OVERLAPPING_MBS_SERVICE_AREA;
+        goto done;
+    }
+
     /* Only asked whether the result is acceptable: nothing is applied, and the service information the request leaves
      * is given */
     if (check_only) {

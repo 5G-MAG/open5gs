@@ -1703,6 +1703,8 @@ bool smf_mbs_sess_same_tmgi(const smf_mbs_sess_t *mbs_sess, const ogs_tmgi_t *tm
 /* The other parts, with other Area Session IDs, that this MB-SMF has of the location dependent MBS session of \p mbs_sess: the
  * one after \p part, the first one with NULL. NULL when there are no more. A part in release is not one of them. */
 smf_mbs_sess_t *smf_mbs_sess_next_part(const smf_mbs_sess_t *mbs_sess, smf_mbs_sess_t *part);
+/* Whether \p area overlaps the MBS service area of another part of the location dependent MBS session of \p mbs_sess */
+bool smf_mbs_sess_area_overlaps_another_part(const smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area);
 smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id);
 /* The location that the AMF gives of the UE of \p sess, if complete. Its joins go to the parts of the location dependent MBS
  * sessions that cover it. */
