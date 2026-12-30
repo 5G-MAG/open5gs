@@ -638,11 +638,30 @@ typedef struct ogs_sbi_part_s {
     ogs_pkbuf_t *pkbuf;
 } ogs_sbi_part_t;
 
-/* The S-NSSAIs of a PLMN (TS 29.571 PlmnSnssai: plmnId and sNssaiList), as the per PLMN lists of the NF profile and of the query keep them */
+/*
+ * What an ExtSnssai has beyond the S-NSSAI it carries as an ogs_s_nssai_t (TS 29.571 SnssaiExtension): the ranges of SD values of its
+ * SST (sdRanges) or all of them (wildcardSd). Kept next to the S-NSSAI of the same index; all zero for an S-NSSAI without either.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.4.4.66.
+ */
+#define OGS_SBI_MAX_NUM_OF_SD_RANGE 8
+typedef struct ogs_sbi_snssai_ext_s {
+    bool wildcard_sd;
+    int num_of_sd_range;
+    struct {
+        uint32_t start;
+        uint32_t end;
+    } sd_range[OGS_SBI_MAX_NUM_OF_SD_RANGE];
+} ogs_sbi_snssai_ext_t;
+
+/*
+ * The S-NSSAIs of a PLMN (TS 29.571 PlmnSnssai: plmnId and sNssaiList), as the per PLMN lists of the NF profile and of the query keep
+ * them; s_nssai_ext[i] is what the ExtSnssai of s_nssai[i] has beyond its SST and SD.
+ */
 typedef struct ogs_sbi_plmn_snssai_s {
     ogs_plmn_id_t plmn_id;
     int num_of_s_nssai;
     ogs_s_nssai_t s_nssai[OGS_MAX_NUM_OF_SLICE];
+    ogs_sbi_snssai_ext_t s_nssai_ext[OGS_MAX_NUM_OF_SLICE];
 } ogs_sbi_plmn_snssai_t;
 
 typedef struct ogs_sbi_discovery_option_s {
@@ -704,6 +723,7 @@ typedef struct ogs_sbi_discovery_option_s {
     char *requester_nf_instance_fqdn;
     int num_of_requester_snssais;
     ogs_s_nssai_t requester_snssais[OGS_MAX_NUM_OF_SLICE];
+    ogs_sbi_snssai_ext_t requester_snssais_ext[OGS_MAX_NUM_OF_SLICE];
     int num_of_requester_plmn_specific_snssai_list;
     ogs_sbi_plmn_snssai_t requester_plmn_specific_snssai_list[OGS_MAX_NUM_OF_PLMN];
     int num_of_plmn_specific_snssai_list;
@@ -1134,6 +1154,10 @@ void ogs_sbi_discovery_option_add_snssais(
  */
 char *ogs_sbi_discovery_option_build_snssai_array(const ogs_s_nssai_t *s_nssai, int num_of_s_nssai);
 int ogs_sbi_discovery_option_parse_snssai_array(ogs_s_nssai_t *s_nssai, int max, const char *text);
+/* The same with the sdRanges and the wildcardSd of each ExtSnssai (ext[i] for s_nssai[i]; ext may be NULL) */
+char *ogs_sbi_discovery_option_build_snssai_array_ext(
+        const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *ext, int num_of_s_nssai);
+int ogs_sbi_discovery_option_parse_snssai_array_ext(ogs_s_nssai_t *s_nssai, ogs_sbi_snssai_ext_t *ext, int max, const char *text);
 char *ogs_sbi_discovery_option_build_plmn_snssai_list(const ogs_sbi_plmn_snssai_t *list, int num);
 int ogs_sbi_discovery_option_parse_plmn_snssai_list(ogs_sbi_plmn_snssai_t *list, int max, const char *text);
 

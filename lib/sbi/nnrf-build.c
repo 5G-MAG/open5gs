@@ -104,21 +104,45 @@ end:
 }
 
 /*
- * The S-NSSAI is one of those that the discovery asked for, in the PLMN \p plmn_id (any PLMN when it is NULL); every S-NSSAI is when the
- * query has no S-NSSAI to ask for.
+ * What the profile returned has for an S-NSSAI \p s_nssai of the NF that it supports in the PLMN \p plmn_id (any PLMN when it is NULL):
+ * the S-NSSAIs that the discovery asked for and the NF supports (the same S-NSSAI, or the SDs that both have when one of them is an
+ * ExtSnssai with sdRanges or wildcardSd), added to \p list; the S-NSSAI of the NF itself when the query has no S-NSSAI to ask for.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
  */
-static bool s_nssai_is_requested(
-        const ogs_sbi_discovery_option_t *discovery_option, const ogs_s_nssai_t *s_nssai, const ogs_plmn_id_t *plmn_id)
+static void add_requested_s_nssai(OpenAPI_list_t *list, const ogs_sbi_discovery_option_t *discovery_option,
+        const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *ext, const ogs_plmn_id_t *plmn_id)
 {
-    int i, j;
+    struct {
+        ogs_s_nssai_t s_nssai;
+        ogs_sbi_snssai_ext_t ext;
+    } added[2 * OGS_MAX_NUM_OF_SLICE * OGS_MAX_NUM_OF_PLMN];
+    int num_of_added = 0, i, j, k;
 
     if (!discovery_option ||
-            (!discovery_option->num_of_snssais && !discovery_option->num_of_plmn_specific_snssai_list))
-        return true;
+            (!discovery_option->num_of_snssais && !discovery_option->num_of_plmn_specific_snssai_list)) {
+        OpenAPI_list_add(list, ogs_sbi_snssai_ext_build(s_nssai, ext));
+        return;
+    }
+
+#define ADD_COMMON(__s, __ext) do { \
+    ogs_s_nssai_t common; \
+    ogs_sbi_snssai_ext_t common_ext; \
+    if (ogs_sbi_snssai_intersect(s_nssai, ext, (__s), (__ext), &common, &common_ext)) { \
+        for (k = 0; k < num_of_added; k++) \
+            if (added[k].s_nssai.sst == common.sst && added[k].s_nssai.sd.v == common.sd.v && \
+                    ogs_sbi_snssai_ext_is_equal(&added[k].ext, &common_ext)) \
+                break; \
+        if (k == num_of_added && num_of_added < (int)OGS_ARRAY_SIZE(added)) { \
+            added[num_of_added].s_nssai = common; \
+            added[num_of_added].ext = common_ext; \
+            num_of_added++; \
+            OpenAPI_list_add(list, ogs_sbi_snssai_ext_build(&common, &common_ext)); \
+        } \
+    } \
+} while (0)
 
     for (i = 0; i < discovery_option->num_of_snssais; i++)
-        if (discovery_option->snssais[i].sst == s_nssai->sst && discovery_option->snssais[i].sd.v == s_nssai->sd.v)
-            return true;
+        ADD_COMMON(&discovery_option->snssais[i], NULL);
 
     for (i = 0; i < discovery_option->num_of_plmn_specific_snssai_list; i++) {
         const ogs_sbi_plmn_snssai_t *entry = &discovery_option->plmn_specific_snssai_list[i];
@@ -126,10 +150,9 @@ static bool s_nssai_is_requested(
         if (plmn_id && memcmp(&entry->plmn_id, plmn_id, OGS_PLMN_ID_LEN) != 0)
             continue;
         for (j = 0; j < entry->num_of_s_nssai; j++)
-            if (entry->s_nssai[j].sst == s_nssai->sst && entry->s_nssai[j].sd.v == s_nssai->sd.v)
-                return true;
+            ADD_COMMON(&entry->s_nssai[j], &entry->s_nssai_ext[j]);
     }
-    return false;
+#undef ADD_COMMON
 }
 
 OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
@@ -321,18 +344,8 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
         OpenAPI_list_t *sNssaiList = OpenAPI_list_create();
         ogs_assert(sNssaiList);
 
-        for (i = 0; i < nf_instance->num_of_s_nssai; i++) {
-            OpenAPI_ext_snssai_t *sNssai = NULL;
-
-            if (!s_nssai_is_requested(discovery_option, &nf_instance->s_nssai[i], NULL))
-                continue;
-            sNssai = OpenAPI_ext_snssai_create(
-                    nf_instance->s_nssai[i].sst,
-                    ogs_s_nssai_sd_to_string(nf_instance->s_nssai[i].sd),
-                    NULL, false, 0);
-            ogs_assert(sNssai);
-            OpenAPI_list_add(sNssaiList, sNssai);
-        }
+        for (i = 0; i < nf_instance->num_of_s_nssai; i++)
+            add_requested_s_nssai(sNssaiList, discovery_option, &nf_instance->s_nssai[i], &nf_instance->s_nssai_ext[i], NULL);
 
         if (sNssaiList->count)
             NFProfile->s_nssais = sNssaiList;
@@ -345,11 +358,8 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
         ogs_assert(allowedNssaiList);
 
         for (i = 0; i < nf_instance->num_of_allowed_nssai; i++) {
-            OpenAPI_ext_snssai_t *sNssai = OpenAPI_ext_snssai_create(
-                    nf_instance->allowed_nssai[i].sst,
-                    ogs_s_nssai_sd_to_string(
-                        nf_instance->allowed_nssai[i].sd),
-                    NULL, false, 0);
+            OpenAPI_ext_snssai_t *sNssai = ogs_sbi_snssai_ext_build(
+                    &nf_instance->allowed_nssai[i], &nf_instance->allowed_nssai_ext[i]);
             ogs_assert(sNssai);
             OpenAPI_list_add(allowedNssaiList, sNssai);
         }
@@ -370,12 +380,8 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
             int j;
 
             ogs_assert(sNssaiList);
-            for (j = 0; j < entry->num_of_s_nssai; j++) {
-                if (!s_nssai_is_requested(discovery_option, &entry->s_nssai[j], &entry->plmn_id))
-                    continue;
-                OpenAPI_list_add(sNssaiList, OpenAPI_ext_snssai_create(entry->s_nssai[j].sst,
-                            ogs_s_nssai_sd_to_string(entry->s_nssai[j].sd), NULL, false, 0));
-            }
+            for (j = 0; j < entry->num_of_s_nssai; j++)
+                add_requested_s_nssai(sNssaiList, discovery_option, &entry->s_nssai[j], &entry->s_nssai_ext[j], &entry->plmn_id);
             if (!sNssaiList->count) {
                 OpenAPI_list_free(sNssaiList);
                 continue;

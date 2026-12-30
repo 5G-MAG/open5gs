@@ -211,6 +211,10 @@ typedef struct ogs_sbi_nf_instance_s {
     int num_of_allowed_nssai;
     ogs_s_nssai_t allowed_nssai[OGS_MAX_NUM_OF_SLICE];
 
+    /* the sdRanges and the wildcardSd of the ExtSnssai at the same index of s_nssai[] and of allowed_nssai[] */
+    ogs_sbi_snssai_ext_t s_nssai_ext[OGS_MAX_NUM_OF_SLICE];
+    ogs_sbi_snssai_ext_t allowed_nssai_ext[OGS_MAX_NUM_OF_SLICE];
+
     /*
      * The S-NSSAIs that the NF supports per PLMN (NFProfile.perPlmnSnssaiList, which overrides sNssais), the PLMNs and the NF
      * domains (patterns) that are allowed to access the NF instance (NFProfile.allowedPlmns and allowedNfDomains), and the
@@ -911,6 +915,25 @@ bool ogs_sbi_nf_instance_is_discoverable(ogs_sbi_nf_instance_t *nf_instance);
  */
 bool ogs_sbi_nf_instance_serves_s_nssai(
         ogs_sbi_nf_instance_t *nf_instance, const ogs_s_nssai_t *s_nssai, const ogs_plmn_id_t *plmn_id);
+/* The same for an S-NSSAI that is an ExtSnssai with sdRanges or wildcardSd (\p s_nssai_ext, NULL for one without): any S-NSSAI of it */
+bool ogs_sbi_nf_instance_serves_s_nssai_ext(
+        ogs_sbi_nf_instance_t *nf_instance, const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *s_nssai_ext,
+        const ogs_plmn_id_t *plmn_id);
+/*
+ * The S-NSSAIs that two ExtSnssai have in common: false when there is none; else, in \p out and \p out_ext (when they are not NULL),
+ * the S-NSSAI of that SST with the SD, or the ranges of SD, that both have. An ExtSnssai stands for the SD it has, for the ranges of
+ * sdRanges or, for wildcardSd, for every SD (and for the SST without an SD).
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.4.4.66.
+ */
+bool ogs_sbi_snssai_intersect(
+        const ogs_s_nssai_t *a, const ogs_sbi_snssai_ext_t *a_ext,
+        const ogs_s_nssai_t *b, const ogs_sbi_snssai_ext_t *b_ext,
+        ogs_s_nssai_t *out, ogs_sbi_snssai_ext_t *out_ext);
+bool ogs_sbi_snssai_ext_is_equal(const ogs_sbi_snssai_ext_t *a, const ogs_sbi_snssai_ext_t *b);
+/* An ExtSnssai of the OpenAPI model as an S-NSSAI with its ranges (\p ext may be NULL), and back (the caller frees it) */
+void ogs_sbi_snssai_ext_parse(
+        ogs_s_nssai_t *s_nssai, ogs_sbi_snssai_ext_t *ext, const OpenAPI_ext_snssai_t *ExtSnssai);
+OpenAPI_ext_snssai_t *ogs_sbi_snssai_ext_build(const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *ext);
 /* At least one of the snssais of the query is served (in one of the target-plmn-list when it has one) */
 bool ogs_sbi_discovery_option_snssais_is_matched(
         ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_discovery_option_t *discovery_option);

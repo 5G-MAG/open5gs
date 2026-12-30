@@ -223,10 +223,9 @@ bool ogs_nnrf_nfm_handle_nf_profile(
                         OGS_MAX_NUM_OF_SLICE);
                 break;
             }
-            nf_instance->s_nssai[nf_instance->num_of_s_nssai].sst =
-                sNssai->sst;
-            nf_instance->s_nssai[nf_instance->num_of_s_nssai].sd =
-                ogs_s_nssai_sd_from_string(sNssai->sd);
+            /* the ranges of SD and the wildcard of an ExtSnssai. Basis: 3GPP TS 29.571 V19.8.0, clause 5.4.4.66. */
+            ogs_sbi_snssai_ext_parse(&nf_instance->s_nssai[nf_instance->num_of_s_nssai],
+                    &nf_instance->s_nssai_ext[nf_instance->num_of_s_nssai], sNssai);
             nf_instance->num_of_s_nssai++;
         }
     }
@@ -255,8 +254,8 @@ bool ogs_nnrf_nfm_handle_nf_profile(
 
             if (!sNssai || entry->num_of_s_nssai >= OGS_MAX_NUM_OF_SLICE)
                 continue;
-            entry->s_nssai[entry->num_of_s_nssai].sst = sNssai->sst;
-            entry->s_nssai[entry->num_of_s_nssai].sd = ogs_s_nssai_sd_from_string(sNssai->sd);
+            ogs_sbi_snssai_ext_parse(&entry->s_nssai[entry->num_of_s_nssai],
+                    &entry->s_nssai_ext[entry->num_of_s_nssai], sNssai);
             entry->num_of_s_nssai++;
         }
         nf_instance->num_of_per_plmn_snssai++;
@@ -299,10 +298,8 @@ bool ogs_nnrf_nfm_handle_nf_profile(
                         OGS_MAX_NUM_OF_SLICE);
                 break;
             }
-            nf_instance->allowed_nssai[nf_instance->num_of_allowed_nssai].sst =
-                sNssai->sst;
-            nf_instance->allowed_nssai[nf_instance->num_of_allowed_nssai].sd =
-                ogs_s_nssai_sd_from_string(sNssai->sd);
+            ogs_sbi_snssai_ext_parse(&nf_instance->allowed_nssai[nf_instance->num_of_allowed_nssai],
+                    &nf_instance->allowed_nssai_ext[nf_instance->num_of_allowed_nssai], sNssai);
             nf_instance->num_of_allowed_nssai++;
         }
     }

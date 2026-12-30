@@ -107,8 +107,9 @@ static slice_decision_e slice_decision(ogs_sbi_nf_instance_t *producer, const og
         return ogs_sbi_oauth2_config()->require_requester_info ? SLICE_NEEDS_LIST : SLICE_ALLOWED;
     for (i = 0; i < req->num_of_requester_snssai; i++)
         for (j = 0; j < producer->num_of_allowed_nssai; j++)
-            if (req->requester_snssai[i].sst == producer->allowed_nssai[j].sst &&
-                    req->requester_snssai[i].sd.v == producer->allowed_nssai[j].sd.v)
+            /* an allowed ExtSnssai with sdRanges or wildcardSd allows every S-NSSAI in them. Basis: 3GPP TS 29.571 V19.8.0, clause 5.4.4.66. */
+            if (ogs_sbi_snssai_intersect(&req->requester_snssai[i], NULL,
+                        &producer->allowed_nssai[j], &producer->allowed_nssai_ext[j], NULL, NULL))
                 return SLICE_ALLOWED;
     return SLICE_DENIED;
 }

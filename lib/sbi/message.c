@@ -1146,8 +1146,9 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
             ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_REQUESTER_NF_INSTANCE_FQDN,
                     discovery_option->requester_nf_instance_fqdn);
         if (discovery_option->num_of_requester_snssais) {
-            char *v = ogs_sbi_discovery_option_build_snssai_array(
-                    discovery_option->requester_snssais, discovery_option->num_of_requester_snssais);
+            char *v = ogs_sbi_discovery_option_build_snssai_array_ext(
+                    discovery_option->requester_snssais, discovery_option->requester_snssais_ext,
+                    discovery_option->num_of_requester_snssais);
 
             ogs_expect(v);
             if (v) {
@@ -1955,8 +1956,8 @@ int ogs_sbi_parse_request(
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_REQUESTER_SNSSAIS)) {
             char *v = ogs_hash_this_val(hi);
             if (v) {
-                int n = ogs_sbi_discovery_option_parse_snssai_array(
-                        discovery_option->requester_snssais, OGS_MAX_NUM_OF_SLICE, v);
+                int n = ogs_sbi_discovery_option_parse_snssai_array_ext(
+                        discovery_option->requester_snssais, discovery_option->requester_snssais_ext, OGS_MAX_NUM_OF_SLICE, v);
                 if (n < 0) {
                     ogs_sbi_discovery_option_free(discovery_option);
                     return OGS_ERROR;
@@ -7133,11 +7134,10 @@ cleanup:
     return num_of_plmn_list;
 }
 
-/* The ExtSnssai of an S-NSSAI */
-static cJSON *ext_snssai_to_json(const ogs_s_nssai_t *s_nssai)
+/* The ExtSnssai of an S-NSSAI, with its sdRanges or its wildcardSd (ext is NULL for an S-NSSAI that has neither) */
+static cJSON *ext_snssai_to_json(const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *ext)
 {
-    OpenAPI_ext_snssai_t *ExtSnssai = OpenAPI_ext_snssai_create(
-            s_nssai->sst, ogs_s_nssai_sd_to_string(s_nssai->sd), NULL, false, 0);
+    OpenAPI_ext_snssai_t *ExtSnssai = ogs_sbi_snssai_ext_build(s_nssai, ext);
     cJSON *json = NULL;
 
     ogs_assert(ExtSnssai);
@@ -7146,8 +7146,11 @@ static cJSON *ext_snssai_to_json(const ogs_s_nssai_t *s_nssai)
     return json;
 }
 
-/* The S-NSSAI of an ExtSnssai (the SST, and the SD that is absent when the ExtSnssai has none), false when it is none */
-static bool ext_snssai_from_json(ogs_s_nssai_t *s_nssai, cJSON *json)
+/*
+ * The S-NSSAI of an ExtSnssai (the SST, and the SD that is absent when the ExtSnssai has none) and its sdRanges or wildcardSd
+ * (ext may be NULL), false when it is none
+ */
+static bool ext_snssai_from_json(ogs_s_nssai_t *s_nssai, ogs_sbi_snssai_ext_t *ext, cJSON *json)
 {
     OpenAPI_ext_snssai_t *ExtSnssai = NULL;
 
@@ -7156,13 +7159,13 @@ static bool ext_snssai_from_json(ogs_s_nssai_t *s_nssai, cJSON *json)
     ExtSnssai = OpenAPI_ext_snssai_parseFromJSON(json);
     if (!ExtSnssai)
         return false;
-    s_nssai->sst = ExtSnssai->sst;
-    s_nssai->sd = ogs_s_nssai_sd_from_string(ExtSnssai->sd);
+    ogs_sbi_snssai_ext_parse(s_nssai, ext, ExtSnssai);
     OpenAPI_ext_snssai_free(ExtSnssai);
     return true;
 }
 
-char *ogs_sbi_discovery_option_build_snssai_array(const ogs_s_nssai_t *s_nssai, int num_of_s_nssai)
+char *ogs_sbi_discovery_option_build_snssai_array_ext(
+        const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *ext, int num_of_s_nssai)
 {
     cJSON *array = cJSON_CreateArray();
     char *v = NULL;
@@ -7171,13 +7174,18 @@ char *ogs_sbi_discovery_option_build_snssai_array(const ogs_s_nssai_t *s_nssai, 
     ogs_assert(s_nssai);
     ogs_assert(array);
     for (i = 0; i < num_of_s_nssai; i++)
-        cJSON_AddItemToArray(array, ext_snssai_to_json(&s_nssai[i]));
+        cJSON_AddItemToArray(array, ext_snssai_to_json(&s_nssai[i], ext ? &ext[i] : NULL));
     v = cJSON_PrintUnformatted(array);
     cJSON_Delete(array);
     return v;
 }
 
-int ogs_sbi_discovery_option_parse_snssai_array(ogs_s_nssai_t *s_nssai, int max, const char *text)
+char *ogs_sbi_discovery_option_build_snssai_array(const ogs_s_nssai_t *s_nssai, int num_of_s_nssai)
+{
+    return ogs_sbi_discovery_option_build_snssai_array_ext(s_nssai, NULL, num_of_s_nssai);
+}
+
+int ogs_sbi_discovery_option_parse_snssai_array_ext(ogs_s_nssai_t *s_nssai, ogs_sbi_snssai_ext_t *ext, int max, const char *text)
 {
     cJSON *array = NULL, *item = NULL;
     char *v = NULL;
@@ -7198,7 +7206,7 @@ int ogs_sbi_discovery_option_parse_snssai_array(ogs_s_nssai_t *s_nssai, int max,
         return -1;
     }
     cJSON_ArrayForEach(item, array) {
-        if (n >= max || !ext_snssai_from_json(&s_nssai[n], item)) {
+        if (n >= max || !ext_snssai_from_json(&s_nssai[n], ext ? &ext[n] : NULL, item)) {
             ogs_error("Invalid S-NSSAI in [%s]", text);
             cJSON_Delete(array);
             return -1;
@@ -7207,6 +7215,11 @@ int ogs_sbi_discovery_option_parse_snssai_array(ogs_s_nssai_t *s_nssai, int max,
     }
     cJSON_Delete(array);
     return n;
+}
+
+int ogs_sbi_discovery_option_parse_snssai_array(ogs_s_nssai_t *s_nssai, int max, const char *text)
+{
+    return ogs_sbi_discovery_option_parse_snssai_array_ext(s_nssai, NULL, max, text);
 }
 
 char *ogs_sbi_discovery_option_build_plmn_snssai_list(const ogs_sbi_plmn_snssai_t *list, int num)
@@ -7229,7 +7242,7 @@ char *ogs_sbi_discovery_option_build_plmn_snssai_list(const ogs_sbi_plmn_snssai_
         ogs_assert(plmn);
         cJSON_AddItemToObject(item, "plmnId", plmn);
         for (j = 0; j < list[i].num_of_s_nssai; j++)
-            cJSON_AddItemToArray(snssais, ext_snssai_to_json(&list[i].s_nssai[j]));
+            cJSON_AddItemToArray(snssais, ext_snssai_to_json(&list[i].s_nssai[j], &list[i].s_nssai_ext[j]));
         cJSON_AddItemToObject(item, "sNssaiList", snssais);
         cJSON_AddItemToArray(array, item);
     }
@@ -7277,7 +7290,8 @@ int ogs_sbi_discovery_option_parse_plmn_snssai_list(ogs_sbi_plmn_snssai_t *list,
         ogs_sbi_free_plmn_id(PlmnId);
         cJSON_ArrayForEach(one, snssais) {
             if (list[n].num_of_s_nssai >= OGS_MAX_NUM_OF_SLICE ||
-                    !ext_snssai_from_json(&list[n].s_nssai[list[n].num_of_s_nssai], one)) {
+                    !ext_snssai_from_json(&list[n].s_nssai[list[n].num_of_s_nssai],
+                        &list[n].s_nssai_ext[list[n].num_of_s_nssai], one)) {
                 ogs_error("Invalid S-NSSAI in PlmnSnssai [%s]", text);
                 cJSON_Delete(array);
                 return -1;

@@ -3201,6 +3201,10 @@ uint32_t ogs_sbi_discovery_required_preferences(
     return all_met ? required : 0;
 }
 
+static bool s_nssai_is_in_ext(
+        const ogs_s_nssai_t *list, const ogs_sbi_snssai_ext_t *list_ext, int num,
+        const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *s_nssai_ext);
+
 bool ogs_sbi_discovery_option_is_matched(
         ogs_sbi_nf_instance_t *nf_instance,
         OpenAPI_nf_type_e requester_nf_type,
@@ -3269,17 +3273,11 @@ bool ogs_sbi_discovery_option_is_matched(
         bool nssai_allowed = false;
 
         for (i = 0; i < discovery_option->num_of_snssais; i++) {
-            int j;
-            for (j = 0; j < nf_instance->num_of_allowed_nssai; j++) {
-                if (discovery_option->snssais[i].sst ==
-                        nf_instance->allowed_nssai[j].sst &&
-                    discovery_option->snssais[i].sd.v ==
-                        nf_instance->allowed_nssai[j].sd.v) {
-                    nssai_allowed = true;
-                    break;
-                }
+            if (s_nssai_is_in_ext(nf_instance->allowed_nssai, nf_instance->allowed_nssai_ext,
+                        nf_instance->num_of_allowed_nssai, &discovery_option->snssais[i], NULL)) {
+                nssai_allowed = true;
+                break;
             }
-            if (nssai_allowed) break;
         }
 
         if (!nssai_allowed)
@@ -3546,17 +3544,194 @@ bool ogs_sbi_nf_instance_is_discoverable(ogs_sbi_nf_instance_t *nf_instance)
         nf_instance->nf_status != OpenAPI_nf_status_UNDISCOVERABLE;
 }
 
-static bool s_nssai_is_same(const ogs_s_nssai_t *a, const ogs_s_nssai_t *b)
+/* The SD values that an ExtSnssai stands for, as intervals: one value, the ranges of sdRanges, or all of them for wildcardSd */
+typedef struct sd_interval_s {
+    uint32_t start;
+    uint32_t end;
+} sd_interval_t;
+
+static int s_nssai_intervals(const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *ext, sd_interval_t *interval)
 {
-    return a->sst == b->sst && a->sd.v == b->sd.v;
+    int i, n = 0;
+
+    /*
+     * Why: wildcardSd stands for every SD of the SST (the SST without an SD too), sdRanges for the SDs in its ranges, and an
+     * ExtSnssai with neither for the one SD it has, so that the S-NSSAI without an SD is not the one with an SD.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.4.4.66.
+     */
+    if (ext && ext->wildcard_sd) {
+        interval[0].start = 0;
+        interval[0].end = OGS_S_NSSAI_NO_SD_VALUE;
+        return 1;
+    }
+    if (ext && ext->num_of_sd_range) {
+        for (i = 0; i < ext->num_of_sd_range && i < OGS_SBI_MAX_NUM_OF_SD_RANGE; i++) {
+            if (ext->sd_range[i].start > ext->sd_range[i].end)
+                continue;
+            interval[n].start = ext->sd_range[i].start;
+            interval[n].end = ext->sd_range[i].end;
+            n++;
+        }
+        return n;
+    }
+    interval[0].start = interval[0].end = s_nssai->sd.v;
+    return 1;
 }
 
-static bool s_nssai_is_in(const ogs_s_nssai_t *list, int num, const ogs_s_nssai_t *s_nssai)
+bool ogs_sbi_snssai_intersect(
+        const ogs_s_nssai_t *a, const ogs_sbi_snssai_ext_t *a_ext,
+        const ogs_s_nssai_t *b, const ogs_sbi_snssai_ext_t *b_ext,
+        ogs_s_nssai_t *out, ogs_sbi_snssai_ext_t *out_ext)
+{
+    sd_interval_t ia[OGS_SBI_MAX_NUM_OF_SD_RANGE], ib[OGS_SBI_MAX_NUM_OF_SD_RANGE];
+    sd_interval_t both[OGS_SBI_MAX_NUM_OF_SD_RANGE * OGS_SBI_MAX_NUM_OF_SD_RANGE], merged[OGS_SBI_MAX_NUM_OF_SD_RANGE];
+    int na, nb, nboth = 0, nmerged = 0, i, j;
+
+    ogs_assert(a);
+    ogs_assert(b);
+
+    if (out)
+        memset(out, 0, sizeof(*out));
+    if (out_ext)
+        memset(out_ext, 0, sizeof(*out_ext));
+
+    if (a->sst != b->sst)
+        return false;
+
+    na = s_nssai_intervals(a, a_ext, ia);
+    nb = s_nssai_intervals(b, b_ext, ib);
+    for (i = 0; i < na; i++) {
+        for (j = 0; j < nb; j++) {
+            uint32_t start = ia[i].start > ib[j].start ? ia[i].start : ib[j].start;
+            uint32_t end = ia[i].end < ib[j].end ? ia[i].end : ib[j].end;
+
+            if (start <= end) {
+                both[nboth].start = start;
+                both[nboth].end = end;
+                nboth++;
+            }
+        }
+    }
+    if (!nboth)
+        return false;
+    if (!out)
+        return true;
+
+    /* the SDs that are in both, in order, with the intervals that touch put together */
+    for (i = 1; i < nboth; i++) {
+        sd_interval_t one = both[i];
+
+        for (j = i - 1; j >= 0 && both[j].start > one.start; j--)
+            both[j + 1] = both[j];
+        both[j + 1] = one;
+    }
+    for (i = 0; i < nboth; i++) {
+        if (nmerged && both[i].start <= merged[nmerged - 1].end + 1) {
+            if (both[i].end > merged[nmerged - 1].end)
+                merged[nmerged - 1].end = both[i].end;
+        } else if (nmerged < OGS_SBI_MAX_NUM_OF_SD_RANGE) {
+            merged[nmerged++] = both[i];
+        } else {
+            ogs_warn("The S-NSSAIs have more than %d ranges of SD in common", OGS_SBI_MAX_NUM_OF_SD_RANGE);
+            merged[nmerged - 1].end = both[nboth - 1].end;
+            break;
+        }
+    }
+
+    out->sst = a->sst;
+    if (nmerged == 1 && merged[0].start == merged[0].end) {
+        out->sd.v = merged[0].start;
+    } else if (nmerged == 1 && merged[0].start == 0 && merged[0].end == OGS_S_NSSAI_NO_SD_VALUE) {
+        out->sd.v = 0;
+        if (out_ext)
+            out_ext->wildcard_sd = true;
+    } else {
+        out->sd.v = merged[0].start;
+        if (out_ext) {
+            for (i = 0; i < nmerged; i++) {
+                out_ext->sd_range[i].start = merged[i].start;
+                out_ext->sd_range[i].end = merged[i].end;
+            }
+            out_ext->num_of_sd_range = nmerged;
+        }
+    }
+    return true;
+}
+
+bool ogs_sbi_snssai_ext_is_equal(const ogs_sbi_snssai_ext_t *a, const ogs_sbi_snssai_ext_t *b)
+{
+    int i;
+
+    if (a->wildcard_sd != b->wildcard_sd || a->num_of_sd_range != b->num_of_sd_range)
+        return false;
+    for (i = 0; i < a->num_of_sd_range; i++)
+        if (a->sd_range[i].start != b->sd_range[i].start || a->sd_range[i].end != b->sd_range[i].end)
+            return false;
+    return true;
+}
+
+void ogs_sbi_snssai_ext_parse(
+        ogs_s_nssai_t *s_nssai, ogs_sbi_snssai_ext_t *ext, const OpenAPI_ext_snssai_t *ExtSnssai)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    ogs_assert(s_nssai);
+    ogs_assert(ExtSnssai);
+
+    s_nssai->sst = ExtSnssai->sst;
+    s_nssai->sd = ogs_s_nssai_sd_from_string(ExtSnssai->sd);
+    if (!ext)
+        return;
+
+    memset(ext, 0, sizeof(*ext));
+    if (ExtSnssai->is_wildcard_sd && ExtSnssai->wildcard_sd)
+        ext->wildcard_sd = true;
+    OpenAPI_list_for_each(ExtSnssai->sd_ranges, node) {
+        OpenAPI_sd_range_t *SdRange = node->data;
+
+        if (!SdRange || !SdRange->start || !SdRange->end)
+            continue;
+        if (ext->num_of_sd_range >= OGS_SBI_MAX_NUM_OF_SD_RANGE) {
+            ogs_warn("Overflow: sdRanges exceeds %d", OGS_SBI_MAX_NUM_OF_SD_RANGE);
+            break;
+        }
+        ext->sd_range[ext->num_of_sd_range].start = ogs_s_nssai_sd_from_string(SdRange->start).v;
+        ext->sd_range[ext->num_of_sd_range].end = ogs_s_nssai_sd_from_string(SdRange->end).v;
+        ext->num_of_sd_range++;
+    }
+}
+
+OpenAPI_ext_snssai_t *ogs_sbi_snssai_ext_build(const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *ext)
+{
+    OpenAPI_list_t *SdRangeList = NULL;
+    int i;
+
+    ogs_assert(s_nssai);
+
+    if (ext && !ext->wildcard_sd && ext->num_of_sd_range) {
+        SdRangeList = OpenAPI_list_create();
+        ogs_assert(SdRangeList);
+        for (i = 0; i < ext->num_of_sd_range; i++) {
+            ogs_uint24_t start, end;
+
+            start.v = ext->sd_range[i].start;
+            end.v = ext->sd_range[i].end;
+            /* an SD that is not a value, the one of "no SD", is written as its 6 hexadecimal digits */
+            OpenAPI_list_add(SdRangeList, OpenAPI_sd_range_create(ogs_uint24_to_0string(start), ogs_uint24_to_0string(end)));
+        }
+    }
+    return OpenAPI_ext_snssai_create(s_nssai->sst, ogs_s_nssai_sd_to_string(s_nssai->sd), SdRangeList,
+            ext && ext->wildcard_sd ? true : false, ext && ext->wildcard_sd ? true : false);
+}
+
+static bool s_nssai_is_in_ext(
+        const ogs_s_nssai_t *list, const ogs_sbi_snssai_ext_t *list_ext, int num,
+        const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *s_nssai_ext)
 {
     int i;
 
     for (i = 0; i < num; i++)
-        if (s_nssai_is_same(&list[i], s_nssai))
+        if (ogs_sbi_snssai_intersect(&list[i], list_ext ? &list_ext[i] : NULL, s_nssai, s_nssai_ext, NULL, NULL))
             return true;
     return false;
 }
@@ -3571,8 +3746,9 @@ static bool plmn_is_in(const ogs_plmn_id_t *list, int num, const ogs_plmn_id_t *
     return false;
 }
 
-bool ogs_sbi_nf_instance_serves_s_nssai(
-        ogs_sbi_nf_instance_t *nf_instance, const ogs_s_nssai_t *s_nssai, const ogs_plmn_id_t *plmn_id)
+bool ogs_sbi_nf_instance_serves_s_nssai_ext(
+        ogs_sbi_nf_instance_t *nf_instance, const ogs_s_nssai_t *s_nssai, const ogs_sbi_snssai_ext_t *s_nssai_ext,
+        const ogs_plmn_id_t *plmn_id)
 {
     int i;
 
@@ -3586,7 +3762,7 @@ bool ogs_sbi_nf_instance_serves_s_nssai(
 
             if (plmn_id && memcmp(&entry->plmn_id, plmn_id, OGS_PLMN_ID_LEN) != 0)
                 continue;
-            if (s_nssai_is_in(entry->s_nssai, entry->num_of_s_nssai, s_nssai))
+            if (s_nssai_is_in_ext(entry->s_nssai, entry->s_nssai_ext, entry->num_of_s_nssai, s_nssai, s_nssai_ext))
                 return true;
         }
         return false;
@@ -3604,7 +3780,14 @@ bool ogs_sbi_nf_instance_serves_s_nssai(
     }
 
     /* the NF can serve any S-NSSAI when it gave neither list */
-    return nf_instance->num_of_s_nssai == 0 || s_nssai_is_in(nf_instance->s_nssai, nf_instance->num_of_s_nssai, s_nssai);
+    return nf_instance->num_of_s_nssai == 0 ||
+        s_nssai_is_in_ext(nf_instance->s_nssai, nf_instance->s_nssai_ext, nf_instance->num_of_s_nssai, s_nssai, s_nssai_ext);
+}
+
+bool ogs_sbi_nf_instance_serves_s_nssai(
+        ogs_sbi_nf_instance_t *nf_instance, const ogs_s_nssai_t *s_nssai, const ogs_plmn_id_t *plmn_id)
+{
+    return ogs_sbi_nf_instance_serves_s_nssai_ext(nf_instance, s_nssai, NULL, plmn_id);
 }
 
 bool ogs_sbi_discovery_option_snssais_is_matched(
@@ -3642,7 +3825,7 @@ bool ogs_sbi_discovery_option_plmn_specific_snssai_list_is_matched(
         const ogs_sbi_plmn_snssai_t *entry = &discovery_option->plmn_specific_snssai_list[i];
 
         for (j = 0; j < entry->num_of_s_nssai; j++)
-            if (ogs_sbi_nf_instance_serves_s_nssai(nf_instance, &entry->s_nssai[j], &entry->plmn_id))
+            if (ogs_sbi_nf_instance_serves_s_nssai_ext(nf_instance, &entry->s_nssai[j], &entry->s_nssai_ext[j], &entry->plmn_id))
                 return true;
     }
     return false;
@@ -3737,8 +3920,8 @@ bool ogs_sbi_discovery_option_requester_is_authorized(
         bool allowed = false;
 
         for (i = 0; i < discovery_option->num_of_requester_snssais; i++)
-            if (s_nssai_is_in(nf_instance->allowed_nssai, nf_instance->num_of_allowed_nssai,
-                        &discovery_option->requester_snssais[i]))
+            if (s_nssai_is_in_ext(nf_instance->allowed_nssai, nf_instance->allowed_nssai_ext, nf_instance->num_of_allowed_nssai,
+                        &discovery_option->requester_snssais[i], &discovery_option->requester_snssais_ext[i]))
                 allowed = true;
         for (i = 0; i < discovery_option->num_of_requester_plmn_specific_snssai_list; i++) {
             const ogs_sbi_plmn_snssai_t *entry = &discovery_option->requester_plmn_specific_snssai_list[i];
@@ -3747,7 +3930,8 @@ bool ogs_sbi_discovery_option_requester_is_authorized(
                     !plmn_is_in(nf_instance->allowed_plmn, nf_instance->num_of_allowed_plmn, &entry->plmn_id))
                 continue;
             for (j = 0; j < entry->num_of_s_nssai; j++)
-                if (s_nssai_is_in(nf_instance->allowed_nssai, nf_instance->num_of_allowed_nssai, &entry->s_nssai[j]))
+                if (s_nssai_is_in_ext(nf_instance->allowed_nssai, nf_instance->allowed_nssai_ext, nf_instance->num_of_allowed_nssai,
+                            &entry->s_nssai[j], &entry->s_nssai_ext[j]))
                     allowed = true;
         }
         if (!allowed)

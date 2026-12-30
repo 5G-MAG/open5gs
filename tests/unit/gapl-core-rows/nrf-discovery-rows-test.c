@@ -195,7 +195,7 @@ static int parse_at_the_nrf(ogs_sbi_request_t *request, ogs_sbi_message_t *parse
  * The consumer builds the discovery request, the NRF parses it and the NRF handler answers it. The result is the letters of the NF
  * instances in the answer, in alphabetical order; the answer itself stays in answer_body.
  */
-static const char *discover(OpenAPI_nf_type_e target, ogs_sbi_discovery_option_t *option)
+static const char *discover_with(OpenAPI_nf_type_e target, ogs_sbi_discovery_option_t *option, const char *name, const char *value)
 {
     static char letters[32];
     ogs_sbi_request_t *request = ogs_nnrf_disc_build_discover(target, OpenAPI_nf_type_AMF, option);
@@ -208,6 +208,9 @@ static const char *discover(OpenAPI_nf_type_e target, ogs_sbi_discovery_option_t
     CHECK(request != NULL);
     if (!request)
         return letters;
+    /* a query parameter that the consumer builds from its own types cannot carry every form of the type: its text is replaced */
+    if (name)
+        ogs_sbi_header_set(request->http.params, name, value);
     CHECK(parse_at_the_nrf(request, &parsed) == OGS_OK);
     CHECK(nrf_nnrf_handle_nf_discover((ogs_sbi_stream_t *)request, &parsed) == true);
     ogs_sbi_message_free(&parsed);
@@ -239,6 +242,11 @@ static const char *discover(OpenAPI_nf_type_e target, ogs_sbi_discovery_option_t
     if (json)
         cJSON_Delete(json);
     return letters;
+}
+
+static const char *discover(OpenAPI_nf_type_e target, ogs_sbi_discovery_option_t *option)
+{
+    return discover_with(target, option, NULL, NULL);
 }
 
 /* the profile of the NF instance "x" in the last answer (the caller frees the document it belongs to) */
@@ -661,6 +669,47 @@ static void test_bcd1f5dbe768_the_nrf_returns_the_nfs_that_allow_the_requester(v
     ogs_sbi_nf_instance_remove_all();
 }
 
+
+/*
+ * The NF instance "x" registered with the profile that the JSON text carries, as the NRF takes a registration: the text is parsed as an
+ * NFProfile and stored in the NF instance. extra is the members of the profile after nfStatus (a comma first), or empty.
+ */
+static ogs_sbi_nf_instance_t *register_json(char x, OpenAPI_nf_type_e type, const char *extra)
+{
+    ogs_sbi_nf_instance_t *nf_instance = new_nf(x, type);
+    char text[2048];
+    cJSON *json;
+    OpenAPI_nf_profile_t *profile;
+
+    snprintf(text, sizeof(text), "{\"nfInstanceId\":\"%s\",\"nfType\":\"%s\",\"nfStatus\":\"REGISTERED\"%s}",
+            id_of(x), OpenAPI_nf_type_ToString(type), extra);
+    json = cJSON_Parse(text);
+    CHECK(json != NULL);
+    profile = json ? OpenAPI_nf_profile_parseFromJSON(json) : NULL;
+    CHECK(profile != NULL);
+    if (profile) {
+        CHECK(ogs_nnrf_nfm_handle_nf_profile(nf_instance, profile) == true);
+        OpenAPI_nf_profile_free(profile);
+    }
+    if (json)
+        cJSON_Delete(json);
+    return nf_instance;
+}
+
+/* the members of the ExtSnssai of the NF profile "x" in the last answer: its list "key" as the text of a JSON array, or NULL */
+static char *members_in_answer(char x, const char *key)
+{
+    cJSON *json = answer_body ? cJSON_Parse(answer_body) : NULL, *profile = profile_in_answer(json, x), *list;
+    char *text = NULL;
+
+    list = profile ? cJSON_GetObjectItemCaseSensitive(profile, key) : NULL;
+    if (list)
+        text = cJSON_PrintUnformatted(list);
+    if (json)
+        cJSON_Delete(json);
+    return text;
+}
+
 /*
  * The NRF keeps the perPlmnSnssaiList, the allowedPlmns, the allowedNfDomains and the shutdownTime that an NF registers, and returns
  * them with the profile.
@@ -744,6 +793,234 @@ static void test_88abee9def38_the_profile_keeps_the_per_plmn_list_the_allowed_at
     ogs_sbi_nf_instance_remove_all();
 }
 
+
+/*
+ * An ExtSnssai of the NF profile with sdRanges stands for every S-NSSAI of its SST whose SD is in one of the ranges, and one with
+ * wildcardSd for every S-NSSAI of its SST (the one without an SD too). A query S-NSSAI is served when it is one of them; the profile that
+ * the NRF returns carries the S-NSSAI of the query, not the range.
+ *
+ * TS 29.571 V19.8.0 clause 5.4.4.66: “When present, it shall contain the range(s) of Slice Differentiator values supported for the Slice/Service Type value indicated in the sst attribute of the Snssai data type (see clause 5.4.4.2).”
+ * TS 29.571 V19.8.0 clause 5.4.4.66: “When present, it shall be set to true, to indicate that all SD values are supported for the Slice/Service Type value indicated in the sst attribute of the Snssai data type (see clause 5.4.4.2).”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The S-NSSAIs included in the sNssais and perPlmnSnssaiList IEs in the NF profiles/NF services of NF (Service) Instances returned by the NRF shall be an interclause of the S-NSSAIs requested and the S-NSSAIs supported by those NF (Service) Instances.”
+ */
+static void test_88abee9def38_the_sd_ranges_and_the_wildcard_sd_of_the_profile_serve_the_snssais_of_the_query(void)
+{
+    ogs_sbi_discovery_option_t *option;
+    ogs_sbi_nf_instance_t *a;
+    OpenAPI_nf_profile_t *again;
+    cJSON *json;
+    char *text;
+
+    a = register_json('a', OpenAPI_nf_type_NEF,
+            ",\"sNssais\":[{\"sst\":1,\"sd\":\"000010\",\"sdRanges\":[{\"start\":\"000010\",\"end\":\"0000ff\"},{\"start\":\"000400\",\"end\":\"0004ff\"}]}]");
+    register_json('b', OpenAPI_nf_type_NEF, ",\"sNssais\":[{\"sst\":2,\"sd\":\"000001\",\"wildcardSd\":true}]");
+    register_json('c', OpenAPI_nf_type_NEF, ",\"sNssais\":[{\"sst\":1,\"sd\":\"000200\"}]");
+    new_nf('e', OpenAPI_nf_type_NEF);   /* serves any S-NSSAI: it is in every answer, which is then never empty */
+
+    option = option_with_snssai(1, 0x000020);
+    CHECK_STR("ae", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+    option = option_with_snssai(1, 0x0000ff);
+    CHECK_STR("ae", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+    option = option_with_snssai(1, 0x000410);
+    CHECK_STR("ae", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+    option = option_with_snssai(1, 0x000100);
+    CHECK_STR("e", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+    option = option_with_snssai(1, 0x000200);
+    CHECK_STR("ce", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+    option = option_with_snssai(2, 0xabcdef);
+    CHECK_STR("be", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+    /* the SST without an SD is one of the S-NSSAIs of the wildcard */
+    option = option_with_snssai(2, OGS_S_NSSAI_NO_SD_VALUE);
+    CHECK_STR("be", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+    option = option_with_snssai(3, 1);
+    CHECK_STR("e", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* the profile of a that the NRF returns for 1/000020 has that S-NSSAI, and no range */
+    option = option_with_snssai(1, 0x000020);
+    CHECK_STR("ae", discover(OpenAPI_nf_type_NEF, option));
+    text = members_in_answer('a', "sNssais");
+    CHECK(text != NULL && strstr(text, "\"sd\":\"000020\"") != NULL && strstr(text, "sdRanges") == NULL);
+    if (text)
+        cJSON_free(text);
+    ogs_sbi_discovery_option_free(option);
+
+    /* the profile that the NRF keeps has the ranges and the wildcard it was given */
+    again = ogs_nnrf_nfm_build_nf_profile(a, OpenAPI_service_name_NULL, NULL, false);
+    CHECK(again != NULL);
+    if (again) {
+        json = OpenAPI_nf_profile_convertToJSON(again);
+        text = json ? cJSON_PrintUnformatted(json) : NULL;
+        CHECK(text != NULL && strstr(text, "\"start\":\"000400\",\"end\":\"0004ff\"") != NULL);
+        if (text)
+            cJSON_free(text);
+        if (json)
+            cJSON_Delete(json);
+        ogs_nnrf_nfm_free_nf_profile(again);
+    }
+    again = ogs_nnrf_nfm_build_nf_profile(ogs_sbi_nf_instance_find(id_of('b')), OpenAPI_service_name_NULL, NULL, false);
+    CHECK(again != NULL);
+    if (again) {
+        json = OpenAPI_nf_profile_convertToJSON(again);
+        text = json ? cJSON_PrintUnformatted(json) : NULL;
+        CHECK(text != NULL && strstr(text, "\"wildcardSd\":true") != NULL);
+        if (text)
+            cJSON_free(text);
+        if (json)
+            cJSON_Delete(json);
+        ogs_nnrf_nfm_free_nf_profile(again);
+    }
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
+ * The S-NSSAIs of the per PLMN list of the NF profile and of the query are ExtSnssai as well: a range or the wildcard in either list
+ * serves the S-NSSAIs of the other that are in it, and the per PLMN list that the NRF returns is the intersection of the two.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The per PLMN list of S-NSSAIs included in the NF profile returned by the NRF shall be an interclause of the list requested and the list registered in the NF profile.”
+ */
+static void test_bcd1f5dbe768_the_sd_ranges_and_the_wildcard_sd_serve_the_per_plmn_list_of_the_query(void)
+{
+    ogs_sbi_discovery_option_t *option;
+    ogs_plmn_id_t p1 = plmn(1, 1);
+    ogs_s_nssai_t s = snssai(1, 0x000020);
+    char *text;
+
+    register_json('f', OpenAPI_nf_type_NEF,
+            ",\"plmnList\":[{\"mcc\":\"001\",\"mnc\":\"01\"}],\"perPlmnSnssaiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},"
+            "\"sNssaiList\":[{\"sst\":1,\"sd\":\"000010\",\"sdRanges\":[{\"start\":\"000010\",\"end\":\"0000ff\"}]}]}]");
+    register_json('g', OpenAPI_nf_type_NEF,
+            ",\"plmnList\":[{\"mcc\":\"001\",\"mnc\":\"01\"}],\"perPlmnSnssaiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},"
+            "\"sNssaiList\":[{\"sst\":1,\"sd\":\"000300\"}]}]");
+    new_nf('e', OpenAPI_nf_type_NEF);
+
+    /* a plain S-NSSAI of the query in the range of f: f has it, and the list returned has that S-NSSAI and no range */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_plmn_specific_snssai_list(option, &p1, &s);
+    CHECK_STR("ef", discover(OpenAPI_nf_type_NEF, option));
+    text = members_in_answer('f', "perPlmnSnssaiList");
+    CHECK(text != NULL && strstr(text, "\"sd\":\"000020\"") != NULL && strstr(text, "sdRanges") == NULL);
+    if (text)
+        cJSON_free(text);
+    ogs_sbi_discovery_option_free(option);
+
+    /* a range of the query that has the S-NSSAI of g */
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("eg", discover_with(OpenAPI_nf_type_NEF, option, "plmn-specific-snssai-list",
+            "[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"sNssaiList\":[{\"sst\":1,\"sd\":\"000250\","
+            "\"sdRanges\":[{\"start\":\"000200\",\"end\":\"000400\"}]}]}]"));
+    text = members_in_answer('g', "perPlmnSnssaiList");
+    CHECK(text != NULL && strstr(text, "\"sd\":\"000300\"") != NULL && strstr(text, "sdRanges") == NULL);
+    if (text)
+        cJSON_free(text);
+    ogs_sbi_discovery_option_free(option);
+
+    /* the wildcard of the query has every S-NSSAI of that SST in the profile */
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("efg", discover_with(OpenAPI_nf_type_NEF, option, "plmn-specific-snssai-list",
+            "[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"sNssaiList\":[{\"sst\":1,\"sd\":\"000001\",\"wildcardSd\":true}]}]"));
+    ogs_sbi_discovery_option_free(option);
+
+    /* a range of the query and a range of the profile: the list returned has the SDs that are in both */
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("efg", discover_with(OpenAPI_nf_type_NEF, option, "plmn-specific-snssai-list",
+            "[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"sNssaiList\":[{\"sst\":1,\"sd\":\"000050\","
+            "\"sdRanges\":[{\"start\":\"000050\",\"end\":\"000fff\"}]}]}]"));
+    text = members_in_answer('f', "perPlmnSnssaiList");
+    CHECK(text != NULL && strstr(text, "\"start\":\"000050\",\"end\":\"0000ff\"") != NULL);
+    if (text)
+        cJSON_free(text);
+    ogs_sbi_discovery_option_free(option);
+
+    /* the S-NSSAI of the query that is in no range */
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("e", discover_with(OpenAPI_nf_type_NEF, option, "plmn-specific-snssai-list",
+            "[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"sNssaiList\":[{\"sst\":1,\"sd\":\"000100\"}]}]"));
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
+ * The S-NSSAIs of the requester are ExtSnssai, and so are the allowedNssais of the NF profile: an NF is returned when one of the slices
+ * that the requester gives is one of those that the profile allows, with the ranges and the wildcard of either side.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The NRF shall use this to return only those NF profiles of NF Instances allowing to be discovered from at least one network slice identified by this IE, according to the "allowedNssais" list in the NF Profile and NF Service (see clause 6.1.6.2.2 and 6.1.6.2.3).”
+ */
+static void test_bcd1f5dbe768_the_sd_ranges_and_the_wildcard_sd_serve_the_slices_of_the_requester(void)
+{
+    ogs_sbi_discovery_option_t *option;
+
+    register_json('a', OpenAPI_nf_type_NEF, ",\"allowedNssais\":[{\"sst\":1,\"sd\":\"000055\"}]");
+    register_json('b', OpenAPI_nf_type_NEF, ",\"allowedNssais\":[{\"sst\":1,\"sd\":\"000001\",\"wildcardSd\":true}]");
+    register_json('c', OpenAPI_nf_type_NEF,
+            ",\"allowedNssais\":[{\"sst\":1,\"sd\":\"000100\",\"sdRanges\":[{\"start\":\"000100\",\"end\":\"0001ff\"}]}]");
+    register_json('d', OpenAPI_nf_type_NEF, ",\"allowedNssais\":[{\"sst\":2,\"sd\":\"000001\"}]");
+    new_nf('e', OpenAPI_nf_type_NEF);
+
+    /* the NRF keeps the range of allowedNssais as it was registered: the profile of c has it */
+    {
+        OpenAPI_nf_profile_t *kept = ogs_nnrf_nfm_build_nf_profile(
+                ogs_sbi_nf_instance_find(id_of('c')), OpenAPI_service_name_NULL, NULL, false);
+        cJSON *json = kept ? OpenAPI_nf_profile_convertToJSON(kept) : NULL;
+        char *text = json ? cJSON_PrintUnformatted(json) : NULL;
+
+        CHECK(text != NULL && strstr(text, "\"start\":\"000100\",\"end\":\"0001ff\"") != NULL);
+        if (text)
+            cJSON_free(text);
+        if (json)
+            cJSON_Delete(json);
+        if (kept)
+            ogs_nnrf_nfm_free_nf_profile(kept);
+    }
+
+    /* a range of the requester that has the slice of a, and the wildcard of b */
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("abe", discover_with(OpenAPI_nf_type_NEF, option, "requester-snssais",
+            "[{\"sst\":1,\"sd\":\"000050\",\"sdRanges\":[{\"start\":\"000040\",\"end\":\"000060\"}]}]"));
+    ogs_sbi_discovery_option_free(option);
+
+    /* a slice in the range of c, and in the wildcard of b */
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("bce", discover_with(OpenAPI_nf_type_NEF, option, "requester-snssais", "[{\"sst\":1,\"sd\":\"000150\"}]"));
+    ogs_sbi_discovery_option_free(option);
+
+    /* the wildcard of the requester has the slices of a, b and c */
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("abce", discover_with(OpenAPI_nf_type_NEF, option, "requester-snssais",
+            "[{\"sst\":1,\"sd\":\"000150\",\"wildcardSd\":true}]"));
+    ogs_sbi_discovery_option_free(option);
+
+    /* a range of the requester that overlaps the range of c only in part */
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("bce", discover_with(OpenAPI_nf_type_NEF, option, "requester-snssais",
+            "[{\"sst\":1,\"sd\":\"0001a0\",\"sdRanges\":[{\"start\":\"0001a0\",\"end\":\"000300\"}]}]"));
+    ogs_sbi_discovery_option_free(option);
+
+    /* a range that is past the range of c */
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("be", discover_with(OpenAPI_nf_type_NEF, option, "requester-snssais",
+            "[{\"sst\":1,\"sd\":\"000200\",\"sdRanges\":[{\"start\":\"000200\",\"end\":\"000300\"}]}]"));
+    ogs_sbi_discovery_option_free(option);
+
+    /* the slices of the requester per PLMN */
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("abe", discover_with(OpenAPI_nf_type_NEF, option, "requester-plmn-specific-snssai-list",
+            "[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"sNssaiList\":[{\"sst\":1,\"sd\":\"000050\","
+            "\"sdRanges\":[{\"start\":\"000040\",\"end\":\"000060\"}]}]}]"));
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -758,6 +1035,9 @@ int main(void)
     test_88abee9def38_a_suspended_or_undiscoverable_nf_is_not_discovered();
     test_bcd1f5dbe768_the_nrf_returns_the_nfs_that_allow_the_requester();
     test_88abee9def38_the_profile_keeps_the_per_plmn_list_the_allowed_attributes_and_the_shutdown_time();
+    test_88abee9def38_the_sd_ranges_and_the_wildcard_sd_of_the_profile_serve_the_snssais_of_the_query();
+    test_bcd1f5dbe768_the_sd_ranges_and_the_wildcard_sd_serve_the_per_plmn_list_of_the_query();
+    test_bcd1f5dbe768_the_sd_ranges_and_the_wildcard_sd_serve_the_slices_of_the_requester();
 
     forget_answer();
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
