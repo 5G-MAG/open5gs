@@ -30,6 +30,9 @@ static int checks, failures;
     } \
 } while (0)
 
+/* What the consumer supports */
+static const char *consumer_features = "0";
+
 static const char *test_config =
     "logger:\n"
     "  level: error\n"
@@ -249,8 +252,8 @@ static int subscribe(const char *target, const char *events, const char *more)
 
     ogs_snprintf(body, sizeof(body), "{\"subscription\":{\"eventList\":[%s],"
             "\"eventNotifyUri\":\"http://127.0.0.4:7777/notify\",\"notifyCorrelationId\":\"corr\","
-            "\"nfId\":\"e8dd3f8c-0000-41f0-8f3d-000000000001\",%s%s%s},\"supportedFeatures\":\"0\"}",
-            events, target, more ? "," : "", more ? more : "");
+            "\"nfId\":\"e8dd3f8c-0000-41f0-8f3d-000000000001\",%s%s%s},\"supportedFeatures\":\"%s\"}",
+            events, target, more ? "," : "", more ? more : "", consumer_features);
     subscription_id[0] = '\0';
     return request(OGS_SBI_HTTP_METHOD_POST, NULL, OGS_SBI_CONTENT_JSON_TYPE, body);
 }
@@ -624,10 +627,18 @@ static void test_rejected_subscriptions(amf_gnb_t *gnb)
     CHECK(subscribe(ONE(SUPI_1), "{\"type\":\"TIMEZONE_REPORT\"}," PRESENCE(TAC_1, NOW), CONTINUOUS) ==
             OGS_SBI_HTTP_STATUS_CREATED);
     CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(cJSON_GetObjectItem(answer, "subscription"), "eventList")) == 1);
+    CHECK(is(answer, "supportedFeatures", "0"));
     CHECK(subscription_id[0]);
     CHECK(unsubscribe() == OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(unsubscribe() == OGS_SBI_HTTP_STATUS_NOT_FOUND);
     CHECK(is(answer, "cause", "SUBSCRIPTION_NOT_FOUND"));
+
+    /* the features of both: ES3XX is the 4th one and IERSR the 5th one */
+    consumer_features = "10000000F";
+    CHECK(subscribe(ONE(SUPI_1), PRESENCE(TAC_1, NOW), CONTINUOUS) == OGS_SBI_HTTP_STATUS_CREATED);
+    CHECK(is(answer, "supportedFeatures", "8"));
+    CHECK(unsubscribe() == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    consumer_features = "0";
 
     remove_ue(amf_ue);
 }

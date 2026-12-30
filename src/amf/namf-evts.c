@@ -134,7 +134,7 @@ void amf_evts_final(void)
 /* === Create === */
 
 static void send_created(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg,
-        evts_subscription_t *sub, OpenAPI_list_t *report_list, bool features);
+        evts_subscription_t *sub, OpenAPI_list_t *report_list, const uint64_t *features);
 static char *subscription_uri(evts_subscription_t *sub, ogs_sbi_server_t *server);
 static OpenAPI_amf_event_subscription_t *subscription_view(evts_subscription_t *sub);
 
@@ -249,7 +249,7 @@ void amf_namf_evts_handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *re
     report_list = OpenAPI_list_create();
     ogs_assert(report_list);
     first_reports(sub, true, report_list);
-    send_created(stream, recvmsg, sub, report_list, request->supported_features != NULL);
+    send_created(stream, recvmsg, sub, report_list, request->supported_features ? &features : NULL);
     report_list_free(report_list);
 
     if (subscription_is_over(sub)) {
@@ -298,15 +298,17 @@ static const char *mode_error(OpenAPI_amf_event_mode_t *options, ogs_time_t *exp
 }
 
 static void send_created(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg,
-        evts_subscription_t *sub, OpenAPI_list_t *report_list, bool features)
+        evts_subscription_t *sub, OpenAPI_list_t *report_list, const uint64_t *features)
 {
     ogs_sbi_message_t sendmsg;
     ogs_sbi_response_t *response = NULL;
     OpenAPI_amf_created_event_subscription_t created;
     char supported_features[8];
 
-    ogs_snprintf(supported_features, sizeof(supported_features), "%x",
-            (1 << (EVTS_FEATURE_ES3XX - 1)) | (1 << (EVTS_FEATURE_IERSR - 1)));
+    /* TS 29.500 V19.7.1 clause 6.6.2: “Features that are supported both by the client and the server are supported for that resource.” */
+    if (features)
+        ogs_snprintf(supported_features, sizeof(supported_features), "%x",
+                (unsigned int)*features & ((1 << (EVTS_FEATURE_ES3XX - 1)) | (1 << (EVTS_FEATURE_IERSR - 1))));
 
     memset(&created, 0, sizeof(created));
     created.subscription = subscription_view(sub);
