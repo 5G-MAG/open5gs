@@ -207,6 +207,10 @@ bool ogs_sbi_server_send_too_large(
         ogs_sbi_stream_t *stream, const ogs_sbi_request_t *request);
 bool ogs_sbi_server_send_problem(
         ogs_sbi_stream_t *stream, OpenAPI_problem_details_t *problem);
+/* Refuses a request to an MBS service with query parameters that its API does
+ * not have; false if there are none, and the request is not answered */
+bool ogs_sbi_server_refuse_query_params(ogs_sbi_stream_t *stream,
+        const ogs_sbi_message_t *message, const ogs_sbi_request_t *request);
 /*
  * "<NFType>-<NF Instance ID>", or the FQDN if this is an SCP or a SEPP that has
  * one: what goes in Server and Via; to be freed

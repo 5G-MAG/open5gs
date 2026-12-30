@@ -144,6 +144,70 @@ static void test_error_names_the_invalid_param_06fc8968b79c(void)
     answer_reset();
 }
 
+/*
+ * A request of \p method to \p service with the query parameters \p params (names, NULL at the end): whether the NF refuses it, and
+ * what it answers.
+ */
+static bool refuses(const char *service, const char *method, const char **params)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    ogs_sbi_message_t message;
+    bool refused;
+    int i;
+
+    memset(&message, 0, sizeof(message));
+    message.h.service.name = (char *)service;
+    message.h.method = (char *)method;
+    for (i = 0; params && params[i]; i++)
+        ogs_sbi_header_set(request->http.params, params[i], "1");
+
+    answer_reset();
+    refused = ogs_sbi_server_refuse_query_params((ogs_sbi_stream_t *)&test_stream, &message, request);
+    ogs_sbi_request_free(request);
+    return refused;
+}
+
+/*
+ * The methods that change something in the MBS services refuse the query parameters that the API does not have, and name them in
+ * invalidParams (a GET ignores them).
+ * TS 29.500 V19.7.1 clause 5.2.9: “reject the request with a 400 Bad Request including a ProblemDetails IE with:”
+ *
+ * TS 29.500 V19.7.1 clause 5.2.9: “the cause attribute set to INVALID_QUERY_PARAM;”
+ *
+ * TS 29.500 V19.7.1 clause 5.2.9: “the invalidParams attribute indicating the unsupported query parameters;”
+ */
+static void test_the_unknown_query_parameters_of_the_mbs_services_are_refused(void)
+{
+    const char *one[] = { "a", NULL }, *two[] = { "a", "b", NULL }, *tmgi_list[] = { "tmgi-list", NULL };
+
+    CHECK(refuses("namf-mbs-bc", OGS_SBI_HTTP_METHOD_DELETE, one));
+    CHECK(answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(answer_has("{\"status\":400,\"cause\":\"INVALID_QUERY_PARAM\",\"invalidParams\":[{\"param\":\"query: a\"}]}"));
+
+    CHECK(refuses("npcf-mbspolicycontrol", OGS_SBI_HTTP_METHOD_POST, two));
+    {
+        cJSON *doc = answer_json(), *params = cJSON_GetObjectItemCaseSensitive(doc, "invalidParams");
+
+        CHECK(answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST && cJSON_GetArraySize(params) == 2);
+        cJSON_Delete(doc);
+    }
+    CHECK(refuses("namf-mbs-comm", OGS_SBI_HTTP_METHOD_POST, one));
+    CHECK(refuses("npcf-mbspolicyauth", OGS_SBI_HTTP_METHOD_PATCH, one));
+
+    /* a GET ignores them, and a request without them is not refused */
+    CHECK(!refuses("namf-mbs-bc", OGS_SBI_HTTP_METHOD_GET, one) && answer_status == 0);
+    CHECK(!refuses("namf-mbs-bc", OGS_SBI_HTTP_METHOD_DELETE, NULL) && answer_status == 0);
+
+    /* the only one that a method of the MBS services has: tmgi-list, in the deallocation of a TMGI */
+    CHECK(!refuses("nmbsmf-tmgi", OGS_SBI_HTTP_METHOD_DELETE, tmgi_list) && answer_status == 0);
+    CHECK(refuses("nmbsmf-tmgi", OGS_SBI_HTTP_METHOD_POST, tmgi_list));
+    CHECK(refuses("nmbsmf-mbssession", OGS_SBI_HTTP_METHOD_DELETE, tmgi_list));
+
+    /* the APIs that are not of MBS are left as they are */
+    CHECK(!refuses("nsmf-pdusession", OGS_SBI_HTTP_METHOD_POST, one) && answer_status == 0);
+    CHECK(!refuses("nudm-sdm", OGS_SBI_HTTP_METHOD_PATCH, one) && answer_status == 0);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/sbi-server-error-test-XXXXXX";
@@ -168,6 +232,7 @@ int main(void)
     ogs_sbi_message_init(32, 32);
 
     test_error_names_the_invalid_param_06fc8968b79c();
+    test_the_unknown_query_parameters_of_the_mbs_services_are_refused();
 
     ogs_sbi_message_final();
     printf("sbi-server-error: %d checks, %d failed\n", checks, failures);
