@@ -318,7 +318,8 @@ void nrf_nf_state_registered(ogs_fsm_t *s, nrf_event_t *e)
                                     nf_instance->nf_type));
                         /*
                          * The live nf_instance has the profile that it had.
-                         * nrf_nnrf_handle_nf_update() has already sent the HTTP error response, so we
+                         * nrf_nnrf_handle_nf_update() has already sent the
+                         * HTTP error response, so we
                          * keep the existing registration intact - treating
                          * a malformed PUT/PATCH update as an implicit
                          * de-registration would evict an otherwise healthy

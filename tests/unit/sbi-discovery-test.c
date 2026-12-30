@@ -563,6 +563,74 @@ static void test_preferences(void)
     forget_all();
 }
 
+static int notification_status;
+
+static bool take_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    notification_status = response->status;
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+/* A notification of the NRF about ID_A: more starts with a comma, or is empty */
+static int notify(const char *event, const char *more, const char *status, const char *services)
+{
+    static ogs_sbi_server_actions_t actions = { .send_response = take_response };
+    static ogs_sbi_server_t server = { .scheme = OpenAPI_uri_scheme_http, .actions = &actions };
+    static ogs_sbi_stream_common_t stream = { .id = 1000, .server = &server };
+    char *text = ogs_msprintf("{\"event\":\"%s\",\"nfInstanceUri\":\"http://127.0.0.10:7777/nnrf-nfm/v1/nf-instances/" ID_A "\"%s,"
+            "\"nfProfile\":{\"nfInstanceId\":\"" ID_A "\",\"nfType\":\"MB_SMF\",\"nfStatus\":\"%s\",\"nfServices\":[%s]}}",
+            event, more, status, services);
+    cJSON *json = cJSON_Parse(text);
+    ogs_sbi_message_t message;
+
+    ogs_assert(json);
+    memset(&message, 0, sizeof(message));
+    message.NotificationData = OpenAPI_notification_data_parseFromJSON(json);
+    ogs_assert(message.NotificationData);
+    notification_status = 0;
+    ogs_nnrf_nfm_handle_nf_status_notify((ogs_sbi_stream_t *)&stream, &message);
+    OpenAPI_notification_data_free(message.NotificationData);
+    cJSON_Delete(json);
+    ogs_free(text);
+    return notification_status;
+}
+
+#define SESSION SERVICE("a", AT("127.0.0.21"))
+#define TMGI "{\"serviceInstanceId\":\"t\",\"serviceName\":\"nmbsmf-tmgi\",\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\"," \
+    "\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}]" AT("127.0.0.21") "}"
+#define OF(condition) ",\"subscriptionContext\":{\"subscriptionId\":\"1\",\"subscrCond\":{" condition "}}"
+
+/* A notification only has the service of its subscription */
+static void test_notifications_of_two_services(void)
+{
+#define OF_SESSION OF("\"serviceName\":\"nmbsmf-mbssession\"")
+#define OF_TMGI OF("\"serviceName\":\"nmbsmf-tmgi\"")
+#define REMOVED ",\"conditionEvent\":\"NF_REMOVED\""
+    ogs_sbi_nf_instance_t *a = NULL;
+
+    CHECK(notify("NF_REGISTERED", OF_SESSION, "REGISTERED", SESSION) == 204);
+    CHECK(notify("NF_REGISTERED", OF_TMGI, "REGISTERED", TMGI) == 204);
+    a = ogs_sbi_nf_instance_find((char *)ID_A);
+    CHECK(a && ogs_list_count(&a->nf_service_list) == 2);
+    if (!a) return;
+
+    /* also when the consumer is not authorized any more, and the service is still there */
+    CHECK(notify("NF_PROFILE_CHANGED", OF_SESSION REMOVED, "REGISTERED", SESSION) == 204);
+    CHECK(!ogs_sbi_nf_service_find_by_name(a, OpenAPI_service_name_nmbsmf_mbssession));
+    CHECK(ogs_sbi_nf_service_find_by_name(a, OpenAPI_service_name_nmbsmf_tmgi));
+
+    /* the notification for the type of NF has all of them */
+    CHECK(notify("NF_PROFILE_CHANGED", OF("\"nfType\":\"MB_SMF\""), "REGISTERED", SESSION) == 204);
+    CHECK(ogs_sbi_nf_service_find_by_name(a, OpenAPI_service_name_nmbsmf_mbssession));
+    CHECK(!ogs_sbi_nf_service_find_by_name(a, OpenAPI_service_name_nmbsmf_tmgi));
+    CHECK(notify("NF_PROFILE_CHANGED", OF("\"nfType\":\"MB_SMF\"") REMOVED, "REGISTERED", SESSION) == 204);
+    CHECK(!ogs_sbi_nf_instance_find((char *)ID_A));
+    CHECK(notify("NF_PROFILE_CHANGED", OF("\"nfType\":\"MB_SMF\"") REMOVED, "REGISTERED", SESSION) == 204);
+    CHECK(!ogs_sbi_nf_instance_find((char *)ID_A));
+    forget_all();
+}
+
 int main(void)
 {
     static char file[] = "/tmp/open5gs-test-XXXXXX";
@@ -593,6 +661,7 @@ int main(void)
     test_backup_amf();
     test_preferences();
     test_restart();
+    test_notifications_of_two_services();
 
     ogs_sbi_context_final();
     ogs_app_terminate();

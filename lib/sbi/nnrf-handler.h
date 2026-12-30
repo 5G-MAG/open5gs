@@ -31,9 +31,12 @@ bool ogs_nnrf_nfm_handle_nf_profile(
 /*
  * The services that the NF instance had, and the new profile does not have.
  * Not for the profile of a discovery, which only has the services of the query.
+ * The one of a notification only has the service of the subscription, if that is
+ * for one: the others stay.
  */
 void ogs_nnrf_nfm_remove_old_services(ogs_sbi_nf_instance_t *nf_instance,
-        const OpenAPI_nf_profile_t *NFProfile);
+        const OpenAPI_nf_profile_t *NFProfile,
+        OpenAPI_service_name_e service_name);
 
 void ogs_nnrf_nfm_handle_nf_status_subscribe(
         ogs_sbi_subscription_data_t *subscription_data,

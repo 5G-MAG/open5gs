@@ -76,16 +76,19 @@ static const char *use_profile(
 {
     int heartbeat_interval = nf_instance->time.heartbeat_interval;
     int load = nf_instance->load;
-    const char *error = apply_profile(nf_instance, NFProfile);
+    const char *error = NULL;
     OpenAPI_nf_profile_t *old = NULL;
 
+    nrf_nnrf_nfm_match_subscriptions(nf_instance);
+    error = apply_profile(nf_instance, NFProfile);
     if (!error || !nf_instance->profile)
         return error;
 
     old = OpenAPI_nf_profile_parseFromJSON(nf_instance->profile);
     ogs_assert(old);
     /* The services that were added leave the room for those that were there */
-    ogs_nnrf_nfm_remove_old_services(nf_instance, old);
+    ogs_nnrf_nfm_remove_old_services(
+            nf_instance, old, OpenAPI_service_name_NULL);
     if (apply_profile(nf_instance, old))
         ogs_error("[%s] Cannot restore the NFProfile", nf_instance->id);
     OpenAPI_nf_profile_free(old);
@@ -99,7 +102,8 @@ static const char *apply_profile(
 {
     if (!ogs_nnrf_nfm_handle_nf_profile(nf_instance, NFProfile))
         return "Invalid NFProfile";
-    ogs_nnrf_nfm_remove_old_services(nf_instance, NFProfile);
+    ogs_nnrf_nfm_remove_old_services(
+            nf_instance, NFProfile, OpenAPI_service_name_NULL);
     ogs_sbi_client_associate(nf_instance);
     assume_plmn_of_nrf(nf_instance, NFProfile);
     if (!has_address(nf_instance) ||
@@ -420,6 +424,8 @@ static const char *patch_profile(ogs_sbi_nf_instance_t *nf_instance,
         mbs_info_changed =
             nrf_mbs_info_patch(nf_instance, patch_items, &error);
         *changed = mbs_info_changed || nf_instance->nf_status != nf_status;
+        if (*changed)
+            nrf_nnrf_nfm_match_subscriptions(nf_instance);
     }
     if (error)
         goto end;

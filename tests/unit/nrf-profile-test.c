@@ -32,6 +32,16 @@ static struct {
     char recovery_time[64];
 } notified;
 
+/* The last one of the subscription to a service */
+static struct {
+    int num;
+    char condition_event[32];
+    int num_of_service;
+} notified_of_service;
+
+/* The authorization attributes in all the notifications */
+static int num_of_allowed;
+
 bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data);
 bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data)
 {
@@ -41,6 +51,15 @@ bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_cli
     notified.num++;
     snprintf(notified.event, sizeof(notified.event), "%s", ogs_sbi_json_get_string(body, "event"));
     snprintf(notified.recovery_time, sizeof(notified.recovery_time), "%s", recovery_time ? recovery_time : "");
+    if (strstr(request->http.content, "\"allowed"))
+        num_of_allowed++;
+    if (ogs_sbi_json_get(ogs_sbi_json_get(ogs_sbi_json_get(body, "subscriptionContext"), "subscrCond"), "serviceName")) {
+        const char *condition_event = ogs_sbi_json_get_string(body, "conditionEvent");
+
+        notified_of_service.num++;
+        snprintf(notified_of_service.condition_event, sizeof(notified_of_service.condition_event), "%s", condition_event ? condition_event : "");
+        notified_of_service.num_of_service = cJSON_GetArraySize(ogs_sbi_json_get(ogs_sbi_json_get(body, "nfProfile"), "nfServices"));
+    }
     cJSON_Delete(body);
     return true;
 }
@@ -223,6 +242,44 @@ static bool copies_in_a_profile(void)
     return !failures;
 }
 
+static bool is_notified_of_service(int num, const char *condition_event, int num_of_service)
+{
+    return notified_of_service.num == num && !strcmp(notified_of_service.condition_event, condition_event) &&
+        notified_of_service.num_of_service == num_of_service;
+}
+
+/* TS 29.510 V19.8.0 clause 5.2.2.6.2: “the NRF shall send notification to subscribing NF Service Consumer(s) to those NFs no longer matching the subscription conditions” */
+static void test_condition_event(void)
+{
+#define OF(id, name, more) "{\"serviceInstanceId\":\"" id "\",\"serviceName\":\"" name "\",\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\"," \
+    "\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}]" more "}"
+#define SMF_ONLY ",\"allowedNfTypes\":[\"SMF\"]"
+#define NEF_ONLY ",\"allowedNfTypes\":[\"NEF\"]"
+#define SERVICES(list) "\"nfServices\":[" list "]"
+#define SET_SERVICES(list) "[{\"op\":\"replace\",\"path\":\"/nfServices\",\"value\":[" list "]}]"
+    request("POST", "nnrf-nfm/v1/subscriptions", "{\"nfStatusNotificationUri\":\"http://127.0.0.4:7777/nnrf-nfm/v1/nf-status-notify\","
+            "\"reqNfInstanceId\":\"00000000-bbbb-41ed-8000-000000000001\",\"reqNfType\":\"SMF\",\"subscrCond\":{\"serviceName\":\"namf-comm\"}}");
+    CHECK(answer.status == 201);
+    num_of_allowed = 0;
+
+    CHECK(put('1', "\"allowedNfTypes\":[\"SMF\"],\"allowedNssais\":[{\"sst\":1}]," SERVICES(OF("c", "namf-comm", SMF_ONLY) "," OF("e", "namf-evts", ""))) == 201);
+    CHECK(is_notified_of_service(1, "", 1));
+    CHECK(patch('1', "[{\"op\":\"add\",\"path\":\"/capacity\",\"value\":7}]") == 204 && is_notified_of_service(2, "", 1));
+
+    /* the service goes away, and then it is there again */
+    CHECK(patch('1', SET_SERVICES(OF("e", "namf-evts", ""))) == 204 && is_notified_of_service(3, "NF_REMOVED", 0));
+    CHECK(patch('1', "[{\"op\":\"add\",\"path\":\"/capacity\",\"value\":8}]") == 204 && notified_of_service.num == 3);
+    CHECK(put('1', SERVICES(OF("c", "namf-comm", ""))) == 200 && is_notified_of_service(4, "NF_ADDED", 1));
+
+    /* the consumer stops being authorized */
+    CHECK(patch('1', SET_SERVICES(OF("c", "namf-comm", NEF_ONLY))) == 204 && notified_of_service.num == 5);
+    CHECK(!strcmp(notified_of_service.condition_event, "NF_REMOVED"));
+
+    CHECK(num_of_allowed == 0);
+    de_register('1');
+    CHECK(notified_of_service.num == 5);
+}
+
 /* A profile that is refused leaves the NF instance as it was */
 static void test_refused_profile(void)
 {
@@ -273,6 +330,7 @@ int main(void)
 
     test_backup_amf();
     test_new_recovery_time();
+    test_condition_event();
     test_refused_profile();
     test_nested_profile();
 

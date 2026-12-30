@@ -65,6 +65,7 @@ void nrf_sbi_close(void)
 bool nrf_nnrf_nfm_send_nf_status_notify(
         ogs_sbi_subscription_data_t *subscription_data,
         OpenAPI_notification_event_type_e event,
+        OpenAPI_condition_event_type_e condition_event,
         ogs_sbi_nf_instance_t *nf_instance)
 {
     bool rc;
@@ -79,7 +80,7 @@ bool nrf_nnrf_nfm_send_nf_status_notify(
     }
 
     request = nrf_nnrf_nfm_build_nf_status_notify(
-                subscription_data, event, nf_instance);
+                subscription_data, event, condition_event, nf_instance);
     if (!request) {
         ogs_error("nrf_nnrf_nfm_build_nf_status_notify() failed");
         return false;
@@ -94,6 +95,22 @@ bool nrf_nnrf_nfm_send_nf_status_notify(
     return rc;
 }
 
+static bool is_matched(const ogs_sbi_subscription_data_t *subscription_data,
+        ogs_sbi_nf_instance_t *nf_instance);
+
+void nrf_nnrf_nfm_match_subscriptions(ogs_sbi_nf_instance_t *nf_instance)
+{
+    ogs_sbi_subscription_data_t *subscription_data = NULL;
+
+    ogs_list_for_each(
+            &ogs_sbi_self()->subscription_data_list, subscription_data)
+        subscription_data->was_matched =
+            is_matched(subscription_data, nf_instance);
+}
+
+/*
+ * TS 29.510 V19.8.0 clause 5.2.2.6.2: “in case of a change of profile(s) of NFs potentially related to those subscription conditions, the NRF shall send notification to subscribing NF Service Consumer(s) to those NFs no longer matching the subscription conditions, and to subscribing NF Service Consumer(s) to NFs that start matching the subscription conditions.”
+ */
 bool nrf_nnrf_nfm_send_nf_status_notify_all(
         OpenAPI_notification_event_type_e event,
         ogs_sbi_nf_instance_t *nf_instance)
@@ -105,40 +122,20 @@ bool nrf_nnrf_nfm_send_nf_status_notify_all(
 
     ogs_list_for_each(
             &ogs_sbi_self()->subscription_data_list, subscription_data) {
+        OpenAPI_condition_event_type_e condition_event =
+            OpenAPI_condition_event_type_NULL;
+        bool matches = is_matched(subscription_data, nf_instance);
 
-        if (subscription_data->req_nf_instance_id &&
-            strcmp(subscription_data->req_nf_instance_id, nf_instance->id) == 0)
-            continue;
-
-    /* Issue #2630 : The format of subscrCond is invalid. Must be 'oneOf'. */
-        if (subscription_data->subscr_cond.nf_type) {
-
-            if (subscription_data->subscr_cond.nf_type != nf_instance->nf_type)
-                continue;
-
-        } else if (subscription_data->subscr_cond.service_name) {
-
-            ogs_sbi_nf_service_t *nf_service =
-                ogs_sbi_nf_service_find_by_name(nf_instance,
-                    subscription_data->subscr_cond.service_name);
-            if (nf_service == NULL) continue;
-
-            if (subscription_data->req_nf_type &&
-                ogs_sbi_nf_service_is_allowed_nf_type(
-                    nf_service, subscription_data->req_nf_type) == false)
-                continue;
-        } else if (subscription_data->subscr_cond.nf_instance_id) {
-            if (strcmp(subscription_data->subscr_cond.nf_instance_id, nf_instance->id) != 0)
-                continue;
-        }
-
-        if (subscription_data->req_nf_type &&
-            ogs_sbi_nf_instance_is_allowed_nf_type(
-                nf_instance, subscription_data->req_nf_type) == false)
+        if (event == OpenAPI_notification_event_type_NF_PROFILE_CHANGED &&
+            matches != subscription_data->was_matched)
+            condition_event = matches ?
+                OpenAPI_condition_event_type_NF_ADDED :
+                OpenAPI_condition_event_type_NF_REMOVED;
+        else if (!matches)
             continue;
 
         rc = nrf_nnrf_nfm_send_nf_status_notify(
-                subscription_data, event, nf_instance);
+                subscription_data, event, condition_event, nf_instance);
         if (rc == false) {
             ogs_error("nrf_nnrf_nfm_send_nf_status_notify() failed");
             return rc;
@@ -146,6 +143,42 @@ bool nrf_nnrf_nfm_send_nf_status_notify_all(
     }
 
     return true;
+}
+
+static bool is_matched(const ogs_sbi_subscription_data_t *subscription_data,
+        ogs_sbi_nf_instance_t *nf_instance)
+{
+    if (subscription_data->req_nf_instance_id &&
+        strcmp(subscription_data->req_nf_instance_id, nf_instance->id) == 0)
+        return false;
+
+    /* Issue #2630 : The format of subscrCond is invalid. Must be 'oneOf'. */
+    if (subscription_data->subscr_cond.nf_type) {
+
+        if (subscription_data->subscr_cond.nf_type != nf_instance->nf_type)
+            return false;
+
+    } else if (subscription_data->subscr_cond.service_name) {
+
+        ogs_sbi_nf_service_t *nf_service =
+            ogs_sbi_nf_service_find_by_name(nf_instance,
+                subscription_data->subscr_cond.service_name);
+        if (nf_service == NULL)
+            return false;
+
+        if (subscription_data->req_nf_type &&
+            ogs_sbi_nf_service_is_allowed_nf_type(
+                nf_service, subscription_data->req_nf_type) == false)
+            return false;
+    } else if (subscription_data->subscr_cond.nf_instance_id) {
+        if (strcmp(subscription_data->subscr_cond.nf_instance_id,
+                    nf_instance->id) != 0)
+            return false;
+    }
+
+    return !subscription_data->req_nf_type ||
+        ogs_sbi_nf_instance_is_allowed_nf_type(
+            nf_instance, subscription_data->req_nf_type);
 }
 
 static int client_notify_cb(

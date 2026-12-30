@@ -372,13 +372,17 @@ bool ogs_nnrf_nfm_handle_nf_profile(
 }
 
 void ogs_nnrf_nfm_remove_old_services(ogs_sbi_nf_instance_t *nf_instance,
-        const OpenAPI_nf_profile_t *NFProfile)
+        const OpenAPI_nf_profile_t *NFProfile,
+        OpenAPI_service_name_e service_name)
 {
     ogs_sbi_nf_service_t *nf_service = NULL, *next = NULL;
     OpenAPI_lnode_t *node = NULL;
 
     ogs_list_for_each_safe(&nf_instance->nf_service_list, next, nf_service) {
         bool found = false;
+
+        if (service_name && nf_service->name != service_name)
+            continue;
 
         OpenAPI_list_for_each(NFProfile->nf_services, node) {
             const OpenAPI_nf_service_t *NFService = node->data;
@@ -1267,6 +1271,56 @@ void ogs_nnrf_nfm_handle_nf_status_update(
     handle_validity_time(subscription_data, validity_time, action);
 }
 
+/*
+ * The service of the subscription of a notification, NULL if that is for
+ * another condition. False if the NRF does not say which subscription it is.
+ */
+static bool service_of_subscription(
+        const OpenAPI_notification_data_t *NotificationData,
+        OpenAPI_service_name_e *service_name)
+{
+    const OpenAPI_subscription_context_t *context =
+        NotificationData->subscription_context;
+    const ogs_sbi_subscription_data_t *subscription_data = NULL;
+
+    if (!context)
+        return false;
+    if (context->subscr_cond) {
+        *service_name = context->subscr_cond->service_name;
+        return true;
+    }
+    subscription_data = context->subscription_id ?
+        ogs_sbi_subscription_data_find(context->subscription_id) : NULL;
+    if (!subscription_data)
+        return false;
+    *service_name = subscription_data->subscr_cond.service_name;
+    return true;
+}
+
+/*
+ * TS 29.510 V19.8.0 table 6.1.6.2.17-1: “"NF_REMOVED" (if the NF Instance stops being part of a given set or stops being authorized to be accessed by the NF consumer)”
+ *
+ * The service of the subscription cannot be used any more. With another
+ * condition, it is the whole NF instance.
+ */
+static void forget_nf_instance(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_service_name_e service_name)
+{
+    ogs_sbi_nf_service_t *nf_service = NULL, *next = NULL;
+
+    ogs_info("[%s] (NRF-notify) NF_REMOVED [service:%s]", nf_instance->id,
+            service_name ?
+                OpenAPI_service_name_ToString(service_name) : "all");
+    if (!service_name) {
+        ogs_sbi_nf_fsm_fini(nf_instance);
+        ogs_sbi_nf_instance_remove(nf_instance);
+        return;
+    }
+    ogs_list_for_each_safe(&nf_instance->nf_service_list, next, nf_service)
+        if (nf_service->name == service_name)
+            ogs_sbi_nf_service_remove(nf_service);
+}
+
 bool ogs_nnrf_nfm_handle_nf_status_notify(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -1275,6 +1329,8 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
     ogs_sbi_response_t *response = NULL;
     OpenAPI_notification_data_t *NotificationData = NULL;
     ogs_sbi_nf_instance_t *nf_instance = NULL;
+    OpenAPI_service_name_e service_name = OpenAPI_service_name_NULL;
+    bool is_known;
 
     ogs_sbi_message_t message;
     ogs_sbi_header_t header;
@@ -1344,7 +1400,17 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
         return false;
     }
 
+    is_known = service_of_subscription(NotificationData, &service_name);
+
     if (NotificationData->event ==
+            OpenAPI_notification_event_type_NF_PROFILE_CHANGED &&
+        NotificationData->condition_event ==
+            OpenAPI_condition_event_type_NF_REMOVED) {
+        nf_instance = ogs_sbi_nf_instance_find(message.h.resource.component[1]);
+        if (nf_instance)
+            forget_nf_instance(nf_instance, service_name);
+
+    } else if (NotificationData->event ==
             OpenAPI_notification_event_type_NF_REGISTERED ||
         (NotificationData->event ==
             OpenAPI_notification_event_type_NF_PROFILE_CHANGED &&
@@ -1454,7 +1520,9 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
             return false;
         }
 
-        ogs_nnrf_nfm_remove_old_services(nf_instance, NFProfile);
+        if (is_known)
+            ogs_nnrf_nfm_remove_old_services(
+                    nf_instance, NFProfile, service_name);
 
         ogs_info("[%s] (NRF-notify) NF Profile updated [type:%s]",
                     nf_instance->id,

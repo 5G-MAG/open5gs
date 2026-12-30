@@ -33,7 +33,10 @@ void nrf_sbi_close(void);
 bool nrf_nnrf_nfm_send_nf_status_notify(
         ogs_sbi_subscription_data_t *subscription_data,
         OpenAPI_notification_event_type_e event,
+        OpenAPI_condition_event_type_e condition_event,
         ogs_sbi_nf_instance_t *nf_instance);
+/* Before the NF instance changes and that is notified: the subscriptions that it matches */
+void nrf_nnrf_nfm_match_subscriptions(ogs_sbi_nf_instance_t *nf_instance);
 bool nrf_nnrf_nfm_send_nf_status_notify_all(
         OpenAPI_notification_event_type_e event,
         ogs_sbi_nf_instance_t *nf_instance);

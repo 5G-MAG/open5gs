@@ -469,6 +469,8 @@ typedef struct ogs_sbi_subscription_data_s {
     uint64_t requester_features;
     uint64_t nrf_supported_features;
 
+    bool was_matched;       /* NRF: by the NF instance, before its change */
+
     void *client;
 } ogs_sbi_subscription_data_t;
 

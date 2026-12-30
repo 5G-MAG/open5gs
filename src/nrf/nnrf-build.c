@@ -19,9 +19,12 @@
 
 #include "nnrf-build.h"
 
+static void remove_authorization(OpenAPI_nf_profile_t *NFProfile);
+
 ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify(
         ogs_sbi_subscription_data_t *subscription_data,
         OpenAPI_notification_event_type_e event,
+        OpenAPI_condition_event_type_e condition_event,
         ogs_sbi_nf_instance_t *nf_instance)
 {
     ogs_sbi_message_t message;
@@ -31,6 +34,8 @@ ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify(
     ogs_sbi_server_t *server = NULL;
 
     OpenAPI_notification_data_t *NotificationData = NULL;
+    OpenAPI_subscription_context_t SubscriptionContext;
+    OpenAPI_subscr_cond_t SubscrCond;
 
     ogs_assert(subscription_data);
     ogs_assert(event);
@@ -50,6 +55,19 @@ ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify(
     }
 
     NotificationData->event = event;
+    NotificationData->condition_event = condition_event;
+
+    /*
+     * TS 29.510 V19.8.0 table 6.1.6.2.17-1: “An NRF complying with this release of the specification shall include this attribute, to facilitate to the subscribing entity the identification of the subscription data, or context, that triggered this notification.”
+     */
+    memset(&SubscrCond, 0, sizeof(SubscrCond));
+    SubscrCond.nf_type = subscription_data->subscr_cond.nf_type;
+    SubscrCond.service_name = subscription_data->subscr_cond.service_name;
+    SubscrCond.nf_instance_id = subscription_data->subscr_cond.nf_instance_id;
+    memset(&SubscriptionContext, 0, sizeof(SubscriptionContext));
+    SubscriptionContext.subscription_id = subscription_data->id;
+    SubscriptionContext.subscr_cond = &SubscrCond;
+    NotificationData->subscription_context = &SubscriptionContext;
 
     server = ogs_sbi_server_first();
     if (!server) {
@@ -82,6 +100,7 @@ ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify(
             ogs_error("No nf_profile");
             goto end;
         }
+        remove_authorization(NotificationData->nf_profile);
     }
 /*
  * Callback Header Configuration
@@ -111,4 +130,33 @@ end:
     }
 
     return request;
+}
+
+/*
+ * TS 29.510 V19.8.0 table 6.1.6.2.17-1: “This IE, if present, shall not contain authorization attributes (such as the "allowedXXX" attributes of the NFProfile or NFService data types).”
+ */
+static void remove_authorization(OpenAPI_nf_profile_t *NFProfile)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    OpenAPI_list_free(NFProfile->allowed_nf_types);
+    NFProfile->allowed_nf_types = NULL;
+    OpenAPI_list_for_each(NFProfile->allowed_nssais, node)
+        OpenAPI_ext_snssai_free(node->data);
+    OpenAPI_list_free(NFProfile->allowed_nssais);
+    NFProfile->allowed_nssais = NULL;
+
+    OpenAPI_list_for_each(NFProfile->nf_services, node) {
+        OpenAPI_nf_service_t *NFService = node->data;
+
+        OpenAPI_list_free(NFService->allowed_nf_types);
+        NFService->allowed_nf_types = NULL;
+    }
+    OpenAPI_list_for_each(NFProfile->nf_service_list, node) {
+        OpenAPI_map_t *map = node->data;
+        OpenAPI_nf_service_t *NFService = map->value;
+
+        OpenAPI_list_free(NFService->allowed_nf_types);
+        NFService->allowed_nf_types = NULL;
+    }
 }
