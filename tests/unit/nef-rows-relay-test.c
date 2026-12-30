@@ -249,7 +249,7 @@ static void test_4d3f3e64306e_the_deletion_of_a_status_subscription_goes_to_the_
  * When the MBSF has updated the ingest session the AF is answered 200 with the representation of the updated session, in which the
  * user service is named by the id the NEF assigned, or 204 when the MBSF answered without a body.
  */
-static void test_5c648f62badb_the_update_of_an_ingest_session_is_answered_200_or_204(void)
+static void test_5c648f62badb_1c3bb9172efb_1e93190253b2_the_update_of_an_ingest_session_is_answered_200_or_204(void)
 {
     chain_t c;
     char *answer = NULL;
@@ -427,7 +427,7 @@ static void test_a4b16ce9b4fb_the_update_of_a_status_subscription_goes_to_the_mb
  * A status notification of the MBSF for a subscription of the AF is sent to the notification URI of the AF, naming the ingest
  * session by the id the NEF assigned, and the MBSF is answered 204.
  */
-static void test_a4c34018ed23_a_status_notification_of_the_mbsf_reaches_the_subscribed_af(void)
+static void test_a4c34018ed23_bc1493e50227_fd28d3a41f9c_a_status_notification_of_the_mbsf_reaches_the_subscribed_af(void)
 {
     chain_t c;
     char *note = NULL;
@@ -730,7 +730,7 @@ static void test_a7aa688a7dc3_the_get_of_the_status_subscriptions_returns_those_
  * The MBSUserService API is served under the API name 3gpp-mbs-us with the collection mbs-user-services and the individual
  * resource {mbsUserServId}, and relayed to the MBSF.
  */
-static void test_ba6248b04182_9185b40acd4d_the_mbs_user_service_api_has_the_collection_and_the_individual_resource(void)
+static void test_ba6248b04182_9185b40acd4d_be733c9867ad_the_mbs_user_service_api_has_the_collection_and_the_individual_resource(void)
 {
     nef_res_t *us = NULL;
     char *location = NULL;
@@ -947,7 +947,7 @@ static void test_30031ffb82fa_the_deletion_of_an_mbs_user_service_is_answered_20
  * When the MBSF has updated the MBS User Service the AF is answered with the status the MBSF gave: 200 with the representation
  * of the updated service, or 204 with no body.
  */
-static void test_31c3f919ab43_the_update_of_an_mbs_user_service_is_answered_200_or_204(void)
+static void test_31c3f919ab43_0e3915e0d6a2_26bfac4faf2a_the_update_of_an_mbs_user_service_is_answered_200_or_204(void)
 {
     nef_res_t *us = NULL;
     static const char changed[] = "{\"extServiceIds\":[\"urn:example:svc\"],\"servType\":\"BROADCAST\","
@@ -1202,13 +1202,13 @@ int main(void)
     test_16495434814d_the_deletion_of_an_ingest_session_is_answered_204();
     test_486b5f5643ea_the_update_of_an_ingest_session_goes_to_the_mbsf();
     test_4d3f3e64306e_the_deletion_of_a_status_subscription_goes_to_the_mbsf();
-    test_5c648f62badb_the_update_of_an_ingest_session_is_answered_200_or_204();
+    test_5c648f62badb_1c3bb9172efb_1e93190253b2_the_update_of_an_ingest_session_is_answered_200_or_204();
     test_7bc2c0ca7cf1_the_deletion_of_an_ingest_session_goes_to_the_mbsf();
     test_82d5e7f51112_the_modification_of_a_status_subscription_is_answered_200_or_204();
     test_98300a801657_the_retrieval_of_an_ingest_session_goes_to_the_mbsf();
     test_9bf7b6fa7782_an_error_of_the_mbsf_on_an_ingest_session_is_answered_to_the_af();
     test_a4b16ce9b4fb_the_update_of_a_status_subscription_goes_to_the_mbsf();
-    test_a4c34018ed23_a_status_notification_of_the_mbsf_reaches_the_subscribed_af();
+    test_a4c34018ed23_bc1493e50227_fd28d3a41f9c_a_status_notification_of_the_mbsf_reaches_the_subscribed_af();
     test_ddf3cd375867_the_status_unsubscribe_is_answered_204();
     test_df9d755f2c26_an_error_of_the_mbsf_on_a_status_subscription_is_answered_to_the_af();
     test_f15caa2e9f1e_the_retrieval_of_an_ingest_session_is_answered_200_with_the_representation();
@@ -1219,7 +1219,7 @@ int main(void)
     test_7e6b57fe737a_the_delete_of_a_status_subscription_is_relayed_and_an_unknown_one_is_404();
     test_8b2f648a953f_the_get_of_a_status_subscription_is_relayed_and_an_unknown_one_is_404();
     test_a7aa688a7dc3_the_get_of_the_status_subscriptions_returns_those_the_nef_manages();
-    test_ba6248b04182_9185b40acd4d_the_mbs_user_service_api_has_the_collection_and_the_individual_resource();
+    test_ba6248b04182_9185b40acd4d_be733c9867ad_the_mbs_user_service_api_has_the_collection_and_the_individual_resource();
     test_d4f0e7b4355f_the_put_of_a_status_subscription_is_checked_and_relayed();
 
     test_0a5959c3bf3b_the_deletion_of_an_mbs_user_service_goes_to_the_mbsf();
@@ -1228,7 +1228,7 @@ int main(void)
     test_2cc6c6447a0c_the_get_of_the_sessions_returns_the_ingest_sessions_the_nef_manages();
     test_2d1d3a5b82de_the_af_is_checked_before_the_request_is_relayed();
     test_30031ffb82fa_the_deletion_of_an_mbs_user_service_is_answered_204();
-    test_31c3f919ab43_the_update_of_an_mbs_user_service_is_answered_200_or_204();
+    test_31c3f919ab43_0e3915e0d6a2_26bfac4faf2a_the_update_of_an_mbs_user_service_is_answered_200_or_204();
     test_32848753e289_the_af_retrieves_all_the_status_subscriptions_of_the_nef();
     test_376c8fe1af77_an_error_of_the_mbsf_on_an_mbs_user_service_is_answered_to_the_af();
     test_5b94ec6ed264_the_get_on_the_status_subscriptions_takes_no_body_and_returns_the_array();

@@ -778,12 +778,12 @@ static void test_notification_request(void)
 }
 
 /*
- * Cases 76af33c03e38 and a13fa1f87ec3: the MBSTMGI API is not a relay of the same data types: the NEF takes the tmgiParams of the
+ * Cases 76af33c03e38, a13fa1f87ec3 and 8935e79d2c43: the MBSTMGI API is not a relay of the same data types: the NEF takes the tmgiParams of the
  * TmgiAllocRequest to the Nmbsmf_TMGI allocation (POST /tmgi of the MB-SMF) and the tmgis of the TmgiDeallocRequest to its
  * deallocation (DELETE /tmgi with the tmgi-list query parameter).
  * TS 29.522 V19.7.0 clause 4.4.29.2.3: “If the AF is authorized, the NEF shall convey this MBS TMGI(s) deallocation request to the MB-SMF using the Nmbsmf_TMGI service API as defined in 3GPP TS 29.532 [52].”
  */
-static void test_tmgi_requests(void)
+static void test_8935e79d2c43_tmgi_requests(void)
 {
     ogs_sbi_request_t *request;
     cJSON *doc, *want, *got;
@@ -3925,7 +3925,7 @@ int main(void)
     test_status_subscription_api();
     test_callback_uri();
     test_notification_request();
-    test_tmgi_requests();
+    test_8935e79d2c43_tmgi_requests();
     test_tmgi_response_wrap();
     test_3498352d7264_4bcec909c402_fb96e0b06585_tmgi_checks();
     test_tmgi_area_checks_ad61cc41925d();

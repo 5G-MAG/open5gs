@@ -561,7 +561,7 @@ static void test_7394e3ee48ce_0e96c5e703a4_the_nef_creates_the_session_at_the_mb
  * After the MB-SMF has created the session the NEF answers 201 with the Location of the Individual MBS Session resource it created
  * and the MbsSessionCreateRsp with the mbsSession; the AF is not answered before.
  */
-static void test_2c216e0eecd9_ed8aea406f09_23dfb5caa57c_the_creation_is_answered_201_with_the_location_and_the_session(void)
+static void test_2c216e0eecd9_ed8aea406f09_23dfb5caa57c_04774065c1db_a8849aaf00bf_1dcd175ce298_the_creation_is_answered_201_with_the_location_and_the_session(void)
 {
     nef_res_t *res = NULL;
     char *location = NULL;
@@ -784,7 +784,7 @@ static void test_949c4f0c0412_the_failed_creation_releases_the_context_and_the_t
  * The modification of the session is requested at the MB-SMF with the Nmbsmf_MBSSession API, directly when the NEF did not
  * interact with the PCF, and after the PCF has authorized the new service information when it did.
  */
-static void test_c3c48420cd2e_the_nef_modifies_the_session_at_the_mbsmf(void)
+static void test_c3c48420cd2e_6858392d1b2a_the_nef_modifies_the_session_at_the_mbsmf(void)
 {
     nef_res_t *res = NULL;
     static const char patch[] = "[{\"op\":\"replace\",\"path\":\"/serviceType\",\"value\":\"BROADCAST\"}]";
@@ -930,7 +930,7 @@ static void test_2c1a7ac00340_the_activity_status_of_a_multicast_session_is_modi
  * only partially accepted (the MB-SMF reduced it) it answers 200 with the reduced area within the MbsSessionUpdateResp, and 204
  * where the area was fully accepted or the AF did not negotiate the feature.
  */
-static void test_c72bc0256457_the_update_is_answered_204_or_200_with_the_reduced_area(void)
+static void test_c72bc0256457_396ce0c22945_f974542cc7e5_67b1ad703075_the_update_is_answered_204_or_200_with_the_reduced_area(void)
 {
     nef_res_t *res = NULL;
     static const char patch[] = "[{\"op\":\"replace\",\"path\":\"/mbsServiceArea\",\"value\":{\"taiList\":"
@@ -998,7 +998,7 @@ static void test_fd59ec1a9ec9_the_partly_accepted_area_is_answered_200_with_the_
  * When the NEF interacted with the PCF at the creation, a deletion request makes the NEF delete the MBS Application Session Context
  * at the PCF, and then request the deletion of the MBS session at the MB-SMF.
  */
-static void test_63f6979fb23a_the_deletion_removes_the_context_at_the_pcf_and_then_the_session_at_the_mbsmf(void)
+static void test_63f6979fb23a_000db90ce496_the_deletion_removes_the_context_at_the_pcf_and_then_the_session_at_the_mbsmf(void)
 {
     nef_res_t *res = NULL;
     char *id = NULL;
@@ -1033,7 +1033,7 @@ static void test_63f6979fb23a_the_deletion_removes_the_context_at_the_pcf_and_th
  * TS 29.522 V19.7.0 clause 4.4.29.3.4: “At the reception of this HTTP DELETE request for MBS session deletion”
  * A deletion request makes the NEF request the deletion of the corresponding MBS session at the MB-SMF.
  */
-static void test_754972f2bf93_the_deletion_removes_the_session_at_the_mbsmf(void)
+static void test_754972f2bf93_69da41556430_the_deletion_removes_the_session_at_the_mbsmf(void)
 {
     nef_res_t *res = NULL;
 
@@ -1071,7 +1071,7 @@ static void test_7debc6d233c1_the_deletion_of_the_context_is_a_delete_on_the_con
  * On success the deletion is answered 204; an error response from the PCF or the MB-SMF is answered to the AF with its status code
  * and the ProblemDetails (the cause the API of the NEF names differently is the API's), and the session stays.
  */
-static void test_b2d8eb8409b0_the_deletion_is_answered_204_and_an_error_is_relayed(void)
+static void test_b2d8eb8409b0_6b457c3bd320_the_deletion_is_answered_204_and_an_error_is_relayed(void)
 {
     nef_res_t *res = NULL;
     char *id = NULL;
@@ -1130,7 +1130,7 @@ static nef_res_t *subscribe(void)
  * On the creation of a subscription the NEF answers 201 with the Location of the 'Individual MBS Session Subscription' resource and
  * the representation of it within the MbsSessionSubsc data structure (the AF's own notification URI is not returned).
  */
-static void test_09e4be7355cd_the_subscription_is_answered_201_with_the_location_and_the_representation(void)
+static void test_09e4be7355cd_7cd8c66a2476_4491b3ace552_6a5d11c4989d_5f5d0380bf1d_the_subscription_is_answered_201_with_the_location_and_the_representation(void)
 {
     nef_res_t *res = NULL;
     char *location = NULL;
@@ -1247,7 +1247,7 @@ static cJSON *first_report(cJSON *doc)
  * to the notification URI the AF gave at the creation of the subscription, and the MB-SMF is answered 204; the notification of a
  * subscription the NEF does not hold, or without the list of events, is not passed on.
  */
-static void test_0052e0874b08_488d5ca1260f_0900b7e75640_the_nef_posts_the_status_notification_to_the_subscribed_af(void)
+static void test_0052e0874b08_488d5ca1260f_0900b7e75640_ca6e74523d43_99dc34a1f76d_f129d31af058_the_nef_posts_the_status_notification_to_the_subscribed_af(void)
 {
     nef_res_t *res = NULL;
     cJSON *doc = NULL;
@@ -1300,7 +1300,7 @@ static void test_300b34c799ce_556a0e8a9af9_the_status_notification_reports_the_s
  * The MbsSessionStatusNotif has the eventList with the MbsSessionEventReportList, whose eventReportList has the reports of the
  * events, each with its eventType.
  */
-static void test_2f35d11b545a_the_notification_has_the_event_list_with_the_event_type_of_each_report(void)
+static void test_2f35d11b545a_411b29d3d7a3_the_notification_has_the_event_list_with_the_event_type_of_each_report(void)
 {
     cJSON *doc = NULL;
 
@@ -1394,7 +1394,7 @@ int main(void)
     test_59f7c7c3bf64_the_pcf_instance_is_selected_among_those_of_the_nrf();
     test_7394e3ee48ce_0e96c5e703a4_the_nef_creates_the_session_at_the_mbsmf();
 
-    test_2c216e0eecd9_ed8aea406f09_23dfb5caa57c_the_creation_is_answered_201_with_the_location_and_the_session();
+    test_2c216e0eecd9_ed8aea406f09_23dfb5caa57c_04774065c1db_a8849aaf00bf_1dcd175ce298_the_creation_is_answered_201_with_the_location_and_the_session();
     test_803b1102745b_the_area_session_id_of_the_mbsmf_is_in_the_created_session();
     test_f1cea8d69269_the_ingress_tunnel_address_of_the_mbsmf_is_in_the_created_session();
     test_822883ab03a0_724535cf35c5_the_event_list_of_the_mbsmf_is_in_the_creation_response();
@@ -1403,25 +1403,25 @@ int main(void)
     test_662903c0caf3_an_error_of_the_pcf_or_the_mbsmf_is_answered_to_the_af();
     test_949c4f0c0412_the_failed_creation_releases_the_context_and_the_tmgi();
 
-    test_c3c48420cd2e_the_nef_modifies_the_session_at_the_mbsmf();
+    test_c3c48420cd2e_6858392d1b2a_the_nef_modifies_the_session_at_the_mbsmf();
     test_346e2d486351_e2ceb4f61562_the_nef_modifies_the_application_session_context_at_the_pcf();
     test_26f5f83298ca_the_modification_of_the_policy_association_is_initiated_by_the_nef();
     test_f087fe965549_the_contact_pcf_indication_is_relayed_to_the_mbsmf();
     test_2c1a7ac00340_the_activity_status_of_a_multicast_session_is_modified_at_the_mbsmf();
-    test_c72bc0256457_the_update_is_answered_204_or_200_with_the_reduced_area();
+    test_c72bc0256457_396ce0c22945_f974542cc7e5_67b1ad703075_the_update_is_answered_204_or_200_with_the_reduced_area();
     test_fd59ec1a9ec9_the_partly_accepted_area_is_answered_200_with_the_update_response();
 
-    test_63f6979fb23a_the_deletion_removes_the_context_at_the_pcf_and_then_the_session_at_the_mbsmf();
-    test_754972f2bf93_the_deletion_removes_the_session_at_the_mbsmf();
+    test_63f6979fb23a_000db90ce496_the_deletion_removes_the_context_at_the_pcf_and_then_the_session_at_the_mbsmf();
+    test_754972f2bf93_69da41556430_the_deletion_removes_the_session_at_the_mbsmf();
     test_7debc6d233c1_the_deletion_of_the_context_is_a_delete_on_the_context_of_the_pcf();
-    test_b2d8eb8409b0_the_deletion_is_answered_204_and_an_error_is_relayed();
+    test_b2d8eb8409b0_6b457c3bd320_the_deletion_is_answered_204_and_an_error_is_relayed();
 
-    test_09e4be7355cd_the_subscription_is_answered_201_with_the_location_and_the_representation();
+    test_09e4be7355cd_7cd8c66a2476_4491b3ace552_6a5d11c4989d_5f5d0380bf1d_the_subscription_is_answered_201_with_the_location_and_the_representation();
     test_db0be086c147_16583bb9d048_the_deletion_of_the_subscription_is_answered_204();
     test_e5e578de90ec_an_error_of_the_mbsmf_on_the_subscription_is_answered_to_the_af();
-    test_0052e0874b08_488d5ca1260f_0900b7e75640_the_nef_posts_the_status_notification_to_the_subscribed_af();
+    test_0052e0874b08_488d5ca1260f_0900b7e75640_ca6e74523d43_99dc34a1f76d_f129d31af058_the_nef_posts_the_status_notification_to_the_subscribed_af();
     test_300b34c799ce_556a0e8a9af9_the_status_notification_reports_the_session_status_to_the_subscribed_af();
-    test_2f35d11b545a_the_notification_has_the_event_list_with_the_event_type_of_each_report();
+    test_2f35d11b545a_411b29d3d7a3_the_notification_has_the_event_list_with_the_event_type_of_each_report();
     test_5f50ee9059e5_the_report_has_the_broadcast_delivery_status();
     test_7cc74584e10a_the_report_keeps_the_time_stamp_of_the_event();
 

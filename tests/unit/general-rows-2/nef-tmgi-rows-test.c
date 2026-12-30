@@ -68,7 +68,7 @@ static cJSON *answer_json(void)
  * not authorized or an area that no single MB-SMF serves, 501 for an attribute of a feature the NEF does not offer, 502 for an
  * answer of the MB-SMF that is no allocation), and nothing goes to the MB-SMF for a request the NEF refuses.
  */
-static void test_eb635097f71c_the_allocate_operation_takes_the_request_and_answers_with_the_response_or_the_refusal(void)
+static void test_eb635097f71c_5633d6b68d99_the_allocate_operation_takes_the_request_and_answers_with_the_response_or_the_refusal(void)
 {
     cJSON *doc = NULL;
 
@@ -259,7 +259,7 @@ static void test_d26ed26f2215_the_refusal_of_an_allocation_has_the_members_of_th
  * with 204, and an answer of the AF that is no success, or a failure of the exchange, leaves the NEF without the record of the
  * TMGIs (the TMGIs have expired once, they are not notified again).
  */
-static void test_4bd366915a35_40d350275718_41c67f04ebe8_7bea9108c653_the_expiry_notification_is_a_post_with_the_expiry_notif_and_the_af_answers_204(void)
+static void test_4bd366915a35_40d350275718_41c67f04ebe8_7bea9108c653_2abee805e92a_the_expiry_notification_is_a_post_with_the_expiry_notif_and_the_af_answers_204(void)
 {
     nef_res_t *rec = NULL;
     ogs_sbi_response_t *response = NULL;
@@ -307,7 +307,7 @@ static void test_4bd366915a35_40d350275718_41c67f04ebe8_7bea9108c653_the_expiry_
  * SupportedFeatures is negotiated, the Uri is the notification URI of the expiry, the WebsockNotifConfig is not accepted without its
  * feature, the ProblemDetails is the body of every refusal.
  */
-static void test_196bee4c8548_the_data_types_re_used_by_the_tmgi_api_are_used_as_the_table_says(void)
+static void test_196bee4c8548_3d3ceb6141a8_the_data_types_re_used_by_the_tmgi_api_are_used_as_the_table_says(void)
 {
     cJSON *doc = NULL, *info = NULL;
 
@@ -350,12 +350,12 @@ int main(void)
         return 2;
     }
 
-    test_eb635097f71c_the_allocate_operation_takes_the_request_and_answers_with_the_response_or_the_refusal();
+    test_eb635097f71c_5633d6b68d99_the_allocate_operation_takes_the_request_and_answers_with_the_response_or_the_refusal();
     test_608f3fc40000_the_api_has_the_two_custom_operations_allocate_and_deallocate_below_its_uri();
     test_458e593f156d_the_tmgi_api_adds_no_protocol_error_of_its_own();
     test_d26ed26f2215_the_refusal_of_an_allocation_has_the_members_of_the_problem_details();
-    test_4bd366915a35_40d350275718_41c67f04ebe8_7bea9108c653_the_expiry_notification_is_a_post_with_the_expiry_notif_and_the_af_answers_204();
-    test_196bee4c8548_the_data_types_re_used_by_the_tmgi_api_are_used_as_the_table_says();
+    test_4bd366915a35_40d350275718_41c67f04ebe8_7bea9108c653_2abee805e92a_the_expiry_notification_is_a_post_with_the_expiry_notif_and_the_af_answers_204();
+    test_196bee4c8548_3d3ceb6141a8_the_data_types_re_used_by_the_tmgi_api_are_used_as_the_table_says();
 
     rows_teardown();
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
