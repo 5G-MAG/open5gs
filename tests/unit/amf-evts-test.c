@@ -1347,6 +1347,35 @@ static void test_the_transferred_context_has_the_drx(void)
     cJSON_Delete(root);
 }
 
+/* RFC 6901 clause 4: an array index is 0, or digits that do not start with 0. The AMF does not cut a number that does not fit in
+ * an int to another index, and it answers 400 to an index that the list has not and 403 to a path that is not an event of it */
+static void test_the_index_of_the_event_list_in_a_patch_is_a_valid_index(void)
+{
+    static const char *const not_in_the_list[] = { "4294967295", "4294967296", "99999999999999999999", "1" };
+    static const char *const not_an_index[] = { "00", "01", "", "1x", "-1" };
+    fake_stream_t *stream;
+    char *id, *event;
+    int i;
+
+    reset();
+    add_ue(SUPI1, 1, CELL(5), NULL);
+    stream = subscribe(request_json(presence_event(true, area_json("area-1", 1, 0), NULL), SUBSCRIBED, CONTINUOUS, NULL));
+    CHECK(stream->status == 201);
+    id = subscription_id(stream);
+    event = presence_event(true, area_json("area-2", 1, 0), NULL);
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(not_in_the_list); i++) {
+        CHECK(modify(id, fmt("[{\"op\":\"replace\",\"path\":\"/eventList/%s\",\"value\":%s}]", not_in_the_list[i], event))
+                ->status == 400);
+        CHECK(modify(id, fmt("[{\"op\":\"remove\",\"path\":\"/eventList/%s\"}]", not_in_the_list[i]))->status == 400);
+    }
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(not_an_index); i++) {
+        CHECK(modify(id, fmt("[{\"op\":\"replace\",\"path\":\"/eventList/%s\",\"value\":%s}]", not_an_index[i], event))
+                ->status == 403);
+        CHECK(modify(id, fmt("[{\"op\":\"remove\",\"path\":\"/eventList/%s\"}]", not_an_index[i]))->status == 403);
+    }
+    CHECK(modify(id, fmt("[{\"op\":\"replace\",\"path\":\"/eventList/0\",\"value\":%s}]", event))->status == 200);
+}
+
 /*
  * The procedures that reveal the location of the UE tell the event exposure of the AMF: the registration, the release of
  * the NG connection and its re-establishment, and the removal of the UE context.
@@ -1697,6 +1726,7 @@ int main(void)
     test_796bb3472840_the_unsubscription_ends_the_notifications();
     test_839e599f4fa3_a_move_between_cells_of_the_ng_ran_node();
     test_the_transferred_context_has_the_drx();
+    test_the_index_of_the_event_list_in_a_patch_is_a_valid_index();
     test_935f09030f9e_the_procedures_that_reveal_the_location_are_evaluated();
     test_the_location_of_the_ue_context_release_complete_is_the_location_of_the_ue();
     test_df7fdd4acc3f_a_one_time_subscription_ends_with_its_report();

@@ -1259,8 +1259,7 @@ int amf_namf_evts_handle_subscribe(ogs_sbi_stream_t *stream, ogs_sbi_message_t *
 static bool evts_event_path(const char *path, bool *append, int *index)
 {
     static const char prefix[] = "/eventList/";
-    char *end = NULL;
-    long n;
+    int n;
 
     *append = false;
     *index = 0;
@@ -1271,10 +1270,17 @@ static bool evts_event_path(const char *path, bool *append, int *index)
         *append = true;
         return true;
     }
-    n = strtol(path, &end, 10);
-    if (end == path || *end || n < 0)
+    /* a long that is cut to an int would make 4294967295 the end of the list (-1) and 4294967296 the first event */
+    n = ogs_sbi_json_array_index(path, INT_MAX);
+    if (n < 0) {
+        /* digits that are too many for an int are an index that the list does not have */
+        if (*path >= '1' && *path <= '9' && !path[strspn(path, "0123456789")]) {
+            *index = INT_MAX;
+            return true;
+        }
         return false;
-    *index = (int)n;
+    }
+    *index = n;
     return true;
 }
 

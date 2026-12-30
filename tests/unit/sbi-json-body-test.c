@@ -86,6 +86,9 @@ static void test_json_patch(void)
     CHECK(is_refused("{\"op\":\"remove\",\"path\":\"/a/b/2\"}"));
     CHECK(is_refused("{\"op\":\"add\",\"path\":\"/a/b/3\",\"value\":1}"));
     CHECK(is_refused("{\"op\":\"add\",\"path\":\"/x/y\",\"value\":1}"));
+    CHECK(gives("[{\"op\":\"add\",\"path\":\"/a/b/1\",\"value\":{}},{\"op\":\"add\",\"path\":\"/a/b/01/c\",\"value\":1},"
+                "{\"op\":\"add\",\"path\":\"/a/b/1x/c\",\"value\":1},{\"op\":\"add\",\"path\":\"/a/b/4294967297/c\",\"value\":1},"
+                "{\"op\":\"add\",\"path\":\"/a/b/1/d\",\"value\":1}]", "{\"a\":{\"b\":[1,{\"d\":1},2]},\"c/d\":\"x\"}"));
     CHECK(is_refused("{\"op\":\"add\",\"path\":\"/a\"}"));
     CHECK(is_refused("{\"op\":\"remove\",\"path\":\"\"}"));
     CHECK(is_refused("{\"op\":\"test\",\"path\":\"/c~1d\",\"value\":\"z\"}"));

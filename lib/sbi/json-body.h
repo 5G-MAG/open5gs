@@ -45,6 +45,9 @@ void ogs_sbi_json_set(cJSON *object, const char *name, cJSON *item);
 /* RFC 7396 JSON Merge Patch of an object */
 void ogs_sbi_json_merge_patch(cJSON *target, const cJSON *patch);
 
+/* RFC 6901: the index, from 0 to max, that a reference token is in an array; -1 if it is not one */
+int ogs_sbi_json_array_index(const char *token, int max);
+
 /*
  * One operation of an RFC 6902 JSON Patch on a document. NULL if it was done; otherwise the reason why it was not, and the document is as it was.
  */
