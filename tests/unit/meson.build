@@ -626,6 +626,21 @@ smf_mbs_nmbsmf_rows2_unit_exe = executable('smf-mbs-nmbsmf-rows2',
 
 test('smf-mbs-nmbsmf-rows2', smf_mbs_nmbsmf_rows2_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_routed_unit_exe = executable('smf-mbs-routed',
+    sources : files('smf-mbs-routed-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_pfcp_xact_local_create',
+                 '-Wl,--wrap=ogs_pfcp_xact_update_tx',
+                 '-Wl,--wrap=ogs_pfcp_xact_commit',
+                 '-Wl,--wrap=smf_mbs_nrf_session_created',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client',
+                 '-Wl,--wrap=ogs_sbi_discover_and_send'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-routed', smf_mbs_routed_unit_exe, is_parallel : false, suite: 'unit')
+
 nef_unit_exe = executable('nef',
     sources : files('nef-test.c'),
     include_directories : include_directories('../../src/nef'),
