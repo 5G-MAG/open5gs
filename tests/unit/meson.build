@@ -493,6 +493,14 @@ smf_vn_group_unit_exe = executable('smf-vn-group',
 
 test('smf-vn-group', smf_vn_group_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_dhcp4_client_unit_exe = executable('smf-dhcp4-client',
+    sources : files('smf-dhcp4-client-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-dhcp4-client', smf_dhcp4_client_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_dhcp6_relay_unit_exe = executable('smf-dhcp6-relay',
     sources : files('smf-dhcp6-relay-test.c'),
     include_directories : include_directories('../../src/smf'),

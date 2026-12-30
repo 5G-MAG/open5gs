@@ -1,0 +1,994 @@
+/*
+ * Unit test of case e71bbbc6b1be: the DHCPv4 client function of the SMF (src/smf/dhcp4-client.c). The SMF is the DHCPv4 client of an
+ * external DHCPv4 server for the IPv4 address of a PDU session. A fake DHCPv4 server on a loopback socket answers it.
+ *
+ * TS 29.561 V19.7.0 clause 10.2.2: “The request for IPv4 address and/or configuration parameters from the UE may trigger the SMF or SMF+PGW-C acting as a DHCPv4 client to request the IPv4 address and/or configuration parameters from an external DHCPv4 server and deliver them to the UE.”
+ * TS 29.561 V19.7.0 clause 10.2.2: “The DHCPv4 functions in the SMF or SMF+PGW-C, the UE and the external DHCPv4 server shall be compliant to IETF RFC 2131 [18], IETF RFC 1542 [19] and IETF RFC 4039 [20].”
+ * TS 29.561 V19.7.0 clause 10.2.2: “1) The DHCPv4 client function in the SMF or SMF+PGW-C sends a DHCPDISCOVER as an IP limited broadcast message, i.e. the destination address 255.255.255.255, towards the external DN. If the SMF or SMF+PGW-C has the DHCPv4 server IP addresses configured for the DNN, the DHCPDISCOVER shall be send as unicast (or even multicast) to the external DHCPv4 servers.”
+ * TS 29.561 V19.7.0 clause 10.2.2: “2) Upon receiving the DHCPDISCOVER request message, the external DHCPv4 servers reply by sending a DHCPOFFER message including an offered IP address. Several DHCPOFFER messages may be received by the SMF or SMF+PGW-C if multiple DHCPv4 servers respond to the DHCPDISCOVER.”
+ * TS 29.561 V19.7.0 clause 10.2.2: “3) The DHCPv4 client function in the SMF or SMF+PGW-C processes the messages and sends a DHCPREQUEST towards the selected external DHCPv4 server.”
+ * TS 29.561 V19.7.0 clause 10.2.2: “NOTE: If the optimized signalling (Rapid Commit Option) is used as per IETF RFC 4039 [20], the messages 2-3 can be eliminated.”
+ * TS 29.561 V19.7.0 clause 10.2.2: “4) Upon receiving the DHCPREQUEST message, the selected external DHCPv4 server acknowledges the address allocation by sending a DHCPACK containing the lease period (T1), the time-out time (T2) and the configuration information requested in DHCPREQUEST. The SMF or SMF+PGW-C stores the allocated IPv4 address, the lease timers and the configuration parameters. The SMF or SMF+PGW-C shall further deliver the IPv4 address and the configuration parameters to the UE by SM NAS message.”
+ *
+ * Runs on its own with `meson test smf-dhcp4-client`.
+ */
+
+#include <unistd.h>
+#include <poll.h>
+
+#include "ogs-core.h"
+#include "ogs-app.h"
+#include "ogs-pfcp.h"
+#include "ogs-gtp.h"
+#include "ogs-sbi.h"
+#include "context.h"
+#include "metrics.h"
+#include "dhcp4-client.h"
+
+static int checks, failures;
+
+#define CHECK(cond) do { \
+    checks++; \
+    if (!(cond)) { \
+        failures++; \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+    } \
+} while (0)
+
+static const char *test_config =
+    "logger:\n"
+    "  level: fatal\n"
+    "global:\n"
+    "  max:\n"
+    "    ue: 64\n"
+    "smf:\n"
+    "  sbi:\n"
+    "    server:\n"
+    "      - address: 127.0.0.4\n"
+    "        port: 7777\n"
+    "  pfcp:\n"
+    "    server:\n"
+    "      - address: 127.0.0.4\n"
+    "    client:\n"
+    "      upf:\n"
+    "        - address: 127.0.0.7\n"
+    "  gtpc:\n"
+    "    server:\n"
+    "      - address: 127.0.0.4\n"
+    "  gtpu:\n"
+    "    server:\n"
+    "      - address: 127.0.0.4\n"
+    "  session:\n"
+    "    - subnet: 10.45.0.0/16\n"
+    "      gateway: 10.45.0.1\n"
+    "      dnn: internet\n"
+    "  dns:\n"
+    "    - 8.8.8.8\n";
+
+static int smf_context_setup(void)
+{
+    char dir[] = "/tmp/smf-dhcp4-client-test-XXXXXX";
+    char path[64];
+    FILE *fp;
+    const char *argv[] = { "smf-dhcp4-client", "-c", path, NULL };
+
+    if (!mkdtemp(dir)) return OGS_ERROR;
+    snprintf(path, sizeof(path), "%s/smf.yaml", dir);
+    fp = fopen(path, "w");
+    if (!fp) return OGS_ERROR;
+    fputs(test_config, fp);
+    fclose(fp);
+
+    if (ogs_app_initialize(NULL, path, argv) != OGS_OK) return OGS_ERROR;
+    unlink(path);
+    rmdir(dir);
+
+    if (ogs_app_parse_local_conf("smf") != OGS_OK) return OGS_ERROR;
+    smf_metrics_init();
+    ogs_gtp_context_init(ogs_app()->pool.nf * OGS_MAX_NUM_OF_GTPU_RESOURCE);
+    ogs_pfcp_context_init();
+    ogs_sbi_context_init(OpenAPI_nf_type_SMF);
+    smf_context_init();
+    if (ogs_gtp_context_parse_config("smf", "upf") != OGS_OK) return OGS_ERROR;
+    if (ogs_pfcp_context_parse_config("smf", "upf") != OGS_OK) return OGS_ERROR;
+    if (ogs_sbi_context_parse_config("smf", "nrf", "scp") != OGS_OK) return OGS_ERROR;
+    if (smf_context_parse_config() != OGS_OK) return OGS_ERROR;
+    if (ogs_pfcp_ue_pool_generate() != OGS_OK) return OGS_ERROR;
+    return OGS_OK;
+}
+
+static int ue_counter;
+
+static smf_sess_t *make_session(const char *dnn, uint8_t type)
+{
+    char supi[32];
+    smf_ue_t *ue = NULL;
+    smf_sess_t *sess = NULL;
+
+    snprintf(supi, sizeof(supi), "imsi-00101%010d", ++ue_counter);
+    ue = smf_ue_add_by_supi(supi);
+    ogs_assert(ue);
+    sess = smf_sess_add_by_psi(ue, 5);
+    ogs_assert(sess);
+    sess->session.name = ogs_strdup(dnn);
+    sess->session.session_type = type;
+    return sess;
+}
+
+/* ---- what the fake server and the captures know, written independently of the code under test ------------------------------ */
+
+#define SERVER_PORT 54767
+#define CLIENT_PORT 54768
+
+static const uint8_t cookie[4] = { 99, 130, 83, 99 };
+#define SERVER_ID 0xc0000201u /* 192.0.2.1 as the server identifier option carries it (host order here) */
+
+static uint32_t be32(uint32_t host)
+{
+    return htonl(host);
+}
+
+/* the option with the code in the options of a message; NULL if absent */
+static const uint8_t *opt_find(const uint8_t *msg, size_t len, uint8_t code, int *olen)
+{
+    size_t i = 240;
+
+    while (i < len) {
+        uint8_t c = msg[i++];
+
+        if (c == 0)
+            continue;
+        if (c == 255)
+            return NULL;
+        if (i >= len)
+            return NULL;
+        {
+            uint8_t l = msg[i++];
+
+            if (i + l > len)
+                return NULL;
+            if (c == code) {
+                if (olen)
+                    *olen = l;
+                return msg + i;
+            }
+            i += l;
+        }
+    }
+    return NULL;
+}
+
+static uint32_t rd32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static size_t add(uint8_t *out, size_t n, uint8_t code, const void *data, uint8_t len)
+{
+    out[n++] = code;
+    out[n++] = len;
+    memcpy(out + n, data, len);
+    return n + len;
+}
+
+/* a message of the server (BOOTREPLY) for the request req (xid and hardware address) with the address yiaddr (host order) */
+static struct {
+    uint32_t lease, t1, t2;
+    bool send_lease, send_t1, send_t2, rapid_option;
+    uint32_t server_id; /* host order */
+} reply_opts = { 3600, 0, 0, true, false, false, false, SERVER_ID };
+
+static size_t srv_build(uint8_t *out, uint8_t type, const uint8_t *req, uint32_t yiaddr_host)
+{
+    size_t n = 240;
+    uint32_t v;
+    uint8_t mask[4] = { 255, 255, 255, 0 }, router[4] = { 192, 0, 2, 254 };
+    uint8_t dns[8] = { 192, 0, 2, 53, 192, 0, 2, 54 };
+    uint8_t mtu[2] = { 0x05, 0x78 };
+
+    memset(out, 0, 300);
+    out[0] = 2;
+    out[1] = 1;
+    out[2] = 6;
+    memcpy(out + 4, req + 4, 4);
+    memcpy(out + 10, req + 10, 2);
+    v = be32(yiaddr_host);
+    if (type != 6)
+        memcpy(out + 16, &v, 4);
+    memcpy(out + 28, req + 28, 16);
+    memcpy(out + 236, cookie, 4);
+    out[n++] = 53;
+    out[n++] = 1;
+    out[n++] = type;
+    v = be32(reply_opts.server_id);
+    n = add(out, n, 54, &v, 4);
+    if (type == 6) {
+        out[n++] = 255;
+        return n < 300 ? 300 : n;
+    }
+    if (reply_opts.send_lease) {
+        v = be32(reply_opts.lease);
+        n = add(out, n, 51, &v, 4);
+    }
+    if (reply_opts.send_t1) {
+        v = be32(reply_opts.t1);
+        n = add(out, n, 58, &v, 4);
+    }
+    if (reply_opts.send_t2) {
+        v = be32(reply_opts.t2);
+        n = add(out, n, 59, &v, 4);
+    }
+    n = add(out, n, 1, mask, 4);
+    n = add(out, n, 3, router, 4);
+    n = add(out, n, 6, dns, 8);
+    n = add(out, n, 15, "iptv.example", 12);
+    n = add(out, n, 26, mtu, 2);
+    if (reply_opts.rapid_option) {
+        out[n++] = 80;
+        out[n++] = 0;
+    }
+    out[n++] = 255;
+    return n < 300 ? 300 : n;
+}
+
+/* the requests that reached the fake server or the capture, in order */
+typedef struct {
+    uint8_t buf[600];
+    size_t len;
+    uint8_t type;
+    uint32_t xid;
+    ogs_sockaddr_t to; /* capture only */
+} seen_t;
+
+#define MAX_SEEN 64
+static seen_t seen[MAX_SEEN];
+static int num_seen;
+
+static void seen_reset(void)
+{
+    num_seen = 0;
+    memset(seen, 0, sizeof(seen));
+}
+
+static void seen_add(const uint8_t *msg, size_t len, const ogs_sockaddr_t *to)
+{
+    int l;
+    const uint8_t *t;
+
+    if (num_seen >= MAX_SEEN || len > sizeof(seen[0].buf))
+        return;
+    memcpy(seen[num_seen].buf, msg, len);
+    seen[num_seen].len = len;
+    seen[num_seen].xid = rd32(msg + 4);
+    t = opt_find(msg, len, 53, &l);
+    seen[num_seen].type = t ? t[0] : 0;
+    if (to)
+        memcpy(&seen[num_seen].to, to, sizeof(seen[num_seen].to));
+    num_seen++;
+}
+
+static int count_type(uint8_t type)
+{
+    int i, n = 0;
+
+    for (i = 0; i < num_seen; i++) {
+        if (seen[i].type == type)
+            n++;
+    }
+    return n;
+}
+
+static seen_t *last_of(uint8_t type)
+{
+    int i;
+
+    for (i = num_seen - 1; i >= 0; i--) {
+        if (seen[i].type == type)
+            return &seen[i];
+    }
+    return NULL;
+}
+
+/* the capture of the way to the servers */
+static int capture_send(const ogs_sockaddr_t *to, const uint8_t *msg, size_t len)
+{
+    seen_add(msg, len, to);
+    return OGS_OK;
+}
+
+static void use_capture(void)
+{
+    smf_dhcp4_ops_t ops;
+
+    memset(&ops, 0, sizeof(ops));
+    ops.send = capture_send;
+    smf_dhcp4_set_ops(&ops);
+}
+
+/* ---- the fake DHCPv4 server on a loopback socket --------------------------------------------------------------------------- */
+
+static ogs_sock_t *srv_sock;
+static ogs_sockaddr_t srv_from;
+static struct {
+    bool silent;
+    bool rapid; /* a DISCOVER with the Rapid Commit option is answered by a DHCPACK */
+    int nak_requests; /* the next requests that are answered by a DHCPNAK */
+    uint32_t offer_ip; /* host order */
+} srv = { false, false, 0, 0xc0000264u }; /* 192.0.2.100 */
+
+static void srv_service(void)
+{
+    uint8_t buf[1500], rep[600];
+    ogs_sockaddr_t from;
+    ssize_t got;
+    int l;
+    const uint8_t *t;
+    size_t n;
+
+    if (!srv_sock)
+        return;
+    for (;;) {
+        memset(&from, 0, sizeof(from));
+        got = ogs_recvfrom(srv_sock->fd, buf, sizeof(buf), MSG_DONTWAIT, &from);
+        if (got <= 0)
+            return;
+        seen_add(buf, got, NULL);
+        if (srv.silent)
+            continue;
+        t = opt_find(buf, got, 53, &l);
+        if (!t)
+            continue;
+        if (t[0] == 1) {
+            if (srv.rapid && opt_find(buf, got, 80, NULL)) {
+                bool saved = reply_opts.rapid_option;
+
+                reply_opts.rapid_option = true;
+                n = srv_build(rep, 5, buf, srv.offer_ip);
+                reply_opts.rapid_option = saved;
+            } else {
+                n = srv_build(rep, 2, buf, srv.offer_ip);
+            }
+        } else if (t[0] == 3) {
+            if (srv.nak_requests > 0) {
+                srv.nak_requests--;
+                n = srv_build(rep, 6, buf, 0);
+            } else {
+                const uint8_t *ip = opt_find(buf, got, 50, NULL);
+
+                n = srv_build(rep, 5, buf, ip ? rd32(ip) : srv.offer_ip);
+            }
+        } else {
+            continue;
+        }
+        ogs_sendto(srv_sock->fd, rep, n, 0, &from);
+    }
+}
+
+static int srv_open(void)
+{
+    ogs_sockaddr_t *a = NULL;
+
+    if (ogs_getaddrinfo(&a, AF_INET, "127.0.0.1", SERVER_PORT, AI_PASSIVE) != OGS_OK || !a)
+        return OGS_ERROR;
+    srv_sock = ogs_udp_server(a, NULL);
+    ogs_freeaddrinfo(a);
+    return srv_sock ? OGS_OK : OGS_ERROR;
+}
+
+static void srv_close(void)
+{
+    if (srv_sock)
+        ogs_sock_destroy(srv_sock);
+    srv_sock = NULL;
+}
+
+/* run the event loop of the client and the fake server until pred() or the time is up */
+static void pump(bool (*pred)(void), int ms)
+{
+    ogs_time_t end = ogs_get_monotonic_time() + ogs_time_from_msec(ms);
+
+    while ((!pred || !pred()) && ogs_get_monotonic_time() < end) {
+        srv_service();
+        ogs_pollset_poll(ogs_app()->pollset, ogs_time_from_msec(5));
+        ogs_timer_mgr_expire(ogs_app()->timer_mgr);
+    }
+}
+
+static int done_calls, done_result;
+static smf_sess_t *done_sess;
+static void *done_arg_seen;
+
+static void done_cb(smf_sess_t *sess, int result, void *arg)
+{
+    done_calls++;
+    done_result = result;
+    done_sess = sess;
+    done_arg_seen = arg;
+}
+
+static bool is_done(void)
+{
+    return done_calls > 0;
+}
+
+static void done_reset(void)
+{
+    done_calls = 0;
+    done_result = -99;
+    done_sess = NULL;
+    done_arg_seen = NULL;
+}
+
+static void configure(void)
+{
+    const char *one[] = { "127.0.0.1" };
+
+    smf_dhcp4_reset();
+    smf_dhcp4_config_local("127.0.0.1", CLIENT_PORT);
+    CHECK(smf_dhcp4_config_dnn("iptv", one, 1, SERVER_PORT, false, 60, 2) == OGS_OK);
+    CHECK(smf_dhcp4_config_dnn("bcast", NULL, 0, 0, false, 60, 2) == OGS_OK);
+    CHECK(smf_dhcp4_config_dnn("rapid", one, 1, SERVER_PORT, true, 60, 2) == OGS_OK);
+    smf_dhcp4_set_second(ogs_time_from_msec(10));
+    reply_opts.send_lease = true;
+    reply_opts.lease = 3600;
+    reply_opts.send_t1 = reply_opts.send_t2 = false;
+    reply_opts.rapid_option = false;
+    reply_opts.server_id = SERVER_ID;
+    srv.silent = false;
+    srv.rapid = false;
+    srv.nak_requests = 0;
+    srv.offer_ip = 0xc0000264u;
+    seen_reset();
+    done_reset();
+}
+
+static void end_all(smf_sess_t *sess)
+{
+    smf_dhcp4_sess_end(sess);
+    smf_dhcp4_set_ops(NULL);
+}
+
+/* ---- the tests ------------------------------------------------------------------------------------------------------------------ */
+
+static void test_e71bbbc6b1be_a_pdu_session_takes_its_address_from_dhcpv4_when_its_dnn_has_a_server(void)
+{
+    smf_sess_t *a, *b, *c, *d, *e;
+
+    configure();
+    a = make_session("iptv", OGS_PDU_SESSION_TYPE_IPV4);
+    b = make_session("iptv", OGS_PDU_SESSION_TYPE_IPV4V6);
+    c = make_session("iptv", OGS_PDU_SESSION_TYPE_IPV6);
+    d = make_session("internet", OGS_PDU_SESSION_TYPE_IPV4);
+    e = make_session("iptv", OGS_PDU_SESSION_TYPE_IPV4);
+
+    CHECK(smf_dhcp4_sess_wants_address(a));
+    CHECK(smf_dhcp4_sess_wants_address(b));
+    /* an IPv6 PDU session has no IPv4 address, a DNN without smf.dhcp4 uses the pool of the SMF */
+    CHECK(!smf_dhcp4_sess_wants_address(c));
+    CHECK(!smf_dhcp4_sess_wants_address(d));
+    /* the address that the subscription gives is the address of the PDU session */
+    e->session.ue_ip.addr = be32(0x0a2d0007);
+    CHECK(!smf_dhcp4_sess_wants_address(e));
+    CHECK(smf_dhcp4_dnn_configured("iptv"));
+    CHECK(smf_dhcp4_dnn_configured("IPTV"));
+    CHECK(!smf_dhcp4_dnn_configured("internet"));
+    CHECK(!smf_dhcp4_dnn_configured(NULL));
+}
+
+static void test_e71bbbc6b1be_the_dhcpdiscover_is_a_bootrequest_with_the_options_of_rfc_2131(void)
+{
+    smf_dhcp4_build_t b;
+    uint8_t out[400];
+    int n, l;
+    const uint8_t *o;
+
+    memset(&b, 0, sizeof(b));
+    b.type = 1;
+    b.xid = 0x11223344;
+    b.flags = 0x8000;
+    b.chaddr[0] = 0x02;
+    b.chaddr[5] = 0x99;
+    b.parameter_request_list = true;
+    n = smf_dhcp4_build(out, sizeof(out), &b);
+    /* at least 300 octets (RFC 1542), the fixed header of 236 octets and the magic cookie */
+    CHECK(n >= 300);
+    CHECK(out[0] == 1 && out[1] == 1 && out[2] == 6 && out[3] == 0);
+    CHECK(out[4] == 0x11 && out[5] == 0x22 && out[6] == 0x33 && out[7] == 0x44);
+    CHECK(out[10] == 0x80 && out[11] == 0x00);
+    CHECK(rd32(out + 12) == 0 && rd32(out + 16) == 0 && rd32(out + 20) == 0 && rd32(out + 24) == 0);
+    CHECK(out[28] == 0x02 && out[33] == 0x99);
+    CHECK(memcmp(out + 236, cookie, 4) == 0);
+    o = opt_find(out, n, 53, &l);
+    CHECK(o && l == 1 && o[0] == 1);
+    /* the client identifier is the hardware type and the hardware address */
+    o = opt_find(out, n, 61, &l);
+    CHECK(o && l == 7 && o[0] == 1 && o[1] == 0x02 && o[6] == 0x99);
+    o = opt_find(out, n, 55, &l);
+    CHECK(o && l >= 2);
+    CHECK(opt_find(out, n, 50, NULL) == NULL);
+    CHECK(opt_find(out, n, 54, NULL) == NULL);
+    CHECK(opt_find(out, n, 80, NULL) == NULL);
+
+    /* a DHCPREQUEST that selects an offer has the server identifier and the requested address, and ciaddr 0 */
+    b.type = 3;
+    b.requested_ip = be32(0xc0000264u);
+    b.server_id = be32(SERVER_ID);
+    b.rapid_commit = true;
+    n = smf_dhcp4_build(out, sizeof(out), &b);
+    o = opt_find(out, n, 50, &l);
+    CHECK(o && l == 4 && rd32(o) == 0xc0000264u);
+    o = opt_find(out, n, 54, &l);
+    CHECK(o && l == 4 && rd32(o) == SERVER_ID);
+    CHECK(opt_find(out, n, 80, &l) != NULL && l == 0);
+    CHECK(rd32(out + 12) == 0);
+
+    /* the buffer has to hold the 300 octets */
+    CHECK(smf_dhcp4_build(out, 299, &b) == -1);
+    CHECK(smf_dhcp4_build(out, 300, &b) == 300);
+}
+
+static void test_e71bbbc6b1be_the_dhcp_options_of_a_server_message_are_read_with_their_limits(void)
+{
+    uint8_t rep[600], req[300];
+    smf_dhcp4_msg_t m;
+    size_t n;
+    smf_dhcp4_build_t b;
+
+    memset(&b, 0, sizeof(b));
+    b.type = 1;
+    b.xid = 0xa1b2c3d4;
+    b.chaddr[0] = 0x02;
+    b.chaddr[1] = 7;
+    smf_dhcp4_build(req, sizeof(req), &b);
+    reply_opts.send_t1 = reply_opts.send_t2 = true;
+    reply_opts.t1 = 1800;
+    reply_opts.t2 = 3150;
+    reply_opts.lease = 3600;
+    n = srv_build(rep, 5, req, 0xc0000264u);
+
+    CHECK(smf_dhcp4_parse(rep, n, &m) == OGS_OK);
+    CHECK(m.op == 2 && m.type == 5 && m.xid == 0xa1b2c3d4);
+    CHECK(m.yiaddr == be32(0xc0000264u));
+    CHECK(m.has_server_id && m.server_id == be32(SERVER_ID));
+    CHECK(m.has_lease_time && m.lease_time == 3600);
+    CHECK(m.has_t1 && m.t1 == 1800 && m.has_t2 && m.t2 == 3150);
+    CHECK(m.subnet_mask == be32(0xffffff00u) && m.router == be32(0xc00002feu));
+    CHECK(m.num_dns == 2 && m.dns[0] == be32(0xc0000235u) && m.dns[1] == be32(0xc0000236u));
+    CHECK(m.mtu == 1400);
+    CHECK(strcmp(m.domain, "iptv.example") == 0);
+    CHECK(m.chaddr[0] == 0x02 && m.chaddr[1] == 7);
+
+    /* not a DHCP message: too short, wrong magic cookie, an option that runs past the end of the message */
+    CHECK(smf_dhcp4_parse(rep, 239, &m) == OGS_ERROR);
+    rep[236] ^= 1;
+    CHECK(smf_dhcp4_parse(rep, n, &m) == OGS_ERROR);
+    rep[236] ^= 1;
+    memcpy(rep + 240, "\x35\x01\x05\x33\x09\x01", 6);
+    CHECK(smf_dhcp4_parse(rep, 246, &m) == OGS_ERROR);
+    CHECK(smf_dhcp4_parse(NULL, 300, &m) == OGS_ERROR);
+
+    /* the options continue in the file field when the option overload says so (the options field of RFC 2131 is overloaded) */
+    memset(rep + 240, 0, 40);
+    memcpy(rep + 240, "\x35\x01\x05\x34\x01\x01\xff", 7);
+    memcpy(rep + 108, "\x33\x04\x00\x00\x02\x58\xff", 7);
+    CHECK(smf_dhcp4_parse(rep, 300, &m) == OGS_OK);
+    CHECK(m.type == 5 && m.has_lease_time && m.lease_time == 600);
+    /* and the same in the sname field */
+    memset(rep + 108, 0, 7);
+    memcpy(rep + 240, "\x35\x01\x05\x34\x01\x02\xff", 7);
+    memcpy(rep + 44, "\x33\x04\x00\x00\x01\x2c\xff", 7);
+    CHECK(smf_dhcp4_parse(rep, 300, &m) == OGS_OK);
+    CHECK(m.has_lease_time && m.lease_time == 300);
+}
+
+static void test_e71bbbc6b1be_discover_offer_request_ack_with_the_configured_server(void)
+{
+    smf_sess_t *sess;
+    seen_t *d, *r;
+    const smf_dhcp4_params_t *p;
+    const uint8_t *o;
+    int l;
+
+    configure();
+    sess = make_session("iptv", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(srv_open() == OGS_OK);
+    CHECK(smf_dhcp4_open() == OGS_OK);
+
+    CHECK(smf_dhcp4_acquire(sess, done_cb, (void *)0x77) == OGS_OK);
+    pump(is_done, 3000);
+
+    /* DHCPDISCOVER, then DHCPREQUEST: the server saw exactly these two */
+    CHECK(num_seen == 2);
+    CHECK(count_type(1) == 1 && count_type(3) == 1);
+    d = last_of(1);
+    r = last_of(3);
+    CHECK(d && r);
+    if (d && r) {
+        /* the DHCPDISCOVER goes unicast to the configured server and asks for the parameters; no Rapid Commit option */
+        CHECK(d->buf[0] == 1);
+        CHECK(opt_find(d->buf, d->len, 55, NULL) != NULL);
+        CHECK(opt_find(d->buf, d->len, 80, NULL) == NULL);
+        CHECK(opt_find(d->buf, d->len, 50, NULL) == NULL);
+        /* the client of the exchange has one hardware address and the DHCPREQUEST has its transaction id */
+        CHECK(r->xid == d->xid);
+        CHECK(memcmp(r->buf + 28, d->buf + 28, 6) == 0);
+        CHECK((d->buf[28] & 0x03) == 0x02);
+        /* the DHCPREQUEST selects the offer of the server: the server identifier and the requested address, ciaddr 0 */
+        o = opt_find(r->buf, r->len, 54, &l);
+        CHECK(o && l == 4 && rd32(o) == SERVER_ID);
+        o = opt_find(r->buf, r->len, 50, &l);
+        CHECK(o && l == 4 && rd32(o) == 0xc0000264u);
+        CHECK(rd32(r->buf + 12) == 0);
+    }
+
+    CHECK(done_calls == 1);
+    CHECK(done_result == OGS_OK);
+    CHECK(done_sess == sess);
+    CHECK(done_arg_seen == (void *)0x77);
+    p = smf_dhcp4_get_params(sess);
+    CHECK(p != NULL);
+    if (p) {
+        /* the DHCPACK has the lease time; T1 and T2 are half and 7/8 of it when the server does not give them */
+        CHECK(p->addr == be32(0xc0000264u));
+        CHECK(p->lease_time == 3600 && p->t1 == 1800 && p->t2 == 3150);
+        CHECK(p->subnet_mask == be32(0xffffff00u) && p->router == be32(0xc00002feu));
+        CHECK(p->num_dns == 2 && p->dns[0] == be32(0xc0000235u) && p->dns[1] == be32(0xc0000236u));
+        CHECK(p->mtu == 1400 && strcmp(p->domain, "iptv.example") == 0);
+    }
+    end_all(sess);
+    smf_dhcp4_close();
+    srv_close();
+}
+
+static void test_e71bbbc6b1be_without_a_server_address_the_dhcpdiscover_is_a_limited_broadcast(void)
+{
+    smf_sess_t *sess;
+    uint8_t rep[600];
+    seen_t *d, *r;
+    size_t n;
+
+    configure();
+    use_capture();
+    sess = make_session("bcast", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    CHECK(num_seen == 1 && seen[0].type == 1);
+    d = &seen[0];
+    /* 255.255.255.255, port 67 */
+    CHECK(d->to.ogs_sa_family == AF_INET);
+    CHECK(d->to.sin.sin_addr.s_addr == 0xffffffffu);
+    CHECK(ntohs(d->to.sin.sin_port) == 67);
+    /* the broadcast flag: the SMF has no address of the DN to be answered at */
+    CHECK(d->buf[10] == 0x80);
+
+    /* an offer of any server is taken; the DHCPREQUEST is a broadcast too, with the server identifier, so that the servers whose offers were not taken know */
+    n = srv_build(rep, 2, d->buf, 0xc0000264u);
+    {
+        ogs_sockaddr_t from;
+
+        memset(&from, 0, sizeof(from));
+        from.sin.sin_family = AF_INET;
+        from.sin.sin_addr.s_addr = be32(0xc0000201u);
+        from.sin.sin_port = htons(67);
+        CHECK(smf_dhcp4_from_server(rep, n, &from) == OGS_OK);
+        r = last_of(3);
+        CHECK(r != NULL);
+        if (r) {
+            const uint8_t *o = opt_find(r->buf, r->len, 54, NULL);
+
+            CHECK(r->to.sin.sin_addr.s_addr == 0xffffffffu);
+            CHECK(o && rd32(o) == SERVER_ID);
+            n = srv_build(rep, 5, r->buf, 0xc0000264u);
+            CHECK(smf_dhcp4_from_server(rep, n, &from) == OGS_OK);
+        }
+    }
+    CHECK(done_calls == 1 && done_result == OGS_OK);
+    CHECK(smf_dhcp4_get_params(sess) && smf_dhcp4_get_params(sess)->addr == be32(0xc0000264u));
+    end_all(sess);
+}
+
+static void test_e71bbbc6b1be_the_first_offer_is_taken_and_the_request_goes_to_that_server(void)
+{
+    smf_sess_t *sess;
+    uint8_t rep[600], rep2[600];
+    size_t n, n2;
+    ogs_sockaddr_t from1, from2;
+
+    configure();
+    use_capture();
+    sess = make_session("bcast", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    memset(&from1, 0, sizeof(from1));
+    from1.sin.sin_family = AF_INET;
+    from1.sin.sin_addr.s_addr = be32(0xc0000201u);
+    from1.sin.sin_port = htons(67);
+    from2 = from1;
+    from2.sin.sin_addr.s_addr = be32(0xc0000202u);
+
+    /* two servers answer the DHCPDISCOVER */
+    n = srv_build(rep, 2, seen[0].buf, 0xc0000264u);
+    reply_opts.server_id = 0xc0000202u;
+    n2 = srv_build(rep2, 2, seen[0].buf, 0xc0000265u);
+    reply_opts.server_id = SERVER_ID;
+    CHECK(smf_dhcp4_from_server(rep, n, &from1) == OGS_OK);
+    smf_dhcp4_from_server(rep2, n2, &from2);
+    /* one DHCPREQUEST, for the address and the server of the first offer */
+    CHECK(count_type(3) == 1);
+    {
+        seen_t *r = last_of(3);
+        const uint8_t *o;
+
+        CHECK(r != NULL);
+        if (r) {
+            o = opt_find(r->buf, r->len, 50, NULL);
+            CHECK(o && rd32(o) == 0xc0000264u);
+            o = opt_find(r->buf, r->len, 54, NULL);
+            CHECK(o && rd32(o) == SERVER_ID);
+        }
+    }
+    CHECK(done_calls == 0);
+    end_all(sess);
+}
+
+static void test_e71bbbc6b1be_rapid_commit_answers_the_dhcpdiscover_with_the_dhcpack(void)
+{
+    smf_sess_t *sess;
+    const uint8_t *o;
+    int l;
+    uint8_t rep[600];
+    size_t n;
+    ogs_sockaddr_t from;
+
+    configure();
+    CHECK(smf_dhcp4_rapid_commit("rapid"));
+    CHECK(!smf_dhcp4_rapid_commit("iptv"));
+    srv.rapid = true;
+    sess = make_session("rapid", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(srv_open() == OGS_OK);
+    CHECK(smf_dhcp4_open() == OGS_OK);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    pump(is_done, 3000);
+
+    /* RFC 4039: the DHCPDISCOVER has the Rapid Commit option; the DHCPACK of the server ends the exchange (the messages 2 and 3 are eliminated) */
+    CHECK(num_seen == 1 && seen[0].type == 1);
+    o = opt_find(seen[0].buf, seen[0].len, 80, &l);
+    CHECK(o != NULL && l == 0);
+    CHECK(done_calls == 1 && done_result == OGS_OK);
+    CHECK(smf_dhcp4_get_params(sess) && smf_dhcp4_get_params(sess)->addr == be32(0xc0000264u));
+    end_all(sess);
+    smf_dhcp4_close();
+    srv_close();
+
+    /* a server that does not support Rapid Commit answers with a DHCPOFFER and the exchange goes on with the DHCPREQUEST */
+    configure();
+    srv.rapid = false;
+    sess = make_session("rapid", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(srv_open() == OGS_OK);
+    CHECK(smf_dhcp4_open() == OGS_OK);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    pump(is_done, 3000);
+    CHECK(count_type(1) == 1 && count_type(3) == 1);
+    CHECK(done_calls == 1 && done_result == OGS_OK);
+    end_all(sess);
+    smf_dhcp4_close();
+    srv_close();
+
+    /* a DHCPACK to a DHCPDISCOVER without the Rapid Commit option is no answer; neither is one without the option in it */
+    configure();
+    use_capture();
+    memset(&from, 0, sizeof(from));
+    from.sin.sin_family = AF_INET;
+    from.sin.sin_addr.s_addr = 0x0100007f;
+    from.sin.sin_port = htons(SERVER_PORT);
+    sess = make_session("iptv", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    reply_opts.rapid_option = true;
+    n = srv_build(rep, 5, seen[0].buf, 0xc0000264u);
+    smf_dhcp4_from_server(rep, n, &from);
+    CHECK(done_calls == 0);
+    end_all(sess);
+
+    configure();
+    use_capture();
+    sess = make_session("rapid", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    reply_opts.rapid_option = false;
+    n = srv_build(rep, 5, seen[0].buf, 0xc0000264u);
+    smf_dhcp4_from_server(rep, n, &from);
+    CHECK(done_calls == 0);
+    end_all(sess);
+}
+
+static void test_e71bbbc6b1be_the_dhcpdiscover_is_retransmitted_and_the_acquisition_fails_without_an_answer(void)
+{
+    smf_sess_t *sess;
+    int i;
+
+    configure();
+    srv.silent = true;
+    sess = make_session("iptv", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(srv_open() == OGS_OK);
+    CHECK(smf_dhcp4_open() == OGS_OK);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    pump(is_done, 5000);
+
+    /* the first transmission and two retransmissions (retries 2), the same transaction id each time */
+    CHECK(count_type(1) == 3);
+    for (i = 1; i < num_seen; i++)
+        CHECK(seen[i].xid == seen[0].xid);
+    CHECK(done_calls == 1 && done_result == OGS_ERROR);
+    /* nothing of the acquisition is left */
+    CHECK(smf_dhcp4_get_params(sess) == NULL);
+    CHECK(sess->dhcp4 == NULL);
+    smf_dhcp4_close();
+    srv_close();
+    smf_dhcp4_set_ops(NULL);
+}
+
+static void test_e71bbbc6b1be_messages_of_another_transaction_client_or_server_are_not_heard(void)
+{
+    smf_sess_t *sess;
+    uint8_t rep[600], bad[600];
+    size_t n;
+    ogs_sockaddr_t from, other;
+
+    configure();
+    use_capture();
+    sess = make_session("iptv", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    memset(&from, 0, sizeof(from));
+    from.sin.sin_family = AF_INET;
+    from.sin.sin_addr.s_addr = 0x0100007f; /* 127.0.0.1, the server of the DNN */
+    from.sin.sin_port = htons(SERVER_PORT);
+    other = from;
+    other.sin.sin_addr.s_addr = 0x0200007f; /* 127.0.0.2 */
+
+    n = srv_build(rep, 2, seen[0].buf, 0xc0000264u);
+    /* an address that is not a server of the DNN */
+    CHECK(smf_dhcp4_from_server(rep, n, &other) == OGS_ERROR);
+    /* another transaction */
+    memcpy(bad, rep, n);
+    bad[7] ^= 0xff;
+    CHECK(smf_dhcp4_from_server(bad, n, &from) == OGS_ERROR);
+    /* another client hardware address */
+    memcpy(bad, rep, n);
+    bad[30] ^= 0xff;
+    CHECK(smf_dhcp4_from_server(bad, n, &from) == OGS_ERROR);
+    /* a BOOTREQUEST is no answer */
+    memcpy(bad, rep, n);
+    bad[0] = 1;
+    CHECK(smf_dhcp4_from_server(bad, n, &from) == OGS_ERROR);
+    /* an offer without an address is not taken */
+    memcpy(bad, rep, n);
+    memset(bad + 16, 0, 4);
+    smf_dhcp4_from_server(bad, n, &from);
+    CHECK(count_type(3) == 0);
+    /* an offer without the server identifier option, and one whose server identifier is 0.0.0.0, neither */
+    memcpy(bad, rep, n);
+    memcpy(bad + 240, "\x35\x01\x02\xff", 4);
+    smf_dhcp4_from_server(bad, n, &from);
+    CHECK(count_type(3) == 0);
+    {
+        uint32_t saved = reply_opts.server_id;
+
+        reply_opts.server_id = 0;
+        n = srv_build(bad, 2, seen[0].buf, 0xc0000264u);
+        reply_opts.server_id = saved;
+        smf_dhcp4_from_server(bad, n, &from);
+    }
+    CHECK(count_type(3) == 0);
+    n = srv_build(rep, 2, seen[0].buf, 0xc0000264u);
+    CHECK(done_calls == 0);
+
+    /* the offer of the server is taken */
+    n = srv_build(rep, 2, seen[0].buf, 0xc0000264u);
+    CHECK(smf_dhcp4_from_server(rep, n, &from) == OGS_OK);
+    CHECK(count_type(3) == 1);
+    /* a DHCPACK without the lease time is not valid (RFC 2131 table 3) */
+    reply_opts.send_lease = false;
+    n = srv_build(rep, 5, last_of(3)->buf, 0xc0000264u);
+    smf_dhcp4_from_server(rep, n, &from);
+    CHECK(done_calls == 0);
+    /* a DHCPACK for the address 0.0.0.0 neither */
+    reply_opts.send_lease = true;
+    n = srv_build(rep, 5, last_of(3)->buf, 0);
+    smf_dhcp4_from_server(rep, n, &from);
+    CHECK(done_calls == 0);
+    n = srv_build(rep, 5, last_of(3)->buf, 0xc0000264u);
+    CHECK(smf_dhcp4_from_server(rep, n, &from) == OGS_OK);
+    CHECK(done_calls == 1 && done_result == OGS_OK);
+    end_all(sess);
+}
+
+static void test_e71bbbc6b1be_a_dhcpnak_to_the_dhcprequest_restarts_with_a_new_dhcpdiscover(void)
+{
+    smf_sess_t *sess;
+
+    configure();
+    srv.nak_requests = 1;
+    sess = make_session("iptv", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(srv_open() == OGS_OK);
+    CHECK(smf_dhcp4_open() == OGS_OK);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    pump(is_done, 3000);
+
+    /* DISCOVER, REQUEST (NAK), DISCOVER with a new transaction, REQUEST (ACK) */
+    CHECK(count_type(1) == 2 && count_type(3) == 2);
+    CHECK(num_seen == 4);
+    if (num_seen == 4) {
+        CHECK(seen[0].type == 1 && seen[1].type == 3 && seen[2].type == 1 && seen[3].type == 3);
+        CHECK(seen[2].xid != seen[0].xid);
+        CHECK(seen[3].xid == seen[2].xid);
+    }
+    CHECK(done_calls == 1 && done_result == OGS_OK);
+    end_all(sess);
+    smf_dhcp4_close();
+    srv_close();
+
+    /* a server that answers every DHCPREQUEST with a DHCPNAK ends the acquisition in an error */
+    configure();
+    srv.nak_requests = 100;
+    sess = make_session("iptv", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(srv_open() == OGS_OK);
+    CHECK(smf_dhcp4_open() == OGS_OK);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    pump(is_done, 3000);
+    CHECK(done_calls == 1 && done_result == OGS_ERROR);
+    CHECK(sess->dhcp4 == NULL);
+    smf_dhcp4_close();
+    srv_close();
+    smf_dhcp4_set_ops(NULL);
+}
+
+static void test_e71bbbc6b1be_the_end_of_the_session_stops_an_acquisition_in_progress(void)
+{
+    smf_sess_t *sess;
+
+    configure();
+    use_capture();
+    sess = make_session("bcast", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    CHECK(sess->dhcp4 != NULL);
+    smf_dhcp4_sess_end(sess);
+    CHECK(sess->dhcp4 == NULL);
+    /* no retransmission, no answer and no call of the end of the acquisition */
+    seen_reset();
+    {
+        ogs_time_t end = ogs_get_monotonic_time() + ogs_time_from_msec(400);
+
+        while (ogs_get_monotonic_time() < end) {
+            ogs_pollset_poll(ogs_app()->pollset, ogs_time_from_msec(5));
+            ogs_timer_mgr_expire(ogs_app()->timer_mgr);
+        }
+    }
+    CHECK(num_seen == 0);
+    CHECK(done_calls == 0);
+    /* again, and a second end of the session is harmless */
+    smf_dhcp4_sess_end(sess);
+    smf_dhcp4_set_ops(NULL);
+}
+
+int main(int argc, const char *argv[])
+{
+    (void)argc;
+    (void)argv;
+    ogs_core_initialize();
+    if (smf_context_setup() != OGS_OK) {
+        fprintf(stderr, "cannot set up the SMF context\n");
+        return 2;
+    }
+
+    test_e71bbbc6b1be_a_pdu_session_takes_its_address_from_dhcpv4_when_its_dnn_has_a_server();
+    test_e71bbbc6b1be_the_dhcpdiscover_is_a_bootrequest_with_the_options_of_rfc_2131();
+    test_e71bbbc6b1be_the_dhcp_options_of_a_server_message_are_read_with_their_limits();
+    test_e71bbbc6b1be_discover_offer_request_ack_with_the_configured_server();
+    test_e71bbbc6b1be_without_a_server_address_the_dhcpdiscover_is_a_limited_broadcast();
+    test_e71bbbc6b1be_the_first_offer_is_taken_and_the_request_goes_to_that_server();
+    test_e71bbbc6b1be_rapid_commit_answers_the_dhcpdiscover_with_the_dhcpack();
+    test_e71bbbc6b1be_the_dhcpdiscover_is_retransmitted_and_the_acquisition_fails_without_an_answer();
+    test_e71bbbc6b1be_messages_of_another_transaction_client_or_server_are_not_heard();
+    test_e71bbbc6b1be_a_dhcpnak_to_the_dhcprequest_restarts_with_a_new_dhcpdiscover();
+    test_e71bbbc6b1be_the_end_of_the_session_stops_an_acquisition_in_progress();
+
+    printf("%d checks, %d failed\n", checks, failures);
+    return failures ? 1 : 0;
+}

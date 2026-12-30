@@ -762,6 +762,9 @@ typedef struct smf_sess_s {
     ogs_pfcp_ue_ip_t *ipv4;
     ogs_pfcp_ue_ip_t *ipv6;
 
+    /* The lease of the IPv4 address that an external DHCPv4 server gave (TS 29.561 clause 10.2.2), see dhcp4-client.c */
+    struct smf_dhcp4_lease_s *dhcp4;
+
     /* AN Type */
     OpenAPI_access_type_e an_type;
 
