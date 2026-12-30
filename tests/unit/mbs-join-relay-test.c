@@ -175,7 +175,7 @@ static void mbs_join_relay_test1_qos_only_unchanged(abts_case *tc, void *data)
  * or Modify Request List IE at all, and the MBS Session Setup or Modify
  * Request List IE with exactly one item whose MBS Session ID decodes back
  * to the same TMGI. */
-static void mbs_join_relay_test2_mbs_only_join(abts_case *tc, void *data)
+static void mbs_join_relay_test2_15796568bce5_mbs_only_join(abts_case *tc, void *data)
 {
     smf_sess_t sess;
     ogs_list_t mbs_list;
@@ -540,7 +540,7 @@ abts_suite *test_mbs_join_relay(abts_suite *suite)
     suite = ADD_SUITE(suite)
 
     abts_run_test(suite, mbs_join_relay_test1_qos_only_unchanged, NULL);
-    abts_run_test(suite, mbs_join_relay_test2_mbs_only_join, NULL);
+    abts_run_test(suite, mbs_join_relay_test2_15796568bce5_mbs_only_join, NULL);
     abts_run_test(suite, mbs_join_relay_test3_leave_relayed, NULL);
     abts_run_test(suite, mbs_join_relay_test4_join_not_correlated, NULL);
     abts_run_test(suite, mbs_join_relay_test5_leave_not_correlated, NULL);

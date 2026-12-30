@@ -394,7 +394,7 @@ static void mbs_nas_container_test9_bad_tmgi_length(abts_case *tc, void *data)
  * 1010 0011 = a3 00, a leave 04 00. The container is 9 octets for one
  * information, as the clause gives for the IE with its IEI and two octets of
  * length as the least. */
-static void mbs_nas_container_test10_received_accepted(abts_case *tc,
+static void mbs_nas_container_test10_233b514ad185_bf45c39aa806_6551f143253e_received_accepted(abts_case *tc,
         void *data)
 {
     static const uint8_t request[] = {
@@ -427,7 +427,7 @@ static void mbs_nas_container_test10_received_accepted(abts_case *tc,
     smf_mbs_nas_session_info_list_free(&list);
 }
 
-static void mbs_nas_container_test11_received_rejected_and_leave(
+static void mbs_nas_container_test11_6551f143253e_received_rejected_and_leave(
         abts_case *tc, void *data)
 {
     static const uint8_t request[] = {
@@ -493,7 +493,7 @@ static void mbs_nas_container_test12_received_none(abts_case *tc, void *data)
  * its session: the MSAI says both lists, the TAI list is a 5GS TAI list from
  * its length octet, the NR CGI list a length and NR CGIs of 8 octets. A
  * rejected join carries none. */
-static void mbs_nas_container_test13_received_accepted_with_area(
+static void mbs_nas_container_test13_bf45c39aa806_received_accepted_with_area(
         abts_case *tc, void *data)
 {
     static const uint8_t request[] = {
@@ -706,7 +706,7 @@ static void mbs_nas_container_test16_three_digit_mnc_encode(abts_case *tc,
  * the TMGI; the leave (Remove UE) carries neither (TS 24.501 clause
  * 9.11.4.31, NOTE 1); the SSM without a TMGI gets no Received MBS
  * information. */
-static void mbs_nas_container_test17_received_for_ssm(abts_case *tc,
+static void mbs_nas_container_test17_233b514ad185_c466241d48f3_bf45c39aa806_received_for_ssm(abts_case *tc,
         void *data)
 {
     static const uint8_t request[] = {
@@ -790,17 +790,17 @@ abts_suite *test_mbs_nas_container(abts_suite *suite)
     abts_run_test(suite, mbs_nas_container_test7_spec_vector, NULL);
     abts_run_test(suite, mbs_nas_container_test8_tmgi_without_plmn, NULL);
     abts_run_test(suite, mbs_nas_container_test9_bad_tmgi_length, NULL);
-    abts_run_test(suite, mbs_nas_container_test10_received_accepted, NULL);
-    abts_run_test(suite, mbs_nas_container_test11_received_rejected_and_leave,
+    abts_run_test(suite, mbs_nas_container_test10_233b514ad185_bf45c39aa806_6551f143253e_received_accepted, NULL);
+    abts_run_test(suite, mbs_nas_container_test11_6551f143253e_received_rejected_and_leave,
             NULL);
     abts_run_test(suite, mbs_nas_container_test12_received_none, NULL);
-    abts_run_test(suite, mbs_nas_container_test13_received_accepted_with_area,
+    abts_run_test(suite, mbs_nas_container_test13_bf45c39aa806_received_accepted_with_area,
             NULL);
     abts_run_test(suite, mbs_nas_container_test14_service_area_update, NULL);
     abts_run_test(suite, mbs_nas_container_test15_three_digit_mnc, NULL);
     abts_run_test(suite, mbs_nas_container_test16_three_digit_mnc_encode,
             NULL);
-    abts_run_test(suite, mbs_nas_container_test17_received_for_ssm, NULL);
+    abts_run_test(suite, mbs_nas_container_test17_233b514ad185_c466241d48f3_bf45c39aa806_received_for_ssm, NULL);
 
     return suite;
 }

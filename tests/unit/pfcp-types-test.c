@@ -483,7 +483,7 @@ static void mbs_session_n4_ies_repeat_func(abts_case *tc, void *data)
  * MBS Session N4 Information of a response with the N19mb DL Tunnel ID the UPF allocated and the MBSN4Resp-Flags.
  * TS 29.244 V19.6.0 clause 5.34.3.2: “the allocated "N19mb DL Tunnel ID" if it was requested;”
  */
-static void mbs_session_n4_builders_func(abts_case *tc, void *data)
+static void mbs_session_n4_builders_8c548d93dab5_ede3eb4c5e03_func(abts_case *tc, void *data)
 {
     static const uint8_t tmgi[] = { 0x01, 0x00, 0x00, 0x01, 0x00, 0xf1, 0x10 };
     static const uint8_t area[] = { 0x00, 0x07 };
@@ -631,7 +631,7 @@ abts_suite *test_pfcp_types(abts_suite *suite)
     abts_run_test(suite, empty_grouped_ie_func, NULL);
     abts_run_test(suite, mbsn4resp_flags_func, NULL);
     abts_run_test(suite, mbs_session_n4_ies_repeat_func, NULL);
-    abts_run_test(suite, mbs_session_n4_builders_func, NULL);
+    abts_run_test(suite, mbs_session_n4_builders_8c548d93dab5_ede3eb4c5e03_func, NULL);
 
     return suite;
 }

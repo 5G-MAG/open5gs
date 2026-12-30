@@ -150,7 +150,7 @@ static void teardown_pfcp(ogs_pfcp_sess_t *sess)
  *
  * TS 29.244 V19.6.0 clause 7.5.4.2: “When present, the UPF shall replace any IP multicast address(es) previously stored for this PDR by the IP multicast address(es) received in this IE.”
  */
-static void test_149981b85376_the_update_pdr_stores_the_ip_multicast_addressing_info(void)
+static void test_149981b85376_47f136f57bf0_the_update_pdr_stores_the_ip_multicast_addressing_info(void)
 {
     ogs_pfcp_sess_t sess;
     ogs_pfcp_pdr_t *pdr, *updated;
@@ -432,7 +432,7 @@ int main(void)
         return 2;
     }
 
-    test_149981b85376_the_update_pdr_stores_the_ip_multicast_addressing_info();
+    test_149981b85376_47f136f57bf0_the_update_pdr_stores_the_ip_multicast_addressing_info();
     test_aea01910ad81_several_ip_multicast_addressing_info_in_a_create_pdr_are_all_kept();
     test_aea01910ad81_the_update_pdr_with_several_flows_replaces_all_the_flows_of_the_pdr();
     test_aea01910ad81_an_ip_multicast_address_that_is_not_valid_is_refused();
