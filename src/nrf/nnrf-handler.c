@@ -27,15 +27,6 @@ static int discover_handler(
 static void handle_nf_discover_search_result(
         OpenAPI_search_result_t *SearchResult);
 
-/**
- * Handles NF registration in NRF. Validates the PLMN-ID against configured
- * serving PLMN-IDs and registers the NF instance if valid.
- *
- * @param nf_instance The NF instance being registered.
- * @param stream The SBI stream for communication.
- * @param recvmsg The received SBI message.
- * @return true if registration is successful; otherwise, false.
- */
 /* The PLMNs of the NF, if it has any, have one of the NRF */
 static bool is_served_plmn(const OpenAPI_nf_profile_t *NFProfile)
 {
@@ -72,10 +63,79 @@ static void assume_plmn_of_nrf(ogs_sbi_nf_instance_t *nf_instance,
     nf_instance->num_of_plmn_id = ogs_local_conf()->num_of_serving_plmn_id;
 }
 
+static const char *apply_profile(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_profile_t *NFProfile);
+static bool has_address(const ogs_sbi_nf_instance_t *nf_instance);
+
+/*
+ * The NF instance takes the NFProfile. If that is not right, it has again the
+ * one that it had, if any, and the title of the error is returned.
+ */
+static const char *use_profile(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_profile_t *NFProfile)
+{
+    int heartbeat_interval = nf_instance->time.heartbeat_interval;
+    int load = nf_instance->load;
+    const char *error = apply_profile(nf_instance, NFProfile);
+    OpenAPI_nf_profile_t *old = NULL;
+
+    if (!error || !nf_instance->profile)
+        return error;
+
+    old = OpenAPI_nf_profile_parseFromJSON(nf_instance->profile);
+    ogs_assert(old);
+    /* The services that were added leave the room for those that were there */
+    ogs_nnrf_nfm_remove_old_services(nf_instance, old);
+    if (apply_profile(nf_instance, old))
+        ogs_error("[%s] Cannot restore the NFProfile", nf_instance->id);
+    OpenAPI_nf_profile_free(old);
+    nf_instance->time.heartbeat_interval = heartbeat_interval;
+    nf_instance->load = load;
+    return error;
+}
+
+static const char *apply_profile(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_profile_t *NFProfile)
+{
+    if (!ogs_nnrf_nfm_handle_nf_profile(nf_instance, NFProfile))
+        return "Invalid NFProfile";
+    ogs_nnrf_nfm_remove_old_services(nf_instance, NFProfile);
+    ogs_sbi_client_associate(nf_instance);
+    assume_plmn_of_nrf(nf_instance, NFProfile);
+    if (!has_address(nf_instance) ||
+        !nf_instance_has_usable_client(nf_instance))
+        return "NFProfile has no usable endpoint";
+    return NULL;
+}
+
+/* The clients stay when the addresses go away */
+static bool has_address(const ogs_sbi_nf_instance_t *nf_instance)
+{
+    ogs_sbi_nf_service_t *nf_service = NULL;
+
+    if (nf_instance->fqdn || nf_instance->num_of_ipv4 ||
+        nf_instance->num_of_ipv6)
+        return true;
+    ogs_list_for_each(&nf_instance->nf_service_list, nf_service)
+        if (nf_service->fqdn || nf_service->num_of_addr)
+            return true;
+    return false;
+}
+
+/**
+ * Handles NF registration in NRF. Validates the PLMN-ID against configured
+ * serving PLMN-IDs and registers the NF instance if valid.
+ *
+ * @param nf_instance The NF instance being registered.
+ * @param stream The SBI stream for communication.
+ * @param recvmsg The received SBI message.
+ * @return true if registration is successful; otherwise, false.
+ */
 bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
     int status;
+    const char *error = NULL;
     ogs_sbi_response_t *response = NULL;
 
     OpenAPI_nf_profile_t *NFProfile = NULL;
@@ -151,8 +211,9 @@ bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
         return false;
     }
 
-    if (ogs_nnrf_nfm_handle_nf_profile(nf_instance, NFProfile) == false) {
-        ogs_error("[%s] Invalid NFProfile", NFProfile->nf_instance_id);
+    error = use_profile(nf_instance, NFProfile);
+    if (error) {
+        ogs_error("[%s] %s", NFProfile->nf_instance_id, error);
 
         /*
          * Do not finalize or remove nf_instance here. This handler is called
@@ -165,26 +226,7 @@ bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
          */
         ogs_assert(true == ogs_sbi_server_send_error(
             stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-            recvmsg, "Invalid NFProfile", NFProfile->nf_instance_id, NULL));
-
-        return false;
-    }
-    ogs_nnrf_nfm_remove_old_services(nf_instance, NFProfile);
-    ogs_sbi_client_associate(nf_instance);
-
-    /* ---------------------------------------------------------- */
-    /* Validate usable endpoint after association                 */
-    /* ---------------------------------------------------------- */
-    if (!nf_instance_has_usable_client(nf_instance)) {
-
-        ogs_error("NFProfile has no usable endpoint: id=%s type=%s",
-            nf_instance->id,
-            OpenAPI_nf_type_ToString(nf_instance->nf_type));
-
-        ogs_assert(true ==
-            ogs_sbi_server_send_error(
-                stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
-                "NFProfile has no usable endpoint", nf_instance->id, NULL));
+            recvmsg, error, NFProfile->nf_instance_id, NULL));
 
         return false;
     }
@@ -199,8 +241,6 @@ bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
     default:
         break;
     }
-
-    assume_plmn_of_nrf(nf_instance, NFProfile);
 
     if (OGS_FSM_CHECK(&nf_instance->sm, nrf_nf_state_will_register)) {
         recvmsg->http.location = recvmsg->h.uri;
@@ -420,15 +460,10 @@ static const char *take_profile(ogs_sbi_nf_instance_t *nf_instance,
         return "Invalid NFProfile";
     if (!is_served_plmn(NFProfile))
         error = "PLMN-ID not allowed";
-    else if (!ogs_nnrf_nfm_handle_nf_profile(nf_instance, NFProfile))
-        error = "Invalid NFProfile";
-    else {
-        ogs_nnrf_nfm_remove_old_services(nf_instance, NFProfile);
-        ogs_sbi_client_associate(nf_instance);
-        assume_plmn_of_nrf(nf_instance, NFProfile);
-        /* It is the one that the NF was given */
-        nf_instance->time.heartbeat_interval = heartbeat_interval;
-    }
+    else
+        error = use_profile(nf_instance, NFProfile);
+    /* It is the one that the NF was given */
+    nf_instance->time.heartbeat_interval = heartbeat_interval;
     OpenAPI_nf_profile_free(NFProfile);
     return error;
 }

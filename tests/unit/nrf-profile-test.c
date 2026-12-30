@@ -93,11 +93,11 @@ static void lose(char digit)
     ogs_event_free(e);
 }
 
-/* The AMFs for a GUAMI, by the last digit of their identifiers */
-static const char *found(const char *guami)
+/* The AMFs for a parameter, by the last digit of their identifiers */
+static const char *found_by(const char *name, const char *value)
 {
     static char ids[8];
-    char *query = ogs_msprintf("target-nf-type=AMF&requester-nf-type=SMF&guami=%s", guami);
+    char *query = ogs_msprintf("target-nf-type=AMF&requester-nf-type=SMF&%s=%s", name, value);
     const cJSON *profile = NULL;
     size_t num = 0;
 
@@ -112,6 +112,20 @@ static const char *found(const char *guami)
             ids[num++] = id[strlen(id) - 1];
     }
     return ids;
+}
+
+static const char *found(const char *guami)
+{
+    return found_by("guami", guami);
+}
+
+static int patch(char digit, const char *body)
+{
+    char *path = ogs_msprintf("nnrf-nfm/v1/nf-instances/" AMF_ID "%c", digit);
+
+    request_with_query("PATCH", path, NULL, OGS_SBI_CONTENT_PATCH_TYPE, body);
+    ogs_free(path);
+    return answer.status;
 }
 
 /* === Tests === */
@@ -209,6 +223,28 @@ static bool copies_in_a_profile(void)
     return !failures;
 }
 
+/* A profile that is refused leaves the NF instance as it was */
+static void test_refused_profile(void)
+{
+#define TAI(tac) "{\"plmnId\":{\"mcc\":\"234\",\"mnc\":\"15\"},\"tac\":\"" tac "\"}"
+#define AMF_INFO(tais) "{\"amfRegionId\":\"00\",\"amfSetId\":\"000\",\"guamiList\":[" GUAMI("1") "],\"taiList\":[" tais "]}"
+#define FOUR TAI("000001") "," TAI("000001") "," TAI("000001") "," TAI("000001")
+#define MANY FOUR "," FOUR "," FOUR "," FOUR "," TAI("000001")
+    CHECK(put('1', "\"amfInfo\":" AMF_INFO(TAI("000001"))) == 201);
+    CHECK(!strcmp(found_by("tai", TAI("000001")), "1") && !strcmp(found_by("tai", TAI("000002")), ""));
+
+    CHECK(patch('1', "[{\"op\":\"replace\",\"path\":\"/amfInfo\",\"value\":" AMF_INFO(MANY) "}]") == 400);
+    CHECK(!strcmp(found_by("tai", TAI("000001")), "1") && !strcmp(found_by("tai", TAI("000002")), ""));
+    CHECK(put('1', "\"amfInfo\":" AMF_INFO(MANY)) == 400);
+    CHECK(!strcmp(found_by("tai", TAI("000001")), "1") && !strcmp(found_by("tai", TAI("000002")), ""));
+
+    /* without any address */
+    CHECK(patch('1', "[{\"op\":\"remove\",\"path\":\"/ipv4Addresses\"}]") == 400);
+    CHECK(!strcmp(found_by("tai", TAI("000001")), "1"));
+    CHECK(cJSON_GetArraySize(ogs_sbi_json_get(cJSON_GetArrayItem(ogs_sbi_json_get(answer.body, "nfInstances"), 0), "ipv4Addresses")) == 1);
+    de_register('1');
+}
+
 static void test_nested_profile(void)
 {
     CHECK(is_bounded(copies_in_a_profile));
@@ -234,6 +270,7 @@ int main(void)
 
     test_backup_amf();
     test_new_recovery_time();
+    test_refused_profile();
     test_nested_profile();
 
     printf("%s: %d checks, %d failures\n", failures ? "FAILED" : "OK", checks, failures);
