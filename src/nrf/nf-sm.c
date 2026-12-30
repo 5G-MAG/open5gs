@@ -362,7 +362,7 @@ void nrf_nf_state_registered(ogs_fsm_t *s, nrf_event_t *e)
                             nf_instance->id, message->h.method);
                     ogs_assert(true ==
                         ogs_sbi_server_send_method_not_allowed(
-                            stream, message, "PUT, PATCH, DELETE"));
+                            stream, message, "GET, PUT, PATCH, DELETE"));
                 END
                 break;
 

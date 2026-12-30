@@ -233,6 +233,9 @@ static void test_refused_profile(void)
     CHECK(put('1', "\"amfInfo\":" AMF_INFO(TAI("000001"))) == 201);
     CHECK(!strcmp(found_by("tai", TAI("000001")), "1") && !strcmp(found_by("tai", TAI("000002")), ""));
 
+    request("POST", "nnrf-nfm/v1/nf-instances/" AMF_ID "1", NULL);
+    CHECK(answer.status == 405 && !strcmp(answer.allow, "GET, PUT, PATCH, DELETE"));
+
     CHECK(patch('1', "[{\"op\":\"replace\",\"path\":\"/amfInfo\",\"value\":" AMF_INFO(MANY) "}]") == 400);
     CHECK(!strcmp(found_by("tai", TAI("000001")), "1") && !strcmp(found_by("tai", TAI("000002")), ""));
     CHECK(put('1', "\"amfInfo\":" AMF_INFO(MANY)) == 400);
