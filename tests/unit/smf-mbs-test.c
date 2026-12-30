@@ -1448,6 +1448,47 @@ static void test_create_with_an_mbs_session_id_without_tmgi_nor_ssm_is_refused(v
         "\"serviceType\":\"BROADCAST\",\"snssai\":{\"sst\":1}}}");
 }
 
+/*
+ * - TS 23.247 V19.3.0 clause 7.1.1.2: "If requested to do so, or if a source specific multicast is provided as MBS Session ID in step 11, the MB-SMF allocates a TMGI."
+ * - TS 29.532 V19.3.0 clause 5.3.2.2.1: "- MBS Session ID (source specific IP multicast address or TMGI) and/or TMGI allocation request indication;"
+ * A Create of a multicast MBS session whose MBS Session ID is a source specific IP multicast address, with no TMGI allocation request
+ * and no TMGI, is a valid request: the MB-SMF does not refuse it for the lack of a TMGI, it allocates one. Here there is no MB-UPF, so
+ * the Create ends at the N4mb establishment, with the session and its TMGI released again and no answer that names the TMGI.
+ */
+static void test_27b61eab25b2_a_multicast_create_with_an_ssm_as_the_mbs_session_id_is_not_refused_for_the_lack_of_a_tmgi(void)
+{
+    static const char *const body =
+        "{\"mbsSession\":{\"mbsSessionId\":{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.9.8.7\"},"
+        "\"destIpAddr\":{\"ipv4Addr\":\"232.9.8.7\"}}},\"serviceType\":\"MULTICAST\",\"snssai\":{\"sst\":1}}}";
+    cJSON *json = cJSON_Parse(body);
+    OpenAPI_create_req_data_t *req = OpenAPI_create_req_data_parseFromJSON(json);
+    ogs_sbi_message_t message;
+    int sessions = ogs_list_count(&smf_self()->smf_mbs_sess_list);
+    int tmgis = smf_tmgi_count();
+
+    cJSON_Delete(json);
+    CHECK(req != NULL);
+    if (!req)
+        return;
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+    tmgi_answer_body[0] = '\0';
+    memset(&message, 0, sizeof(message));
+    message.CreateReqData = req;
+
+    smf_nmbsmf_handle_mbs_session_create((ogs_sbi_stream_t *)&tmgi_stream, &message);
+    CHECK(tmgi_answer_status != OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(strstr(tmgi_answer_body, "no TMGI provided") == NULL);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == sessions);
+    CHECK(smf_tmgi_count() == tmgis);
+    OpenAPI_create_req_data_free(req);
+}
+
 /* TS 29.571 V18.12.0 DateTime (RFC 3339 date-time): the MBS start and termination times of a Create request */
 static void test_date_time(void)
 {
@@ -23522,6 +23563,7 @@ int main(void)
     test_ssm_addresses_are_ip_addresses();
     test_create_with_an_ssm_prefix_is_refused();
     test_create_with_an_mbs_session_id_without_tmgi_nor_ssm_is_refused();
+    test_27b61eab25b2_a_multicast_create_with_an_ssm_as_the_mbs_session_id_is_not_refused_for_the_lack_of_a_tmgi();
     test_status_subscription_to_a_location_dependent_session_names_its_area();
     test_mbs_session_found_by_its_ssm();
     test_service_info_validity();
