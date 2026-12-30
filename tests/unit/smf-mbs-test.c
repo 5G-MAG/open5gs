@@ -16190,7 +16190,7 @@ static void cons_standin_gone(smf_mbs_sess_t *mbs_sess, smf_mbs_ctx_cons_t *cons
  * TS 29.532 V19.3.0 clause 5.3.2.9.2: “Immediate Report Indication, to request to receive an immediate report in the response with the current event status;”
  * TS 29.532 V19.3.0 clause 5.3.2.9.2: “NOTE: No immediate report is generated for the MULT_TRANS_ADD_CHANGE event type.”
  */
-static void test_63102ad191b8_4725268ba168_e43612bbc0a6_e503984974e4_context_status_consumer_request(void)
+static void test_63102ad191b8_4725268ba168_e43612bbc0a6_e503984974e4_ff56036c8e67_context_status_consumer_request(void)
 {
     static const char *const names[6] = { "QOS_INFO", "STATUS_INFO", "SERVICE_AREA_INFO", "SESSION_RELEASE", "SECURITY_INFO",
         "MULT_TRANS_ADD_CHANGE" };
@@ -23755,7 +23755,7 @@ int main(void)
     test_68f01e07cedf_request_with_mbs_container_and_qos_flow_descriptions_gets_flows();
     test_2b8bb8e78116_9f46c7937fa8_mbs_security_nas_container();
     test_2db829da5396_mbs_start_time();
-    test_63102ad191b8_4725268ba168_e43612bbc0a6_e503984974e4_context_status_consumer_request();
+    test_63102ad191b8_4725268ba168_e43612bbc0a6_e503984974e4_ff56036c8e67_context_status_consumer_request();
     test_2c022db50f66_context_status_consumer_stand_in();
     test_536a3e39e1aa_the_last_unsubscribing_smf_stops_the_forwarding();
     test_6bb0b66db309_context_status_consumer_join();

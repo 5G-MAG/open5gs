@@ -380,7 +380,7 @@ static void test_19ed7e78d24f_2534804cf62e_1f7b5c672ae2_574980276ffe_post_create
  * The cause UNKNOWN_MBS_SESSION is that of a session that the MB-SMF does not hold or that is not a multicast one; the POST has
  * no query parameter, and the collection offers the POST only.
  */
-static void test_2eace716cebd_661113dd9a63_the_subscribe_refusals_and_the_collection_have_the_documented_form(void)
+static void test_2eace716cebd_661113dd9a63_5cd65694c1fd_the_subscribe_refusals_and_the_collection_have_the_documented_form(void)
 {
     smf_mbs_sess_t *mbs_sess = new_multicast_session();
     char *body;
@@ -532,7 +532,7 @@ static void test_761b4ac5f0b6_a_delete_of_the_subscription_answers_204_and_ends_
  * subscriptions, the context update operation, the subscriptions collection for MBS contexts and the individual subscription for an
  * MBS context are served under {apiRoot}/nmbsmf-mbssession/{apiVersion}/mbs-sessions.
  */
-static void test_51bc6c2cf70b_the_resource_uri_structure_has_the_context_subscriptions_besides_the_others(void)
+static void test_51bc6c2cf70b_436839373930_the_resource_uri_structure_has_the_context_subscriptions_besides_the_others(void)
 {
     /* each request reaches the handler of its resource: the refusal that only that handler gives names it */
     drive("POST", SESSIONS_PATH, NULL, "{\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"snssai\":{\"sst\":1}}}", NULL, NULL);
@@ -578,11 +578,11 @@ int main(void)
     fake_server->actions = &fake_actions;
 
     test_19ed7e78d24f_2534804cf62e_1f7b5c672ae2_574980276ffe_post_creates_a_subscription_and_answers_201_with_its_location_and_representation();
-    test_2eace716cebd_661113dd9a63_the_subscribe_refusals_and_the_collection_have_the_documented_form();
+    test_2eace716cebd_661113dd9a63_5cd65694c1fd_the_subscribe_refusals_and_the_collection_have_the_documented_form();
     test_252ca921d000_f35a9b4b3bd1_a15c946635dc_584179b2c3d0_f6ddbf8950a6_a_one_time_subscription_with_an_immediate_report_is_not_notified_again();
     test_5dd1b2a32923_1635abaae8b0_7de797d30c62_bb93fcbba261_28df517a528b_a_patch_of_the_subscription_answers_200_with_the_updated_subscription();
     test_761b4ac5f0b6_a_delete_of_the_subscription_answers_204_and_ends_it();
-    test_51bc6c2cf70b_the_resource_uri_structure_has_the_context_subscriptions_besides_the_others();
+    test_51bc6c2cf70b_436839373930_the_resource_uri_structure_has_the_context_subscriptions_besides_the_others();
 
     answer_clear();
     notified_clear();
