@@ -1100,6 +1100,20 @@ static void test_removed_urr(void)
     delete(sess);
 }
 
+/* A PFCP session that is established again with another PDU session type keeps no UE IP address of the one that it had */
+static void test_another_session_type(void)
+{
+    upf_sess_t *sess = establish(1, "127.0.0.2", NULL, NULL);
+    ogs_pfcp_pdr_t *pdr = ogs_pfcp_pdr_find(&sess->pfcp, DL_PDR);
+
+    ogs_assert(pdr && sess->ipv4 && sess->ipv6);
+    CHECK(upf_sess_set_ue_ip(sess, OGS_PDU_SESSION_TYPE_IPV4, pdr) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(sess->ipv4 && !sess->ipv6);
+    CHECK(upf_sess_set_ue_ip(sess, OGS_PDU_SESSION_TYPE_IPV6, pdr) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(!sess->ipv4 && sess->ipv6);
+    delete(sess);
+}
+
 /* Without upf.iptv.enabled the same rules do nothing */
 static void test_disabled(void)
 {
@@ -1132,6 +1146,7 @@ int main(void)
     test_hostile_ue();
     test_without_user_plane();
     test_removed_urr();
+    test_another_session_type();
     test_disabled();
 
     clear_response();

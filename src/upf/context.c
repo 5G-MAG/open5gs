@@ -862,11 +862,13 @@ uint8_t upf_sess_set_ue_ip(upf_sess_t *sess,
         ogs_hash_set(self.ipv4_hash,
                 sess->ipv4->addr, OGS_IPV4_LEN, NULL);
         ogs_pfcp_ue_ip_free(sess->ipv4);
+        sess->ipv4 = NULL;
     }
     if (sess->ipv6) {
         ogs_hash_set(self.ipv6_hash,
                 sess->ipv6->addr, OGS_IPV6_DEFAULT_PREFIX_LEN >> 3, NULL);
         ogs_pfcp_ue_ip_free(sess->ipv6);
+        sess->ipv6 = NULL;
     }
 
     /* Set PDN-Type and UE IP Address */
