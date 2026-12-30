@@ -648,7 +648,7 @@ static void test_43e2428eb978_a_request_rejected_by_the_nef_carries_the_details_
 /*
  * TS 29.522 V19.7.0 clause 5.26.7.3: “The application errors defined for the MBSUserService API are listed in table 5.26.7.3-1.”
  */
-static void test_0ef2bf610932_an_error_of_the_mbsf_reaches_the_af_with_its_status_and_problem_details(void)
+static void test_0ef2bf610932_f128f90357c9_an_error_of_the_mbsf_reaches_the_af_with_its_status_and_problem_details(void)
 {
     char *us_id = create_user_service();
 
@@ -737,7 +737,7 @@ int main(void)
     test_030dbf026407_the_403_of_the_mbsf_is_passed_on_with_its_problem_details();
     test_40f0c696e390_an_unknown_session_is_not_found_and_the_404_of_the_mbsf_is_passed_on();
     test_43e2428eb978_a_request_rejected_by_the_nef_carries_the_details_of_the_problem();
-    test_0ef2bf610932_an_error_of_the_mbsf_reaches_the_af_with_its_status_and_problem_details();
+    test_0ef2bf610932_f128f90357c9_an_error_of_the_mbsf_reaches_the_af_with_its_status_and_problem_details();
     test_00b68860a31d_the_errors_of_the_ingest_session_api_are_the_general_protocol_errors();
     test_3d665348a5d8_the_collection_of_user_services_is_got_without_a_query_parameter();
 

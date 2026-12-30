@@ -161,7 +161,7 @@ static void test_route(void)
  * TS 29.522 V19.7.0 clause 5.20.5.2.6: “Contains the identifier of the AF that is sending the request.”
  * TS 29.503 V19.7.0 clause 6.5.3.5.2: “Represents the external Identifier of the 5G MBS group pattern: "^extgroupid-[^@]+@[^@]+$"”
  */
-static void test_check_authorization(void)
+static void test_b28920a65491_b29e297d37c3_check_authorization(void)
 {
     const char *detail = NULL, *cause = NULL;
 
@@ -267,7 +267,7 @@ static void test_check_assistance(void)
 }
 
 /* What the NEF keeps is the data of the AF without what it does not serve, and the AF gets it back with the features negotiated */
-static void test_stored_and_representation(void)
+static void test_8069eb4e7f8d_stored_and_representation(void)
 {
     cJSON *doc = J("{\"afId\":\"af-1\",\"mtcProviderId\":\"p1\",\"mbsSessAuthData\":" AUTH_DATA_NO_LIST ",\"suppFeat\":\"7\",\"other\":1}");
     char *stored = nef_pp_stored(doc);
@@ -616,9 +616,9 @@ int main(void)
         return 2;
 
     test_route();
-    test_check_authorization();
+    test_b28920a65491_b29e297d37c3_check_authorization();
     test_check_assistance();
-    test_stored_and_representation();
+    test_8069eb4e7f8d_stored_and_representation();
     test_patch();
     test_collection();
     test_6a0406dc6333_plan_creation();

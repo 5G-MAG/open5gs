@@ -730,7 +730,7 @@ static void test_a7aa688a7dc3_the_get_of_the_status_subscriptions_returns_those_
  * The MBSUserService API is served under the API name 3gpp-mbs-us with the collection mbs-user-services and the individual
  * resource {mbsUserServId}, and relayed to the MBSF.
  */
-static void test_ba6248b04182_the_mbs_user_service_api_has_the_collection_and_the_individual_resource(void)
+static void test_ba6248b04182_9185b40acd4d_the_mbs_user_service_api_has_the_collection_and_the_individual_resource(void)
 {
     nef_res_t *us = NULL;
     char *location = NULL;
@@ -1219,7 +1219,7 @@ int main(void)
     test_7e6b57fe737a_the_delete_of_a_status_subscription_is_relayed_and_an_unknown_one_is_404();
     test_8b2f648a953f_the_get_of_a_status_subscription_is_relayed_and_an_unknown_one_is_404();
     test_a7aa688a7dc3_the_get_of_the_status_subscriptions_returns_those_the_nef_manages();
-    test_ba6248b04182_the_mbs_user_service_api_has_the_collection_and_the_individual_resource();
+    test_ba6248b04182_9185b40acd4d_the_mbs_user_service_api_has_the_collection_and_the_individual_resource();
     test_d4f0e7b4355f_the_put_of_a_status_subscription_is_checked_and_relayed();
 
     test_0a5959c3bf3b_the_deletion_of_an_mbs_user_service_goes_to_the_mbsf();
