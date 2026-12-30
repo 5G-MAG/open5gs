@@ -59,7 +59,7 @@ static amf_gnb_t *make_gnb(uint32_t gnb_id, uint8_t bit_length)
 /* TS 29.518 V19.8.0 clause 6.6.6.3.3, table 6.6.6.3.3-1: MbsNgapIeType has the values "MBS_SES_ACT_REQ", "MBS_SES_DEACT_REQ" and
  * "MBS_SES_UPD_REQ", and table 6.6.6.2.4-1: "ngapIeType | MbsNgapIeType | M | 1". The n2MbsSmInfo of an MbsN2MessageTransferReqData
  * is read and written with these values. */
-static void test_n2_message_transfer_ngap_ie_type(void)
+static void test_066c39e2240c_n2_message_transfer_ngap_ie_type(void)
 {
     static const struct {
         const char *text;
@@ -2563,7 +2563,7 @@ int main(int argc, const char *argv[])
     ogs_local_conf()->time.message.duration = ogs_time_from_sec(10);
 
     test_n2_info_list();
-    test_n2_message_transfer_ngap_ie_type();
+    test_066c39e2240c_n2_message_transfer_ngap_ie_type();
     test_mbs_comm_notification_message();
     test_gnb_value_is_right_aligned();
     test_n2_mbs_sm_info_ran_id_key();
