@@ -192,6 +192,10 @@ static void test_redirection(void)
     CHECK(ask(false) == 200 && !strcmp(server[1].uri, "/nmbsmf-mbssession/v1/mbs-sessions/7"));
     CHECK(!strcmp(sent_uri, ROOT_B "/nmbsmf-mbssession/v1/mbs-sessions/7?name=value"));
 
+    /* which can have the parameters of the request */
+    answers(0, 307, ROOT_B "/nmbsmf-mbssession/v1/mbs-sessions/8?name=value", NULL);
+    CHECK(ask(false) == 200 && !strcmp(sent_uri, ROOT_B "/nmbsmf-mbssession/v1/mbs-sessions/8?name=value"));
+
     /* Another SCP: the Location is not used */
     answers(0, 307, ROOT_A "/a", "{\"cause\":\"SCP_REDIRECTION\",\"targetScp\":\"" ROOT_B "\"}");
     CHECK(ask(false) == 200 && server[0].num_of_request == 1);

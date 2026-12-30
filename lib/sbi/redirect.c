@@ -41,14 +41,17 @@ ogs_sbi_client_t *ogs_sbi_redirect(ogs_sbi_request_t *request,
     ogs_sbi_client_t *client = NULL;
     const char *location = NULL;
     char *proxy = NULL, *uri = NULL;
+    bool has_params;
 
     ogs_assert(request);
     ogs_assert(request->h.uri);
     ogs_assert(response);
     ogs_assert(is_proxy);
 
-    /* The parameters are added to the URI each time that it is sent */
-    if (ogs_hash_count(request->http.params))
+    has_params = ogs_hash_count(request->http.params) > 0;
+
+    /* The parameters are added to the URI each time that it is sent, and the Location can have them too */
+    if (has_params)
         request->h.uri[strcspn(request->h.uri, "?")] = 0;
 
     proxy = redirecting_proxy(response);
@@ -68,6 +71,8 @@ ogs_sbi_client_t *ogs_sbi_redirect(ogs_sbi_request_t *request,
         return NULL;
     }
     uri = redirected_uri(request, location);
+    if (has_params)
+        uri[strcspn(uri, "?")] = 0;
     ogs_free(request->h.uri);
     request->h.uri = uri;
     return client;
