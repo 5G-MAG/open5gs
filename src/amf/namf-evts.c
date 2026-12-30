@@ -492,7 +492,7 @@ static int patch_check(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg,
     OpenAPI_list_for_each(recvmsg->PatchItemList, node) {
         OpenAPI_patch_item_t *item = node->data;
         evts_patch_t *p = &patch[num];
-        char *index = NULL, *end = NULL;
+        char *index = NULL;
 
         status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
         if (num == max || !item || !item->path || strncmp(item->path, prefix, strlen(prefix)) != 0)
@@ -502,10 +502,9 @@ static int patch_check(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg,
         if (strcmp(index, "-") == 0 && item->op == OpenAPI_patch_operation_add) {
             p->index = num_of_event;
         } else {
-            if (*index < '0' || *index > '9')
-                break;
-            p->index = strtol(index, &end, 10);
-            if (*end || p->index > num_of_event || (p->index == num_of_event && item->op != OpenAPI_patch_operation_add))
+            p->index = ogs_sbi_json_array_index(index,
+                    item->op == OpenAPI_patch_operation_add ? num_of_event : num_of_event - 1);
+            if (p->index < 0)
                 break;
         }
 

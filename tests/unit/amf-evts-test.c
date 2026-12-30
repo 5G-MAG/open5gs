@@ -18,6 +18,7 @@
 #include "gmm-handler.h"
 #include "mbsr.h"
 #include "metrics.h"
+#include "bounded.h"
 
 static int checks, failures;
 
@@ -774,6 +775,30 @@ static void test_presence_of_several_ues(amf_gnb_t *gnb)
     remove_ue(second);
 }
 
+/* The indexes that are not of the eventList; the first one leaves the list without what it removes later */
+static bool wrong_indexes(void)
+{
+    static const char *const operations[] = {
+        "{\"op\":\"remove\",\"path\":\"/eventList/0\"},{\"op\":\"remove\",\"path\":\"/eventList/4294967295\"},"
+            "{\"op\":\"add\",\"path\":\"/eventList/-\",\"value\":" PRESENCE(TAC_1, "") "},"
+            "{\"op\":\"add\",\"path\":\"/eventList/-\",\"value\":" PRESENCE(TAC_1, "") "}",
+        "{\"op\":\"replace\",\"path\":\"/eventList/4294967296\",\"value\":" PRESENCE(TAC_2, "") "}",
+        "{\"op\":\"replace\",\"path\":\"/eventList/00\",\"value\":" PRESENCE(TAC_2, "") "}",
+        "{\"op\":\"replace\",\"path\":\"/eventList/1\",\"value\":" PRESENCE(TAC_2, "") "}",
+        "{\"op\":\"replace\",\"path\":\"/eventList/\",\"value\":" PRESENCE(TAC_2, "") "}",
+    };
+    int i;
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(operations); i++) {
+        char *body = ogs_msprintf("[%s]", operations[i]);
+
+        CHECK(patch(body) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+        ogs_free(body);
+    }
+    CHECK(patch("[{\"op\":\"add\",\"path\":\"/eventList/1\",\"value\":" PRESENCE(TAC_1, "") "}]") == OGS_SBI_HTTP_STATUS_OK);
+    return !failures;
+}
+
 /* The PATCH of the events and of the expiry */
 static void test_update(amf_gnb_t *gnb)
 {
@@ -796,6 +821,7 @@ static void test_update(amf_gnb_t *gnb)
     CHECK(patch("[{\"op\":\"remove\",\"path\":\"/eventList/0\"}]") == OGS_SBI_HTTP_STATUS_OK);
     CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(cJSON_GetObjectItem(answer, "subscription"), "eventList")) == 1);
 
+    CHECK(is_bounded(wrong_indexes));
     /* nothing of a wrong patch is applied */
     CHECK(patch("[{\"op\":\"remove\",\"path\":\"/eventList/0\"}]") == OGS_SBI_HTTP_STATUS_FORBIDDEN);
     CHECK(patch("[{\"op\":\"replace\",\"path\":\"/eventList/7\",\"value\":" PRESENCE(TAC_2, NOW) "}]") ==

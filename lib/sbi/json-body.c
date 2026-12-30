@@ -128,6 +128,17 @@ void ogs_sbi_json_merge_patch(cJSON *target, const cJSON *patch)
 
 /* === JSON Patch === */
 
+int ogs_sbi_json_array_index(const char *token, int max)
+{
+    size_t len = strspn(token, "0123456789");
+    int index;
+
+    if (!len || token[len] || len > 9 || (len > 1 && *token == '0'))
+        return -1;
+    index = atoi(token);
+    return index <= max ? index : -1;
+}
+
 /* RFC 6901: the item that contains the location, whose own name or index is left in last, to be freed */
 static cJSON *pointer_parent(cJSON *root, const char *pointer, char **last)
 {
@@ -139,6 +150,7 @@ static cJSON *pointer_parent(cJSON *root, const char *pointer, char **last)
         size_t len = strcspn(++p, "/");
         char *name = ogs_strndup(p, len), *in, *out;
         const cJSON *parent = root;
+        int index;
 
         ogs_assert(name);
         for (in = out = name; *in; in++)
@@ -150,24 +162,12 @@ static cJSON *pointer_parent(cJSON *root, const char *pointer, char **last)
             return root;
         }
         if (cJSON_IsArray(parent))
-            root = isdigit((unsigned char)*name) ? cJSON_GetArrayItem(parent, atoi(name)) : NULL;
+            root = (index = ogs_sbi_json_array_index(name, INT_MAX)) >= 0 ? cJSON_GetArrayItem(parent, index) : NULL;
         else
             root = ogs_sbi_json_get(parent, name);
         ogs_free(name);
     }
     return NULL;
-}
-
-/* The index that a name is in an array, from 0 to max; -1 if it is not one */
-static int array_index(const char *name, int max)
-{
-    size_t len = strspn(name, "0123456789");
-    int index;
-
-    if (!len || name[len] || len > 9 || (len > 1 && *name == '0'))
-        return -1;
-    index = atoi(name);
-    return index <= max ? index : -1;
 }
 
 static cJSON *pointer_get(cJSON *root, const char *pointer)
@@ -178,7 +178,7 @@ static cJSON *pointer_get(cJSON *root, const char *pointer)
     if (!*pointer)
         return root;
     if (cJSON_IsArray(parent)) {
-        int index = array_index(name, cJSON_GetArraySize(parent) - 1);
+        int index = ogs_sbi_json_array_index(name, cJSON_GetArraySize(parent) - 1);
 
         item = index >= 0 ? cJSON_GetArrayItem(parent, index) : NULL;
     } else if (parent) {
@@ -197,7 +197,7 @@ static bool pointer_add(cJSON *root, const char *pointer, cJSON *value)
     bool done = false;
 
     if (cJSON_IsArray(parent)) {
-        int size = cJSON_GetArraySize(parent), index = !strcmp(name, "-") ? size : array_index(name, size);
+        int size = cJSON_GetArraySize(parent), index = !strcmp(name, "-") ? size : ogs_sbi_json_array_index(name, size);
 
         done = index >= 0 && cJSON_InsertItemInArray(parent, index, value);
     } else if (cJSON_IsObject(parent)) {
