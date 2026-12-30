@@ -277,6 +277,51 @@ static void pfcp_qer_update_qfi_of_a_pdr(abts_case *tc, void *data)
     qer_indications_teardown();
 }
 
+/* TS 29.244 V19.6.0 table 7.5.4.2-1: “When present, this IE shall contain the list of all the QER IDs to be associated to the PDR.”
+ * The Precedence puts the PDR in its place among the others. */
+static void pfcp_update_pdr_qers_and_precedence(abts_case *tc, void *data)
+{
+    ogs_pfcp_pdr_t *first = NULL, *second = NULL;
+    ogs_pfcp_qer_t *old = NULL, *kept = NULL;
+    ogs_pfcp_tlv_update_pdr_t update;
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+
+    qer_indications_setup();
+    first = ogs_pfcp_pdr_add(&sess);
+    second = ogs_pfcp_pdr_add(&sess);
+    ogs_pfcp_pdr_reorder_by_precedence(first, 100);
+    ogs_pfcp_pdr_reorder_by_precedence(second, 200);
+    old = ogs_pfcp_qer_add(&sess);
+    kept = ogs_pfcp_qer_add(&sess);
+    kept->qfi = 5;
+    ABTS_TRUE(tc, ogs_pfcp_pdr_add_qer(second, old));
+
+    /* neither of them, neither changes */
+    memset(&update, 0, sizeof(update));
+    update.presence = 1;
+    update.pdr_id.presence = 1;
+    update.pdr_id.u16 = second->id;
+    ABTS_PTR_EQUAL(tc, second, ogs_pfcp_handle_update_pdr(&sess, &update, &cause, &offending));
+    ABTS_PTR_EQUAL(tc, old, second->qer);
+    ABTS_PTR_EQUAL(tc, first, ogs_list_first(&sess.pdr_list));
+
+    /* one that is there, and one whose Create QER is in the same request */
+    update.precedence.presence = 1;
+    update.precedence.u32 = 50;
+    update.qer_id[0].presence = update.qer_id[1].presence = 1;
+    update.qer_id[0].u32 = 77;
+    update.qer_id[1].u32 = kept->id;
+    ABTS_PTR_EQUAL(tc, second, ogs_pfcp_handle_update_pdr(&sess, &update, &cause, &offending));
+    ABTS_PTR_EQUAL(tc, kept, second->qer);
+    ABTS_INT_EQUAL(tc, 1, second->num_of_other_qer);
+    ABTS_TRUE(tc, second->num_of_other_qer == 1 && second->other_qer[0] == ogs_pfcp_qer_find(&sess, 77));
+    ABTS_INT_EQUAL(tc, 50, second->precedence);
+    ABTS_PTR_EQUAL(tc, second, ogs_list_first(&sess.pdr_list));
+
+    qer_indications_teardown();
+}
+
 /*
  * IQFISN, bit 1 of the QER Indications (TS 29.244 V19.6.0 clause 8.2.216), comes in the Create QER only; an Update QER,
  * which has no such indication (table 7.5.4.5-1), leaves it as it was.
@@ -556,6 +601,7 @@ abts_suite *test_pfcp_qer(abts_suite *suite)
     abts_run_test(suite, pfcp_qer_burst_update, NULL);
     abts_run_test(suite, pfcp_qer_update_qfi, NULL);
     abts_run_test(suite, pfcp_qer_update_qfi_of_a_pdr, NULL);
+    abts_run_test(suite, pfcp_update_pdr_qers_and_precedence, NULL);
     abts_run_test(suite, pfcp_pdr_invalid_flow_description, NULL);
     abts_run_test(suite, pfcp_far_empty_mbs_outer_header_creation, NULL);
     abts_run_test(suite, pfcp_qer_mbs_qfi_sn_kept, NULL);
