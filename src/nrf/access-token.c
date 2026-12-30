@@ -20,8 +20,6 @@
 
 #include "access-token.h"
 
-#include <regex.h>
-
 #define TOKEN_URI "/oauth2/token"
 #define RETRIEVE_KEY_URI "/oauth2/retrieve-key"
 
@@ -774,54 +772,13 @@ static const cJSON *get_allowed(const ogs_sbi_nf_instance_t *producer, const cJS
     return list ? list : ogs_sbi_json_get(producer->profile, name);
 }
 
-/*
- * [Implementation-defined] Jaime (UPV): the patterns are of the NFs, and some of a few octets, like nested repetitions, take all the memory when
- * they are compiled. The ones that repeat more than this, or with back references, match nothing.
- */
-#define MAX_REPETITIONS 4096
-
-static bool is_cheap(const char *pattern)
-{
-    unsigned long repetitions = 1;
-    const char *p;
-
-    if (strlen(pattern) > 256)
-        return false;
-    for (p = pattern; *p; p++) {
-        if (*p == '\\') {
-            if (!*++p || isdigit((unsigned char)*p))
-                return false;
-            continue;
-        }
-        if (*p == '{') {
-            unsigned long most = 0;
-
-            for (; *p && *p != '}'; p++)
-                if (isdigit((unsigned char)p[1]) && !isdigit((unsigned char)*p))
-                    most = ogs_max(most, strtoul(p + 1, NULL, 10));
-            repetitions *= ogs_max(most, 1);
-            if (most > MAX_REPETITIONS || repetitions > MAX_REPETITIONS || !*p)
-                return false;
-        }
-    }
-    return true;
-}
-
 static bool domain_matches(const cJSON *patterns, const char *fqdn)
 {
     const cJSON *pattern;
 
-    cJSON_ArrayForEach(pattern, patterns) {
-        regex_t regex;
-        bool matches;
-
-        if (!cJSON_IsString(pattern) || !is_cheap(pattern->valuestring) || regcomp(&regex, pattern->valuestring, REG_EXTENDED | REG_NOSUB))
-            continue;
-        matches = !regexec(&regex, fqdn, 0, NULL, 0);
-        regfree(&regex);
-        if (matches)
+    cJSON_ArrayForEach(pattern, patterns)
+        if (cJSON_IsString(pattern) && ogs_sbi_pattern_matches(pattern->valuestring, fqdn, false))
             return true;
-    }
     return false;
 }
 

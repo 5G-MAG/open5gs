@@ -26,6 +26,7 @@ libsbi_sources = files('''
     types.c
     conv.c
     json-patch.c
+    pattern.c
     mbs-info.c
     collocated-nf.c
     timer.c

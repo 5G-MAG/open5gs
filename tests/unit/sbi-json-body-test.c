@@ -169,6 +169,31 @@ static void test_comparison(void)
     CHECK(is_bounded(nested_are_equal));
 }
 
+static bool large_patterns_match_nothing(void)
+{
+    static const char *const patterns[] = {
+        "(((.{0,100}){100}){100}){100}", "((((((((((((((((((((((((.+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+",
+        "(.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?){4000}", ".{0,900}(.{0,900}(.{0,900}))", "(.)\\1?"
+    };
+    int i;
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(patterns); i++)
+        CHECK(!ogs_sbi_pattern_matches(patterns[i], "54E0FF", false));
+    return !failures;
+}
+
+static void test_pattern(void)
+{
+    CHECK(ogs_sbi_pattern_matches("54E[0-9]", "54E0", true) && ogs_sbi_pattern_matches("54E[0-9]", "54E0FF", false));
+    CHECK(!ogs_sbi_pattern_matches("54E[0-9]", "54E0FF", true) && !ogs_sbi_pattern_matches("E0FF", "54E0FF", true));
+    CHECK(ogs_sbi_pattern_matches("^([0-9]{2}){1,2}([[:alpha:]]|[]({]){2,}$", "5400FF", true));
+    CHECK(ogs_sbi_pattern_matches("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$",
+                "smf.5gc.mnc070.mcc999.3gppnetwork.org", true));
+    CHECK(!ogs_sbi_pattern_matches("(", "(", false) && !ogs_sbi_pattern_matches(")", ")", false) && !ogs_sbi_pattern_matches("[", "[", false));
+    CHECK(!ogs_sbi_pattern_matches("a{", "a{", false) && !ogs_sbi_pattern_matches("a{x}", "a{x}", false));
+    CHECK(is_bounded(large_patterns_match_nothing));
+}
+
 static void test_bitrate(void)
 {
     static const char *const wrong[] = { "", "5", "5 Mbit", "5Mbps", "-5 bps", "5. Kbps", ".5 Kbps", "5 Mbps " };
@@ -223,10 +248,12 @@ int main(void)
     ogs_core_initialize();
     ogs_pkbuf_default_init(&config);
     ogs_pkbuf_default_create(&config);
+    ogs_log_install_domain(&__ogs_sbi_domain, "sbi", OGS_LOG_FATAL);
 
     test_merge_patch();
     test_json_patch();
     test_comparison();
+    test_pattern();
     test_bitrate();
     test_mbs_session_id();
 

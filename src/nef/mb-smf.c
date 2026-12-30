@@ -17,8 +17,6 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include <regex.h>
-
 #include "mb-smf.h"
 #include "area.h"
 #include "mbs-tmgi.h"
@@ -30,7 +28,6 @@ static bool can_serve(const cJSON *nf_instance, const cJSON *criteria);
 static bool serves_session(const cJSON *nf_instance, const cJSON *criteria);
 static bool serves_tai(const cJSON *tai, const void *data);
 static bool tac_is_in_range(const char *tac, const cJSON *range);
-static bool regex_matches(const char *pattern, const char *s);
 static bool slice_is_served(const cJSON *info, const cJSON *criteria);
 static bool s_nssai_matches(const cJSON *s_nssai, const cJSON *served);
 static bool tmgi_is_served(const cJSON *info, const cJSON *tmgi);
@@ -440,22 +437,10 @@ static bool tac_is_in_range(const char *tac, const cJSON *range)
         return strlen(start) == strlen(tac) &&
             ogs_strcasecmp(start, tac) <= 0 && ogs_strcasecmp(tac, end) <= 0;
 
-    return pattern && regex_matches(pattern, tac);
-}
-
-static bool regex_matches(const char *pattern, const char *s)
-{
-    regex_t regex;
-    bool matches;
-
-    if (regcomp(&regex, pattern, REG_EXTENDED | REG_NOSUB) != 0) {
-        ogs_error("Invalid pattern [%s]", pattern);
-        return false;
-    }
-    matches = regexec(&regex, s, 0, NULL, 0) == 0;
-    regfree(&regex);
-
-    return matches;
+    /*
+     * TS 29.510 V19.8.0 clause 6.1.6.2.28: “A TAC value is considered part of the range if and only if the TAC string fully matches the regular expression.”
+     */
+    return pattern && ogs_sbi_pattern_matches(pattern, tac, true);
 }
 
 static bool slice_is_served(const cJSON *info, const cJSON *criteria)

@@ -24,6 +24,7 @@
 #include "access-token.h"
 #include "nrf-sm.h"
 #include "sbi-keys.h"
+#include "bounded.h"
 
 static int failures = 0;
 static int checks = 0;
@@ -248,6 +249,13 @@ static void test_request(void)
     CHECK(request("POST", "/oauth2/other", "application/json", "{}") == 404);
 }
 
+static bool token_with_a_large_pattern(void)
+{
+    token("grant_type=client_credentials&nfInstanceId=" AF_ID "&nfType=AF&targetNfType=UDM&scope=nudm-sdm&requesterFqdn=af.example");
+    CHECK(is_error(400, "unauthorized_client"));
+    return !failures;
+}
+
 /* Each attribute of the NFProfile, and that the one of the service prevails */
 static void test_authorization(void)
 {
@@ -283,6 +291,8 @@ static void test_authorization(void)
     add_udm(UDM_ID, "", ",\"allowedNfDomains\":[\"((af){1,100}){1,100}\"]");
     token(AF_SDM "&requesterFqdn=af.example");
     CHECK(is_error(400, "unauthorized_client"));
+    add_udm(UDM_ID, "", ",\"allowedNfDomains\":[\"((((((((((((((((((((((((.+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+\"]");
+    CHECK(is_bounded(token_with_a_large_pattern));
 
     add_udm(UDM_ID, "", ",\"allowedNssais\":[{\"sst\":1,\"sd\":\"000002\"}]");
     CHECK(token(SDM_OF_UDM) == 200);

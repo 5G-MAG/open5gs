@@ -22,6 +22,7 @@
 #include "context.h"
 #include "nnrf-handler.h"
 #include "sbi-path.h"
+#include "bounded.h"
 
 static int failed = 0;
 static int checks = 0;
@@ -358,7 +359,7 @@ static void test_refused_patch_changes_nothing(void)
     ogs_sbi_nf_instance_remove(mb_smf);
 }
 
-static void test_mb_smf_is_discovered_by_slice_dnn_and_area(void)
+static bool discovery_by_slice_dnn_and_area(void)
 {
     ogs_sbi_nf_instance_t *mb_smf = register_nf(MB_SMF_ID, "MB_SMF",
             "\"mbSmfInfoList\":{\"1\":{\"sNssaiInfoList\":{"
@@ -366,7 +367,7 @@ static void test_mb_smf_is_discovered_by_slice_dnn_and_area(void)
             "\"2\":{\"sNssai\":{\"sst\":2,\"sd\":\"000010\",\"sdRanges\":[{\"start\":\"000010\",\"end\":\"000020\"}]},"
             "\"dnnInfoList\":[{\"dnn\":\"*\"}]}},"
             "\"taiRangeList\":[{\"plmnId\":" PLMN ",\"tacRangeList\":[{\"start\":\"000010\",\"end\":\"00001f\"},"
-            "{\"pattern\":\"^0000A[0-9]$\"}]}]}}");
+            "{\"pattern\":\"^0000A[0-9]$\"},{\"pattern\":\"0000C\"},{\"pattern\":\"(((.{0,100}){100}){100}){100}\"}]}]}}");
 
     CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"snssais\":[{\"sst\":1}],\"dnn\":\"mbs\"}") == 1);
     CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"dnn\":\"MBS.mnc001.mcc001.gprs\"}") == 1);
@@ -377,10 +378,18 @@ static void test_mb_smf_is_discovered_by_slice_dnn_and_area(void)
 
     CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"tai\":" TAI("00001f") "}") == 1);
     CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"tai\":" TAI("000020") "}") == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"tai\":" TAI("0000C1") "}") == 0);
     CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"tai-list\":[" TAI("000010") "," TAI("0000A5") "]}") == 1);
     CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"tai-list\":[" TAI("000010") "," TAI("0000B5") "]}") == 0);
 
     ogs_sbi_nf_instance_remove(mb_smf);
+    return !failed;
+}
+
+/* One of the patterns of the area takes all the memory, if it is compiled */
+static void test_mb_smf_is_discovered_by_slice_dnn_and_area(void)
+{
+    CHECK(is_bounded(discovery_by_slice_dnn_and_area));
 }
 
 static void test_mb_upf_is_discovered_by_area_and_features(void)

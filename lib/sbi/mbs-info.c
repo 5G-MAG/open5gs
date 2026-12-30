@@ -17,8 +17,6 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include <regex.h>
-
 #include "ogs-sbi.h"
 
 /* === MB-SMF ======================================================================================================= */
@@ -813,23 +811,6 @@ static bool tac_is_equal(const char *a, const char *b)
     return a && b && strtoul(a, NULL, 16) == strtoul(b, NULL, 16);
 }
 
-/* TS 29.510 V19.8.0 clause 6.1.6.2.28: "A TAC value is considered part of the range if and only if the TAC string fully
- * matches the regular expression." */
-static bool tac_matches_pattern(const char *pattern, const char *tac)
-{
-    regex_t regex;
-    regmatch_t match;
-    bool matched;
-
-    if (regcomp(&regex, pattern, REG_EXTENDED) != 0) {
-        ogs_error("Invalid pattern of a TAC range [%s]", pattern);
-        return false;
-    }
-    matched = regexec(&regex, tac, 1, &match, 0) == 0 && match.rm_so == 0 && tac[match.rm_eo] == '\0';
-    regfree(&regex);
-    return matched;
-}
-
 /* TS 29.510 V19.8.0 clauses 6.1.6.2.85 and 6.1.6.2.94: without taiList and taiRangeList, any TAI is served */
 static bool area_is_served(OpenAPI_list_t *tai_list, OpenAPI_list_t *tai_range_list, const OpenAPI_tai_t *tai)
 {
@@ -860,7 +841,9 @@ static bool area_is_served(OpenAPI_list_t *tai_list, OpenAPI_list_t *tai_range_l
             if (tacs && tacs->start && tacs->end && tac >= strtoul(tacs->start, NULL, 16) &&
                     tac <= strtoul(tacs->end, NULL, 16))
                 return true;
-            if (tacs && tacs->pattern && tac_matches_pattern(tacs->pattern, tai->tac))
+            /* TS 29.510 V19.8.0 clause 6.1.6.2.28: "A TAC value is considered part of the range if and only if the TAC
+             * string fully matches the regular expression." */
+            if (tacs && tacs->pattern && ogs_sbi_pattern_matches(tacs->pattern, tai->tac, true))
                 return true;
         }
     }

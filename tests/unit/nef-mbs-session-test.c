@@ -941,6 +941,8 @@ static void test_mb_smf_with_the_features_of_the_session(void)
     "'priority':" priority ",'ipv4Addresses':['127.0.0.4'],'nfServices':[{'serviceInstanceId':'1'," \
     "'serviceName':'nmbsmf-mbssession','versions':[{'apiVersionInUri':'v1','apiFullVersion':'1.0.0'}]," \
     "'scheme':'http','nfServiceStatus':'REGISTERED','priority':" priority features "}]}"
+#define AREA_MB_SMF(id, priority, tacs) "{'nfInstanceId':'" id "','nfType':'MB_SMF','nfStatus':'REGISTERED','priority':" priority "," \
+    "'ipv4Addresses':['127.0.0.4'],'mbSmfInfoList':{'1':{'taiRangeList':[{'plmnId':" PLMN ",'tacRangeList':[{'pattern':'" tacs "'}]}]}}}"
 #define SMF_C "7a1f0c4e-0001-41f0-8000-00000000000c"
 #define SMF_D "7a1f0c4e-0001-41f0-8000-00000000000d"
     static const struct { const char *attribute, *target; } cases[] = {
@@ -960,6 +962,15 @@ static void test_mb_smf_with_the_features_of_the_session(void)
         CHECK(r && has(r, "/mbsSession/nrRedCapUeInfo", i == 1 ? "'NR_REDCAP_UE_ONLY'" : NULL));
         answer(r, 400, "{'status':400}", NULL);
     }
+
+    /* The one of the lower priority does not have the area: its pattern is of another TAC, longer */
+    af_sends("POST", SESSIONS, "{'afId':'af-1','mbsSession':{'tmgiAllocReq':true,'serviceType':'BROADCAST',"
+            "'mbsServiceArea':{'taiList':[" TAI("54E0FF") "]}},'suppFeat':'3'}");
+    answer(next_request_to("nnrf-disc"), 200, "{'validityPeriod':3600,'nfInstances':["
+            AREA_MB_SMF(SMF_C, "4", "54E[0-9]") "," AREA_MB_SMF(SMF_D, "5", "^54E0[0-9A-F]{2}$") "]}", NULL);
+    r = next_request();
+    CHECK(r && r->target && !strcmp(r->target, SMF_D));
+    answer(r, 400, "{'status':400}", NULL);
 
     /* Without an NRF, the SCP chooses with the same criteria */
     ogs_sbi_self()->nrf_instance = NULL;
