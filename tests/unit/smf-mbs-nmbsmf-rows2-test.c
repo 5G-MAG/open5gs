@@ -1745,7 +1745,7 @@ static bool part_header_has(const mpart_t *part, const char *text)
  * that part is of the content type vnd.3gpp.ngap and holds the transfer that the type says it is, as the MB-SMF builds it for
  * the session.
  */
-static void test_852ae49f8f1c_9b18fe24aad6_620d6892f17e_4b56fc23639c_the_n2_mbs_sm_info_names_its_ie_type_and_refers_to_the_part_that_holds_the_ngap_data(void)
+static void test_852ae49f8f1c_9b18fe24aad6_620d6892f17e_4b56fc23639c_1adae972d618_ac33c50d558f_6bbb16f18691_f17506bd1d98_f35d3650be86_cd7f2d4fa261_f4afaf2a9a16_4b7f1d7aa6c7_the_n2_mbs_sm_info_names_its_ie_type_and_refers_to_the_part_that_holds_the_ngap_data(void)
 {
     smf_mbs_sess_t *mbs_sess = create_answered("\"tmgiAllocReq\":true");
     mpart_t parts[4];
@@ -1768,11 +1768,14 @@ static void test_852ae49f8f1c_9b18fe24aad6_620d6892f17e_4b56fc23639c_the_n2_mbs_
     ogs_free(body);
     CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_OK);
     CHECK(answer.content_type && strncasecmp(answer.content_type, "multipart/related", 17) == 0);
+    /* the "type" parameter of the multipart content type is the media type of the root body part */
+    CHECK(answer.content_type && strstr(answer.content_type, "type=\"application/json\"") != NULL);
 
     n = answer.body ? multipart_split(answer.content_type, answer.body, answer.body_len, parts, 4) : 0;
     CHECK(n == 2);
     if (n == 2) {
-        CHECK(part_header_has(&parts[0], "application/json"));
+        /* the JSON body part is the first body part, the root; the binary body part follows it */
+        CHECK(part_header_has(&parts[0], "application/json") && !part_header_has(&parts[0], "vnd.3gpp.ngap"));
         json_text = ogs_strndup(parts[0].data, parts[0].data_len);
         json = json_text ? cJSON_Parse(json_text) : NULL;
         ogs_free(json_text);
@@ -2812,7 +2815,7 @@ int main(void)
     test_42d158e42cd7_2974c51d4a51_a_location_dependent_create_of_the_same_tmgi_and_area_is_403_with_mbs_session_already_created();
     test_7d79bc735684_the_tmgi_of_another_mb_smf_is_accepted_for_a_location_dependent_broadcast_session_by_policy();
     test_59c9cd34dca2_the_update_rsp_data_carries_the_updated_session_with_the_reduced_service_area();
-    test_852ae49f8f1c_9b18fe24aad6_620d6892f17e_4b56fc23639c_the_n2_mbs_sm_info_names_its_ie_type_and_refers_to_the_part_that_holds_the_ngap_data();
+    test_852ae49f8f1c_9b18fe24aad6_620d6892f17e_4b56fc23639c_1adae972d618_ac33c50d558f_6bbb16f18691_f17506bd1d98_f35d3650be86_cd7f2d4fa261_f4afaf2a9a16_4b7f1d7aa6c7_the_n2_mbs_sm_info_names_its_ie_type_and_refers_to_the_part_that_holds_the_ngap_data();
 
     test_4959d77ed35a_the_establishment_request_of_a_location_dependent_part_has_its_area_session_id();
     test_9edafe9b08dd_2974c51d4a51_each_area_of_a_location_dependent_session_has_its_own_pfcp_session();

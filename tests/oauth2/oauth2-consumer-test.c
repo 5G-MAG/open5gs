@@ -232,7 +232,7 @@ static void reset(void)
  * TS 29.510 V19.8.0 clause 6.3.5.2.2: “scope | string | M | 1 | This IE shall contain the scopes requested by the NF service consumer.”
  * TS 29.500 V19.7.1 clause 6.7.3: “All NFs and the NRF shall support the OAuth 2.0 authorization framework with "Client Credentials" grant type as specified in clause 4.4 of IETF RFC 6749 [22] , except that there is no "Authorization" HTTP request header in the access token request.”
  */
-static void test_token_before_the_request(void)
+static void test_ac52d84fc86b_token_before_the_request(void)
 {
     reset();
     send_request("GET", SDM, NULL, 1);
@@ -642,7 +642,7 @@ int main(void)
     }
 
     test_token_request_message();
-    test_token_before_the_request();
+    test_ac52d84fc86b_token_before_the_request();
     test_token_is_kept();
     test_challenge_drops_the_token();
     test_only_a_bearer_challenge_drops_the_token();

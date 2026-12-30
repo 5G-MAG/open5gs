@@ -3890,7 +3890,7 @@ static void test_status_subscription_to_a_location_dependent_session_names_its_a
     CHECK(ogs_list_count(&smf_self()->smf_mbs_subsc_list) == before + 1);
 }
 
-static void test_status_subscription(void)
+static void test_6d3e886c0400_8ca2c08a8c1d_bd1319d5420b_d5b5ef68dbd4_f3761da97e03_status_subscription(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
     smf_mbs_sess_t *other = make_session(NULL, area_1_text);
@@ -14825,7 +14825,7 @@ int main(void)
     test_update_reduced_area();
     test_amf_entries();
     test_e298181fc24a_the_status_notify_is_marked_as_a_callback();
-    test_status_subscription();
+    test_6d3e886c0400_8ca2c08a8c1d_bd1319d5420b_d5b5ef68dbd4_f3761da97e03_status_subscription();
     test_tmgi_expiry_releases_its_sessions();
     test_amf_answer();
     test_ca1bc2205360_shared_ngu_tunnel_of_a_broadcast_session();

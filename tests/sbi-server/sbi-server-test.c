@@ -240,7 +240,7 @@ static void run_requests(abts_case *tc, int h2_port, int h1_port)
  * knowledge and are all answered, which is the transport of HTTP/2 that every SBI server of the MB-SMF and of the other NFs uses.
  * TS 29.532 V19.3.0 clause 6.2.2.1: “HTTP/2 shall be transported as specified in clause 5.3 of 3GPP TS 29.500 [4].”
  */
-static void sbi_server_test1_0a85111b2f88(abts_case *tc, void *data)
+static void sbi_server_test1_0a85111b2f88_2937e7efb02a(abts_case *tc, void *data)
 {
     ogs_sbi_server_t *server = NULL;
     int h2_servers = 0, h1_servers = 0;
@@ -483,7 +483,7 @@ int main(int argc, const char *const argv[])
     ogs_assert(thread);
 
     suite = ADD_SUITE(suite)
-    abts_run_test(suite, sbi_server_test1_0a85111b2f88, NULL);
+    abts_run_test(suite, sbi_server_test1_0a85111b2f88_2937e7efb02a, NULL);
     abts_run_test(suite, sbi_server_test2, NULL);
     abts_run_test(suite, sbi_server_test3, NULL);
     abts_run_test(suite, sbi_server_test4, NULL);
