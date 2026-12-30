@@ -138,6 +138,10 @@ static void test_provisioned_parameters_of_a_ue(void)
     database_set(subscribers);
     request("GET", UE "/pp-data", NULL);
     CHECK(answer.status == 200 && is_json(answer.body, "", "{}"));
+    request("GET", UE "/pp-data/x", NULL);
+    check_error(404, "RESOURCE_URI_STRUCTURE_NOT_FOUND");
+    request("GET", GROUPS "/x/y", NULL);
+    check_error(404, "RESOURCE_URI_STRUCTURE_NOT_FOUND");
     patch(UE "/pp-data", NULL, "[{\"op\":\"add\",\"path\":\"/5mbsAuthorizationInfo\",\"value\":{\"5mbsSessionIds\":[" TMGI("000002") ","
             TMGI("000001") "]}},{\"op\":\"add\",\"path\":\"/mbsAssistanceInfo\",\"value\":{\"mbsSessionId\":" TMGI("000002") "}}]");
     CHECK(answer.status == 204 && !answer.body);

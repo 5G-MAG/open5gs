@@ -1058,6 +1058,12 @@ void udr_mbs_data_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, o
     ogs_assert(recvmsg);
     ogs_assert(request);
 
+    /* only the groups have one more */
+    if (recvmsg->h.resource.component[3] && (recvmsg->h.resource.component[4] || strcmp(recvmsg->h.resource.component[2],
+                    OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP) != 0)) {
+        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_NOT_FOUND, "RESOURCE_URI_STRUCTURE_NOT_FOUND", recvmsg->h.resource.component[3]);
+        return;
+    }
     if (!strcmp(recvmsg->h.resource.component[0], OGS_SBI_RESOURCE_NAME_POLICY_DATA))
         session_policy_handle(stream, recvmsg);
     else if (!strcmp(recvmsg->h.resource.component[2], OGS_SBI_RESOURCE_NAME_GROUP_IDENTIFIERS))
