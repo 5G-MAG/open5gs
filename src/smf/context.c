@@ -1727,7 +1727,7 @@ int smf_context_parse_config(void)
                     if (!smf_mbs_timer_early_join_configure(reject_earlier_than, back_off_timer)) {
                         ogs_error("`smf.mbsJoinBeforeStart` [rejectEarlierThan: %s, backOffTimer: %s] needs `rejectEarlierThan`, a number "
                                 "of seconds, and for `backOffTimer` a positive number of seconds that a GPRS timer 3 can code (a multiple "
-                                "of 2 seconds up to 62, of 30 seconds up to 930, and so on)",
+                                "of 2 seconds up to 62, of 30 seconds up to 930, and so on up to 310 hours)",
                                 reject_earlier_than ? reject_earlier_than : "", back_off_timer ? back_off_timer : "none");
                         return OGS_ERROR;
                     }

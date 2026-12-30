@@ -89,6 +89,13 @@ bool smf_mbs_timer_early_join_configure(const char *reject_earlier_than, const c
         /* the timer is the GPRS timer 3 of the octet 3 of the MBS back-off timer. Basis: 3GPP TS 24.501 V19.9.0, clause 9.11.4.31. */
         if (!seconds_parse(back_off, INT_MAX, &timer) || timer == 0 || ogs_nas_gprs_timer_3_from_sec(&coded, timer) != OGS_OK)
             return false;
+        /* The multiples of 320 hours are not for this timer: TS 24.008 V19.5.0 clause 10.5.7.4, NOTE 1:
+         *
+         * This timer value unit is only applicable to the T3312 extended value IE, the T3412 extended value IE (see 3GPP TS 24.301 [120]) and the T3512 value IE (see 3GPP TS 24.501 [167]).
+         *
+         * The longest timer is 31 times 10 hours. */
+        if (coded.unit == OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_320_HH)
+            return false;
         memcpy(&early_join.back_off, &coded, sizeof(early_join.back_off));
         early_join.has_back_off = true;
     }

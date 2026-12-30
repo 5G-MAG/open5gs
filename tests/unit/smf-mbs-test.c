@@ -12381,6 +12381,11 @@ static void test_67d57131fd52_join_before_start_is_refused_with_a_back_off_timer
     CHECK(!smf_mbs_timer_early_join_configure("-1", NULL));
     CHECK(!smf_mbs_timer_early_join_configure(EARLY_LIMIT, "7"));
     CHECK(!smf_mbs_timer_early_join_configure(EARLY_LIMIT, "0"));
+    /* the longest timer is 31 times 10 hours: the multiples of 320 hours are not for the MBS back-off timer (TS 24.008 V19.5.0
+     * clause 10.5.7.4, NOTE 1: "This timer value unit is only applicable to the T3312 extended value IE, the T3412 extended value
+     * IE (see 3GPP TS 24.301 [120]) and the T3512 value IE (see 3GPP TS 24.501 [167]).") */
+    CHECK(smf_mbs_timer_early_join_configure(EARLY_LIMIT, "1116000"));
+    CHECK(!smf_mbs_timer_early_join_configure(EARLY_LIMIT, "1152000"));
     CHECK(!smf_mbs_timer_early_join_configure(NULL, EARLY_BACK_OFF));
 
     /* no limit (the default): the join of a session that has not started is accepted and told the start time */
