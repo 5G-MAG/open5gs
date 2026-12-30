@@ -989,8 +989,10 @@ void gmm_state_registered(ogs_fsm_t *s, amf_event_t *e)
                  * In this case, ack should be set to 1 for timer expiration
                  */
                 r = nas_5gs_send_configuration_update_command(amf_ue, NULL);
-                ogs_expect(r == OGS_OK);
                 ogs_assert(r != OGS_ERROR);
+                /* The UE has no NG connection any more */
+                if (r != OGS_OK)
+                    CLEAR_AMF_UE_TIMER(amf_ue->t3555);
             }
             break;
 
