@@ -1103,7 +1103,7 @@ static void test_49b5c3978c9e_d52e98d19cba_the_status_notify_carries_the_event_l
  * The body of the POST to the notification URI is the StatusNotifyReqData and nothing else (TS29532_Nmbsmf_MBSSession.yaml:
  * the eventList is its only property, and required); it is JSON.
  */
-static void test_ce3a26c70ad3_d52e98d19cba_the_post_to_the_notification_uri_carries_the_status_notify_req_data(void)
+static void test_ce3a26c70ad3_d52e98d19cba_d6c8acddd633_the_post_to_the_notification_uri_carries_the_status_notify_req_data(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     smf_mbs_subsc_t *subsc;
@@ -2800,7 +2800,7 @@ int main(void)
     test_f411e0f67be8_the_individual_subscription_is_found_by_the_subscription_id_that_the_mb_smf_assigned();
     test_0bfa43d35729_the_event_notification_reports_the_observed_event_to_the_subscribed_consumer();
     test_49b5c3978c9e_d52e98d19cba_the_status_notify_carries_the_event_list_with_the_reported_event();
-    test_ce3a26c70ad3_d52e98d19cba_the_post_to_the_notification_uri_carries_the_status_notify_req_data();
+    test_ce3a26c70ad3_d52e98d19cba_d6c8acddd633_the_post_to_the_notification_uri_carries_the_status_notify_req_data();
     test_49672d8e738c_the_status_subscribe_rsp_data_carries_the_subscription_created();
     test_ad13c4cec2d8_the_create_req_data_needs_the_mbs_session();
     test_29f25dded3c8_the_create_rsp_data_carries_the_representation_of_the_created_session();

@@ -240,7 +240,7 @@ def t_d621ff9520d4_044238258876_186db8aca6dc_N19mb_other_mbs_sessions_and_servic
 # TS 29.244 V19.6.0 clause 5.34.3.2: “The UPF shall forward the MBS DL QFI Sequence Number in the PDU Session Container (see TS 38.415 [34]) of MBS data packets received from the MB-UPF unmodified.”
 # TS 29.244 V19.6.0 clause 5.34.3.2: “the SMF may instruct the UPF to modify the QFI of downlink packets of the multicast QoS flow (received from the MB-UPF) to the QFI assigned by the SMF for the Associated (unicast) QoS flow”
 @test
-def t_05ff793c3650_1a50608a5ece_c1b72e761385_N19mb_data_is_replicated_to_all_associated_pfcp_sessions():
+def t_05ff793c3650_1a50608a5ece_c1b72e761385_6b70ab973a76_0728fe00f902_N19mb_data_is_replicated_to_all_associated_pfcp_sessions():
     m, other = mbs(5), mbs(6)
     p1, p2, p3 = peers('127.0.0.41', '127.0.0.42', '127.0.0.43')
     try:

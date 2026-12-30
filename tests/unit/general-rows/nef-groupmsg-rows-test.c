@@ -643,7 +643,7 @@ static void test_46464e4b1e3b_a_modification_has_a_body_of_the_type_mbsgroupmsgd
  * TS 29.522 V19.7.0 Table 5.29.2.3.3.2-3: “MbsGroupMsgDel | M | 1 | 200 OK | Successful case. The concerned "Individual MBS Group Message Delivery" resource is successfully modified and a representation of the updated resource is returned in the response body.”
  * TS 29.522 V19.7.0 Table 5.29.2.1-1: “Individual MBS Group Message Delivery | /deliveries/{delRef} | PATCH | Request the modification of a previously submitted MBS Group Message Delivery.”
  */
-static void test_457c305900bd_ece70848d0e8_a_modification_is_answered_200_with_the_updated_delivery(void)
+static void test_457c305900bd_ece70848d0e8_fd2f87ec601c_a_modification_is_answered_200_with_the_updated_delivery(void)
 {
     nef_res_t *res = create_delivery(AF_REQUEST);
     char *id = ogs_strdup(res->res_id);
@@ -1081,7 +1081,7 @@ static void test_c760e39235e2_the_status_notification_has_the_boolean_delstatus(
  * TS 29.522 V19.7.0 Table 5.29.4.2.3-1: “MbsGroupMsgDelStatusNotif | M | 1 | Represents the MBS Group Message Delivery Notification.”
  * TS 29.522 V19.7.0 Table 5.29.4.2.3-2: “n/a | | | 204 No Content | Successful case. The notification is successfully received and acknowledged.”
  */
-static void test_1393aea1e64d_d00aff736a82_801097649e41_the_status_is_posted_to_the_notification_uri_of_the_af(void)
+static void test_1393aea1e64d_d00aff736a82_801097649e41_3be2f86cb24d_bd4182e35c51_the_status_is_posted_to_the_notification_uri_of_the_af(void)
 {
     nef_res_t *res = create_delivery(AF_REQUEST);
     char *id = ogs_strdup(res->res_id);
@@ -1266,7 +1266,7 @@ int main(void)
     test_485b77d993fa_c33e8ede632f_delref_identifies_the_delivery_and_the_collection_has_no_variable();
     test_b7085f84380e_the_get_on_the_collection_lists_the_deliveries_and_the_other_methods_are_refused();
     test_15ec0c4b2042_the_get_on_a_delivery_gives_it_and_an_unknown_one_is_not_found();
-    test_457c305900bd_ece70848d0e8_a_modification_is_answered_200_with_the_updated_delivery();
+    test_457c305900bd_ece70848d0e8_fd2f87ec601c_a_modification_is_answered_200_with_the_updated_delivery();
     test_46464e4b1e3b_a_modification_has_a_body_of_the_type_mbsgroupmsgdelpatch();
     test_43767dfec15f_the_deletion_of_a_delivery_is_answered_204_and_removes_it();
     test_a32c0b4b069d_extgroupid_is_mandatory_in_a_delivery();
@@ -1286,7 +1286,7 @@ int main(void)
     test_ad448933d887_the_features_of_the_api_are_negotiated_with_supp_feat();
     test_81033e11d922_the_delivery_status_is_not_taken_from_the_af_nor_given_by_get();
     test_c760e39235e2_the_status_notification_has_the_boolean_delstatus();
-    test_1393aea1e64d_d00aff736a82_801097649e41_the_status_is_posted_to_the_notification_uri_of_the_af();
+    test_1393aea1e64d_d00aff736a82_801097649e41_3be2f86cb24d_bd4182e35c51_the_status_is_posted_to_the_notification_uri_of_the_af();
     test_785bda37c1fd_85271b3d9664_8e950949ade1_the_data_types_of_the_api_are_used_as_defined();
     test_dd6a021c6120_3d64ef183105_the_mandatory_error_codes_of_the_post_and_the_patch_apply();
 

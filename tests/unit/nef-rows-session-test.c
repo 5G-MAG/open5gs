@@ -1247,7 +1247,7 @@ static cJSON *first_report(cJSON *doc)
  * to the notification URI the AF gave at the creation of the subscription, and the MB-SMF is answered 204; the notification of a
  * subscription the NEF does not hold, or without the list of events, is not passed on.
  */
-static void test_0052e0874b08_488d5ca1260f_0900b7e75640_ca6e74523d43_99dc34a1f76d_f129d31af058_the_nef_posts_the_status_notification_to_the_subscribed_af(void)
+static void test_0052e0874b08_488d5ca1260f_0900b7e75640_ca6e74523d43_99dc34a1f76d_f129d31af058_b1386c267f69_the_nef_posts_the_status_notification_to_the_subscribed_af(void)
 {
     nef_res_t *res = NULL;
     cJSON *doc = NULL;
@@ -1419,7 +1419,7 @@ int main(void)
     test_09e4be7355cd_7cd8c66a2476_4491b3ace552_6a5d11c4989d_5f5d0380bf1d_the_subscription_is_answered_201_with_the_location_and_the_representation();
     test_db0be086c147_16583bb9d048_the_deletion_of_the_subscription_is_answered_204();
     test_e5e578de90ec_an_error_of_the_mbsmf_on_the_subscription_is_answered_to_the_af();
-    test_0052e0874b08_488d5ca1260f_0900b7e75640_ca6e74523d43_99dc34a1f76d_f129d31af058_the_nef_posts_the_status_notification_to_the_subscribed_af();
+    test_0052e0874b08_488d5ca1260f_0900b7e75640_ca6e74523d43_99dc34a1f76d_f129d31af058_b1386c267f69_the_nef_posts_the_status_notification_to_the_subscribed_af();
     test_300b34c799ce_556a0e8a9af9_the_status_notification_reports_the_session_status_to_the_subscribed_af();
     test_2f35d11b545a_411b29d3d7a3_the_notification_has_the_event_list_with_the_event_type_of_each_report();
     test_5f50ee9059e5_the_report_has_the_broadcast_delivery_status();

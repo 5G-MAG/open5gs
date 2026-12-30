@@ -911,7 +911,7 @@ static smf_mbs_subsc_t *subscribe_ok(smf_mbs_sess_t *mbs_sess)
  * - TS 29.532 V19.3.0 Table 6.2.3.4.3.1-5: "Location | string | M | 1 | Contains the URI of the newly created resource, according to the structure: {apiRoot}/nmbsmf-mbssession/<apiVersion>/mbs-sessions/subscriptions/{subscriptionId}"
  * - TS 29.532 V19.3.0 Table 6.2.3.4.3.1-3: "StatusSubscribeRspData | M | 1 | 201 Created | Data within the StatusSubscribe Response"
  */
-static void test_26265f0ef4b7_eecea3a80d54_93b2800ae691_bd0499e751ff_59f6cacbe11d_post_on_the_subscriptions_creates_one_and_answers_201_with_its_location_and_data(void)
+static void test_26265f0ef4b7_eecea3a80d54_93b2800ae691_bd0499e751ff_59f6cacbe11d_1bc5781afc09_post_on_the_subscriptions_creates_one_and_answers_201_with_its_location_and_data(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     smf_mbs_subsc_t *subsc;
@@ -1039,7 +1039,7 @@ static void test_52a803154758_36b6f78a4b6a_a_subscription_to_an_unknown_mbs_sess
 /*
  * - TS 29.532 V19.3.0 Table 6.2.3.5.3.2-3: "n/a | | | 204 No Content | Successful deletion"
  */
-static void test_5d3cfe91204d_6b58923269e4_6889e91e396f_66d63c5355b4_delete_on_the_subscription_is_the_status_unsubscribe_and_answers_204(void)
+static void test_5d3cfe91204d_6b58923269e4_6889e91e396f_66d63c5355b4_f537c48f15a9_3ecb616d1ab8_delete_on_the_subscription_is_the_status_unsubscribe_and_answers_204(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     smf_mbs_subsc_t *subsc;
@@ -1066,7 +1066,7 @@ static void test_5d3cfe91204d_6b58923269e4_6889e91e396f_66d63c5355b4_delete_on_t
  * - TS 29.532 V19.3.0 Table 6.2.3.5.3.1-3: "MbsSessionSubscription | M | 1 | 200 OK | Upon success, a response body shall be returned containing the updated Status Subscription."
  * - TS 29.532 V19.3.0 clause 5.3.2.6.3: "The following information may be requested to be modified with array(PatchItem) structure (see Table 6.2.3.5.3.1-2): - Notification URI (callback URI), indicating the address where the MB-SMF shall send the notifications;"
  */
-static void test_6b1204b2035b_411f8dbfce6b_368401813cd4_a_patch_of_the_subscription_answers_200_with_the_modified_subscription(void)
+static void test_6b1204b2035b_411f8dbfce6b_368401813cd4_1bc5781afc09_a_patch_of_the_subscription_answers_200_with_the_modified_subscription(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     smf_mbs_subsc_t *subsc;
@@ -1779,7 +1779,7 @@ static void test_7acd78ec831c_7f508e2ffbdf_22d8f7f2d949_the_context_update_that_
  * MB-SMF does not hold), UNKNOWN_MBS_SESSION (a session that is not a multicast one) and UNKNOWN_MBS_SERVICE_AREA (an Area
  * Session ID that is no part of a location dependent session).
  */
-static void test_f92c5d534902_235fc6215c7d_the_context_update_names_its_session_and_its_failures_are_the_404_causes(void)
+static void test_f92c5d534902_235fc6215c7d_c84cb518ee8b_the_context_update_names_its_session_and_its_failures_are_the_404_causes(void)
 {
     smf_mbs_sess_t *broadcast = new_session(), *part;
     ogs_tmgi_t *tmgi;
@@ -1998,14 +1998,14 @@ int main(void)
     test_54885f1aef60_the_resource_uri_structure_is_nmbsmf_tmgi_api_version_tmgi();
     test_109556b692bc_the_tmgi_collection_is_served_under_the_api_root_of_the_server();
 
-    test_26265f0ef4b7_eecea3a80d54_93b2800ae691_bd0499e751ff_59f6cacbe11d_post_on_the_subscriptions_creates_one_and_answers_201_with_its_location_and_data();
+    test_26265f0ef4b7_eecea3a80d54_93b2800ae691_bd0499e751ff_59f6cacbe11d_1bc5781afc09_post_on_the_subscriptions_creates_one_and_answers_201_with_its_location_and_data();
     test_08277d96c7cf_post_on_the_subscriptions_has_no_query_parameter();
     test_23749ebd09c9_post_creates_an_individual_status_subscription_for_the_mbs_session();
     test_7fc508d96c68_the_subscriptions_collection_is_routed_and_post_creates();
     test_2676d858537c_a_subscription_has_its_mbs_session_id_event_list_and_notification_uri();
     test_52a803154758_36b6f78a4b6a_a_subscription_to_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session();
-    test_5d3cfe91204d_6b58923269e4_6889e91e396f_66d63c5355b4_delete_on_the_subscription_is_the_status_unsubscribe_and_answers_204();
-    test_6b1204b2035b_411f8dbfce6b_368401813cd4_a_patch_of_the_subscription_answers_200_with_the_modified_subscription();
+    test_5d3cfe91204d_6b58923269e4_6889e91e396f_66d63c5355b4_f537c48f15a9_3ecb616d1ab8_delete_on_the_subscription_is_the_status_unsubscribe_and_answers_204();
+    test_6b1204b2035b_411f8dbfce6b_368401813cd4_1bc5781afc09_a_patch_of_the_subscription_answers_200_with_the_modified_subscription();
     test_4a2125a56dd0_6f2d940b5912_the_notification_uri_of_a_subscription_can_be_modified_but_its_session_id_cannot();
 
     test_6e52b4e2fcc4_a_create_without_the_create_req_data_is_refused();
@@ -2030,7 +2030,7 @@ int main(void)
     test_7cf746a7f434_the_create_refusals_are_400_with_their_application_errors();
     test_8e8bffff2aac_a4fa3da2a0c4_aa6a4edb0678_f8c1c7fb23ff_the_context_update_of_a_leave_is_answered_204();
     test_7acd78ec831c_7f508e2ffbdf_22d8f7f2d949_the_context_update_that_starts_the_reception_is_answered_200_with_the_context_update_rsp_data();
-    test_f92c5d534902_235fc6215c7d_the_context_update_names_its_session_and_its_failures_are_the_404_causes();
+    test_f92c5d534902_235fc6215c7d_c84cb518ee8b_the_context_update_names_its_session_and_its_failures_are_the_404_causes();
     test_48a6db73fa96_ad77f011a24f_881568fd6692_61e58b95976d_0b8089d1d446_the_subscriber_is_notified_by_post_when_the_start_is_complete();
 
     test_16cb4311803f_the_create_response_of_a_broadcast_session_carries_its_fsa_ids();
