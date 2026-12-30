@@ -9,6 +9,14 @@
  * TS 29.561 V19.7.0 clause 10.2.2: “3) The DHCPv4 client function in the SMF or SMF+PGW-C processes the messages and sends a DHCPREQUEST towards the selected external DHCPv4 server.”
  * TS 29.561 V19.7.0 clause 10.2.2: “NOTE: If the optimized signalling (Rapid Commit Option) is used as per IETF RFC 4039 [20], the messages 2-3 can be eliminated.”
  * TS 29.561 V19.7.0 clause 10.2.2: “4) Upon receiving the DHCPREQUEST message, the selected external DHCPv4 server acknowledges the address allocation by sending a DHCPACK containing the lease period (T1), the time-out time (T2) and the configuration information requested in DHCPREQUEST. The SMF or SMF+PGW-C stores the allocated IPv4 address, the lease timers and the configuration parameters. The SMF or SMF+PGW-C shall further deliver the IPv4 address and the configuration parameters to the UE by SM NAS message.”
+ * TS 29.561 V19.7.0 clause 10.1: “In the following cases the PDU session associated with the allocated IPv4 address or IPv6 prefix shall be released:”
+ * TS 29.561 V19.7.0 clause 10.1: “if the DHCP lease expires;”
+ * TS 29.561 V19.7.0 clause 10.1: “if the DHCP renewal is rejected by the DHCP server;”
+ * TS 29.561 V19.7.0 clause 10.1: “if the IP address is changed during the renewal process. Usually when the lease is renewed, the IP address remains unchanged. However, if for any reason (e.g. poor configuration of the DHCP server), a different IP address is allocated during the lease renewal process the associated PDU session shall be released.”
+ * TS 29.561 V19.7.0 clause 10.2.2: “1) The DHCPv4 client function in the SMF or SMF+PGW-C sends a unicast DHCPREQUEST towards the external DHCPv4 server to extend the lease period of the allocated IPv4 address.”
+ * TS 29.561 V19.7.0 clause 10.2.2: “2) The external DHCPv4 server replies with a DHCPACK message confirming the renewed lease and the T1 and T2 timers are restarted.”
+ * TS 23.501 V19.9.0 clause 5.8.2.2.1: “In the case that the UE IP address is obtained from the external data network, additionally, the SMF shall also send the allocation, renewal and release related request messages to the external data network, i.e. DHCP/DN-AAA server and maintain the corresponding state information.”
+ * TS 23.501 V19.9.0 clause 5.8.2.2.1: “The IP address/prefix is released by the SMF (e.g. upon release of the PDU Session), likewise the UPF considers that any IP address it has allocated within a N4 session are released when this N4 session is released.”
  *
  * Runs on its own with `meson test smf-dhcp4-client`.
  */
@@ -238,6 +246,7 @@ typedef struct {
     uint8_t type;
     uint32_t xid;
     ogs_sockaddr_t to; /* capture only */
+    ogs_time_t when;
 } seen_t;
 
 #define MAX_SEEN 64
@@ -260,6 +269,7 @@ static void seen_add(const uint8_t *msg, size_t len, const ogs_sockaddr_t *to)
     memcpy(seen[num_seen].buf, msg, len);
     seen[num_seen].len = len;
     seen[num_seen].xid = rd32(msg + 4);
+    seen[num_seen].when = ogs_get_monotonic_time();
     t = opt_find(msg, len, 53, &l);
     seen[num_seen].type = t ? t[0] : 0;
     if (to)
@@ -296,13 +306,25 @@ static int capture_send(const ogs_sockaddr_t *to, const uint8_t *msg, size_t len
     return OGS_OK;
 }
 
+static int release_calls;
+static smf_sess_t *released_sess;
+
+static void capture_release(smf_sess_t *sess)
+{
+    release_calls++;
+    released_sess = sess;
+}
+
 static void use_capture(void)
 {
     smf_dhcp4_ops_t ops;
 
     memset(&ops, 0, sizeof(ops));
     ops.send = capture_send;
+    ops.release_session = capture_release;
     smf_dhcp4_set_ops(&ops);
+    release_calls = 0;
+    released_sess = NULL;
 }
 
 /* ---- the fake DHCPv4 server on a loopback socket --------------------------------------------------------------------------- */
@@ -967,6 +989,399 @@ static void test_e71bbbc6b1be_the_end_of_the_session_stops_an_acquisition_in_pro
     smf_dhcp4_set_ops(NULL);
 }
 
+/* ---- the lease --------------------------------------------------------------------------------------------------------------- */
+
+static ogs_sockaddr_t inj_from;
+
+static void inj_init(void)
+{
+    memset(&inj_from, 0, sizeof(inj_from));
+    inj_from.sin.sin_family = AF_INET;
+    inj_from.sin.sin_addr.s_addr = 0x0100007f; /* 127.0.0.1, the server of the DNN iptv */
+    inj_from.sin.sin_port = htons(SERVER_PORT);
+}
+
+static int inject(uint8_t type, const uint8_t *req, uint32_t yiaddr)
+{
+    uint8_t rep[600];
+    size_t n = srv_build(rep, type, req, yiaddr);
+
+    return smf_dhcp4_from_server(rep, n, &inj_from);
+}
+
+/* a PDU session of the DNN with a lease of lease seconds (and the options t1 and t2 when not 0), bound by injected messages */
+static smf_sess_t *bind_lease(const char *dnn, uint32_t lease, uint32_t t1, uint32_t t2)
+{
+    smf_sess_t *sess;
+
+    configure();
+    smf_dhcp4_set_second(ogs_time_from_msec(10));
+    use_capture();
+    inj_init();
+    reply_opts.lease = lease;
+    reply_opts.send_t1 = t1 != 0;
+    reply_opts.send_t2 = t2 != 0;
+    reply_opts.t1 = t1;
+    reply_opts.t2 = t2;
+    sess = make_session(dnn, OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    CHECK(inject(2, seen[0].buf, 0xc0000264u) == OGS_OK);
+    CHECK(inject(5, last_of(3)->buf, 0xc0000264u) == OGS_OK);
+    CHECK(done_calls == 1 && done_result == OGS_OK);
+    return sess;
+}
+
+static bool one_request(void)
+{
+    return count_type(3) >= 1;
+}
+
+static bool two_requests(void)
+{
+    return count_type(3) >= 2;
+}
+
+static bool one_release_of_the_session(void)
+{
+    return release_calls >= 1;
+}
+
+static void test_e71bbbc6b1be_at_t1_the_lease_is_renewed_by_a_unicast_dhcprequest_and_the_dhcpack_restarts_the_timers(void)
+{
+    smf_sess_t *sess = bind_lease("iptv", 30, 0, 0);
+    seen_t *r;
+    const smf_dhcp4_params_t *p;
+    ogs_time_t acked, again;
+    int first_requests;
+
+    /* the lease is 300 ms here; T1 is half of it. Nothing is sent before T1. */
+    seen_reset();
+    pump(NULL, 60);
+    CHECK(num_seen == 0);
+    pump(one_request, 2000);
+    first_requests = count_type(3);
+    CHECK(first_requests == 1);
+    r = last_of(3);
+    CHECK(r != NULL);
+    if (r) {
+        /* a DHCPREQUEST in RENEWING (RFC 2131 table 5): ciaddr is the leased address, no requested address, no server identifier */
+        CHECK(rd32(r->buf + 12) == 0xc0000264u);
+        CHECK(opt_find(r->buf, r->len, 50, NULL) == NULL);
+        CHECK(opt_find(r->buf, r->len, 54, NULL) == NULL);
+        /* unicast to the server that gave the lease */
+        CHECK(r->to.sin.sin_addr.s_addr == 0x0100007f && ntohs(r->to.sin.sin_port) == SERVER_PORT);
+        CHECK((r->buf[28] & 0x03) == 0x02);
+
+        /* the DHCPACK confirms the lease and restarts T1 and T2: a new lease of 600 ms, T1 at 300 ms */
+        reply_opts.lease = 60;
+        CHECK(inject(5, r->buf, 0xc0000264u) == OGS_OK);
+        acked = ogs_get_monotonic_time();
+        p = smf_dhcp4_get_params(sess);
+        CHECK(p != NULL);
+        if (p) {
+            CHECK(p->addr == be32(0xc0000264u));
+            CHECK(p->lease_time == 60 && p->t1 == 30 && p->t2 == 52);
+        }
+        pump(NULL, 150);
+        CHECK(count_type(3) == 1);
+        pump(two_requests, 2000);
+        again = ogs_get_monotonic_time();
+        CHECK(count_type(3) == 2);
+        /* the timers run from the DHCPREQUEST: T1 is 300 ms after it; the ACK came right after */
+        CHECK(again - acked > ogs_time_from_msec(200));
+        CHECK(release_calls == 0);
+    }
+    end_all(sess);
+}
+
+static void test_e71bbbc6b1be_without_an_answer_the_lease_is_rebound_by_a_broadcast_at_t2_and_a_lost_lease_releases_the_pdu_session(void)
+{
+    smf_sess_t *sess = bind_lease("bcast", 30, 0, 0);
+    int i, unicast = 0, broadcast = 0;
+
+    seen_reset();
+    pump(one_release_of_the_session, 3000);
+    /* RENEWING: DHCPREQUEST to the server of the lease (the address of its DHCPACK); REBINDING: to any server, a limited broadcast */
+    CHECK(count_type(3) >= 2);
+    for (i = 0; i < num_seen; i++) {
+        if (seen[i].type != 3)
+            continue;
+        CHECK(rd32(seen[i].buf + 12) == 0xc0000264u);
+        CHECK(opt_find(seen[i].buf, seen[i].len, 50, NULL) == NULL);
+        CHECK(opt_find(seen[i].buf, seen[i].len, 54, NULL) == NULL);
+        if (seen[i].to.sin.sin_addr.s_addr == 0xffffffffu)
+            broadcast++;
+        else if (seen[i].to.sin.sin_addr.s_addr == 0x0100007f)
+            unicast++;
+    }
+    CHECK(unicast >= 1);
+    CHECK(broadcast >= 1);
+    /* the first is the unicast one, the broadcast ones come after it */
+    {
+        int first_broadcast = -1, last_unicast = -1;
+
+        for (i = 0; i < num_seen; i++) {
+            if (seen[i].type != 3)
+                continue;
+            if (seen[i].to.sin.sin_addr.s_addr == 0xffffffffu && first_broadcast < 0)
+                first_broadcast = i;
+            else if (seen[i].to.sin.sin_addr.s_addr == 0x0100007f)
+                last_unicast = i;
+        }
+        CHECK(first_broadcast > last_unicast);
+    }
+    /* the lease ran out: the PDU session is released (once) and nothing of the lease is left; no DHCPRELEASE of a lost lease */
+    CHECK(release_calls == 1);
+    CHECK(released_sess == sess);
+    CHECK(smf_dhcp4_get_params(sess) == NULL);
+    CHECK(sess->dhcp4 == NULL);
+    CHECK(count_type(7) == 0);
+    pump(NULL, 200);
+    CHECK(release_calls == 1);
+    CHECK(done_calls == 1);
+    smf_dhcp4_set_ops(NULL);
+}
+
+static void test_e71bbbc6b1be_the_rebinding_request_goes_to_every_configured_server(void)
+{
+    smf_sess_t *sess;
+    const char *two[] = { "127.0.0.1", "127.0.0.3" };
+    int i, to_second = 0, to_first = 0;
+
+    configure();
+    CHECK(smf_dhcp4_config_dnn("iptv", two, 2, SERVER_PORT, false, 60, 2) == OGS_OK);
+    smf_dhcp4_set_second(ogs_time_from_msec(10));
+    use_capture();
+    inj_init();
+    sess = make_session("iptv", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    /* the DHCPDISCOVER goes to both servers */
+    CHECK(num_seen == 2 && seen[0].type == 1 && seen[1].type == 1);
+    CHECK(seen[0].to.sin.sin_addr.s_addr == 0x0100007f && seen[1].to.sin.sin_addr.s_addr == 0x0300007f);
+    CHECK(inject(2, seen[0].buf, 0xc0000264u) == OGS_OK);
+    /* the DHCPREQUEST goes to the server that offered */
+    CHECK(count_type(3) == 1 && last_of(3)->to.sin.sin_addr.s_addr == 0x0100007f);
+    reply_opts.lease = 30;
+    CHECK(inject(5, last_of(3)->buf, 0xc0000264u) == OGS_OK);
+    seen_reset();
+    pump(one_release_of_the_session, 3000);
+    for (i = 0; i < num_seen; i++) {
+        if (seen[i].type != 3)
+            continue;
+        if (seen[i].to.sin.sin_addr.s_addr == 0x0300007f)
+            to_second++;
+        if (seen[i].to.sin.sin_addr.s_addr == 0x0100007f)
+            to_first++;
+    }
+    /* RENEWING: the first only; REBINDING: both */
+    CHECK(to_second == 1);
+    CHECK(to_first == 2);
+    CHECK(release_calls == 1);
+    smf_dhcp4_set_ops(NULL);
+}
+
+static void test_e71bbbc6b1be_the_dhcprequest_of_the_renewal_is_retransmitted_after_half_the_remaining_time(void)
+{
+    smf_sess_t *sess;
+    int i, n = 0;
+    ogs_time_t t[16];
+
+    configure();
+    use_capture();
+    inj_init();
+    /* a second of 2 ms: the lease is 1.2 s, T1 at 0.6 s, T2 at 1.05 s; the minimum of 60 s of RFC 2131 is 120 ms */
+    smf_dhcp4_set_second(ogs_time_from_msec(2));
+    reply_opts.lease = 600;
+    sess = make_session("iptv", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    CHECK(inject(2, seen[0].buf, 0xc0000264u) == OGS_OK);
+    CHECK(inject(5, last_of(3)->buf, 0xc0000264u) == OGS_OK);
+    seen_reset();
+    pump(one_release_of_the_session, 4000);
+    for (i = 0; i < num_seen && n < 16; i++) {
+        if (seen[i].type == 3 && seen[i].to.sin.sin_addr.s_addr == 0x0100007f)
+            t[n++] = seen[i].when;
+    }
+    /* in RENEWING: at T1 (600 ms), then after half of the remaining 450 ms (225 ms), then after the minimum (120 ms) */
+    CHECK(n >= 3);
+    if (n >= 3) {
+        CHECK(t[1] - t[0] > ogs_time_from_msec(150));
+        CHECK(t[2] - t[1] < t[1] - t[0]);
+        CHECK(t[2] - t[1] >= ogs_time_from_msec(90));
+    }
+    CHECK(release_calls == 1);
+    smf_dhcp4_set_ops(NULL);
+}
+
+static void test_e71bbbc6b1be_a_dhcpnak_to_the_renewal_releases_the_pdu_session(void)
+{
+    smf_sess_t *sess = bind_lease("iptv", 30, 0, 0);
+    seen_t *r;
+
+    seen_reset();
+    pump(one_request, 2000);
+    r = last_of(3);
+    CHECK(r != NULL);
+    if (r) {
+        CHECK(release_calls == 0);
+        CHECK(inject(6, r->buf, 0) == OGS_OK);
+        CHECK(release_calls == 1);
+        CHECK(released_sess == sess);
+        CHECK(smf_dhcp4_get_params(sess) == NULL);
+        CHECK(sess->dhcp4 == NULL);
+        /* the lease is gone, no further message of it */
+        seen_reset();
+        pump(NULL, 400);
+        CHECK(num_seen == 0);
+        CHECK(release_calls == 1);
+    }
+    smf_dhcp4_set_ops(NULL);
+}
+
+static void test_e71bbbc6b1be_another_address_in_the_dhcpack_of_the_renewal_releases_the_pdu_session(void)
+{
+    smf_sess_t *sess = bind_lease("iptv", 30, 0, 0);
+    seen_t *r, *rel;
+
+    seen_reset();
+    pump(one_request, 2000);
+    r = last_of(3);
+    CHECK(r != NULL);
+    if (r) {
+        CHECK(inject(5, r->buf, 0xc0000265u) == OGS_OK);
+        CHECK(release_calls == 1);
+        CHECK(released_sess == sess);
+        CHECK(smf_dhcp4_get_params(sess) == NULL);
+        /* the address that the server just committed is given back */
+        rel = last_of(7);
+        CHECK(rel != NULL);
+        if (rel)
+            CHECK(rd32(rel->buf + 12) == 0xc0000265u);
+    }
+    smf_dhcp4_set_ops(NULL);
+}
+
+static void test_e71bbbc6b1be_at_the_end_of_the_pdu_session_the_address_is_given_back_by_a_dhcprelease(void)
+{
+    smf_sess_t *sess = bind_lease("iptv", 3000, 0, 0);
+    seen_t *rel;
+    const uint8_t *o;
+    int l;
+
+    seen_reset();
+    smf_dhcp4_sess_end(sess);
+    CHECK(sess->dhcp4 == NULL);
+    CHECK(count_type(7) == 1);
+    rel = last_of(7);
+    CHECK(rel != NULL);
+    if (rel) {
+        /* RFC 2131 clause 4.4.6: unicast to the server, ciaddr is the address, the server identifier is given */
+        CHECK(rel->buf[0] == 1);
+        CHECK(rd32(rel->buf + 12) == 0xc0000264u);
+        o = opt_find(rel->buf, rel->len, 54, &l);
+        CHECK(o && l == 4 && rd32(o) == SERVER_ID);
+        CHECK(opt_find(rel->buf, rel->len, 50, NULL) == NULL);
+        CHECK(rel->to.sin.sin_addr.s_addr == 0x0100007f && ntohs(rel->to.sin.sin_port) == SERVER_PORT);
+    }
+    /* the end of a session without a lease sends nothing; neither does the second end of the same session */
+    smf_dhcp4_sess_end(sess);
+    CHECK(count_type(7) == 1);
+    /* the timers of the lease are gone */
+    seen_reset();
+    pump(NULL, 100);
+    CHECK(num_seen == 0);
+    CHECK(release_calls == 0);
+    smf_dhcp4_set_ops(NULL);
+}
+
+static void test_e71bbbc6b1be_a_lease_without_end_has_no_timers(void)
+{
+    smf_sess_t *sess = bind_lease("iptv", 0xffffffffu, 0, 0);
+    const smf_dhcp4_params_t *p = smf_dhcp4_get_params(sess);
+
+    CHECK(p != NULL && p->lease_time == 0xffffffffu);
+    seen_reset();
+    pump(NULL, 500);
+    CHECK(num_seen == 0);
+    CHECK(release_calls == 0);
+    CHECK(smf_dhcp4_get_params(sess) != NULL);
+    end_all(sess);
+}
+
+static void test_e71bbbc6b1be_t1_and_t2_of_the_server_are_used_when_they_fit_the_lease_else_the_defaults(void)
+{
+    smf_sess_t *sess;
+    const smf_dhcp4_params_t *p;
+
+    sess = bind_lease("iptv", 100, 10, 20);
+    p = smf_dhcp4_get_params(sess);
+    CHECK(p && p->lease_time == 100 && p->t1 == 10 && p->t2 == 20);
+    end_all(sess);
+
+    /* T1 after T2, or T2 after the end of the lease: the defaults of RFC 2131 (1/2 and 7/8) */
+    sess = bind_lease("iptv", 100, 30, 20);
+    p = smf_dhcp4_get_params(sess);
+    CHECK(p && p->t1 == 50 && p->t2 == 87);
+    end_all(sess);
+    sess = bind_lease("iptv", 100, 10, 100);
+    p = smf_dhcp4_get_params(sess);
+    CHECK(p && p->t1 == 50 && p->t2 == 87);
+    end_all(sess);
+    sess = bind_lease("iptv", 100, 0, 0);
+    p = smf_dhcp4_get_params(sess);
+    CHECK(p && p->t1 == 50 && p->t2 == 87);
+    end_all(sess);
+}
+
+static bool three_requests(void)
+{
+    return count_type(3) >= 3;
+}
+
+static bool one_dhcprelease(void)
+{
+    return count_type(7) >= 1;
+}
+
+static void test_e71bbbc6b1be_the_lease_lives_through_renewals_with_the_server_and_is_given_back_at_the_end(void)
+{
+    smf_sess_t *sess;
+    int i;
+
+    configure();
+    smf_dhcp4_set_second(ogs_time_from_msec(10));
+    reply_opts.lease = 30;
+    sess = make_session("iptv", OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(srv_open() == OGS_OK);
+    CHECK(smf_dhcp4_open() == OGS_OK);
+    CHECK(smf_dhcp4_acquire(sess, done_cb, NULL) == OGS_OK);
+    pump(three_requests, 4000);
+
+    /* DISCOVER, REQUEST, then DHCPREQUEST of a renewal after each ACK: the lease is still the same, the PDU session is not released */
+    CHECK(num_seen >= 4 && seen[0].type == 1 && seen[1].type == 3);
+    CHECK(rd32(seen[1].buf + 12) == 0);
+    for (i = 2; i < num_seen; i++) {
+        CHECK(seen[i].type == 3);
+        CHECK(rd32(seen[i].buf + 12) == 0xc0000264u);
+        CHECK(seen[i].xid != seen[1].xid);
+    }
+    CHECK(done_calls == 1 && done_result == OGS_OK);
+    CHECK(smf_dhcp4_get_params(sess) != NULL && smf_dhcp4_get_params(sess)->addr == be32(0xc0000264u));
+    CHECK(smf_dhcp4_get_params(sess)->lease_time == 30);
+
+    smf_dhcp4_sess_end(sess);
+    pump(one_dhcprelease, 2000);
+    CHECK(count_type(7) == 1);
+    {
+        seen_t *rel = last_of(7);
+
+        CHECK(rel && rd32(rel->buf + 12) == 0xc0000264u);
+    }
+    smf_dhcp4_close();
+    srv_close();
+    smf_dhcp4_set_ops(NULL);
+}
+
 int main(int argc, const char *argv[])
 {
     (void)argc;
@@ -988,6 +1403,16 @@ int main(int argc, const char *argv[])
     test_e71bbbc6b1be_messages_of_another_transaction_client_or_server_are_not_heard();
     test_e71bbbc6b1be_a_dhcpnak_to_the_dhcprequest_restarts_with_a_new_dhcpdiscover();
     test_e71bbbc6b1be_the_end_of_the_session_stops_an_acquisition_in_progress();
+    test_e71bbbc6b1be_at_t1_the_lease_is_renewed_by_a_unicast_dhcprequest_and_the_dhcpack_restarts_the_timers();
+    test_e71bbbc6b1be_without_an_answer_the_lease_is_rebound_by_a_broadcast_at_t2_and_a_lost_lease_releases_the_pdu_session();
+    test_e71bbbc6b1be_the_rebinding_request_goes_to_every_configured_server();
+    test_e71bbbc6b1be_the_dhcprequest_of_the_renewal_is_retransmitted_after_half_the_remaining_time();
+    test_e71bbbc6b1be_a_dhcpnak_to_the_renewal_releases_the_pdu_session();
+    test_e71bbbc6b1be_another_address_in_the_dhcpack_of_the_renewal_releases_the_pdu_session();
+    test_e71bbbc6b1be_at_the_end_of_the_pdu_session_the_address_is_given_back_by_a_dhcprelease();
+    test_e71bbbc6b1be_a_lease_without_end_has_no_timers();
+    test_e71bbbc6b1be_t1_and_t2_of_the_server_are_used_when_they_fit_the_lease_else_the_defaults();
+    test_e71bbbc6b1be_the_lease_lives_through_renewals_with_the_server_and_is_given_back_at_the_end();
 
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

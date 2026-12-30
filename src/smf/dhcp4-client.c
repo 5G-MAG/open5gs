@@ -195,7 +195,7 @@ int smf_dhcp4_parse(const uint8_t *msg, size_t len, smf_dhcp4_msg_t *out)
     memcpy(out->chaddr, msg + 28, 16);
     if (parse_options(msg + SMF_DHCP4_FIXED_LEN, len - SMF_DHCP4_FIXED_LEN, out, &overload) != OGS_OK)
         return OGS_ERROR;
-    /* RFC 2131 clause 4.1: the options may continue in the file field (overload 1 or 3) and in the sname field (2 or 3) */
+    /* RFC 2131, 4.1: the options may continue in the file field (overload 1 or 3) and in the sname field (2 or 3) */
     if ((overload & 1) && parse_options(msg + 108, 128, out, NULL) != OGS_OK)
         return OGS_ERROR;
     if ((overload & 2) && parse_options(msg + 44, 64, out, NULL) != OGS_OK)
@@ -338,7 +338,9 @@ void smf_dhcp4_reset(void)
 typedef enum {
     LEASE_SELECTING, /* DHCPDISCOVER sent, the DHCPOFFER is awaited */
     LEASE_REQUESTING, /* DHCPREQUEST sent, the DHCPACK is awaited */
-    LEASE_BOUND,
+    LEASE_BOUND, /* the lease runs; the DHCPREQUEST of the renewal is sent at T1 */
+    LEASE_RENEWING, /* T1 is over: DHCPREQUEST to the server of the lease, until T2 */
+    LEASE_REBINDING, /* T2 is over: DHCPREQUEST to any server, until the end of the lease */
 } lease_state_e;
 
 typedef struct smf_dhcp4_lease_s {
@@ -358,6 +360,7 @@ typedef struct smf_dhcp4_lease_s {
 
     smf_dhcp4_params_t params;
     ogs_time_t start; /* the DHCPREQUEST that the lease runs from */
+    ogs_time_t renew_sent; /* the first transmission of the DHCPREQUEST of the renewal that is awaited */
 
     ogs_timer_t *timer;
     smf_dhcp4_done_f done;
@@ -372,6 +375,13 @@ static ogs_hash_t *xids(void)
         xid_hash = ogs_hash_make();
     ogs_assert(xid_hash);
     return xid_hash;
+}
+
+static void xid_clear(lease_t *l)
+{
+    if (l->xid)
+        ogs_hash_set(xids(), &l->xid, sizeof(l->xid), NULL);
+    l->xid = 0;
 }
 
 static void xid_set(lease_t *l, uint32_t xid)
@@ -426,6 +436,11 @@ static void broadcast_addr(ogs_sockaddr_t *sa, uint16_t port)
 }
 
 /* The retransmission delay of the transmission number tries (1 is the first): doubled each time, randomized by 1/8 */
+static ogs_time_t second(void)
+{
+    return second_unit ? second_unit : ogs_time_from_sec(1);
+}
+
 static ogs_time_t retransmit_delay(const lease_t *l)
 {
     ogs_time_t base = ogs_time_from_msec(l->cfg->retransmit_ms), d;
@@ -444,14 +459,107 @@ static void finish(lease_t *l, int result)
     void *arg = l->done_arg;
 
     l->done = NULL;
-    if (result != OGS_OK) {
-        /* nothing of a lease that was not obtained is kept; the server is not told */
+    /* nothing of a lease that was not obtained is kept; the server is not told */
+    if (result != OGS_OK)
         lease_free(l);
-    } else {
-        ogs_timer_stop(l->timer);
-    }
     if (done && sess)
         done(sess, result, arg);
+}
+
+#define INFINITE_LEASE 0xffffffffu
+/* RFC 2131, 4.4.5: the retransmission of the DHCPREQUEST of a renewal waits half of the time to the next
+ * timer, but at least 60 seconds */
+#define MIN_RENEW_RETRANSMIT_SECONDS 60
+
+static ogs_time_t lease_point(const lease_t *l, uint32_t seconds)
+{
+    return l->start + (ogs_time_t)seconds * second();
+}
+
+/* the DHCPRELEASE of RFC 2131, 4.4.6: the address goes back to the server of the lease; no answer */
+static void send_release(lease_t *l, uint32_t addr)
+{
+    smf_dhcp4_build_t b;
+
+    memset(&b, 0, sizeof(b));
+    b.type = SMF_DHCP4_RELEASE;
+    b.xid = ogs_random32();
+    memcpy(b.chaddr, l->chaddr, 6);
+    b.ciaddr = addr;
+    b.server_id = l->server_id;
+    send_to(&l->server, &b);
+}
+
+/* The lease is lost (it ran out, the renewal was refused or the address changed): the PDU session is released.
+ * Basis: 3GPP TS 29.561 V19.7.0, clause 10.1. */
+static void lease_lost(lease_t *l, const char *why)
+{
+    smf_sess_t *sess = ops.find_sess(l->sess_id);
+
+    ogs_error("DHCPv4: the lease of the IPv4 address of the PDU session of the DNN [%s] is lost (%s), the PDU session is released",
+            l->cfg->dnn, why);
+    lease_free(l);
+    if (sess)
+        ops.release_session(sess);
+}
+
+/* The lease runs from l->start: the first timer is T1 */
+static void bound_schedule(lease_t *l)
+{
+    ogs_time_t now = ogs_get_monotonic_time(), at;
+
+    l->state = LEASE_BOUND;
+    xid_clear(l);
+    if (l->params.lease_time == INFINITE_LEASE) {
+        ogs_timer_stop(l->timer);
+        return;
+    }
+    at = lease_point(l, l->params.t1);
+    ogs_timer_start(l->timer, at > now ? at - now : 1);
+}
+
+/* The DHCPREQUEST of the renewal (RFC 2131 clause 4.3.2, table 5): ciaddr is the address, no requested address, no server
+ * identifier; unicast to the server of the lease at T1, to every server (or a broadcast) at T2. */
+static void send_renew(lease_t *l)
+{
+    smf_dhcp4_build_t b;
+    ogs_sockaddr_t bc;
+    int i;
+
+    memset(&b, 0, sizeof(b));
+    b.type = SMF_DHCP4_REQUEST;
+    b.xid = l->xid;
+    memcpy(b.chaddr, l->chaddr, 6);
+    b.ciaddr = l->params.addr;
+    b.parameter_request_list = true;
+    if (l->state == LEASE_RENEWING) {
+        send_to(&l->server, &b);
+    } else if (l->cfg->num_servers) {
+        for (i = 0; i < l->cfg->num_servers; i++)
+            send_to(l->cfg->servers[i], &b);
+    } else {
+        broadcast_addr(&bc, l->cfg->port);
+        send_to(&bc, &b);
+    }
+}
+
+static void renew_step(lease_t *l, bool first)
+{
+    ogs_time_t now = ogs_get_monotonic_time();
+    ogs_time_t boundary = lease_point(l, l->state == LEASE_RENEWING ? l->params.t2 : l->params.lease_time);
+    ogs_time_t remaining = boundary > now ? boundary - now : 0, wait;
+
+    if (first) {
+        xid_set(l, new_xid());
+        l->renew_sent = now;
+    }
+    send_renew(l);
+    wait = remaining / 2;
+    if (wait < MIN_RENEW_RETRANSMIT_SECONDS * second())
+        wait = MIN_RENEW_RETRANSMIT_SECONDS * second();
+    if (wait > remaining)
+        wait = remaining;
+    ogs_timer_start(l->timer, wait ? wait : 1);
 }
 
 static void send_discover(lease_t *l)
@@ -508,6 +616,7 @@ static void start_discover(lease_t *l)
 {
     xid_set(l, new_xid());
     l->state = LEASE_SELECTING;
+    l->start = ogs_get_monotonic_time(); /* with Rapid Commit the lease runs from the DHCPDISCOVER */
     l->rapid = l->cfg->rapid_commit;
     memset(&l->server, 0, sizeof(l->server));
     l->server_id = 0;
@@ -536,7 +645,25 @@ static void timer_cb(void *data)
             send_request(l);
         arm_retransmit(l);
         break;
-    default:
+    case LEASE_BOUND:
+        /* T1: the lease is renewed with the server that gave it */
+        l->state = LEASE_RENEWING;
+        renew_step(l, true);
+        break;
+    case LEASE_RENEWING:
+        if (ogs_get_monotonic_time() >= lease_point(l, l->params.t2)) {
+            /* T2: the server does not answer, any server may extend the lease */
+            l->state = LEASE_REBINDING;
+            renew_step(l, false);
+        } else {
+            renew_step(l, false);
+        }
+        break;
+    case LEASE_REBINDING:
+        if (ogs_get_monotonic_time() >= lease_point(l, l->params.lease_time))
+            lease_lost(l, "the lease expired");
+        else
+            renew_step(l, false);
         break;
     }
 }
@@ -592,6 +719,10 @@ void smf_dhcp4_sess_end(smf_sess_t *sess)
         return;
     l = sess->dhcp4;
     l->done = NULL;
+    /* The lease is given back when the PDU session ends. Without an acknowledged lease there is nothing to give back.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.8.2.2.1. */
+    if (l->state == LEASE_BOUND || l->state == LEASE_RENEWING || l->state == LEASE_REBINDING)
+        send_release(l, l->params.addr);
     lease_free(l);
 }
 
@@ -625,9 +756,14 @@ static void params_from_msg(lease_t *l, const smf_dhcp4_msg_t *m)
     p->mtu = m->mtu;
     memcpy(p->domain, m->domain, sizeof(p->domain));
     p->lease_time = m->lease_time;
-    /* RFC 2131 clause 4.4.5: T1 defaults to half of the lease and T2 to 7/8 of it */
+    /* RFC 2131, 4.4.5: T1 defaults to half of the lease and T2 to 7/8 of it */
     p->t1 = m->has_t1 ? m->t1 : m->lease_time / 2;
     p->t2 = m->has_t2 ? m->t2 : (uint32_t)((uint64_t)m->lease_time * 7 / 8);
+    /* T1 comes before T2 and T2 before the end of the lease (RFC 2131 clause 4.4.5); the defaults otherwise */
+    if (p->t1 >= p->t2 || p->t2 >= p->lease_time) {
+        p->t1 = m->lease_time / 2;
+        p->t2 = (uint32_t)((uint64_t)m->lease_time * 7 / 8);
+    }
 }
 
 /* The address of the server for the unicast messages, without the links of the received address */
@@ -655,25 +791,46 @@ static void handle_offer(lease_t *l, const smf_dhcp4_msg_t *m, const ogs_sockadd
 
 static void handle_ack(lease_t *l, const smf_dhcp4_msg_t *m, const ogs_sockaddr_t *from)
 {
-    if (!m->yiaddr || !m->has_lease_time || !m->has_server_id || !m->server_id)
+    if (!m->yiaddr || !m->has_lease_time || !m->lease_time || !m->has_server_id || !m->server_id)
         return;
+    if (l->state == LEASE_RENEWING || l->state == LEASE_REBINDING) {
+        uint32_t addr = l->params.addr;
+
+        if (m->yiaddr != addr) {
+            /* the address changed in the renewal: the address that the server committed is given back */
+            send_release(l, m->yiaddr);
+            lease_lost(l, "the address changed in the renewal");
+            return;
+        }
+        /* the DHCPACK of the renewal confirms the lease; T1 and T2 start again */
+        l->server_id = m->server_id;
+        copy_server(l, from);
+        params_from_msg(l, m);
+        l->start = l->renew_sent;
+        bound_schedule(l);
+        return;
+    }
     if (l->state == LEASE_SELECTING) {
-        /* RFC 4039: the DHCPACK to a DHCPDISCOVER is valid if the DHCPDISCOVER had the Rapid Commit option and the DHCPACK has it */
+        /* RFC 4039, the DHCPACK to a DHCPDISCOVER is valid if the DHCPDISCOVER had the Rapid Commit option and the DHCPACK has it */
         if (!l->rapid || !m->rapid_commit)
             return;
         copy_server(l, from);
-        l->start = ogs_get_monotonic_time();
     } else if (l->state != LEASE_REQUESTING) {
         return;
     }
     l->server_id = m->server_id;
     params_from_msg(l, m);
-    l->state = LEASE_BOUND;
+    bound_schedule(l);
     finish(l, OGS_OK);
 }
 
 static void handle_nak(lease_t *l)
 {
+    if (l->state == LEASE_RENEWING || l->state == LEASE_REBINDING) {
+        /* the server refuses the renewal (RFC 2131, 4.4.5: the client stops using the address) */
+        lease_lost(l, "the renewal was refused");
+        return;
+    }
     if (l->state != LEASE_REQUESTING)
         return;
     /* RFC 2131 clause 3.1 step 5: the client restarts the configuration process */
