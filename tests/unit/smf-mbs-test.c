@@ -9718,7 +9718,7 @@ static void test_80ca162fb2a4_deactivation_deletes_the_dl_fteids_and_activation_
 /* TS 23.247 V19.3.0 clause 7.2.2.3: “For the active MBS session, to release radio resources as early as possible, the MB-SMF may trigger
  * Multicast Session Deactivation towards the NG-RAN as specified in steps 5-9 of clause 7.2.5.3, prior to or in parallel with triggering
  * MBS Session Release to the SMF.” */
-static void test_release_of_an_active_multicast_session_deactivates_at_the_ng_ran(void)
+static void test_1ffc61b9c88a_release_of_an_active_multicast_session_deactivates_at_the_ng_ran(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
 
@@ -12555,7 +12555,7 @@ static ogs_ip_t ip4_of(const char *text)
     return ip;
 }
 
-static void test_shared_ngu_tunnel_of_a_multicast_session(void)
+static void test_9d8f23fb427f_dcc56021706f_shared_ngu_tunnel_of_a_multicast_session(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
     smf_mbs_tunnel_changes_t changes;
@@ -12984,7 +12984,7 @@ static void test_context_update_of_an_smf(void)
  * the PDU SESSION RESOURCE SETUP RESPONSE message, the SMF shall, if supported, handle this information as specified in TS 23.247 [44].”
  * TS 38.413 V19.4.0 clause 8.4.4.2: “If the MBS Support Indicator IE is included in the Path Switch Request Transfer IE in the PATH SWITCH
  * REQUEST message, the SMF shall, if supported, handle this information as specified in TS 23.247 [44].” */
-static void test_mbs_support_indicator_of_the_ng_ran_node(void)
+static void test_5b33422679a1_84b291b0a884_6e1445252a30_mbs_support_indicator_of_the_ng_ran_node(void)
 {
     SUPPORT_EXT_CHECK(NGAP_ProtocolExtensionContainer_14713P315_t, NGAP_PDUSessionResourceSetupResponseTransfer_ExtIEs_t,
             SMF_MBS_SUPPORT_SETUP_RESPONSE);
@@ -13061,7 +13061,7 @@ static void indiv_fixture_final(indiv_fixture_t *f)
  * multicast session.”
  * TS 29.244 V19.6.0 clause 5.34.3.1: “The following requirements shall apply if the SMF and UPF support the MBSN4 feature (see clause
  * 8.2.25).” */
-static void test_68fc22bc7fa2_individual_delivery_is_wanted(void)
+static void test_68fc22bc7fa2_1617617a6933_individual_delivery_is_wanted(void)
 {
     indiv_fixture_t f;
 
@@ -13154,7 +13154,7 @@ static ogs_pfcp_message_t *indiv_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_s
  * dependent MBS service); otherwise”
  * TS 29.244 V19.6.0 clause 5.34.3.2: “the Local F-TEID set to the "N19mb DL F-TEID" for the MBS Session (or for the MBS session and Area
  * Session ID for a location dependent MBS service) which is known by the SMF.” */
-static void test_255793ecbbc2_120d176645b5_43cca8cd2b03_5946d30eb2be_f0278233e0ab_4228e301d6ec_8b2af9c280ed_7df39193af36_association_request_of_the_pdu_session(void)
+static void test_255793ecbbc2_120d176645b5_43cca8cd2b03_5946d30eb2be_f0278233e0ab_4228e301d6ec_8b2af9c280ed_7df39193af36_64473f3123d4_association_request_of_the_pdu_session(void)
 {
     indiv_fixture_t f;
     ogs_pfcp_message_t *msg;
@@ -13274,7 +13274,7 @@ static void test_255793ecbbc2_120d176645b5_43cca8cd2b03_5946d30eb2be_f0278233e0a
  * TS 29.244 V19.6.0 clause 5.2.2.3.1: “When being instructed to remove a URR or the last PDR associated to a URR, the UP function shall stop its
  * ongoing measurements for the URR and include a Usage Report in the PFCP Session Modification Response or in an additional PFCP Session Report
  * Request if there are non-null measurements to report for the URR.” */
-static void test_individual_delivery_charging_urr(void)
+static void test_5dfad4657241_986d8f2b07a1_individual_delivery_charging_urr(void)
 {
     indiv_fixture_t f;
     ogs_pfcp_message_t *msg;
@@ -13741,7 +13741,7 @@ static bool pdrs_have_far(indiv_fixture_t *f, const ogs_pfcp_far_t *far, int exp
  * TS 23.247 V19.3.0 clause 7.2.5.3: “4b [Conditional] For UE(s) for which the 5GC individual delivery is used, the related SMF(s) may keep
  * the shared tunnel that is used for Individual MBS traffic delivery over N19mb interface.” Without the operator's choice the PDRs are
  * removed, as before. */
-static void test_the_dl_pdrs_are_removed_at_deactivation_unless_the_operator_keeps_the_tunnel(void)
+static void test_0c573ffb3310_becc8a5142d3_the_dl_pdrs_are_removed_at_deactivation_unless_the_operator_keeps_the_tunnel(void)
 {
     keep_fixture_t k;
     indiv_fixture_t *f = &k.indiv;
@@ -14251,7 +14251,7 @@ static void test_0f92a03a4b97_mbs_security_context_create(void)
 /* TS 29.532 V19.3.0 clause 5.3.2.3.1: “if security protection is applied, the multicast session security context containing MBS
  * Service Key (MSK), MBS Traffic Key (MTK) and the corresponding key IDs.”
  * TS 23.247 V19.3.0 clause 7.2.6: “NOTE: The procedure is not applicable if no MSK but only the MTK is to be updated.” */
-static void test_0f92a03a4b97_mbs_security_context_update(void)
+static void test_0f92a03a4b97_cbf90a8f46f1_mbs_security_context_update(void)
 {
     char text[600];
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
@@ -14582,7 +14582,7 @@ static void test_2db829da5396_mbs_start_time(void)
     indiv_fixture_final(&f);
 }
 
-static void test_173789bed5d2_2b8bb8e78116_9f46c7937fa8_mbs_security_context_n1(void)
+static void test_173789bed5d2_2b8bb8e78116_9f46c7937fa8_6086ec591bf5_a4dd8d5751df_mbs_security_context_n1(void)
 {
     static const uint8_t keys[] = {
         0x01, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
@@ -15226,7 +15226,7 @@ static bool qosflow_description_is(const ogs_nas_qos_flow_description_t *d, uint
  * of the multicast flow, no QoS rule; the NG-RAN node the QoS flows to add and the mapping; a join again of the same session gives nothing new,
  * the join of another session gives its own flows; a GBR multicast QoS flow, for which the SMF holds no GFBR and MFBR, gets none (one that
  * it holds them for does, see the next test). */
-static void test_53f6509a1ecc_68f01e07cedf_8c460260ae81_join_gives_the_qos_flows_dedicated_for_multicast(void)
+static void test_53f6509a1ecc_68f01e07cedf_8c460260ae81_e14b3a239c23_join_gives_the_qos_flows_dedicated_for_multicast(void)
 {
     join_fixture_t f;
     ogs_nas_qos_flow_description_t desc[QOSFLOW_MAX];
@@ -16149,7 +16149,7 @@ static void cons_standin_gone(smf_mbs_sess_t *mbs_sess, smf_mbs_ctx_cons_t *cons
  * TS 29.532 V19.3.0 clause 5.3.2.9.2: “Immediate Report Indication, to request to receive an immediate report in the response with the current event status;”
  * TS 29.532 V19.3.0 clause 5.3.2.9.2: “NOTE: No immediate report is generated for the MULT_TRANS_ADD_CHANGE event type.”
  */
-static void test_63102ad191b8_context_status_consumer_request(void)
+static void test_63102ad191b8_4725268ba168_e43612bbc0a6_context_status_consumer_request(void)
 {
     static const char *const names[6] = { "QOS_INFO", "STATUS_INFO", "SERVICE_AREA_INFO", "SESSION_RELEASE", "SECURITY_INFO",
         "MULT_TRANS_ADD_CHANGE" };
@@ -23565,7 +23565,7 @@ int main(void)
     test_session_report_request();
     test_e0c55ae6718d_b4ff5c354855_d70427c7b098_mb_upf_triggers_activity();
     test_80ca162fb2a4_deactivation_deletes_the_dl_fteids_and_activation_provisions_them();
-    test_release_of_an_active_multicast_session_deactivates_at_the_ng_ran();
+    test_1ffc61b9c88a_release_of_an_active_multicast_session_deactivates_at_the_ng_ran();
     test_mbs_charging_urr();
     test_usage_reports();
     test_query_all_urrs();
@@ -23615,18 +23615,18 @@ int main(void)
     test_d254153d6e8f_e6254e132201_c1594113e672_ffbf7491e0db_release_of_the_pdu_session_removes_the_ue_from_its_mbs_sessions();
     test_41e6e47cb047_49ec069daae4_establishment_with_a_join();
     test_df27c6473dce_ssm_in_the_establishment_accept();
-    test_shared_ngu_tunnel_of_a_multicast_session();
+    test_9d8f23fb427f_dcc56021706f_shared_ngu_tunnel_of_a_multicast_session();
     test_887a8e12778a_9483760113d7_n19mb_dl_tunnel_info();
     test_context_update_of_an_smf();
-    test_mbs_support_indicator_of_the_ng_ran_node();
-    test_68fc22bc7fa2_individual_delivery_is_wanted();
-    test_255793ecbbc2_120d176645b5_43cca8cd2b03_5946d30eb2be_f0278233e0ab_4228e301d6ec_8b2af9c280ed_7df39193af36_association_request_of_the_pdu_session();
-    test_individual_delivery_charging_urr();
+    test_5b33422679a1_84b291b0a884_6e1445252a30_mbs_support_indicator_of_the_ng_ran_node();
+    test_68fc22bc7fa2_1617617a6933_individual_delivery_is_wanted();
+    test_255793ecbbc2_120d176645b5_43cca8cd2b03_5946d30eb2be_f0278233e0ab_4228e301d6ec_8b2af9c280ed_7df39193af36_64473f3123d4_association_request_of_the_pdu_session();
+    test_5dfad4657241_986d8f2b07a1_individual_delivery_charging_urr();
     test_individual_delivery_usage_reports();
     test_013c44b25f38_60654f4acd17_317b95514e88_e348cdb7b746_n19mb_tunnel_of_the_upf();
     test_refused_association_leaves_no_pdrs();
     test_ec648b80b5e0_leaving_takes_the_dl_pdrs_out();
-    test_the_dl_pdrs_are_removed_at_deactivation_unless_the_operator_keeps_the_tunnel();
+    test_0c573ffb3310_becc8a5142d3_the_dl_pdrs_are_removed_at_deactivation_unless_the_operator_keeps_the_tunnel();
     test_8c4961112339_the_activation_re_creates_the_dl_pdrs_that_the_deactivation_removed();
     test_744608ca9439_the_dl_pdrs_drop_while_the_mbs_session_is_inactive_and_forward_again_when_it_is_activated();
     test_a_suspension_that_the_upf_refuses_is_not_taken_over();
@@ -23634,13 +23634,13 @@ int main(void)
     test_a_pdu_session_that_joined_a_deactivated_session_is_not_associated_with_a_far_that_drops();
     test_mbs_security_context_check();
     test_0f92a03a4b97_mbs_security_context_create();
-    test_0f92a03a4b97_mbs_security_context_update();
+    test_0f92a03a4b97_cbf90a8f46f1_mbs_security_context_update();
     test_53c35cabfed8_mbs_security_context_report();
-    test_173789bed5d2_2b8bb8e78116_9f46c7937fa8_mbs_security_context_n1();
+    test_173789bed5d2_2b8bb8e78116_9f46c7937fa8_6086ec591bf5_a4dd8d5751df_mbs_security_context_n1();
     test_5572e7922ee4_bb5853def2a3_cadaad03a2d6_7120bda82f5c_network_removal_of_the_joined_ues();
     test_435b075a836c_removal_of_a_ue_without_user_plane();
     test_74872ea9326b_the_request_gives_the_most_demanding_arp_and_5qi();
-    test_53f6509a1ecc_68f01e07cedf_8c460260ae81_join_gives_the_qos_flows_dedicated_for_multicast();
+    test_53f6509a1ecc_68f01e07cedf_8c460260ae81_e14b3a239c23_join_gives_the_qos_flows_dedicated_for_multicast();
     test_bbbfa311fd5b_leave_deletes_the_qos_flows_dedicated_for_multicast();
     test_1569ab79a62e_establishment_gives_the_qos_flows_dedicated_for_multicast();
     test_68f01e07cedf_gbr_multicast_flow_gives_a_gbr_flow_dedicated_for_multicast();
@@ -23661,7 +23661,7 @@ int main(void)
     test_68f01e07cedf_request_with_mbs_container_and_qos_flow_descriptions_gets_flows();
     test_2b8bb8e78116_9f46c7937fa8_mbs_security_nas_container();
     test_2db829da5396_mbs_start_time();
-    test_63102ad191b8_context_status_consumer_request();
+    test_63102ad191b8_4725268ba168_e43612bbc0a6_context_status_consumer_request();
     test_2c022db50f66_context_status_consumer_stand_in();
     test_536a3e39e1aa_the_last_unsubscribing_smf_stops_the_forwarding();
     test_6bb0b66db309_context_status_consumer_join();

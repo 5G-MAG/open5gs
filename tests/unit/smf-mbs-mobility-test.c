@@ -726,7 +726,7 @@ static void test_xn_handover_to_an_mbs_node_d6abe61b8b77_modifies_the_pdu_sessio
 /* TS 23.247 V19.3.0 clause 7.2.3.4: “Based on the response of PDU session modification procedure, the SMF changes the MBS session data
  * delivery method from 5GC Individual MBS traffic delivery method to 5GC shared MBS traffic delivery method, and sends N4 Session
  * modification message to UPF to configure UPF to not forward the received multicast MBS session data via the associated PDU Session.” */
-static void test_xn_handover_a8dd1738e787_changes_the_delivery_at_the_response_of_the_modification(void)
+static void test_xn_handover_a8dd1738e787_24a22f5d98b0_changes_the_delivery_at_the_response_of_the_modification(void)
 {
     fixture_t f;
     ogs_pkbuf_t *transfer;
@@ -758,7 +758,7 @@ static void test_xn_handover_a8dd1738e787_changes_the_delivery_at_the_response_o
 /* TS 23.247 V19.3.0 clause 7.2.3.4: “In the Path Switch Request message, the target NG-RAN node, if MBS-capable, indicates it supports MBS
  * to the SMF in the N2 SM information.” A target node that does not give the indicator does not support MBS: the delivery stays
  * individual and there is no modification of the PDU session to trigger. */
-static void test_xn_handover_to_a_node_without_mbs_support_keeps_the_individual_delivery(void)
+static void test_dc2c9c1d6ba9_xn_handover_to_a_node_without_mbs_support_keeps_the_individual_delivery(void)
 {
     fixture_t f;
     ogs_pkbuf_t *transfer;
@@ -953,7 +953,7 @@ static void test_assistance_information_a570585c0609_names_the_session_by_its_ss
  * be sent to NG-RAN node, e.g. PDU Session modification for UE joining, handover procedure as detailed in clause 7.2.1.3 and clause
  * 7.2.3.8.1, respectively.” The PDU Session Resource Setup Request Transfer (service request, Handover Request) names the multicast MBS
  * sessions that the PDU session joined. */
-static void test_setup_request_a570585c0609_gives_the_mbs_assistance_information_of_the_ue(void)
+static void test_setup_request_a570585c0609_f71cb9a0cf7e_gives_the_mbs_assistance_information_of_the_ue(void)
 {
     fixture_t f;
     ogs_pkbuf_t *pkbuf;
@@ -1535,8 +1535,8 @@ int main(void)
     CHECK(ogs_pfcp_xact_init() == OGS_OK);
 
     test_xn_handover_to_an_mbs_node_d6abe61b8b77_modifies_the_pdu_session_after_the_acknowledge();
-    test_xn_handover_a8dd1738e787_changes_the_delivery_at_the_response_of_the_modification();
-    test_xn_handover_to_a_node_without_mbs_support_keeps_the_individual_delivery();
+    test_xn_handover_a8dd1738e787_24a22f5d98b0_changes_the_delivery_at_the_response_of_the_modification();
+    test_dc2c9c1d6ba9_xn_handover_to_a_node_without_mbs_support_keeps_the_individual_delivery();
     test_xn_handover_from_a_node_with_mbs_support_triggers_no_modification();
     test_xn_handover_d6abe61b8b77_modifies_the_pdu_session_when_the_tunnel_is_unchanged();
     test_mbs_support_indicator_a570585c0609_gives_the_reception_in_rrc_inactive();
@@ -1545,7 +1545,7 @@ int main(void)
     test_assistance_information_a570585c0609_names_the_session_by_its_ssm();
     test_setup_request_17f7ab63e387_names_a_session_of_another_mb_smf_that_has_no_qos_flow_yet();
     test_xn_handover_d6abe61b8b77_modifies_the_pdu_session_for_a_session_of_another_mb_smf();
-    test_setup_request_a570585c0609_gives_the_mbs_assistance_information_of_the_ue();
+    test_setup_request_a570585c0609_f71cb9a0cf7e_gives_the_mbs_assistance_information_of_the_ue();
     test_setup_request_a570585c0609_gives_the_mbs_assistance_information_of_a_session_of_another_mb_smf();
     test_xn_handover_a570585c0609_to_a_node_with_rrc_inactive_reception_modifies_the_pdu_session();
     test_xn_handover_a570585c0609_without_assistance_information_or_rrc_inactive_reception_triggers_no_modification();
