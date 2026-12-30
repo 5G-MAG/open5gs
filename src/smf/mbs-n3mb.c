@@ -198,8 +198,10 @@ bool smf_mbs_n3mb_parse_failure_transfer(ogs_pkbuf_t *pkbuf, int *group, long *v
     return true;
 }
 
+static ogs_mbs_service_area_t *tais_of_the_node(const NGAP_MBS_DistributionSetupRequestTransfer_t *transfer);
+
 bool smf_mbs_n3mb_parse_distribution_request_transfer(ogs_pkbuf_t *pkbuf, OpenAPI_ngap_ie_type_e type,
-        bool *has_tunnel, ogs_ip_t *addr, uint32_t *teid)
+        bool *has_tunnel, ogs_ip_t *addr, uint32_t *teid, ogs_mbs_service_area_t **node_tais)
 {
     bool ok = true;
 
@@ -207,8 +209,10 @@ bool smf_mbs_n3mb_parse_distribution_request_transfer(ogs_pkbuf_t *pkbuf, OpenAP
     ogs_assert(has_tunnel);
     ogs_assert(addr);
     ogs_assert(teid);
+    ogs_assert(node_tais);
 
     *has_tunnel = false;
+    *node_tais = NULL;
     if (type == OpenAPI_ngap_ie_type_MBS_DIS_SETUP_REQ) {
         NGAP_MBS_DistributionSetupRequestTransfer_t transfer;
 
@@ -219,6 +223,8 @@ bool smf_mbs_n3mb_parse_distribution_request_transfer(ogs_pkbuf_t *pkbuf, OpenAP
             return false;
         }
         ok = tunnel_of(transfer.sharedNGU_UnicastTNLInformation, has_tunnel, addr, teid);
+        if (ok)
+            *node_tais = tais_of_the_node(&transfer);
         ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, &transfer);
     } else if (type == OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ) {
         NGAP_MBS_DistributionReleaseRequestTransfer_t transfer;
@@ -237,6 +243,42 @@ bool smf_mbs_n3mb_parse_distribution_request_transfer(ogs_pkbuf_t *pkbuf, OpenAP
         return false;
     }
     return ok;
+}
+
+/* The TAI MBS Support List: “Supported TAs in the NG-RAN node.” (TS 38.413 V19.4.0 clause 9.3.5.7). NULL without it. */
+static ogs_mbs_service_area_t *tais_of_the_node(const NGAP_MBS_DistributionSetupRequestTransfer_t *transfer)
+{
+    const NGAP_ProtocolExtensionContainer_14713P213_t *extensions =
+        (const NGAP_ProtocolExtensionContainer_14713P213_t *)transfer->iE_Extensions;
+    ogs_mbs_service_area_t *tais = NULL;
+    int i, k;
+
+    for (i = 0; extensions && i < extensions->list.count; i++) {
+        const NGAP_MBS_DistributionSetupRequestTransfer_ExtIEs_t *ie = extensions->list.array[i];
+        const NGAP_TAIMBSSupportList_t *list = NULL;
+
+        if (!ie || ie->id != NGAP_ProtocolIE_ID_id_TAIMBSSupportList || tais)
+            continue;
+        list = ie->extensionValue.choice.TAIMBSSupportList;
+        if (!list || !list->list.count)
+            continue;
+        tais = ogs_calloc(1, sizeof(*tais));
+        ogs_assert(tais);
+        tais->tai_list = ogs_calloc(1, sizeof(*tais->tai_list));
+        ogs_assert(tais->tai_list);
+        for (k = 0; k < list->list.count; k++) {
+            ogs_tai_t *tai = ogs_calloc(1, sizeof(*tai));
+            ogs_5gs_tai_t value;
+
+            ogs_assert(tai);
+            ogs_ngap_ASN_to_5gs_tai(list->list.array[k]->tAI, &value);
+            tai->plmn_id = value.plmn_id;
+            tai->tac = ogs_uint24_to_0string(value.tac);
+            ogs_assert(tai->tac);
+            ogs_list_add(tais->tai_list, tai);
+        }
+    }
+    return tais;
 }
 
 /* A chargeable event of the tunnel (TS 32.279 V19.0.0 table 5.2.1.2-1). \p told: the MB-UPF is told of the change, and asked

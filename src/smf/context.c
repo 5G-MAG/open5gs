@@ -105,6 +105,7 @@ static void *smf_mbs_sessions_by_ssm_key(ogs_ssm_t *ssm, int *klen);
 static bool smf_mbs_sess_list_service_areas_overlap(ogs_list_t *mbs_sess_list, smf_mbs_sess_t *mbs_session);
 static bool smf_mbs_sess_service_areas_overlap(smf_mbs_sess_t *a, smf_mbs_sess_t *b);
 
+static bool smf_tac_equal(const char *a, const char *b);
 static bool smf_tai_equal(const ogs_tai_t *a, const ogs_tai_t *b);
 static bool smf_ncgi_equal(const ogs_ncgi_t *a, const ogs_ncgi_t *b);
 
@@ -5307,6 +5308,7 @@ void smf_mbs_sess_dl_tunnel_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t
 
     smf_nmbsmf_dl_tunnel_removed(mbs_sess, tunnel);
     ogs_list_remove(&mbs_sess->dl_tunnel_list, tunnel);
+    ogs_mbs_service_area_free(tunnel->node_tais);
     ogs_free(tunnel->ran_id);
     ogs_free(tunnel);
 }
@@ -7052,6 +7054,40 @@ static bool service_areas_overlap(const ogs_mbs_service_area_t *a, const ogs_mbs
             }
         }
     }
+    return false;
+}
+
+static bool is_one_of_the_tais(const ogs_tai_t *tai, const ogs_list_t *list);
+
+bool smf_mbs_service_area_is_in_tais(const ogs_mbs_service_area_t *area, const ogs_mbs_service_area_t *tais)
+{
+    ogs_ncgi_tai_t *cells = NULL;
+    ogs_tai_t *tai = NULL;
+
+    ogs_assert(area);
+    ogs_assert(tais && tais->tai_list);
+
+    if (!area->tai_list && !area->ncgi_tai_list)
+        return true;
+    if (area->tai_list)
+        ogs_list_for_each(area->tai_list, tai)
+            if (is_one_of_the_tais(tai, tais->tai_list))
+                return true;
+    if (area->ncgi_tai_list)
+        ogs_list_for_each(area->ncgi_tai_list, cells)
+            if (is_one_of_the_tais(&cells->tai, tais->tai_list))
+                return true;
+    return false;
+}
+
+/* The TAI of NGAP has no NID, so it is not compared */
+static bool is_one_of_the_tais(const ogs_tai_t *tai, const ogs_list_t *list)
+{
+    ogs_tai_t *other = NULL;
+
+    ogs_list_for_each(list, other)
+        if (!memcmp(&tai->plmn_id, &other->plmn_id, OGS_PLMN_ID_LEN) && smf_tac_equal(tai->tac, other->tac))
+            return true;
     return false;
 }
 

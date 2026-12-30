@@ -48,10 +48,10 @@ bool smf_mbs_n3mb_parse_release_response_transfer(ogs_pkbuf_t *pkbuf, bool has_a
 bool smf_mbs_n3mb_parse_failure_transfer(ogs_pkbuf_t *pkbuf, int *group, long *value);
 
 /* The MBS Distribution Setup or Release Request Transfer (TS 38.413 clauses 9.3.5.7 and 9.3.5.10) of an NG-RAN node for
- * a multicast MBS session, by \p type: the shared NG-U unicast tunnel it has, *has_tunnel false for multicast transport.
- * Returns false when the container cannot be read. */
+ * a multicast MBS session, by \p type: the shared NG-U unicast tunnel it has, *has_tunnel false for multicast transport, and
+ * the TAI MBS Support List, if any, in *node_tais, which the caller frees. Returns false when the container cannot be read. */
 bool smf_mbs_n3mb_parse_distribution_request_transfer(ogs_pkbuf_t *pkbuf, OpenAPI_ngap_ie_type_e type,
-        bool *has_tunnel, ogs_ip_t *addr, uint32_t *teid);
+        bool *has_tunnel, ogs_ip_t *addr, uint32_t *teid, ogs_mbs_service_area_t **node_tais);
 
 /* The N3mb DL tunnel that the NG-RAN node \p ran_id has now for a multicast MBS session, none when \p addr is NULL. The
  * change is recorded for the MB-UPF. Returns the number of changes (0 or 1). */

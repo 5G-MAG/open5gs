@@ -1149,6 +1149,7 @@ typedef struct smf_mbs_dl_tunnel_s {
 #define SMF_MBS_MAX_NUM_OF_WAITING 8
     ogs_pool_id_t waiting[SMF_MBS_MAX_NUM_OF_WAITING];  /* the ContextUpdates that wait for that */
     int num_of_waiting;
+    ogs_mbs_service_area_t *node_tais;  /* the TAI MBS Support List of the NG-RAN node, NULL without one */
     bool n19mb;                 /* the N19mb DL tunnel of a UPF, which ran_id names, and not one of an NG-RAN node */
     smf_mbs_upf_t *upf;         /* the MB-UPF of the MBS session that sends to it */
 } smf_mbs_dl_tunnel_t;
@@ -1716,6 +1717,8 @@ bool smf_mbs_sess_same_tmgi(const smf_mbs_sess_t *mbs_sess, const ogs_tmgi_t *tm
 /* The other parts, with other Area Session IDs, that this MB-SMF has of the location dependent MBS session of \p mbs_sess: the
  * one after \p part, the first one with NULL. NULL when there are no more. A part in release is not one of them. */
 smf_mbs_sess_t *smf_mbs_sess_next_part(const smf_mbs_sess_t *mbs_sess, smf_mbs_sess_t *part);
+/* Whether \p area has a TA, or cells of a TA, of \p tais. True for one that gives neither: it cannot be told. */
+bool smf_mbs_service_area_is_in_tais(const ogs_mbs_service_area_t *area, const ogs_mbs_service_area_t *tais);
 /* Whether \p area overlaps the MBS service area of another part of the location dependent MBS session of \p mbs_sess */
 bool smf_mbs_sess_area_overlaps_another_part(const smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area);
 smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id);

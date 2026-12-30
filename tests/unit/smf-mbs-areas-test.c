@@ -109,6 +109,35 @@ static NGAP_UPTransportLayerInformation_t *tunnel_to_asn(uint32_t teid)
     return up;
 }
 
+/* The TACs of the TAI MBS Support List of the node, none without it */
+static uint32_t node_tacs[2];
+static int num_of_node_tacs;
+
+static void *tai_mbs_support_list(void)
+{
+    NGAP_ProtocolExtensionContainer_14713P213_t *extensions = CALLOC(1, sizeof(*extensions));
+    NGAP_MBS_DistributionSetupRequestTransfer_ExtIEs_t *ie = CALLOC(1, sizeof(*ie));
+    NGAP_TAIMBSSupportList_t *list = CALLOC(1, sizeof(*list));
+    ogs_5gs_tai_t tai;
+    int i;
+
+    ie->id = NGAP_ProtocolIE_ID_id_TAIMBSSupportList;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->extensionValue.present = NGAP_MBS_DistributionSetupRequestTransfer_ExtIEs__extensionValue_PR_TAIMBSSupportList;
+    ie->extensionValue.choice.TAIMBSSupportList = list;
+    ASN_SEQUENCE_ADD(&extensions->list, ie);
+    ogs_plmn_id_build(&tai.plmn_id, 1, 1, 2);
+    for (i = 0; i < num_of_node_tacs; i++) {
+        NGAP_TAIMBSSupportItem_t *item = CALLOC(1, sizeof(*item));
+
+        tai.tac.v = node_tacs[i];
+        item->tAI = CALLOC(1, sizeof(*item->tAI));
+        ogs_ngap_5gs_tai_to_ASN(&tai, item->tAI);
+        ASN_SEQUENCE_ADD(&list->list, item);
+    }
+    return extensions;
+}
+
 /* The Distribution Setup (\p release false) or Release of the node for an area, by unicast transport unless \p teid is 0;
  * returns the status of the answer, 0 while the MB-SMF waits for the MB-UPF */
 static int distribution(bool release, int area_session_id, uint32_t teid)
@@ -142,6 +171,7 @@ static int distribution(bool release, int area_session_id, uint32_t teid)
         transfer.mBS_AreaSessionID = CALLOC(1, sizeof(*transfer.mBS_AreaSessionID));
         *transfer.mBS_AreaSessionID = area_session_id;
         transfer.sharedNGU_UnicastTNLInformation = teid ? tunnel_to_asn(teid) : NULL;
+        transfer.iE_Extensions = num_of_node_tacs ? tai_mbs_support_list() : NULL;
         n2 = ogs_asn_encode(&asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, &transfer);
     }
     ogs_snprintf(body, sizeof(body), "{\"nfcInstanceId\":\"" AMF_ID "\",\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":"
@@ -266,6 +296,60 @@ static void test_shared_delivery_of_two_areas(void)
         ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer);
     }
     release_part(&two);
+}
+
+/* The Area Session IDs of the MBS Service Area of the last answer */
+static int areas_of_the_answer(int *id, int max)
+{
+    NGAP_MBS_DistributionSetupResponseTransfer_t transfer;
+    uint32_t tac[4];
+    int count = -1;
+
+    ogs_assert(max <= 4);
+    if (answer.n2 && ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer, sizeof(transfer),
+                answer.n2) == OGS_OK) {
+        count = service_areas(transfer.mBS_ServiceArea, id, tac, max);
+        ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer);
+    }
+    return count;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.2.1: “MB-SMF may either provide only the service areas concerning the target RAN node or all service areas associated with the MBS session.” */
+static void test_areas_of_the_tais_of_the_node(void)
+{
+    part_t one, cells, other;
+    int id[4];
+
+    create_part(&one, "MULTICAST", AREA(TAI("000001")), true);
+    create_part(&cells, "MULTICAST", "{\"ncgiList\":[{\"tai\":" TAI("2") ",\"cellList\":[{" PLMN ",\"nrCellId\":\"000000010\"}]}]}",
+            false);
+    create_part(&other, "MULTICAST", AREA(TAI("000003")), false);
+
+    /* the unicast tunnel waits for the MB-UPF, and the node may repeat its request with other TAIs */
+    node_tacs[0] = 1;
+    node_tacs[1] = 2;
+    num_of_node_tacs = 2;
+    CHECK(distribution(false, one.area_session_id, 0x21) == 0);
+    mb_upf_accept_all();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(areas_of_the_answer(id, 4) == 2 && id[0] == one.area_session_id && id[1] == cells.area_session_id);
+    node_tacs[1] = 3;
+    CHECK(distribution(false, one.area_session_id, 0x21) == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(areas_of_the_answer(id, 4) == 2 && id[0] == one.area_session_id && id[1] == other.area_session_id);
+
+    /* multicast transport; the area that the node asks for goes always */
+    num_of_node_tacs = 1;
+    CHECK(distribution(false, one.area_session_id, 0) == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(areas_of_the_answer(id, 4) == 1 && id[0] == one.area_session_id);
+    CHECK(distribution(false, cells.area_session_id, 0) == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(areas_of_the_answer(id, 4) == 2 && id[0] == cells.area_session_id && id[1] == one.area_session_id);
+    num_of_node_tacs = 0;
+    CHECK(distribution(false, one.area_session_id, 0) == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(areas_of_the_answer(id, 4) == 3);
+
+    release_part(&one);
+    release_part(&cells);
+    release_part(&other);
 }
 
 /* The Area Session IDs and TEIDs of the MBS Session TNL Information 5GC that goes to the AMF. Returns how many, -1 without a
@@ -509,6 +593,7 @@ int main(void)
     }
 
     test_shared_delivery_of_two_areas();
+    test_areas_of_the_tais_of_the_node();
     test_broadcast_in_two_areas();
     test_update_to_the_area_of_another_part();
     test_the_same_area_in_other_letters();

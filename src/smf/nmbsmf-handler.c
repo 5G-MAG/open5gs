@@ -2406,9 +2406,10 @@ static smf_mbs_sess_t *context_update_session(OpenAPI_nmbsmf_context_update_req_
 }
 
 /* The 200 OK to the ContextUpdate of the setup of the shared delivery, with the MBS Distribution Setup Response Transfer
- * (TS 38.413 clause 9.3.5.8), which the AMF relays to the NG-RAN node: \p upf is the MB-UPF that serves it */
-static bool send_shared_delivery_answer(
-        ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, smf_mbs_upf_t *upf, bool unicast)
+ * (TS 38.413 clause 9.3.5.8), which the AMF relays to the NG-RAN node: \p upf is the MB-UPF that serves it, \p node_tais its
+ * TAIs if it gave them */
+static bool send_shared_delivery_answer(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, smf_mbs_upf_t *upf,
+        bool unicast, const ogs_mbs_service_area_t *node_tais)
 {
     ogs_sbi_message_t sendmsg;
     ogs_sbi_response_t *response = NULL;
@@ -2420,7 +2421,7 @@ static bool send_shared_delivery_answer(
     memset(&sendmsg, 0, sizeof(sendmsg));
 
     sendmsg.part[sendmsg.num_of_part].pkbuf =
-            ngap_build_distribution_setup_response_transfer(upf, unicast);
+            ngap_build_distribution_setup_response_transfer(upf, unicast, node_tais);
     if (!sendmsg.part[sendmsg.num_of_part].pkbuf) {
         ogs_error("ContextUpdate: could not build MBS Distribution Setup Response Transfer");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
@@ -2486,7 +2487,7 @@ static void answer_tunnel_setup(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *t
     else if (tunnel->n19mb)
         send_no_content(stream);
     else
-        send_shared_delivery_answer(stream, NULL, tunnel->upf, true);
+        send_shared_delivery_answer(stream, NULL, tunnel->upf, true, tunnel->node_tais);
 }
 
 /* The MB-UPF \p upf has answered the setup that the ContextUpdate of \p stream_id asked for: every node with that tunnel waits for
@@ -2686,7 +2687,7 @@ static bool set_up_unicast_tunnel(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *st
     else if (tunnel->n19mb)
         send_no_content(stream);
     else
-        return send_shared_delivery_answer(stream, message, tunnel->upf, true);
+        return send_shared_delivery_answer(stream, message, tunnel->upf, true, tunnel->node_tais);
     return true;
 }
 
@@ -2727,6 +2728,8 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     int status = 0;
     const char *cause = NULL, *detail = NULL;
     OpenAPI_nmbsmf_n2_mbs_sm_info_t *n2_mbs_sm_info = NULL;
+    ogs_mbs_service_area_t *node_tais = NULL;
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
     smf_mbs_tunnel_changes_t changes;
     bool has_tunnel = false, release = false, failed = false, ok = false;
     ogs_ip_t addr;
@@ -2786,7 +2789,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
             ogs_sbi_find_part_by_content_id(message, n2_mbs_sm_info->ngap_data->content_id) : NULL;
 
         if (!transfer || !smf_mbs_n3mb_parse_distribution_request_transfer(
-                    transfer, n2_mbs_sm_info->ngap_ie_type, &has_tunnel, &addr, &teid)) {
+                    transfer, n2_mbs_sm_info->ngap_ie_type, &has_tunnel, &addr, &teid, &node_tais)) {
             ogs_error("ContextUpdate: [n2MbsSmInfo] cannot be read");
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
                     message, "Bad Request", "Requested ContextUpdate failed, [n2MbsSmInfo] cannot be read",
@@ -2801,6 +2804,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         smf_mbs_sess_remove_tunnels_without_shared_delivery(mbs_sess, &changes);
         if (!wait_for_tunnel_changes(mbs_sess, stream, OGS_PFCP_MODIFY_MBS_SHARED_RELEASE, &changes, &failed))
             send_no_content(stream);
+        ogs_mbs_service_area_free(node_tais);
         return true;
     }
 
@@ -2809,7 +2813,11 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         ran_id = smf_mbs_ran_id_text(ContextUpdateReqData->ran_node_id);
         ogs_assert(ran_id);
         smf_mbs_sess_take_shared_tunnel(mbs_sess, ran_id, &addr, teid, &changes);
-        ok = set_up_unicast_tunnel(mbs_sess, stream, message, smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id), &changes);
+        tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id);
+        ogs_assert(tunnel);
+        ogs_mbs_service_area_free(tunnel->node_tais);
+        tunnel->node_tais = node_tais;
+        ok = set_up_unicast_tunnel(mbs_sess, stream, message, tunnel, &changes);
         ogs_free(ran_id);
         return ok;
     }
@@ -2822,6 +2830,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
                 message, "Service Unavailable",
                 "Requested ContextUpdate failed, no multicast transport address established for this "
                 "session yet", NULL);
+        ogs_mbs_service_area_free(node_tais);
         return false;
     }
 
@@ -2838,5 +2847,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         ogs_free(ran_id);
     }
 
-    return send_shared_delivery_answer(stream, message, upf, false);
+    ok = send_shared_delivery_answer(stream, message, upf, false, node_tais);
+    ogs_mbs_service_area_free(node_tais);
+    return ok;
 }

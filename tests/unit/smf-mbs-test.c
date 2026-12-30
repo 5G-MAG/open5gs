@@ -1747,7 +1747,7 @@ static NGAP_QosFlowLevelQosParameters_t *qos_parameters_of_flow(smf_mbs_sess_t *
     memset(&distribution, 0, sizeof(distribution));
 
     if (multicast) {
-        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess->upf, false);
+        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess->upf, false, NULL);
         if (!pkbuf)
             return NULL;
         CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &distribution,
@@ -11076,7 +11076,7 @@ static void test_multicast_session_created_without_activity_status_is_active(voi
         mbs_sess->upf->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
         mbs_sess->upf->ll_ssm.src_ip_addr.addr = htonl(0x0a000001);
         mbs_sess->upf->c_teid = 0x01020304;
-        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess->upf, false);
+        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess->upf, false, NULL);
         CHECK(pkbuf != NULL);
         if (pkbuf) {
             memset(&transfer, 0, sizeof(transfer));
@@ -11436,7 +11436,7 @@ static void test_multicast_shared_delivery_by_unicast(void)
     CHECK(strstr(tmgi_answer_body, "MBS_DIS_SETUP_RSP") && !strstr(tmgi_answer_body, "llSsm") &&
             !strstr(tmgi_answer_body, "cTeid"));
 
-    pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess->upf, true);
+    pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess->upf, true, NULL);
     CHECK(pkbuf != NULL);
     if (pkbuf) {
         memset(&transfer, 0, sizeof(transfer));

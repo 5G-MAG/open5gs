@@ -2022,7 +2022,8 @@ static void update_request_transfer_add_flows(
 
 /* MBS Service Area, TS 38.413 V19.4.0 clause 9.3.1.208: that of the session or, of a location dependent one, that of its Area
  * Session ID, with \p all_parts followed by those of the others. NULL when the session has no area. */
-static NGAP_MBS_ServiceArea_t *mbs_service_area_to_ASN(smf_mbs_sess_t *mbs_sess, bool all_parts)
+static NGAP_MBS_ServiceArea_t *mbs_service_area_to_ASN(
+        smf_mbs_sess_t *mbs_sess, bool all_parts, const ogs_mbs_service_area_t *node_tais)
 {
     NGAP_MBS_ServiceArea_t *area = NULL;
     NGAP_MBS_ServiceAreaInformationList_t *list = NULL;
@@ -2035,7 +2036,8 @@ static NGAP_MBS_ServiceArea_t *mbs_service_area_to_ASN(smf_mbs_sess_t *mbs_sess,
     while (part) {
         NGAP_MBS_ServiceAreaInformation_t *info = NULL;
 
-        if (part->mbs_service_area) {
+        if (part->mbs_service_area && (part == mbs_sess || !node_tais ||
+                    smf_mbs_service_area_is_in_tais(part->mbs_service_area, node_tais))) {
             info = CALLOC(1, sizeof(*info));
             ogs_assert(info);
             ogs_ngap_mbs_service_area_information_to_ASN(part->mbs_service_area, info);
@@ -2119,12 +2121,13 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(smf_mbs_sess_t
     ie->id = NGAP_ProtocolIE_ID_id_MBS_ServiceArea;
     ie->criticality = NGAP_Criticality_reject;
     ie->value.present = NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_ServiceArea;
-    ie->value.choice.MBS_ServiceArea = mbs_service_area_to_ASN(mbs_sess, false);
+    ie->value.choice.MBS_ServiceArea = mbs_service_area_to_ASN(mbs_sess, false, NULL);
 
     return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer, &message);
 }
 
-ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_upf_t *upf, bool unicast)
+ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(
+        smf_mbs_upf_t *upf, bool unicast, const ogs_mbs_service_area_t *node_tais)
 {
     /*
     maxnoofMBSQoSFlows - Maximum no. of QoS Flows allowed within one MBS session. Value is 64.
@@ -2230,8 +2233,10 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_upf_t *upf,
     /* MBS Service Area (O), clause 9.3.1.208.
      * TS 23.247 V19.3.0 clause 7.2.4.2.1: “The MB-SMF provides MBS service area information (Area Session ID(s), MBS service
      * area(s)) associated with the same MBS session to NG-RAN in the shared delivery establishment response.” With all of them
-     * the node handles the mobility between the areas that it serves. */
-    message.mBS_ServiceArea = mbs_service_area_to_ASN(mbs_sess, true);
+     * the node handles the mobility between the areas that it serves. For one that gives its TAIs, the same clause: “MB-SMF may
+     * either provide only the service areas concerning the target RAN node or all service areas associated with the MBS session.”
+     * [Implementation-defined] Jaime (UPV): only those, and always the one that it asks for. */
+    message.mBS_ServiceArea = mbs_service_area_to_ASN(mbs_sess, true, node_tais);
 
     return ogs_asn_encode(
             &asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &message);

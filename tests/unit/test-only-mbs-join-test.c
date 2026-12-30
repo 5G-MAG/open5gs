@@ -67,6 +67,10 @@ void smf_namf_comm_send_n1_n2_message_transfer(
         smf_sess_t *sess, smf_n1_n2_message_transfer_param_t *param)
 {
 }
+bool smf_mbs_service_area_is_in_tais(const ogs_mbs_service_area_t *area, const ogs_mbs_service_area_t *tais)
+{
+    return true;
+}
 
 /* Decode `pkbuf` and hand back the one IE matching `id`, or NULL if absent --
  * identical shape to mbs-join-relay-test.c's own find_ie(), duplicated here
