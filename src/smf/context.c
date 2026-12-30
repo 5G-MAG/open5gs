@@ -8289,17 +8289,19 @@ static bool smf_tac_equal(const char *a, const char *b)
     return strcmp(a, b) == 0;
 }
 
+/* TS 29.571 V19.8.0 clause 5.4.2: “Pattern: '^[A-Fa-f0-9]{11}$'” */
+static bool smf_nid_equal(const char *a, const char *b)
+{
+    return a && b ? ogs_strcasecmp(a, b) == 0 : a == b;
+}
+
 static bool smf_tai_equal(const ogs_tai_t *a, const ogs_tai_t *b)
 {
     if (!a && !b) return true;
     if (!a || !b) return false;
     if (ogs_plmn_id_mcc(&a->plmn_id) == ogs_plmn_id_mcc(&b->plmn_id) &&
         ogs_plmn_id_mnc(&a->plmn_id) == ogs_plmn_id_mnc(&b->plmn_id)) {
-        if (smf_tac_equal(a->tac, b->tac)) {
-            if (!a->nid && !b->nid) return true;
-            if (!a->nid || !b->nid) return false;
-            return (strcmp(a->nid, b->nid) == 0);
-        }
+        return smf_tac_equal(a->tac, b->tac) && smf_nid_equal(a->nid, b->nid);
     }
     return false;
 }
@@ -8310,11 +8312,8 @@ static bool smf_ncgi_equal(const ogs_ncgi_t *a, const ogs_ncgi_t *b)
     if (!a || !b) return false;
     if (ogs_plmn_id_mcc(&a->plmn_id) == ogs_plmn_id_mcc(&b->plmn_id) &&
         ogs_plmn_id_mnc(&a->plmn_id) == ogs_plmn_id_mnc(&b->plmn_id)) {
-        if (strcmp(a->nr_cell_id, b->nr_cell_id) == 0) {
-            if (!a->nid && !b->nid) return true;
-            if (!a->nid || !b->nid) return false;
-            return (strcmp(a->nid, b->nid) == 0);
-        }
+        /* the same clause: “Pattern: '^[A-Fa-f0-9]{9}$'” */
+        return ogs_strcasecmp(a->nr_cell_id, b->nr_cell_id) == 0 && smf_nid_equal(a->nid, b->nid);
     }
     return false;
 }

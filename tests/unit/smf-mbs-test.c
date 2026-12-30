@@ -3285,6 +3285,58 @@ static void test_create_with_no_mbupf_associated_is_service_failover(void)
             OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "NF_SERVICE_FAILOVER");
 }
 
+static ogs_mbs_service_area_t *area_of_json(const char *text)
+{
+    cJSON *json = cJSON_Parse(text);
+    OpenAPI_mbs_service_area_t *api = json ? OpenAPI_mbs_service_area_parseFromJSON(json) : NULL;
+    ogs_mbs_service_area_t *area = NULL;
+
+    if (!api || !smf_mbs_service_area_from_openapi(api, &area))
+        area = NULL;
+    if (api) OpenAPI_mbs_service_area_free(api);
+    if (json) cJSON_Delete(json);
+    return area;
+}
+
+/* An NR Cell ID and a gNB ID that are written with other letters are the same cell and the same NG-RAN node: two parts of a location
+ * dependent MBS session cannot have the same cell in two ways, and the text that names an NG-RAN node is the same for both.
+ * TS 29.571 V19.8.0 clause 5.4.2: “Each character in the string shall take a value of "0" to "9", "a" to "f" or "A" to "F" and shall represent 4 bits.” */
+static void test_cells_and_ran_nodes_are_compared_without_case(void)
+{
+#define CELL(cell) "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"nrCellId\":\"" cell "\"}"
+#define CELL_AREA(first, second) "{\"ncgiList\":[{\"tai\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}," \
+        "\"cellList\":[" CELL(first) "," CELL(second) "]}]}"
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *a, *b;
+    cJSON *json = cJSON_Parse("{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},"
+            "\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"ABCDEF\"},\"nid\":\"ABCDEF12345\"}");
+    OpenAPI_global_ran_node_id_t *ran_id = json ? OpenAPI_global_ran_node_id_parseFromJSON(json) : NULL;
+    char *text = ran_id ? smf_mbs_ran_id_text(ran_id) : NULL;
+
+    CHECK(tmgi != NULL);
+    if (!tmgi) return;
+    a = smf_mbs_sess_create(tmgi, true, NULL, "BROADCAST", area_of_json(CELL_AREA("00000000A", "00000000C")), NULL, true, &result);
+    CHECK(a != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    b = smf_mbs_sess_create(tmgi, false, NULL, "BROADCAST", area_of_json(CELL_AREA("00000000a", "00000000D")), NULL, true, &result);
+    CHECK(b == NULL && result == SMF_MBS_SESS_CREATE_OVERLAPPING_MBS_SERVICE_AREA);
+    b = smf_mbs_sess_create(tmgi, false, NULL, "BROADCAST", area_of_json(CELL_AREA("00000000B", "00000000E")), NULL, true, &result);
+    CHECK(b != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    if (a) smf_mbs_sess_release(a);
+    if (b) smf_mbs_sess_release(b);
+#undef CELL
+#undef CELL_AREA
+
+    CHECK(text != NULL);
+    if (text) {
+        CHECK(strstr(text, "abcdef12345") != NULL && strstr(text, "abcdef\"") != NULL);
+        CHECK(strstr(text, "ABCDEF") == NULL);
+        ogs_free(text);
+    }
+    if (ran_id) OpenAPI_global_ran_node_id_free(ran_id);
+    if (json) cJSON_Delete(json);
+}
+
 /* An area of cells alone goes to the AMF without taiList, which has at least one TAI when present (TS 29.571 V19.8.0
  * table 5.9.4.4-1), also after its reduction. */
 static void test_area_of_cells_has_no_tai_list(void)
@@ -25961,6 +26013,7 @@ int main(void)
     test_update_of_a_fixed_attribute_is_forbidden();
     test_create_without_an_mbupf_is_refused();
     test_create_with_no_mbupf_associated_is_service_failover();
+    test_cells_and_ran_nodes_are_compared_without_case();
     test_area_of_cells_has_no_tai_list();
     test_amf_entries();
     test_e298181fc24a_the_status_notify_is_marked_as_a_callback();
