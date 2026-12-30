@@ -4125,7 +4125,7 @@ void amf_namf_handle_mbs_broadcast_gnb_lost(amf_gnb_t *gnb)
         involved->area_release_pending = false;
         // The release a ContextRelease sent to the gNB will not be answered: it counts as answered, without a transfer.
         if (mbs_context->release_pending && involved->release_sent) {
-            amf_namf_send_mbs_broadcast_context_release_response(mbs_context, gnb, NULL);
+            amf_namf_send_mbs_broadcast_context_release_response(mbs_context, gnb);
             continue;
         }
         switch (amf_mbs_gnb_owes(involved)) {
@@ -4417,24 +4417,19 @@ static void amf_mbs_context_release(amf_mbs_context_t *mbs_context)
 
 /*
  * An NG-RAN has answered the release that the ContextRelease sent it (ngap_handle_broadcast_session_release_response()),
- * or it is lost and never will. TS 38.413 V18.8.0 cl. 8.17.3.2: "Upon reception of the BROADCAST SESSION RELEASE RESPONSE
- * message, the AMF shall transfer transparently the Broadcast Session Release Response Transfer IE, if available, to the
- * MB-SMF." The 204 cannot carry it (TS 29.518 cl. 5.6.2.4), so each answer's transfer goes in its own ContextStatusNotify
- * request (cl. 5.6.2.5), with the identity of the NG-RAN. TS 23.247 V18.8.0 cl. 7.3.2 step 7: "The NG-RAN reports successful
- * release of resources for the MBS Session by sending MBS Session Resource Release Response (TMGI) message(s) to the AMF(s)."
- * and step 8: "The AMF sends Namf_MBSBroadcast_ContextRelease response (TMGI) to the MB-SMF." The clause does not say after
- * which answer: the 204 is sent on the first, so that an NG-RAN that never answers cannot keep the consumer waiting, and
- * the context, which the later answers are matched to, is removed after the last. If the consumer's stream is gone, only
- * the notifications and the removal are done.
+ * or it is lost and never will. The MB-SMF asked for this release itself, so the Broadcast Session Release Response Transfer
+ * that the answer may hold is not sent to it: only the Release Require procedure sends it
+ * (amf_mbs_context_notify_required_release()). TS 23.247 V19.3.0 cl. 7.3.2 step 7 and step 8 have the NG-RAN report the
+ * release and the AMF answer the MB-SMF; the clause does not say after which answer: the 204 is sent on the first, so that an
+ * NG-RAN that never answers cannot keep the consumer waiting, and the context, which the later answers are matched to, is
+ * removed after the last. If the consumer's stream is gone, only the removal is done.
+ * Basis: 3GPP TS 29.518 V19.8.0, clause 6.5.6.4.2.2.
  */
-void amf_namf_send_mbs_broadcast_context_release_response(amf_mbs_context_t *mbs_context,
-        amf_gnb_t *gnb, const OCTET_STRING_t *transfer)
+void amf_namf_send_mbs_broadcast_context_release_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb)
 {
     ogs_sbi_message_t sendmsg;
     ogs_sbi_stream_t *stream = NULL;
     ogs_sbi_response_t *response = NULL;
-    ogs_list_t n2_info_list;
-    amf_mbs_n2_info_t *n2_info = NULL;
     amf_mbs_gnb_t *involved = NULL;
     bool first, last;
 
@@ -4446,16 +4441,6 @@ void amf_namf_send_mbs_broadcast_context_release_response(amf_mbs_context_t *mbs
         ogs_warn("BROADCAST SESSION RELEASE RESPONSE from gNB %i, which was sent no release by the ContextRelease, ignored",
                 gnb->gnb_id);
         return;
-    }
-
-    if (transfer && transfer->size > 0)
-        n2_info = amf_mbs_n2_info_create(gnb, OpenAPI_ngap_ie_type_MBS_SES_REL_RSP, transfer->buf, transfer->size);
-    if (n2_info) {
-        ogs_list_init(&n2_info_list);
-        ogs_list_add(&n2_info_list, n2_info);
-        amf_sbi_send_mbs_broadcast_context_status_notify(
-                mbs_context, &n2_info_list, OpenAPI_operation_status_NULL, false, NULL);
-        amf_mbs_n2_info_remove_all(&n2_info_list);
     }
 
     if (first) {
@@ -4477,8 +4462,52 @@ void amf_namf_send_mbs_broadcast_context_release_response(amf_mbs_context_t *mbs
 }
 
 /*
+ * The Broadcast Session Release Response Transfer IE tells the MB-SMF the DL tunnel of the NG-RAN node to stop the delivery
+ * to, which only unicast transport over N3mb has: its one member is the MBS Session TNL Information NG-RAN, which is the
+ * Shared NG-U Unicast TNL Information of the node, of the session or of an Area Session of a location dependent one. An IE
+ * that holds none (or that cannot be read) has no DL tunnel to tell.
+ * Basis: 3GPP TS 38.413 V19.4.0, clause 9.3.2.17.
+ */
+static bool release_transfer_has_unicast_tnl(const OCTET_STRING_t *transfer)
+{
+    NGAP_MBSSessionReleaseResponseTransfer_t decoded;
+    ogs_pkbuf_t *pkbuf = NULL;
+    bool unicast = false;
+
+    if (!transfer || transfer->size <= 0)
+        return false;
+
+    pkbuf = ogs_pkbuf_alloc(NULL, transfer->size);
+    ogs_assert(pkbuf);
+    ogs_pkbuf_put_data(pkbuf, transfer->buf, transfer->size);
+    if (ogs_asn_decode(&asn_DEF_NGAP_MBSSessionReleaseResponseTransfer, &decoded, sizeof(decoded), pkbuf) == OGS_OK) {
+        const NGAP_MBS_SessionTNLInfoNGRAN_t *tnl = decoded.mBS_SessionTNLInfoNGRAN;
+
+        if (tnl && tnl->present == NGAP_MBS_SessionTNLInfoNGRAN_PR_locationindependent) {
+            unicast = tnl->choice.locationindependent != NULL;
+        } else if (tnl && tnl->present == NGAP_MBS_SessionTNLInfoNGRAN_PR_locationdependent && tnl->choice.locationdependent) {
+            int i;
+
+            for (i = 0; i < tnl->choice.locationdependent->list.count; i++) {
+                if (tnl->choice.locationdependent->list.array[i]->sharedNGU_UnicastTNLInformation)
+                    unicast = true;
+            }
+        }
+        ogs_asn_free(&asn_DEF_NGAP_MBSSessionReleaseResponseTransfer, &decoded);
+    } else {
+        ogs_warn("The Broadcast Session Release Response Transfer cannot be decoded, it is not sent to the MB-SMF");
+    }
+    ogs_pkbuf_free(pkbuf);
+
+    return unicast;
+}
+
+/*
  * Sends a ContextStatusNotify request that reports a release that NG-RAN \p gnb asked for: the Broadcast Session
- * Release Response Transfer IE it returned, if any (\p transfer), and releasedInd when \p released_ind.
+ * Release Response Transfer IE it returned (\p transfer) when it has the DL tunnel of the node, that is when unicast
+ * transport applies over N3mb, and releasedInd when \p released_ind. The Broadcast MBS Session Release Require procedure is
+ * the only one in which the IE goes to the MB-SMF.
+ * Basis: 3GPP TS 29.518 V19.8.0, clause 6.5.6.4.2.2.
  */
 static void amf_mbs_context_notify_required_release(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb,
         const OCTET_STRING_t *transfer, bool released_ind)
@@ -4487,7 +4516,7 @@ static void amf_mbs_context_notify_required_release(amf_mbs_context_t *mbs_conte
     amf_mbs_n2_info_t *n2_info = NULL;
     bool report;
 
-    if (gnb && transfer && transfer->size > 0)
+    if (gnb && release_transfer_has_unicast_tnl(transfer))
         n2_info = amf_mbs_n2_info_create(gnb, OpenAPI_ngap_ie_type_MBS_SES_REL_RSP, transfer->buf, transfer->size);
 
     report = amf_self()->mbs_report_required_release && gnb;
@@ -4543,7 +4572,7 @@ static void amf_mbs_context_required_release_done(amf_mbs_context_t *mbs_context
 
     // TS 23.247 V18.8.0 cl. 7.3.6 step 3: "The AMF notifies the MB-SMF about the DL tunnel release via
     // Namf_MBSBroadcast_ContextStatusNotify with N3mb DL Tunnel Info and corresponding NG-RAN ID." The container is
-    // what the NG-RAN returned (TS 38.413 V18.8.0 cl. 8.17.3.2), with the identity of the node.
+    // what the NG-RAN returned (TS 38.413 V19.4.0 cl. 8.17.3.2) when it holds that tunnel info, with the identity of the node.
     amf_mbs_context_notify_required_release(mbs_context, gnb, transfer, all);
 
     if (!all) {
@@ -4620,16 +4649,13 @@ void amf_namf_handle_mbs_broadcast_release_required(amf_mbs_context_t *mbs_conte
 
 /*
  * BROADCAST SESSION RELEASE RESPONSE of NG-RAN \p gnb to the release the AMF sent it because it left the service area.
- * Returns false when it is not the answer to such a release. TS 38.413 V18.8.0 cl. 8.17.3.2: "Upon reception of the
- * BROADCAST SESSION RELEASE RESPONSE message, the AMF shall transfer transparently the Broadcast Session Release Response
- * Transfer IE, if available, to the MB-SMF." It goes in a ContextStatusNotify request (TS 29.518 V18.14.0 cl. 5.6.2.5).
+ * Returns false when it is not the answer to such a release. The MB-SMF changed the service area itself, so the Broadcast
+ * Session Release Response Transfer that the answer may hold is not sent to it: only the Release Require procedure sends it.
+ * Basis: 3GPP TS 29.518 V19.8.0, clause 6.5.6.4.2.2.
  */
-bool amf_namf_handle_mbs_broadcast_area_release_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb,
-        const OCTET_STRING_t *transfer)
+bool amf_namf_handle_mbs_broadcast_area_release_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb)
 {
     amf_mbs_gnb_t *involved = NULL;
-    amf_mbs_n2_info_t *n2_info = NULL;
-    ogs_list_t n2_info_list;
 
     ogs_assert(mbs_context);
     ogs_assert(gnb);
@@ -4639,16 +4665,6 @@ bool amf_namf_handle_mbs_broadcast_area_release_response(amf_mbs_context_t *mbs_
         return false;
 
     involved->area_release_pending = false;
-
-    if (transfer && transfer->size > 0)
-        n2_info = amf_mbs_n2_info_create(gnb, OpenAPI_ngap_ie_type_MBS_SES_REL_RSP, transfer->buf, transfer->size);
-    if (n2_info) {
-        ogs_list_init(&n2_info_list);
-        ogs_list_add(&n2_info_list, n2_info);
-        amf_sbi_send_mbs_broadcast_context_status_notify(
-                mbs_context, &n2_info_list, OpenAPI_operation_status_NULL, false, NULL);
-        amf_mbs_n2_info_remove_all(&n2_info_list);
-    }
 
     return true;
 }

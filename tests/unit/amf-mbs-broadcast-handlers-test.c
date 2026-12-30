@@ -15,6 +15,7 @@
  */
 
 #include <unistd.h>
+#include <arpa/inet.h>
 
 #include "ogs-core.h"
 #include "ogs-app.h"
@@ -3057,6 +3058,49 @@ static void test_aa7e821f6c50_1cdfa9ba723b_cc9094e3ec9f_a_release_required_by_ev
 }
 
 /*
+ * The Broadcast Session Release Response Transfer of an NG-RAN node as it is encoded: with the MBS Session TNL Information NG-RAN
+ * (the Shared NG-U Unicast TNL Information of the node, a GTP tunnel) when \p unicast, which is the DL tunnel that unicast
+ * transport over N3mb has, and with none else. The octets are copied to \p out; their number is returned.
+ * TS 38.413 V19.4.0 clause 9.3.5.14: "MBS Session TNL Information NG-RAN | O |  | 9.3.2.17 |"
+ */
+static size_t release_transfer(bool unicast, uint8_t *out, size_t max)
+{
+    NGAP_MBSSessionReleaseResponseTransfer_t transfer;
+    ogs_pkbuf_t *pkbuf;
+    size_t len;
+
+    memset(&transfer, 0, sizeof(transfer));
+    if (unicast) {
+        NGAP_MBS_SessionTNLInfoNGRAN_t *tnl = ogs_calloc(1, sizeof(*tnl));
+        NGAP_UPTransportLayerInformation_t *up = ogs_calloc(1, sizeof(*up));
+        NGAP_GTPTunnel_t *gtp = ogs_calloc(1, sizeof(*gtp));
+        ogs_ip_t ip;
+        struct in_addr a4;
+
+        memset(&ip, 0, sizeof(ip));
+        inet_pton(AF_INET, "10.45.0.7", &a4);
+        ip.ipv4 = 1;
+        ip.addr = a4.s_addr;
+        ip.len = OGS_IPV4_LEN;
+        ogs_asn_ip_to_BIT_STRING(&ip, &gtp->transportLayerAddress);
+        ogs_asn_uint32_to_OCTET_STRING(0x1234, &gtp->gTP_TEID);
+        up->present = NGAP_UPTransportLayerInformation_PR_gTPTunnel;
+        up->choice.gTPTunnel = gtp;
+        tnl->present = NGAP_MBS_SessionTNLInfoNGRAN_PR_locationindependent;
+        tnl->choice.locationindependent = up;
+        transfer.mBS_SessionTNLInfoNGRAN = tnl;
+    }
+    /* the encoder frees what it encoded */
+    pkbuf = ogs_asn_encode(&asn_DEF_NGAP_MBSSessionReleaseResponseTransfer, &transfer);
+    ogs_assert(pkbuf);
+    len = pkbuf->len;
+    ogs_assert(len <= max);
+    memcpy(out, pkbuf->data, len);
+    ogs_pkbuf_free(pkbuf);
+    return len;
+}
+
+/*
  * TS 38.413 V19.4.0 clause 8.17.3.2: "The AMF initiates the procedure by sending a BROADCAST SESSION RELEASE REQUEST message to
  * the NG-RAN node."
  * TS 38.413 V19.4.0 clause 8.17.3.2: "Upon reception of the BROADCAST SESSION RELEASE RESPONSE message, the AMF shall transfer
@@ -3066,20 +3110,73 @@ static void test_aa7e821f6c50_1cdfa9ba723b_cc9094e3ec9f_a_release_required_by_ev
  * TS 29.518 V19.8.0 Table 6.5.6.2.7-1: "ngapData | RefToBinaryData | M | 1 | This IE shall contain the reference to the binary
  * data part carrying the NGAP data."
  * TS 29.518 V19.8.0 clause 6.5.6.3.4: "MBS_SES_REL_RSP" | MBS Session Release Response Transfer
- * The consumer's ContextRelease makes the AMF send a Broadcast Session Release Request to each node that holds the session. The
- * Release Response Transfer that a node returns reaches the MB-SMF unchanged, in a ContextStatusNotify POST: as a binary part
- * (octet for octet) that an N2MbsSmInfo of the ngapIeType MBS_SES_REL_RSP references with its ngapData, and with the ranId of
- * the node; the node that returns none adds nothing, and the context goes with the last answer.
+ * The NG-RAN node asks for the release (Broadcast Session Release Require) and answers the Release Request of the AMF with a
+ * Release Response Transfer that has its DL tunnel: it reaches the MB-SMF unchanged, in a ContextStatusNotify POST, as a binary
+ * part (octet for octet) that an N2MbsSmInfo of the ngapIeType MBS_SES_REL_RSP references with its ngapData, and with the ranId
+ * of the node; the node that returns none adds nothing, and the context goes with the last answer.
  */
 static void test_a83a6b522de9_6540ac8f096b_64c1a056cc6c_600d4fc4139c_release_response_transfer_goes_to_the_mb_smf_with_the_ran_id(void)
 {
-    static const uint8_t transfer[] = { 0x00, 0x09, 0x08, 0x07, 0x06 };
+    uint8_t transfer[128];
+    size_t transfer_len = release_transfer(true, transfer, sizeof(transfer));
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a1, *a2;
+    fake_stream_t *created;
+    sent_t sent[NUM_SENT];
+    multipart_t m;
+    cJSON *body;
+
+    reset();
+    a1 = add_gnb(&tac_a, 1);
+    a2 = add_gnb(&tac_a, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a1, "000001", NULL);
+    gnb_sends_setup_response(a2, "000001", NULL);
+    CHECK(created->status == 201);
+    take_sent(a1, sent);
+    take_sent(a2, sent);
+    forget_notified();
+
+    gnb_sends_release_required(a1, "000001", NULL);
+    CHECK(take_sent(a1, sent) == 1 && sent[0].initiating && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "000001") == 0);
+    CHECK(take_sent(a2, sent) == 0);
+
+    gnb_sends_release_response_with(a1, "000001", NULL, transfer, transfer_len);
+    CHECK(num_notified == 1);
+    if (num_notified == 1) {
+        inspect_multipart(notified_type[0], notified[0], notified_len[0], &m);
+        CHECK(m.typed && m.json_root && m.ngap_parts == 1 && m.refs == 1 && m.refs_found == 1);
+        CHECK(holds_bytes(notified[0], notified_len[0], transfer, transfer_len));
+        body = notified_json(0);
+        CHECK(body && json_fits(body, context_status_required, context_status_members));
+        CHECK(body && info_is(body, 0, "MBS_SES_REL_RSP", a1));
+        cJSON_Delete(body);
+    }
+
+    gnb_sends_release_required(a2, "000001", NULL);
+    CHECK(take_sent(a2, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    gnb_sends_release_response(a2, "000001", NULL);
+    CHECK(num_notified == 2);
+    CHECK(amf_mbs_context_find_by_ref(ref_of(created)) == NULL);
+}
+
+/*
+ * Case 82ca8df72131: the Broadcast Session Release Response Transfer goes to the MB-SMF only in the Broadcast MBS Session Release
+ * Require procedure, and then when unicast transport applies over N3mb.
+ * TS 29.518 V19.8.0 clause 6.5.6.4.2.2: “NOTE: An MBS Session Release Response Transfer IE shall only be sent to the MB-SMF during a Broadcast MBS Session Release Require procedure (see clause 7.3.6 of TS 23.247 [55]), when unicast transport applies over N3mb, to transfer the DL F-TEID of the NG-RAN node in which the MBS session has been released and towards which the delivery of MBS data shall be stopped.”
+ * TS 23.247 V19.3.0 clause 7.3.6: “3. If unicast transport applies in N3mb, the AMF receives the DL tunnel Info for the Broadcast MBS Session from the NG-RAN in step 2.”
+ * The MB-SMF releases the session (ContextRelease) and the node answers with a Release Response Transfer that has its DL tunnel:
+ * the consumer has its 204 and the context goes, and the MB-SMF is sent no transfer.
+ */
+static void test_82ca8df72131_a_context_release_does_not_send_the_release_response_transfer_to_the_mb_smf(void)
+{
+    uint8_t transfer[128];
+    size_t transfer_len = release_transfer(true, transfer, sizeof(transfer));
     const uint32_t tac_a = TAC_A;
     amf_gnb_t *a1, *a2;
     fake_stream_t *created, *released;
     sent_t sent[NUM_SENT];
-    multipart_t m;
-    cJSON *body;
     char *path;
 
     reset();
@@ -3095,27 +3192,108 @@ static void test_a83a6b522de9_6540ac8f096b_64c1a056cc6c_600d4fc4139c_release_res
     path = context_path(created, "");
 
     released = consumer_sends("DELETE", path, NULL, false);
-    CHECK(take_sent(a1, sent) == 1 && sent[0].initiating && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
-    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "000001") == 0);
+    CHECK(take_sent(a1, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
     CHECK(take_sent(a2, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
 
-    gnb_sends_release_response_with(a1, "000001", NULL, transfer, sizeof(transfer));
+    gnb_sends_release_response_with(a1, "000001", NULL, transfer, transfer_len);
     CHECK(released->status == 204);
-    CHECK(num_notified == 1);
-    if (num_notified == 1) {
-        inspect_multipart(notified_type[0], notified[0], notified_len[0], &m);
-        CHECK(m.typed && m.json_root && m.ngap_parts == 1 && m.refs == 1 && m.refs_found == 1);
-        CHECK(holds_bytes(notified[0], notified_len[0], transfer, sizeof(transfer)));
-        body = notified_json(0);
-        CHECK(body && json_fits(body, context_status_required, context_status_members));
-        CHECK(body && info_is(body, 0, "MBS_SES_REL_RSP", a1));
-        cJSON_Delete(body);
-    }
-
-    gnb_sends_release_response(a2, "000001", NULL);
-    CHECK(num_notified == 1);
+    CHECK(num_notified == 0);
+    gnb_sends_release_response_with(a2, "000001", NULL, transfer, transfer_len);
+    CHECK(num_notified == 0);
     CHECK(amf_mbs_context_find_by_ref(ref_of(created)) == NULL);
     ogs_free(path);
+}
+
+/*
+ * Case 82ca8df72131 (TS 29.518 V19.8.0 clause 6.5.6.4.2.2, the NOTE quoted above): the MB-SMF moves the MBS service area, so the
+ * node that the area no longer covers is released by the AMF; the node answers with a Release Response Transfer that has its DL
+ * tunnel, and the MB-SMF is sent no transfer: the answer is not one of a Release Require procedure.
+ */
+static void test_82ca8df72131_a_service_area_change_does_not_send_the_release_response_transfer_to_the_mb_smf(void)
+{
+    uint8_t transfer[128];
+    size_t transfer_len = release_transfer(true, transfer, sizeof(transfer));
+    const uint32_t tac_a = TAC_A, tac_b = TAC_B;
+    amf_gnb_t *a, *b;
+    fake_stream_t *created, *moved;
+    sent_t sent[NUM_SENT];
+    char *path;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    b = add_gnb(&tac_b, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(created->status == 201);
+    take_sent(a, sent);
+    take_sent(b, sent);
+    forget_notified();
+
+    path = context_path(created, "/update");
+    moved = consumer_sends("POST", path, "{" UPDATE_N2_MEMBER ",\"mbsServiceArea\":" TAI_AREA_JSON("000002") "}", true);
+    CHECK(take_sent(a, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    CHECK(take_sent(b, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup);
+    gnb_sends_release_response_with(a, "000001", NULL, transfer, transfer_len);
+    CHECK(num_notified == 0);
+    gnb_sends_setup_response(b, "000001", NULL);
+    CHECK(moved->status == 200);
+    CHECK(num_notified == 0);
+    ogs_free(path);
+}
+
+/*
+ * Case 82ca8df72131 (TS 29.518 V19.8.0 clause 6.5.6.4.2.2, the NOTE quoted above): in the Release Require procedure the Release
+ * Response Transfer of the node goes to the MB-SMF only when unicast transport applies over N3mb, that is when it has the DL
+ * tunnel of the node: one without the MBS Session TNL Information NG-RAN (multicast transport has none) is not sent, and nor is
+ * one that is not a Release Response Transfer.
+ */
+static void test_82ca8df72131_a_release_require_sends_the_release_response_transfer_only_with_unicast_transport(void)
+{
+    uint8_t unicast[128], multicast[128];
+    static const uint8_t garbage[] = { 0xff, 0xff, 0xff, 0xff, 0xff };
+    size_t unicast_len = release_transfer(true, unicast, sizeof(unicast)), multicast_len = release_transfer(false, multicast, sizeof(multicast));
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a1, *a2, *a3;
+    fake_stream_t *created;
+    sent_t sent[NUM_SENT];
+
+    reset();
+    a1 = add_gnb(&tac_a, 1);
+    a2 = add_gnb(&tac_a, 1);
+    a3 = add_gnb(&tac_a, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a1, "000001", NULL);
+    gnb_sends_setup_response(a2, "000001", NULL);
+    gnb_sends_setup_response(a3, "000001", NULL);
+    CHECK(created->status == 201);
+    take_sent(a1, sent);
+    take_sent(a2, sent);
+    take_sent(a3, sent);
+    forget_notified();
+
+    gnb_sends_release_required(a1, "000001", NULL);
+    CHECK(take_sent(a1, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    gnb_sends_release_response_with(a1, "000001", NULL, multicast, multicast_len);
+    CHECK(num_notified == 0);
+
+    gnb_sends_release_required(a2, "000001", NULL);
+    CHECK(take_sent(a2, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    gnb_sends_release_response_with(a2, "000001", NULL, garbage, sizeof(garbage));
+    CHECK(num_notified == 0);
+
+    gnb_sends_release_required(a3, "000001", NULL);
+    CHECK(take_sent(a3, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    gnb_sends_release_response_with(a3, "000001", NULL, unicast, unicast_len);
+    /* the last node: the transfer of the node, and releasedInd that tells every node has been released */
+    CHECK(num_notified >= 1);
+    if (num_notified >= 1) {
+        cJSON *body = notified_json(0);
+
+        CHECK(body && info_is(body, 0, "MBS_SES_REL_RSP", a3));
+        cJSON_Delete(body);
+        CHECK(holds_bytes(notified[0], notified_len[0], unicast, unicast_len));
+    }
+    CHECK(amf_mbs_context_find_by_ref(ref_of(created)) == NULL);
 }
 
 /*
@@ -4908,6 +5086,9 @@ int main(void)
     test_02e13196869e_0588fca88203_7282cdc159a6_507ba391f5ac_2a524c2c464b_later_answers_are_notified_with_their_ran_id_and_the_completion();
     test_aa7e821f6c50_1cdfa9ba723b_cc9094e3ec9f_a_release_required_by_every_ng_ran_releases_the_context_and_says_so();
     test_a83a6b522de9_6540ac8f096b_64c1a056cc6c_600d4fc4139c_release_response_transfer_goes_to_the_mb_smf_with_the_ran_id();
+    test_82ca8df72131_a_context_release_does_not_send_the_release_response_transfer_to_the_mb_smf();
+    test_82ca8df72131_a_service_area_change_does_not_send_the_release_response_transfer_to_the_mb_smf();
+    test_82ca8df72131_a_release_require_sends_the_release_response_transfer_only_with_unicast_transport();
     test_0d24a5fde9d4_e2bb0a0505d8_f754cea21a8f_9fa78a373e93_aa2bfa8e968a_a_node_that_is_not_reached_is_an_ng_ran_event();
     test_90d01c8ba4dc_908d19bd0acd_2df4eb563962_af840d532ae2_fc5f44f16f07_c8dbcdfaffe9_status_is_notified_by_post_to_the_notify_uri_of_the_context();
     test_5538cb358b4c_2715831355fb_be76ec5c5647_a_transport_request_is_notified_and_answered_with_the_transport_response();

@@ -188,8 +188,7 @@ void amf_namf_handle_mbs_broadcast_ng_setup(amf_gnb_t *gnb);
  */
 void amf_namf_handle_mbs_broadcast_gnb_lost(amf_gnb_t *gnb);
 
-bool amf_namf_handle_mbs_broadcast_area_release_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb,
-        const OCTET_STRING_t *transfer);
+bool amf_namf_handle_mbs_broadcast_area_release_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb);
 bool amf_namf_handle_mbs_broadcast_required_release_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb,
         const OCTET_STRING_t *transfer);
 void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb,
@@ -197,8 +196,7 @@ void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, 
 /* The maximum response time of a ContextCreate or ContextUpdate has elapsed (AMF_EVENT_MBS_TIMER) */
 void amf_namf_handle_mbs_broadcast_response_timeout(uint32_t mbs_context_index);
 void amf_namf_handle_mbs_broadcast_reestablish_timeout(uint32_t mbs_context_index);
-void amf_namf_send_mbs_broadcast_context_release_response(amf_mbs_context_t *mbs_context,
-        amf_gnb_t *gnb, const OCTET_STRING_t *transfer);
+void amf_namf_send_mbs_broadcast_context_release_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb);
 
 /* Namf_MBSCommunication Service - N2MessageTransfer service operation (TS 29.518 cl.5.7.2.2) */
 

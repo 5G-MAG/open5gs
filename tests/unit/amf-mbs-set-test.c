@@ -776,7 +776,7 @@ static void test_375c3750a96d_the_copies_follow_the_context(void)
     ctx = amf_mbs_context_find_by_ref(ref);
     CHECK(ctx != NULL);
     CHECK(sent_to(low, OGS_SBI_HTTP_METHOD_DELETE) == 0);
-    amf_namf_send_mbs_broadcast_context_release_response(ctx, gnb, NULL);
+    amf_namf_send_mbs_broadcast_context_release_response(ctx, gnb);
     CHECK(stream->status == 204);
     CHECK(amf_mbs_context_find_by_ref(ref) == NULL);
     CHECK(sent_to(low, OGS_SBI_HTTP_METHOD_DELETE) == 1);
@@ -1152,7 +1152,7 @@ static void test_7854025f054a_the_mb_smf_that_selects_this_amf_makes_it_the_amf_
     CHECK(copy && !copy->standby);
     CHECK(stream->open);
     CHECK(queued(gnb) == 1);
-    amf_namf_send_mbs_broadcast_context_release_response(copy, gnb, NULL);
+    amf_namf_send_mbs_broadcast_context_release_response(copy, gnb);
     CHECK(stream->status == 204);
     CHECK(amf_mbs_context_find_by_ref("aaaaaaaa-12") == NULL);
     CHECK(num_notifications() == 0);
