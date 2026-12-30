@@ -287,6 +287,44 @@ static void test_same_seid_of_two_smfs(void)
         upf_sess_remove(second);
 }
 
+/* A PFCP Session Establishment Request whose CP F-SEID is that of a PFCP session of the other kind, a PDU session for an MBS session or the
+ * other way round, gets no session: the request is refused, and the session that has the CP F-SEID is not written.
+ * TS 29.244 V19.6.0 clause 5.6.2: “The SEID uniquely identifies a PFCP session at an IP address of a PFCP entity.” */
+static void test_cp_f_seid_of_the_other_kind(void)
+{
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
+    ogs_pfcp_tlv_f_seid_t *cp_f_seid = &message->pfcp_session_establishment_request.cp_f_seid;
+    ogs_pfcp_f_seid_t f_seid;
+    upf_sess_t *sess;
+    upf_mbs_sess_t *mbs_sess;
+
+    cp_f_seid->presence = 1;
+    cp_f_seid->data = &f_seid;
+    cp_f_seid->len = 13;
+    memset(&f_seid, 0, sizeof(f_seid));
+    f_seid.ipv4 = 1;
+    f_seid.addr = inet_addr("127.0.0.8");
+
+    f_seid.seid = htobe64(120);
+    mbs_sess = upf_mbs_sess_add_by_message(message);
+    CHECK(mbs_sess != NULL);
+    f_seid.seid = htobe64(120);
+    CHECK(upf_sess_add_by_message(message) == NULL);
+    if (mbs_sess)
+        upf_mbs_sess_remove(mbs_sess);
+
+    f_seid.seid = htobe64(121);
+    sess = upf_sess_add_by_message(message);
+    CHECK(sess != NULL);
+    f_seid.seid = htobe64(121);
+    CHECK(upf_mbs_sess_add_by_message(message) == NULL);
+    f_seid.seid = htobe64(121);
+    CHECK(upf_sess_add_by_message(message) == sess);
+    if (sess)
+        upf_sess_remove(sess);
+    ogs_free(message);
+}
+
 /* A PFCP session that is established again with another PDU session type keeps no UE IP address of the type that it had: the one that was
  * freed is forgotten, and is not freed a second time with the session. */
 static void test_another_session_type(void)
@@ -322,6 +360,7 @@ int main(void)
     test_the_usage_of_a_removed_urr_is_reported();
     test_session_of_a_cp_f_seid();
     test_same_seid_of_two_smfs();
+    test_cp_f_seid_of_the_other_kind();
     test_another_session_type();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
