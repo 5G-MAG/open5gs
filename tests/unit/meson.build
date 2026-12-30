@@ -904,3 +904,5 @@ pcf_iptv_unit_exe = executable('pcf-iptv',
     dependencies : libpcf_dep)
 
 test('pcf-iptv', pcf_iptv_unit_exe, is_parallel : false, suite: 'unit')
+
+subdir('general-rows-3')
