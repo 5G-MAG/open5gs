@@ -909,3 +909,6 @@ subdir('general-rows-3')
 
 # Unit tests whose names carry the ids of the requirement rows they prove (rows of general scope, fourth chunk, multicast part)
 subdir('general-rows-4-mc')
+
+# Unit tests whose names carry the ids of the requirement rows they prove (the o5gs core gap lane, multicast part)
+subdir('gapl-core-rows-mc')
