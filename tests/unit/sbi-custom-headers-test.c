@@ -114,7 +114,7 @@ static void set_request_headers(ogs_sbi_message_t *message)
  * The headers of a request go on the wire under their names of Table 5.2.3.2.1-1 and come out of the parsing of the request
  * as they went in, when the names are in lower case as in HTTP/2; the headers of a response are not set in a request.
  */
-static void test_dd7eba51b822_the_custom_headers_of_a_request(void)
+static void test_dd7eba51b822_e69449f6b7e5_the_custom_headers_of_a_request(void)
 {
     ogs_sbi_message_t message, parsed;
     ogs_sbi_request_t *request, *received;
@@ -491,7 +491,7 @@ int main(void)
     ogs_local_conf()->num_of_serving_plmn_id = 1;
     ogs_local_conf()->time.message.duration = ogs_time_from_sec(10);
 
-    test_dd7eba51b822_the_custom_headers_of_a_request();
+    test_dd7eba51b822_e69449f6b7e5_the_custom_headers_of_a_request();
     test_dd7eba51b822_the_custom_headers_of_a_response();
     test_dd7eba51b822_the_message_priority_is_from_0_to_31();
     test_dd7eba51b822_the_peers_of_requests_and_responses();

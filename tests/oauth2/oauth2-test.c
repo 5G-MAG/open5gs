@@ -644,7 +644,7 @@ static void test_producer_check(const char *priv, const char *other_priv)
  * TS 29.500 V19.7.1 clause 6.7.3: “- both, the service name of the NF Service, and a string that uniquely represents the type of operation (e.g. create/modify/read), the resource and the service; those two scopes, together, grant access to those operations on resources that require a specific authorization.”
  * For each of the APIs of the MBS services the consumer asks for the token of the service before the first request (the scope is the name of the service, the audience the NF type of the producer), and the producer takes the token of its service and no other: a token for another API of the MBS services is refused with insufficient_scope naming its own.
  */
-static void test_93442c597901_fde7423a5c4e_mbs_apis(const char *priv)
+static void test_93442c597901_fde7423a5c4e_2d286cd361ce_4969d2acba3b_dbc221b3530d_mbs_apis(const char *priv)
 {
     static const struct {
         const char *service;
@@ -910,7 +910,7 @@ static void expect_response(const char *what, const char *uri, const char *autho
  * TS 29.500 V19.7.1 clause 6.7.3: “An NF service producer shall decide to accept or reject an API request without the OAuth2.0 access token in the "Authorization" HTTP request header field, based on local configuration.”
  * TS 29.500 V19.7.1 clause 6.7.3: “For the notify operation of subscribe/notify semantics service operations, in this release of this specification OAuth 2.0 access token is not used.”
  */
-static void test_server_check(const char *priv, const char *other_priv)
+static void test_93e521ff5849_68b038c24e35_5a28ac1fb1bc_server_check(const char *priv, const char *other_priv)
 {
     ogs_sbi_oauth2_key_t *key = ogs_sbi_oauth2_key_load_private(priv);
     ogs_sbi_oauth2_key_t *other = ogs_sbi_oauth2_key_load_private(other_priv);
@@ -1221,10 +1221,10 @@ int main(void)
     test_claims();
     test_messages();
     test_producer_check(k1, k2);
-    test_93442c597901_fde7423a5c4e_mbs_apis(k1);
+    test_93442c597901_fde7423a5c4e_2d286cd361ce_4969d2acba3b_dbc221b3530d_mbs_apis(k1);
     test_cache();
     test_request_helpers();
-    test_server_check(k1, k2);
+    test_93e521ff5849_68b038c24e35_5a28ac1fb1bc_server_check(k1, k2);
     test_operation_scopes(k1);
 
     ogs_free(k1);

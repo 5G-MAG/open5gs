@@ -68,7 +68,7 @@ static double qi_at(OpenAPI_list_t *list, int index)
  * The data that the operator provisioned for the session is answered with all its attributes: the allowed 5QIs, the highest
  * ARP level, the Session-AMBR and the aggregated GBR.
  */
-static void test_get_200_data_e898577385a5(void)
+static void test_bf280857f39d_get_200_data_e898577385a5(void)
 {
     udr_mbs_answer_t answer;
 
@@ -266,7 +266,7 @@ int main(void)
     ogs_log_install_domain(&__ogs_sbi_domain, "sbi", OGS_LOG_ERROR);
     ogs_sbi_message_init(32, 32);
 
-    test_get_200_data_e898577385a5();
+    test_bf280857f39d_get_200_data_e898577385a5();
     test_identifier_93f5b1d6ef66();
     test_4b563437b5bd_wire_mbs_session_pol_data_42d5dd6e4ea2();
 

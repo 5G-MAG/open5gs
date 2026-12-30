@@ -394,7 +394,7 @@ static void test_scope_and_authorization(void)
  * TS 29.537 V19.4.0 clause 6.2.9: “The Npcf_MBSPolicyAuthorization API defines a single scope "npcf-mbspolicyauth" for the entire service, and it does not define any additional scopes at resource or operation level.”
  * Each of the MBS APIs has the name of its service as the scope, and the NRF gives a token for it; a resource or operation level scope that the API does not define is no scope.
  */
-static void test_a50fd917e5d9_df48b77f1517_fd8346b17165_1a499fe71a40_mbs_api_single_scopes(void)
+static void test_a50fd917e5d9_df48b77f1517_fd8346b17165_1a499fe71a40_049a08b02d10_71daddbb2731_e2006368d612_3279209e4401_f15d31799b8d_mbs_api_single_scopes(void)
 {
     static const struct {
         const char *service;
@@ -919,7 +919,7 @@ int main(void)
     test_token_for_an_nf_type();
     test_token_for_an_nf_instance();
     test_scope_and_authorization();
-    test_a50fd917e5d9_df48b77f1517_fd8346b17165_1a499fe71a40_mbs_api_single_scopes();
+    test_a50fd917e5d9_df48b77f1517_fd8346b17165_1a499fe71a40_049a08b02d10_71daddbb2731_e2006368d612_3279209e4401_f15d31799b8d_mbs_api_single_scopes();
     test_6cf9185376c6_mbs_session_resource_scopes();
     test_requester_slices();
     test_missing_requester_information();
