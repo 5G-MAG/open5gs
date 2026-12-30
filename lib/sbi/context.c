@@ -1552,6 +1552,57 @@ void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance)
     if (nf_instance->shutdown_time)
         ogs_free(nf_instance->shutdown_time);
     nf_instance->shutdown_time = NULL;
+    for (i = 0; i < nf_instance->num_of_default_notification_subscription; i++) {
+        if (nf_instance->default_notification_subscription[i].callback_uri)
+            ogs_free(nf_instance->default_notification_subscription[i].callback_uri);
+        nf_instance->default_notification_subscription[i].callback_uri = NULL;
+    }
+    nf_instance->num_of_default_notification_subscription = 0;
+}
+
+bool ogs_sbi_nf_instance_add_default_notification_subscription(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_notification_type_e notification_type,
+        const char *callback_uri, OpenAPI_n1_message_class_e n1_message_class)
+{
+    int i;
+
+    ogs_assert(nf_instance);
+    ogs_assert(callback_uri);
+
+    for (i = 0; i < nf_instance->num_of_default_notification_subscription; i++) {
+        if (nf_instance->default_notification_subscription[i].notification_type == notification_type &&
+                nf_instance->default_notification_subscription[i].n1_message_class == n1_message_class) {
+            ogs_free(nf_instance->default_notification_subscription[i].callback_uri);
+            nf_instance->default_notification_subscription[i].callback_uri = ogs_strdup(callback_uri);
+            return true;
+        }
+    }
+    if (nf_instance->num_of_default_notification_subscription >= OGS_SBI_MAX_NUM_OF_DEFAULT_NOTIFICATION_SUBSCRIPTION) {
+        ogs_error("Overflow: defaultNotificationSubscriptions exceeds %d",
+                OGS_SBI_MAX_NUM_OF_DEFAULT_NOTIFICATION_SUBSCRIPTION);
+        return false;
+    }
+    i = nf_instance->num_of_default_notification_subscription++;
+    nf_instance->default_notification_subscription[i].notification_type = notification_type;
+    nf_instance->default_notification_subscription[i].n1_message_class = n1_message_class;
+    nf_instance->default_notification_subscription[i].callback_uri = ogs_strdup(callback_uri);
+    return true;
+}
+
+const char *ogs_sbi_nf_instance_default_notification_uri(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_notification_type_e notification_type,
+        OpenAPI_n1_message_class_e n1_message_class)
+{
+    int i;
+
+    if (!nf_instance)
+        return NULL;
+    for (i = 0; i < nf_instance->num_of_default_notification_subscription; i++) {
+        if (nf_instance->default_notification_subscription[i].notification_type == notification_type &&
+                nf_instance->default_notification_subscription[i].n1_message_class == n1_message_class)
+            return nf_instance->default_notification_subscription[i].callback_uri;
+    }
+    return NULL;
 }
 
 void ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_t *nf_instance)

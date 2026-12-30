@@ -64,6 +64,10 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
     if (message->param.discovery_option)
         ogs_sbi_discovery_option_free(message->param.discovery_option);
 
+    if (message->param.slice_info_for_registration)
+        OpenAPI_slice_info_for_registration_free(
+                message->param.slice_info_for_registration);
+
     /* Query parameters */
     for (i = 0; i < message->param.num_of_fields; i++)
         ogs_free(message->param.fields[i]);
@@ -193,6 +197,8 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
     if (message->N1N2MsgTxfrFailureNotification)
         OpenAPI_n1_n2_msg_txfr_failure_notification_free(
                 message->N1N2MsgTxfrFailureNotification);
+    if (message->N1MessageNotification)
+        OpenAPI_n1_message_notification_free(message->N1MessageNotification);
     if (message->SmContextStatusNotification)
         OpenAPI_sm_context_status_notification_free(
                 message->SmContextStatusNotification);
@@ -1342,6 +1348,31 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
         if (homeSnssai.sd)
             ogs_free(homeSnssai.sd);
     }
+    if (message->param.slice_info_for_registration) {
+        char *v = NULL;
+        cJSON *item = NULL;
+
+        item = OpenAPI_slice_info_for_registration_convertToJSON(
+                message->param.slice_info_for_registration);
+        if (!item) {
+            ogs_error("OpenAPI_slice_info_for_registration_convertToJSON() "
+                    "failed");
+            ogs_sbi_request_free(request);
+            return NULL;
+        }
+
+        v = cJSON_PrintUnformatted(item);
+        cJSON_Delete(item);
+        if (!v) {
+            ogs_error("cJSON_PrintUnformatted() failed");
+            ogs_sbi_request_free(request);
+            return NULL;
+        }
+
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_SLICE_INFO_REQUEST_FOR_REGISTRATION, v);
+        ogs_free(v);
+    }
     if (message->param.num_of_fields) {
         char *fields;
 
@@ -2058,6 +2089,22 @@ int ogs_sbi_parse_request(
                     cJSON_Delete(item);
                 }
             }
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_SLICE_INFO_REQUEST_FOR_REGISTRATION)) {
+            char *v = ogs_hash_this_val(hi);
+
+            if (v) {
+                cJSON *item = cJSON_Parse(v);
+
+                if (item) {
+                    if (message->param.slice_info_for_registration)
+                        OpenAPI_slice_info_for_registration_free(
+                                message->param.slice_info_for_registration);
+                    message->param.slice_info_for_registration =
+                        OpenAPI_slice_info_for_registration_parseFromJSON(item);
+                    cJSON_Delete(item);
+                }
+            }
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_FIELDS)) {
             char *_v = ogs_hash_this_val(hi), *v = NULL;
             char *token = NULL;
@@ -2623,6 +2670,10 @@ static char *build_json(ogs_sbi_message_t *message)
     } else if (message->N1N2MessageTransferRspData) {
         item = OpenAPI_n1_n2_message_transfer_rsp_data_convertToJSON(
                 message->N1N2MessageTransferRspData);
+        ogs_assert(item);
+    } else if (message->N1MessageNotification) {
+        item = OpenAPI_n1_message_notification_convertToJSON(
+                message->N1MessageNotification);
         ogs_assert(item);
     } else if (message->N1N2MsgTxfrFailureNotification) {
         item = OpenAPI_n1_n2_msg_txfr_failure_notification_convertToJSON(
@@ -4525,6 +4576,19 @@ static int parse_json(ogs_sbi_message_t *message,
                     message->DeregistrationData =
                         OpenAPI_deregistration_data_parseFromJSON(item);
                     if (!message->DeregistrationData) {
+                        rv = OGS_ERROR;
+                        ogs_error("JSON parse error");
+                    }
+                } else {
+                    ogs_error("HTTP ERROR Status : %d", message->res_status);
+                }
+                break;
+
+            CASE(OGS_SBI_RESOURCE_NAME_N1_MESSAGE_NOTIFY)
+                if (message->res_status < 300) {
+                    message->N1MessageNotification =
+                        OpenAPI_n1_message_notification_parseFromJSON(item);
+                    if (!message->N1MessageNotification) {
                         rv = OGS_ERROR;
                         ogs_error("JSON parse error");
                     }

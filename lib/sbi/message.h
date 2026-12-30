@@ -159,6 +159,7 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_SM_CONTEXT_STATUS     "sm-context-status"
 #define OGS_SBI_RESOURCE_NAME_AM_POLICY_NOTIFY      "am-policy-notify"
 #define OGS_SBI_RESOURCE_NAME_DEREG_NOTIFY          "dereg-notify"
+#define OGS_SBI_RESOURCE_NAME_N1_MESSAGE_NOTIFY     "n1-message-notify"
 #define OGS_SBI_RESOURCE_NAME_SDMSUBSCRIPTION_NOTIFY \
                                             "sdmsubscription-notify"
 
@@ -508,6 +509,8 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_AREA_SESSION_ID               "area-session-id"
 #define OGS_SBI_PARAM_SLICE_INFO_REQUEST_FOR_PDU_SESSION \
         "slice-info-request-for-pdu-session"
+#define OGS_SBI_PARAM_SLICE_INFO_REQUEST_FOR_REGISTRATION \
+        "slice-info-request-for-registration"
 #define OGS_SBI_PARAM_FIELDS                        "fields"
 #define OGS_SBI_PARAM_DATASET_NAMES                 "dataset-names"
 #define OGS_SBI_PARAM_IPV4ADDR                      "ipv4Addr"
@@ -812,6 +815,9 @@ typedef struct ogs_sbi_message_s {
         ogs_s_nssai_t s_nssai;
 
         bool slice_info_for_pdu_session_presence;
+        /* Nnssf_NSSelection "slice-info-request-for-registration" (TS 29.531 table 6.1.3.2.3.1-1). A parsed request owns
+         * it (ogs_sbi_message_free() frees it); the builder of a request keeps its own and does not free the message. */
+        OpenAPI_slice_info_for_registration_t *slice_info_for_registration;
         OpenAPI_roaming_indication_e roaming_indication;
         bool home_snssai_presence;
         ogs_s_nssai_t home_snssai;
@@ -906,6 +912,7 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_n1_n2_message_transfer_rsp_data_t *N1N2MessageTransferRspData;
     OpenAPI_n1_n2_msg_txfr_failure_notification_t
         *N1N2MsgTxfrFailureNotification;
+    OpenAPI_n1_message_notification_t *N1MessageNotification;
     OpenAPI_sm_context_status_notification_t *SmContextStatusNotification;
     OpenAPI_policy_association_request_t *PolicyAssociationRequest;
     OpenAPI_policy_association_t *PolicyAssociation;

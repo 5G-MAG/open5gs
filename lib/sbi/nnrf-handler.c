@@ -307,6 +307,19 @@ bool ogs_nnrf_nfm_handle_nf_profile(
         }
     }
 
+    OpenAPI_list_for_each(NFProfile->default_notification_subscriptions, node) {
+        OpenAPI_default_notification_subscription_t *Subscription = node->data;
+
+        if (!Subscription || !Subscription->callback_uri) {
+            ogs_error("[%s] Invalid defaultNotificationSubscriptions item in NFProfile", NFProfile->nf_instance_id);
+            continue;
+        }
+        if (!ogs_sbi_nf_instance_add_default_notification_subscription(
+                    nf_instance, Subscription->notification_type, Subscription->callback_uri,
+                    Subscription->n1_message_class))
+            break;
+    }
+
     OpenAPI_list_for_each(NFProfile->nf_services, node) {
         ogs_sbi_nf_service_t *nf_service = NULL;
         OpenAPI_nf_service_t *NFService = node->data;

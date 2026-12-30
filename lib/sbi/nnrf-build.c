@@ -409,6 +409,26 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
     if (nf_instance->shutdown_time)
         NFProfile->shutdown_time = ogs_strdup(nf_instance->shutdown_time);
 
+    /* defaultNotificationSubscriptions. Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2. */
+    if (nf_instance->num_of_default_notification_subscription) {
+        OpenAPI_list_t *SubscriptionList = OpenAPI_list_create();
+        ogs_assert(SubscriptionList);
+
+        for (i = 0; i < nf_instance->num_of_default_notification_subscription; i++) {
+            OpenAPI_default_notification_subscription_t *Subscription =
+                OpenAPI_default_notification_subscription_create(
+                    nf_instance->default_notification_subscription[i].notification_type,
+                    ogs_strdup(nf_instance->default_notification_subscription[i].callback_uri),
+                    NULL,
+                    nf_instance->default_notification_subscription[i].n1_message_class,
+                    OpenAPI_n2_information_class_NULL,
+                    NULL, NULL, NULL, NULL, NULL, NULL);
+            ogs_assert(Subscription);
+            OpenAPI_list_add(SubscriptionList, Subscription);
+        }
+        NFProfile->default_notification_subscriptions = SubscriptionList;
+    }
+
     NFServiceList = OpenAPI_list_create();
     if (!NFServiceList) {
         ogs_error("No nf_service_list");
@@ -649,6 +669,9 @@ void ogs_nnrf_nfm_free_nf_profile(OpenAPI_nf_profile_t *NFProfile)
 
     if (NFProfile->shutdown_time)
         ogs_free(NFProfile->shutdown_time);
+    OpenAPI_list_for_each(NFProfile->default_notification_subscriptions, node)
+        OpenAPI_default_notification_subscription_free(node->data);
+    OpenAPI_list_free(NFProfile->default_notification_subscriptions);
 
     OpenAPI_list_for_each(NFProfile->nf_services, node) {
         NFService = node->data;
