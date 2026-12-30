@@ -93,7 +93,7 @@ static void respond(const char *method, int status, const char *content)
  * TS 29.503 V19.7.0 clause 6.5.6.2.23: “Shall be present in successful PUT requests and GET responses on Nudr; otherwise shall be absent.”
  * Case 82272c06470e, e7cd22d9a870 (PUT).
  */
-static void test_c6a3f01b5a6a_23a06822a324_put_creates_the_group_with_an_internal_group_id(void)
+static void test_c6a3f01b5a6a_23a06822a324_fe99fe1b3bf6_put_creates_the_group_with_an_internal_group_id(void)
 {
     cJSON *content, *members;
 
@@ -254,7 +254,7 @@ static void test_6e2d6d2ddd27_put_checks_the_af(void)
  * TS29503_Nudm_PP.yaml (V19.7.0): the PATCH body is application/merge-patch+json of MulticastMbsGroupMemb; the UDR takes the instructions as a JSON Patch.
  * Case 3a38cf0fe2d4, 4f8f0735df47.
  */
-static void test_6b22b00e0c58_df1129a19051_58986ff48b96_patch_goes_to_the_udr_as_instructions(void)
+static void test_6b22b00e0c58_df1129a19051_58986ff48b96_c36dbf0dbc4e_patch_goes_to_the_udr_as_instructions(void)
 {
     cJSON *patch, *op;
 
@@ -314,7 +314,7 @@ static void test_6b22b00e0c58_df1129a19051_58986ff48b96_patch_goes_to_the_udr_as
  * TS 29.503 V19.7.0 clause 5.6.2.4.4: “2c. If AF are not allowed to perform this operation for the UE, HTTP status code "403 Forbidden" shall be returned including additional error information in the response body (in the "ProblemDetails" element).”
  * Case 708adb2cf943, 46e9f5be9e72.
  */
-static void test_ecba0ae25e13_b86a4b0dbf6b_58986ff48b96_delete_checks_the_af_of_the_query(void)
+static void test_ecba0ae25e13_b86a4b0dbf6b_58986ff48b96_352856bf4b0c_delete_checks_the_af_of_the_query(void)
 {
     config_set("999", "70", 1001);
     CHECK(request("DELETE", EXT, NULL, NULL, NULL));
@@ -330,7 +330,7 @@ static void test_ecba0ae25e13_b86a4b0dbf6b_58986ff48b96_delete_checks_the_af_of_
 }
 
 /* TS 29.503 V19.7.0 clause 5.6.2.5.4: “1. The NF service consumer sends a GET request to the resource .../mbs-group-membership/{extGroupId}, to get the 5G MBS Group identified by the external group id.” Case 7624797f82ef. */
-static void test_get_goes_to_the_udr(void)
+static void test_8189adf34746_get_goes_to_the_udr(void)
 {
     config_set("999", "70", 1001);
     config_add_af("af-1");                                          /* a GET carries no AF ID: nothing to check */
@@ -507,14 +507,14 @@ int main(void)
     ogs_log_install_domain(&__ogs_sbi_domain, "sbi", OGS_LOG_FATAL);
     ogs_sbi_message_init(8, 8);
 
-    test_c6a3f01b5a6a_23a06822a324_put_creates_the_group_with_an_internal_group_id();
+    test_c6a3f01b5a6a_23a06822a324_fe99fe1b3bf6_put_creates_the_group_with_an_internal_group_id();
     test_the_internal_group_ids_are_unique_and_of_the_plmn();
     test_4073416fe05a_89a777e4d8dd_the_body_is_a_multicast_mbs_group_memb();
     test_the_ext_group_id_has_its_pattern();
     test_6e2d6d2ddd27_put_checks_the_af();
-    test_6b22b00e0c58_df1129a19051_58986ff48b96_patch_goes_to_the_udr_as_instructions();
-    test_ecba0ae25e13_b86a4b0dbf6b_58986ff48b96_delete_checks_the_af_of_the_query();
-    test_get_goes_to_the_udr();
+    test_6b22b00e0c58_df1129a19051_58986ff48b96_c36dbf0dbc4e_patch_goes_to_the_udr_as_instructions();
+    test_ecba0ae25e13_b86a4b0dbf6b_58986ff48b96_352856bf4b0c_delete_checks_the_af_of_the_query();
+    test_8189adf34746_get_goes_to_the_udr();
     test_ec75fb547f1e_put_response();
     test_df1129a19051_patch_response();
     test_delete_response();

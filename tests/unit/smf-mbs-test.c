@@ -12343,7 +12343,7 @@ static int establishment_accept_received_container(smf_sess_t *sess, uint8_t *re
  * and, for a session that the UE may not join, TS 24.501 V19.9.0 clause 6.4.1.3:
  * “shall include the TMGI for multicast MBS session IDs that the UE is not allowed to join, if any, in the Received MBS container IE, shall set the MBS decision to "MBS join is rejected" for each of those Received MBS information, shall set the Rejection cause for each of those Received MBS information with the reason of rejection”
  * The UE is joined to the first kind only. */
-static void test_41e6e47cb047_49ec069daae4_establishment_with_a_join(void)
+static void test_41e6e47cb047_49ec069daae4_781a81e00686_establishment_with_a_join(void)
 {
     join_fixture_t f;
     uint8_t container[3 * MBS_JOIN_ENTRY_LEN], received[64];
@@ -15836,7 +15836,7 @@ static void test_68f01e07cedf_join_of_ten_multicast_qos_flows_gives_ten_qos_flow
  * QFI of their multicast flow, each with a QER that is new in the request and has the QFI of the associated flow, and not the QER of the default
  * QoS flow; the dissociation removes the QERs with the PDRs, and no QER is left. A multicast flow that has no associated flow of the PDU session
  * (one that is to be deleted) keeps the QER of the default QoS flow. */
-static void test_68f01e07cedf_1c75a2cc7faf_individual_delivery_goes_over_the_associated_qos_flows(void)
+static void test_68f01e07cedf_1c75a2cc7faf_b9ba7c5b19da_individual_delivery_goes_over_the_associated_qos_flows(void)
 {
     indiv_fixture_t f;
     ogs_pfcp_message_t *msg;
@@ -23707,7 +23707,7 @@ int main(void)
     test_1f5e83ae5430_a_join_of_an_inactive_session_is_accepted_when_the_ue_may_join_it();
     test_setup_transfer_names_the_joined_mbs_sessions();
     test_d254153d6e8f_e6254e132201_c1594113e672_ffbf7491e0db_release_of_the_pdu_session_removes_the_ue_from_its_mbs_sessions();
-    test_41e6e47cb047_49ec069daae4_establishment_with_a_join();
+    test_41e6e47cb047_49ec069daae4_781a81e00686_establishment_with_a_join();
     test_df27c6473dce_ssm_in_the_establishment_accept();
     test_9d8f23fb427f_dcc56021706f_shared_ngu_tunnel_of_a_multicast_session();
     test_887a8e12778a_9483760113d7_n19mb_dl_tunnel_info();
@@ -23741,7 +23741,7 @@ int main(void)
     test_bbbfa311fd5b_removal_deletes_the_qos_flows_dedicated_for_multicast();
     test_e182193d3f4c_removal_without_flows_tells_the_ng_ran();
     test_68f01e07cedf_join_of_ten_multicast_qos_flows_gives_ten_qos_flows();
-    test_68f01e07cedf_1c75a2cc7faf_individual_delivery_goes_over_the_associated_qos_flows();
+    test_68f01e07cedf_1c75a2cc7faf_b9ba7c5b19da_individual_delivery_goes_over_the_associated_qos_flows();
     test_68f01e07cedf_rejected_qos_flow_is_released();
     test_519b09994dbd_qos_update_modifies_adds_and_deletes_the_flows_dedicated_for_multicast();
     test_f07d66fffa68_service_request_leaves_out_the_flows_of_an_inactive_session();
