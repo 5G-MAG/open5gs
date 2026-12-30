@@ -190,6 +190,9 @@ typedef struct ogs_sbi_nf_instance_s {
     int num_of_ipv6;
     ogs_sockaddr_t *ipv6[OGS_SBI_MAX_NUM_OF_IP_ADDRESS];
 
+    /* The NRF gave the authorization attributes, and allowedNfTypes are all */
+    bool is_complete;
+
     int num_of_allowed_nf_type;
 #define OGS_SBI_MAX_NUM_OF_NF_TYPE 128
     OpenAPI_nf_type_e allowed_nf_type[OGS_SBI_MAX_NUM_OF_NF_TYPE];
@@ -470,6 +473,7 @@ typedef struct ogs_sbi_subscription_data_s {
     uint64_t nrf_supported_features;
 
     bool was_matched;       /* NRF: by the NF instance, before its change */
+    bool is_complete_profile;   /* NRF: completeProfileSubscription, if allowed */
 
     void *client;
 } ogs_sbi_subscription_data_t;

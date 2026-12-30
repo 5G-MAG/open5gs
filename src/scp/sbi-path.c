@@ -168,6 +168,34 @@ static void add_via(ogs_hash_t *headers)
     ogs_free(identity);
 }
 
+/*
+ * TS 29.510 V19.8.0 clause 5.3.2.2.1: “the SCP shall check the authorization parameters of the complete profiles to ascertain that the requesting NFs are authorized to access the related NF services”
+ *
+ * The NRF is asked if it is not known, or to refuse it.
+ */
+static bool is_known_to_be_allowed(ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_service_name_e service_name,
+        OpenAPI_nf_type_e requester_nf_type)
+{
+    ogs_sbi_nf_service_t *nf_service = NULL;
+    bool is_found = false;
+
+    if (!nf_instance->is_complete ||
+        !ogs_sbi_nf_instance_is_allowed_nf_type(
+                nf_instance, requester_nf_type))
+        return false;
+    /* Any of the instances of the service can be selected */
+    ogs_list_for_each(&nf_instance->nf_service_list, nf_service) {
+        if (nf_service->name != service_name)
+            continue;
+        if (!ogs_sbi_nf_service_is_allowed_nf_type(
+                    nf_service, requester_nf_type))
+            return false;
+        is_found = true;
+    }
+    return is_found;
+}
+
 static int request_handler(ogs_sbi_request_t *request, void *data)
 {
     int rv;
@@ -487,7 +515,10 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
             if (discovery_option && discovery_option->target_nf_instance_id) {
                 nf_instance = ogs_sbi_nf_instance_find(
                         discovery_option->target_nf_instance_id);
-                if (nf_instance) {
+                /* The consumer has already selected the one of the apiRoot */
+                if (nf_instance && (headers.target_apiroot ||
+                        is_known_to_be_allowed(nf_instance,
+                            service_name, requester_nf_type))) {
                     ogs_assert(!assoc->producer_id);
                     assoc->producer_id = ogs_strdup(nf_instance->id);
                     ogs_assert(assoc->producer_id);
@@ -1150,10 +1181,11 @@ static int nf_discover_handler(
 
     ogs_nnrf_disc_handle_nf_discover_search_result(message.SearchResult);
 
-    /* Only the NRF knows which ones match the parameters unknown to the SCP */
-    if (discovery_option->other_params)
-        keep_returned_nf_instances(
-                discovery_option, message.SearchResult, assoc);
+    /*
+     * Only the NRF knows which ones match the parameters unknown to the SCP,
+     * and which ones the consumer is authorized to access
+     */
+    keep_returned_nf_instances(discovery_option, message.SearchResult, assoc);
 
     nf_instance = ogs_sbi_nf_instance_find_by_discovery_param(
             target_nf_type, requester_nf_type, discovery_option);

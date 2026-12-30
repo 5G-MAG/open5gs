@@ -1837,6 +1837,15 @@ ogs_sbi_request_t *ogs_nnrf_nfm_build_status_subscribe(
 
     OGS_SBI_FEATURES_SET(subscription_data->requester_features,
             OGS_SBI_NNRF_NFM_SERVICE_MAP);
+    /*
+     * TS 29.510 V19.8.0 table 6.1.6.2.16-1: “This IE may be included by an SCP with the value true to request to monitor, and to be notified of, changes on the complete profile of the NF Instance”
+     */
+    if (subscription_data->req_nf_type == OpenAPI_nf_type_SCP) {
+        OGS_SBI_FEATURES_SET(subscription_data->requester_features,
+                OGS_SBI_NNRF_NFM_COMPLETE_PROFILE_SUBSCRIPTION);
+        SubscriptionData->is_complete_profile_subscription = true;
+        SubscriptionData->complete_profile_subscription = true;
+    }
     SubscriptionData->requester_features =
         ogs_uint64_to_string(subscription_data->requester_features);
     if (!SubscriptionData->requester_features) {

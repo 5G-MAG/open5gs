@@ -533,6 +533,9 @@ bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
     return true;
 }
 
+static bool is_complete_profile_allowed(
+        const OpenAPI_subscription_data_t *SubscriptionData);
+
 bool nrf_nnrf_handle_nf_status_subscribe(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -638,6 +641,8 @@ bool nrf_nnrf_handle_nf_status_subscribe(
 
     OGS_SBI_FEATURES_SET(subscription_data->nrf_supported_features,
             OGS_SBI_NNRF_NFM_SERVICE_MAP);
+    OGS_SBI_FEATURES_SET(subscription_data->nrf_supported_features,
+            OGS_SBI_NNRF_NFM_COMPLETE_PROFILE_SUBSCRIPTION);
     SubscriptionData->nrf_supported_features =
         ogs_uint64_to_string(subscription_data->nrf_supported_features);
     if (!SubscriptionData->nrf_supported_features) {
@@ -645,6 +650,11 @@ bool nrf_nnrf_handle_nf_status_subscribe(
         ogs_sbi_subscription_data_remove(subscription_data);
         return false;
     }
+
+    subscription_data->is_complete_profile =
+        is_complete_profile_allowed(SubscriptionData);
+    /* It is write-only */
+    SubscriptionData->is_complete_profile_subscription = false;
 
     SubscrCond = SubscriptionData->subscr_cond;
     if (SubscrCond) {
@@ -784,6 +794,31 @@ bool nrf_nnrf_handle_nf_status_subscribe(
         ogs_free(recvmsg->http.location);
 
     return true;
+}
+
+/*
+ * TS 29.510 V19.8.0 clause 5.2.2.5.2: “the NRF shall verify that the requesting entity is authorized to subscribe to the complete profile of NF instances, based on local policies or the receipt of an Oauth2 access token granting such permission. If the requesting entity is not authorized to do so, the NRF shall reject the request or handle it as a subscription request without access to the complete profile.”
+ *
+ * [Implementation-defined] Jaime (UPV): the policy is that it has to be an SCP that is registered. The others get a subscription without it.
+ */
+static bool is_complete_profile_allowed(
+        const OpenAPI_subscription_data_t *SubscriptionData)
+{
+    const ogs_sbi_nf_instance_t *nf_instance = NULL;
+
+    if (!SubscriptionData->is_complete_profile_subscription ||
+        !SubscriptionData->complete_profile_subscription)
+        return false;
+    if (SubscriptionData->req_nf_type == OpenAPI_nf_type_SCP &&
+        SubscriptionData->req_nf_instance_id)
+        nf_instance = ogs_sbi_nf_instance_find(
+                SubscriptionData->req_nf_instance_id);
+    if (nf_instance && nf_instance->nf_type == OpenAPI_nf_type_SCP)
+        return true;
+    ogs_warn("[%s] is not allowed to subscribe to the complete profiles",
+            SubscriptionData->req_nf_instance_id ?
+                SubscriptionData->req_nf_instance_id : "Unknown");
+    return false;
 }
 
 bool nrf_nnrf_handle_nf_status_update(

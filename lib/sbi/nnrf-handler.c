@@ -72,10 +72,14 @@ void ogs_nnrf_nfm_handle_nf_register(
     }
 }
 
+static bool keep_authorization(const ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_nf_profile_t *NFProfile);
+
 bool ogs_nnrf_nfm_handle_nf_profile(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_profile_t *NFProfile)
 {
     int rv;
+    bool is_complete = false;
     OpenAPI_lnode_t *node;
 
     ogs_assert(nf_instance);
@@ -84,6 +88,7 @@ bool ogs_nnrf_nfm_handle_nf_profile(
     ogs_assert(NFProfile->nf_type);
     ogs_assert(NFProfile->nf_status);
 
+    is_complete = keep_authorization(nf_instance, NFProfile);
     ogs_sbi_nf_instance_clear(nf_instance);
 
     nf_instance->nf_type = NFProfile->nf_type;
@@ -368,7 +373,75 @@ bool ogs_nnrf_nfm_handle_nf_profile(
     if (ogs_sbi_mbs_info_from_nf_profile(nf_instance, NFProfile) == false)
         return false;
 
+    nf_instance->is_complete = is_complete;
     return true;
+}
+
+static void set_allowed_nf_types(
+        OpenAPI_list_t **list, const OpenAPI_nf_type_e *types, int num);
+static bool keep_authorization_of_service(
+        const ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_nf_service_t *NFService);
+
+/*
+ * The authorization attributes of a complete profile stay when another one,
+ * which does not have them, comes in a discovery. False if they are not known
+ * for all that it has.
+ */
+static bool keep_authorization(const ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_nf_profile_t *NFProfile)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!nf_instance->is_complete)
+        return false;
+
+    set_allowed_nf_types(&NFProfile->allowed_nf_types,
+            nf_instance->allowed_nf_type, nf_instance->num_of_allowed_nf_type);
+    OpenAPI_list_for_each(NFProfile->nf_services, node)
+        if (!keep_authorization_of_service(nf_instance, node->data))
+            return false;
+    OpenAPI_list_for_each(NFProfile->nf_service_list, node) {
+        OpenAPI_map_t *map = node->data;
+
+        if (!keep_authorization_of_service(
+                    nf_instance, map ? map->value : NULL))
+            return false;
+    }
+    return true;
+}
+
+static bool keep_authorization_of_service(
+        const ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_nf_service_t *NFService)
+{
+    ogs_sbi_nf_service_t *nf_service = NULL;
+
+    if (!NFService || !NFService->service_instance_id)
+        return false;
+    nf_service = ogs_sbi_nf_service_find_by_id(
+            (ogs_sbi_nf_instance_t *)nf_instance,
+            NFService->service_instance_id);
+    if (!nf_service)
+        return false;
+    set_allowed_nf_types(&NFService->allowed_nf_types,
+            nf_service->allowed_nf_type, nf_service->num_of_allowed_nf_type);
+    return true;
+}
+
+static void set_allowed_nf_types(
+        OpenAPI_list_t **list, const OpenAPI_nf_type_e *types, int num)
+{
+    int i;
+
+    OpenAPI_list_free(*list);
+    *list = NULL;
+    if (!num)
+        return;
+    *list = OpenAPI_list_create();
+    ogs_assert(*list);
+    for (i = 0; i < num; i++)
+        OpenAPI_list_add(*list, (void *)(uintptr_t)types[i]);
 }
 
 void ogs_nnrf_nfm_remove_old_services(ogs_sbi_nf_instance_t *nf_instance,
@@ -1321,6 +1394,8 @@ static void forget_nf_instance(
             ogs_sbi_nf_service_remove(nf_service);
 }
 
+static bool has_only_allowed_nf_types(const OpenAPI_nf_profile_t *NFProfile);
+
 bool ogs_nnrf_nfm_handle_nf_status_notify(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -1414,13 +1489,16 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
             OpenAPI_notification_event_type_NF_REGISTERED ||
         (NotificationData->event ==
             OpenAPI_notification_event_type_NF_PROFILE_CHANGED &&
-         NotificationData->nf_profile)) {
+         (NotificationData->nf_profile ||
+          NotificationData->complete_nf_profile))) {
 
         OpenAPI_nf_profile_t *NFProfile = NULL;
         ogs_time_t recovery_time;
         bool nf_instance_created = false;
 
-        NFProfile = NotificationData->nf_profile;
+        NFProfile = NotificationData->complete_nf_profile;
+        if (!NFProfile)
+            NFProfile = NotificationData->nf_profile;
         if (!NFProfile) {
             ogs_error("No NFProfile");
             ogs_assert(true ==
@@ -1494,6 +1572,7 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
         }
 
         recovery_time = nf_instance->recovery_time;
+        nf_instance->is_complete = false;
         if (ogs_nnrf_nfm_handle_nf_profile(nf_instance, NFProfile) == false) {
             ogs_error("[%s] (NRF-notify) Invalid NFProfile [type:%s]",
                     NFProfile->nf_instance_id,
@@ -1519,6 +1598,10 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
             ogs_sbi_header_free(&header);
             return false;
         }
+
+        nf_instance->is_complete =
+            NFProfile == NotificationData->complete_nf_profile &&
+            has_only_allowed_nf_types(NFProfile);
 
         if (is_known)
             ogs_nnrf_nfm_remove_old_services(
@@ -1579,6 +1662,41 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
 
     ogs_sbi_header_free(&header);
     return true;
+}
+
+static bool service_has_only_allowed_nf_types(
+        const OpenAPI_nf_service_t *NFService);
+
+/* The other authorization attributes are only checked by the NRF */
+static bool has_only_allowed_nf_types(const OpenAPI_nf_profile_t *NFProfile)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    if (NFProfile->allowed_plmns || NFProfile->allowed_snpns ||
+        NFProfile->allowed_nf_domains || NFProfile->allowed_nssais ||
+        NFProfile->allowed_rule_set)
+        return false;
+    OpenAPI_list_for_each(NFProfile->nf_services, node)
+        if (!service_has_only_allowed_nf_types(node->data))
+            return false;
+    OpenAPI_list_for_each(NFProfile->nf_service_list, node) {
+        const OpenAPI_map_t *map = node->data;
+
+        if (!service_has_only_allowed_nf_types(map ? map->value : NULL))
+            return false;
+    }
+    return true;
+}
+
+static bool service_has_only_allowed_nf_types(
+        const OpenAPI_nf_service_t *NFService)
+{
+    return NFService && !NFService->allowed_plmns &&
+        !NFService->allowed_snpns && !NFService->allowed_nf_domains &&
+        !NFService->allowed_nssais &&
+        !NFService->allowed_operations_per_nf_type &&
+        !NFService->allowed_operations_per_nf_instance &&
+        !NFService->allowed_scopes_rule_set;
 }
 
 void ogs_nnrf_disc_handle_nf_discover_search_result(

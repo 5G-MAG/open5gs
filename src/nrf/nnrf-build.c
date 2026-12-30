@@ -20,6 +20,8 @@
 #include "nnrf-build.h"
 
 static void remove_authorization(OpenAPI_nf_profile_t *NFProfile);
+static OpenAPI_nf_profile_t *complete_profile(
+        const ogs_sbi_nf_instance_t *nf_instance, bool has_inter_plmn_fqdn);
 
 ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify(
         ogs_sbi_subscription_data_t *subscription_data,
@@ -36,6 +38,7 @@ ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify(
     OpenAPI_notification_data_t *NotificationData = NULL;
     OpenAPI_subscription_context_t SubscriptionContext;
     OpenAPI_subscr_cond_t SubscrCond;
+    bool is_complete;
 
     ogs_assert(subscription_data);
     ogs_assert(event);
@@ -88,13 +91,36 @@ ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify(
         goto end;
     }
 
-    if (event != OpenAPI_notification_event_type_NF_DEREGISTERED) {
+    /*
+     * TS 29.510 V19.8.0 clause 6.1.6.2.17: “it shall include in the notification the "nfProfile" attribute with the full NF Profile of the NF Instance”
+     *
+     * That is for NF_ADDED. NF_REMOVED is not with the complete profile either.
+     */
+    is_complete = subscription_data->is_complete_profile && !condition_event &&
+        event != OpenAPI_notification_event_type_NF_DEREGISTERED;
+    if (is_complete) {
+        NotificationData->complete_nf_profile = complete_profile(nf_instance,
+                OGS_SBI_FEATURES_IS_SET(subscription_data->requester_features,
+                    OGS_SBI_NNRF_NFM_INTER_PLMN_FQDN));
+        if (!NotificationData->complete_nf_profile) {
+            ogs_error("No complete_nf_profile");
+            goto end;
+        }
+    }
+
+    /*
+     * TS 29.510 V19.8.0 clause 6.1.6.2.17: “If "event" attribute takes the value "NF_PROFILE_CHANGED", then one and only one of the "nfProfile", "profileChanges" or "completeNfProfile" attributes shall be present.”
+     */
+    if (event == OpenAPI_notification_event_type_NF_REGISTERED ||
+        (event == OpenAPI_notification_event_type_NF_PROFILE_CHANGED &&
+         !is_complete)) {
         NotificationData->nf_profile =
             ogs_nnrf_nfm_build_nf_profile(
                 nf_instance,
                 subscription_data->subscr_cond.service_name,
                 NULL,
-                subscription_data->requester_features);
+                OGS_SBI_FEATURES_IS_SET(subscription_data->requester_features,
+                    OGS_SBI_NNRF_NFM_SERVICE_MAP) ? true : false);
 
         if (!NotificationData->nf_profile) {
             ogs_error("No nf_profile");
@@ -124,6 +150,8 @@ end:
     if (NotificationData) {
         if (NotificationData->nf_profile)
             ogs_nnrf_nfm_free_nf_profile(NotificationData->nf_profile);
+        if (NotificationData->complete_nf_profile)
+            OpenAPI_nf_profile_free(NotificationData->complete_nf_profile);
         if (NotificationData->nf_instance_uri)
             ogs_free(NotificationData->nf_instance_uri);
         ogs_free(NotificationData);
@@ -159,4 +187,38 @@ static void remove_authorization(OpenAPI_nf_profile_t *NFProfile)
         OpenAPI_list_free(NFService->allowed_nf_types);
         NFService->allowed_nf_types = NULL;
     }
+}
+
+static void remove_inter_plmn_fqdn(OpenAPI_nf_service_t *NFService);
+
+/* What the NF has registered, with the attributes that this NRF does not use */
+static OpenAPI_nf_profile_t *complete_profile(
+        const ogs_sbi_nf_instance_t *nf_instance, bool has_inter_plmn_fqdn)
+{
+    OpenAPI_nf_profile_t *NFProfile =
+        OpenAPI_nf_profile_parseFromJSON(nf_instance->profile);
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!NFProfile || has_inter_plmn_fqdn)
+        return NFProfile;
+
+    /*
+     * TS 29.510 V19.8.0 table 6.1.6.2.2-1: “The NRF shall not send intra-PLMN notifications containing this attribute to subscribing NFs not supporting the "Inter-Plmn-Fqdn" feature (see clause 6.1.9).”
+     */
+    ogs_free(NFProfile->inter_plmn_fqdn);
+    NFProfile->inter_plmn_fqdn = NULL;
+    OpenAPI_list_for_each(NFProfile->nf_services, node)
+        remove_inter_plmn_fqdn(node->data);
+    OpenAPI_list_for_each(NFProfile->nf_service_list, node) {
+        OpenAPI_map_t *map = node->data;
+
+        remove_inter_plmn_fqdn(map->value);
+    }
+    return NFProfile;
+}
+
+static void remove_inter_plmn_fqdn(OpenAPI_nf_service_t *NFService)
+{
+    ogs_free(NFService->inter_plmn_fqdn);
+    NFService->inter_plmn_fqdn = NULL;
 }

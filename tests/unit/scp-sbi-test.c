@@ -51,7 +51,7 @@ static int checks = 0;
 /* === NRF and producer === */
 
 static struct {
-    int num_of_token;
+    int num_of_token, num_of_discovery;
     char form[512];
     char assertion[64], discovery_assertion[64];
     char user_agent[32];
@@ -127,6 +127,7 @@ static int nrf_cb(ogs_sbi_request_t *request, void *data)
                 "\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\","
                 "\"nfServiceStatus\":\"REGISTERED\",\"ipEndPoints\":[{\"ipv4Address\":\"127.0.0.1\",\"port\":%d}]}]}]}", SMF_ID, PRODUCER_PORT);
 
+        nrf.num_of_discovery++;
         GET_HEADER(nrf.peer_info, request, OGS_SBI_CUSTOM_NF_PEER_INFO);
         GET_HEADER(nrf.discovery_assertion, request, OGS_SBI_CUSTOM_CLIENT_CREDENTIALS);
         snprintf(nrf.other_params, sizeof(nrf.other_params), "%s|%s|%s", param_of(request, "a"),
@@ -231,7 +232,7 @@ static int ask(const char *header, ...)
 
     memset(&received, 0, sizeof(received));
     memset(&producer.num, 0, sizeof(producer.num));
-    nrf.num_of_token = 0;
+    nrf.num_of_token = nrf.num_of_discovery = 0;
     CHECK(ogs_sbi_client_send_request(scp_client, consumer_cb, request, NULL));
     ogs_sbi_request_free(request);
     while (!received.done && ogs_get_monotonic_time() < end) {
@@ -320,6 +321,7 @@ static void test_discovery_parameters(void)
     nrf.discovery_body = ANOTHER_SMF;
     CHECK(ask(OGS_SBI_CUSTOM_DISCOVERY_COMMON "a", "b%2Cc", NULL) == 200);
     CHECK(!strcmp(nrf.other_params, "b,c||") && !strcmp(received.producer_id, ANOTHER_SMF_ID));
+    nrf.discovery_body = NULL;
     CHECK(ask(NULL) == 200 && !strcmp(nrf.other_params, "||") && !strcmp(received.producer_id, SMF_ID));
     ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_find((char *)ANOTHER_SMF_ID));
 }
@@ -452,7 +454,7 @@ static void test_errors(ogs_sbi_server_t *nrf_server, ogs_sbi_server_t *producer
     CHECK(ask(NULL) == 504 && !strcmp(received.cause, "NRF_NOT_REACHABLE"));
 }
 
-/* === Certificate of the consumer === */
+/* === Without the stream of a client === */
 
 static int refusal;
 
@@ -466,6 +468,94 @@ static bool fake_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *res
 static ogs_sbi_server_actions_t fake_actions = { .send_response = fake_send_response };
 static ogs_sbi_server_t fake_server = { .scheme = OpenAPI_uri_scheme_https, .actions = &fake_actions };
 static ogs_sbi_stream_common_t fake_stream = { .id = 1000, .server = &fake_server };
+
+/* === Profiles of the subscriptions === */
+
+/* Whether the subscription of this NF is to the complete profiles */
+static bool asks_for_complete_profile(OpenAPI_nf_type_e type)
+{
+    ogs_sbi_subscription_data_t *subscription_data = ogs_sbi_subscription_data_add();
+    ogs_sbi_request_t *request = NULL;
+    cJSON *body = NULL;
+    bool is_complete;
+
+    subscription_data->req_nf_type = type;
+    subscription_data->subscr_cond.nf_type = OpenAPI_nf_type_SMF;
+    request = ogs_nnrf_nfm_build_status_subscribe(subscription_data);
+    ogs_assert(request);
+    body = cJSON_Parse(request->http.content);
+    is_complete = cJSON_IsTrue(ogs_sbi_json_get(body, "completeProfileSubscription"));
+    CHECK(is_complete == !!(strtoul(ogs_sbi_json_get_string(body, "requesterFeatures"), NULL, 16) & 0x10));
+    cJSON_Delete(body);
+    ogs_sbi_request_free(request);
+    ogs_sbi_subscription_data_remove(subscription_data);
+    return is_complete;
+}
+
+/* A notification of the SMF, at the producer, with the profile in this attribute */
+static void notify(const char *event, const char *attribute, const char *allowed, const char *allowed_of_service)
+{
+    char *text = ogs_msprintf("{\"event\":\"%s\",\"nfInstanceUri\":\"http://127.0.0.1/nnrf-nfm/v1/nf-instances/" SMF_ID "\",\"%s\":"
+            "{\"nfInstanceId\":\"" SMF_ID "\",\"nfType\":\"SMF\",\"nfStatus\":\"REGISTERED\",\"ipv4Addresses\":[\"127.0.0.1\"]%s,"
+            "\"nfServices\":[{\"serviceInstanceId\":\"1\",\"serviceName\":\"nsmf-pdusession\",\"versions\":[{\"apiVersionInUri\":\"v1\","
+            "\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\",\"ipEndPoints\":[{\"ipv4Address\":"
+            "\"127.0.0.1\",\"port\":%d}]%s}]}}", event, attribute, allowed, PRODUCER_PORT, allowed_of_service);
+    cJSON *json = cJSON_Parse(text);
+    ogs_sbi_message_t message;
+
+    memset(&message, 0, sizeof(message));
+    message.NotificationData = OpenAPI_notification_data_parseFromJSON(json);
+    ogs_assert(message.NotificationData);
+    CHECK(ogs_nnrf_nfm_handle_nf_status_notify((ogs_sbi_stream_t *)&fake_stream, &message) && refusal == 204);
+    OpenAPI_notification_data_free(message.NotificationData);
+    cJSON_Delete(json);
+    ogs_free(text);
+}
+
+/* TS 29.510 V19.8.0 clause 5.3.2.2.1: “the SCP shall check the authorization parameters of the complete profiles to ascertain that the requesting NFs are authorized to access the related NF services” */
+static void test_authorization_in_the_cache(void)
+{
+#define NOBODY "{\"validityPeriod\":30,\"nfInstances\":[]}"
+#define TO_SMF OGS_SBI_CUSTOM_DISCOVERY_TARGET_NF_INSTANCE_ID, SMF_ID
+#define AMF_AND_SCP ",\"allowedNfTypes\":[\"AMF\",\"SCP\"]"
+#define PCF_AND_SCP ",\"allowedNfTypes\":[\"PCF\",\"SCP\"]"
+    const struct {
+        const char *attribute, *allowed, *allowed_of_service;
+    } refused[] = {
+        { "completeNfProfile", PCF_AND_SCP, "" }, { "completeNfProfile", "", PCF_AND_SCP },
+        /* what the SCP does not check, and a profile that is not complete */
+        { "completeNfProfile", AMF_AND_SCP ",\"allowedNfDomains\":[\"a.example\"]", "" },
+        { "completeNfProfile", AMF_AND_SCP, ",\"allowedNssais\":[{\"sst\":1}]" }, { "nfProfile", "", "" },
+    };
+    int i;
+
+    CHECK(asks_for_complete_profile(OpenAPI_nf_type_SCP) && !asks_for_complete_profile(OpenAPI_nf_type_AMF));
+
+    for (i = 0; i < OGS_ARRAY_SIZE(refused); i++) {
+        clear();
+        /* The NRF does not return it to the AMF */
+        nrf.discovery_body = NOBODY;
+        notify(i ? "NF_PROFILE_CHANGED" : "NF_REGISTERED", refused[i].attribute, refused[i].allowed, refused[i].allowed_of_service);
+        CHECK(ask(NULL) == 400 && !strcmp(received.cause, "NF_DISCOVERY_FAILURE") && nrf.num_of_discovery == 1 && producer.num == 0);
+        CHECK(ask(TO_SMF, NULL) == 400 && !strcmp(received.cause, "NF_DISCOVERY_FAILURE") && nrf.num_of_discovery == 1 && producer.num == 0);
+        CHECK(!strcmp(nrf.instance, SMF_ID));
+    }
+    /* It is not in the profile, but the NRF knows that the AMF is authorized */
+    nrf.discovery_body = NULL;
+    CHECK(ask(TO_SMF, NULL) == 200 && nrf.num_of_discovery == 1 && producer.num == 1);
+
+    /* The NRF is not needed */
+    nrf.discovery_body = NOBODY;
+    notify("NF_PROFILE_CHANGED", "completeNfProfile", AMF_AND_SCP, AMF_AND_SCP);
+    CHECK(ask(TO_SMF, NULL) == 200 && nrf.num_of_discovery == 0 && producer.num == 1 && !strcmp(received.producer_id, SMF_ID));
+    /* not after a discovery either, which does not have the authorization attributes */
+    nrf.discovery_body = NULL;
+    CHECK(ask(NULL) == 200 && nrf.num_of_discovery == 1);
+    CHECK(ask(TO_SMF, NULL) == 200 && nrf.num_of_discovery == 0);
+    CHECK(ask(TO_SMF, OGS_SBI_USER_AGENT, "NEF", NULL) == 400 && nrf.num_of_discovery == 1 && producer.num == 0);
+}
+
+/* === Certificate of the consumer === */
 
 /* The SCP goes on with a request of the NF of the certificate, NULL without TLS, with this header field or content */
 static bool relayed(X509 *cert, const char *uri, const char *name, const char *value, const char *content)
@@ -607,6 +697,7 @@ int main(void)
     test_target_of_the_answer();
     test_routing_binding();
     test_reselection();
+    test_authorization_in_the_cache();
     test_errors(nrf_server, producer_server);
     test_certificate_of_the_consumer();
 

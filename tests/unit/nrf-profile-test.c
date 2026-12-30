@@ -42,6 +42,12 @@ static struct {
 /* The authorization attributes in all the notifications */
 static int num_of_allowed;
 
+/* The last one to each of these, by the last digit of the port, and the attributes that it has */
+static struct {
+    int num;
+    char profile[1024], complete_profile[1024];
+} notified_to[4];
+
 bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data);
 bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data)
 {
@@ -53,6 +59,20 @@ bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_cli
     snprintf(notified.recovery_time, sizeof(notified.recovery_time), "%s", recovery_time ? recovery_time : "");
     if (strstr(request->http.content, "\"allowed"))
         num_of_allowed++;
+    if (strstr(request->h.uri, ":777")) {
+        int i = strstr(request->h.uri, ":777")[4] - '0';
+
+        if (i >= 0 && i < OGS_ARRAY_SIZE(notified_to)) {
+            char *text = cJSON_PrintUnformatted(ogs_sbi_json_get(body, "nfProfile"));
+            char *complete = cJSON_PrintUnformatted(ogs_sbi_json_get(body, "completeNfProfile"));
+
+            notified_to[i].num++;
+            snprintf(notified_to[i].profile, sizeof(notified_to[i].profile), "%s", text ? text : "");
+            snprintf(notified_to[i].complete_profile, sizeof(notified_to[i].complete_profile), "%s", complete ? complete : "");
+            cJSON_free(text);
+            cJSON_free(complete);
+        }
+    }
     if (ogs_sbi_json_get(ogs_sbi_json_get(ogs_sbi_json_get(body, "subscriptionContext"), "subscrCond"), "serviceName")) {
         const char *condition_event = ogs_sbi_json_get_string(body, "conditionEvent");
 
@@ -280,6 +300,59 @@ static void test_condition_event(void)
     CHECK(notified_of_service.num == 5);
 }
 
+#define SCP_ID "00000000-cccc-41ed-8000-000000000001"
+
+static void subscribe_to_complete(const char *port, const char *type, const char *id, const char *more)
+{
+    char *body = ogs_msprintf("{\"nfStatusNotificationUri\":\"http://127.0.0.4:777%s/nnrf-nfm/v1/nf-status-notify\",\"reqNfInstanceId\":\"%s\","
+            "\"reqNfType\":\"%s\",\"subscrCond\":{\"nfType\":\"AMF\"}%s}", port, id, type, more);
+
+    request("POST", "nnrf-nfm/v1/subscriptions", body);
+    CHECK(answer.status == 201 && !ogs_sbi_json_get(answer.body, "completeProfileSubscription"));
+    CHECK(ogs_sbi_json_get_string(answer.body, "nrfSupportedFeatures") &&
+            strtoul(ogs_sbi_json_get_string(answer.body, "nrfSupportedFeatures"), NULL, 16) & 0x10);
+    ogs_free(body);
+}
+
+/* TS 29.510 V19.8.0 table 6.1.6.2.17-1: “This IE, if present, should contain the complete set of attributes (including, e.g. the "allowedXXX" attributes of the NFProfile or NFService data types).” */
+static void test_complete_profile(void)
+{
+#define COMPLETE ",\"completeProfileSubscription\":true"
+#define TWO_TYPES "\"allowedNfTypes\":[\"SCP\",\"SMF\"]"
+#define OF_DOMAIN ",\"allowedNfDomains\":[\"a.example\"],\"interPlmnFqdn\":\"b.example\""
+    request("PUT", "nnrf-nfm/v1/nf-instances/" SCP_ID, "{\"nfInstanceId\":\"" SCP_ID "\",\"nfType\":\"SCP\",\"nfStatus\":\"REGISTERED\","
+            "\"ipv4Addresses\":[\"127.0.0.6\"]}");
+    CHECK(answer.status == 201);
+    subscribe_to_complete("0", "SCP", SCP_ID, COMPLETE);
+    subscribe_to_complete("1", "SCP", SCP_ID, "");
+    /* neither an NF of another type nor one that only says that it is an SCP */
+    subscribe_to_complete("2", "SMF", "00000000-bbbb-41ed-8000-000000000001", COMPLETE);
+    subscribe_to_complete("3", "SCP", "00000000-dddd-41ed-8000-000000000001", COMPLETE);
+    memset(notified_to, 0, sizeof(notified_to));
+
+    CHECK(put('1', TWO_TYPES "," SERVICES(OF("c", "namf-comm", SMF_ONLY OF_DOMAIN))) == 201);
+    CHECK(strstr(notified_to[0].complete_profile, TWO_TYPES) && strstr(notified_to[0].complete_profile, "\"allowedNfTypes\":[\"SMF\"]"));
+    /* also what this NRF does not check, but not what the subscriber does not support */
+    CHECK(strstr(notified_to[0].complete_profile, "\"allowedNfDomains\":[\"a.example\"]") && !strstr(notified_to[0].complete_profile, "interPlmnFqdn"));
+    CHECK(notified_to[0].profile[0] && !strstr(notified_to[0].profile, "\"allowed"));
+    CHECK(notified_to[1].num == 1 && notified_to[1].profile[0] && !strstr(notified_to[1].profile, "\"allowed") && !notified_to[1].complete_profile[0]);
+    CHECK(notified_to[2].num == 1 && notified_to[2].profile[0] && !strstr(notified_to[2].profile, "\"allowed") && !notified_to[2].complete_profile[0]);
+    CHECK(notified_to[3].num == 1 && notified_to[3].profile[0] && !strstr(notified_to[3].profile, "\"allowed") && !notified_to[3].complete_profile[0]);
+
+    /* one and only one of them in a change */
+    CHECK(patch('1', SET_SERVICES(OF("c", "namf-comm", NEF_ONLY))) == 204 && notified_to[0].num == 2 && notified_to[1].num == 2);
+    CHECK(strstr(notified_to[0].complete_profile, "\"allowedNfTypes\":[\"NEF\"]") && !notified_to[0].profile[0]);
+    CHECK(notified_to[1].profile[0] && !notified_to[1].complete_profile[0]);
+
+    /* the SCP stops being authorized, and starts */
+    CHECK(patch('1', "[{\"op\":\"replace\",\"path\":\"/allowedNfTypes\",\"value\":[\"SMF\"]}]") == 204 && notified_to[0].num == 3);
+    CHECK(notified_to[0].profile[0] && !notified_to[0].complete_profile[0]);
+    CHECK(patch('1', "[{\"op\":\"remove\",\"path\":\"/allowedNfTypes\"}]") == 204 && notified_to[0].num == 4);
+    CHECK(notified_to[0].profile[0] && !notified_to[0].complete_profile[0]);
+    de_register('1');
+    CHECK(notified_to[0].num == 5 && !notified_to[0].profile[0] && !notified_to[0].complete_profile[0]);
+}
+
 /* A profile that is refused leaves the NF instance as it was */
 static void test_refused_profile(void)
 {
@@ -331,6 +404,7 @@ int main(void)
     test_backup_amf();
     test_new_recovery_time();
     test_condition_event();
+    test_complete_profile();
     test_refused_profile();
     test_nested_profile();
 
