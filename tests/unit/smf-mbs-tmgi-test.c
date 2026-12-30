@@ -189,6 +189,43 @@ static void test_an_own_tmgi_that_is_no_longer_allocated(void)
     CHECK(create_session(id, "BROADCAST", LOCATION_DEPENDENT, OGS_PFCP_CAUSE_REQUEST_ACCEPTED) == 404);
 }
 
+#define TMGI_JSON(id) "{\"mbsServiceId\":\"" id "\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}"
+
+/* TS 29.500 V19.7.1 table 5.2.7.2-1, row MANDATORY_QUERY_PARAM_INCORRECT. No TMGI of the list is deallocated. */
+static void test_a_tmgi_list_with_something_else(void)
+{
+    static const char *others[] = {
+        "5", "null", "\"100000\"", "{}", "{\"mbsServiceId\":\"100000\"}", TMGI_JSON("10000"), TMGI_JSON("10000g"),
+        "{\"mbsServiceId\":\"100000\",\"plmnId\":{\"mcc\":\"99\",\"mnc\":\"70\"}}",
+    };
+    static const char *not_lists[] = { "", "5", "{}", "[]", "[", TMGI_JSON("100000") };
+    char id[256], uri[512];
+    const char *tmgi = id + strlen("\"mbsSessionId\":{\"tmgi\":");
+    unsigned int i;
+
+    CHECK(create_session("\"tmgiAllocReq\":true", "BROADCAST", "", OGS_PFCP_CAUSE_REQUEST_ACCEPTED) == 201);
+    take_tmgi(id, sizeof(id));
+    release_session();
+
+    for (i = 0; i < OGS_ARRAY_SIZE(others) + OGS_ARRAY_SIZE(not_lists); i++) {
+        cJSON *problem = NULL;
+
+        if (i < OGS_ARRAY_SIZE(others))
+            ogs_snprintf(uri, sizeof(uri), TMGI_COLLECTION "?tmgi-list=[%.*s,%s]", (int)strlen(tmgi) - 1, tmgi, others[i]);
+        else
+            ogs_snprintf(uri, sizeof(uri), TMGI_COLLECTION "?tmgi-list=%s", not_lists[i - OGS_ARRAY_SIZE(others)]);
+        CHECK(receive_request("DELETE", uri, NULL, NULL) == 400);
+        problem = answer_json();
+        CHECK(jstr_is(problem, "cause", "MANDATORY_QUERY_PARAM_INCORRECT"));
+        CHECK(jstr_is(problem, "invalidParams.0.param", "query: tmgi-list"));
+        cJSON_Delete(problem);
+        CHECK(smf_tmgi_count() == 1);
+    }
+
+    CHECK(deallocate(id) == 204);
+    CHECK(smf_tmgi_count() == 0);
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -203,6 +240,7 @@ int main(void)
     test_the_tmgi_of_a_failed_create_is_given_up();
     test_the_tmgi_of_another_mb_smf();
     test_an_own_tmgi_that_is_no_longer_allocated();
+    test_a_tmgi_list_with_something_else();
 
     printf("smf-mbs-tmgi: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

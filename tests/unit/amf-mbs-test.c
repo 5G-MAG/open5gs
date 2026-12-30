@@ -1689,31 +1689,31 @@ static void test_tmgi_is_valid(void)
 
     memset(&t, 0, sizeof(t));
     memset(&plmn, 0, sizeof(plmn));
-    CHECK(!amf_namf_tmgi_is_valid(NULL));
-    CHECK(!amf_namf_tmgi_is_valid(&t));
+    CHECK(!ogs_sbi_tmgi_is_valid(NULL));
+    CHECK(!ogs_sbi_tmgi_is_valid(&t));
     t.mbs_service_id = id;
-    CHECK(!amf_namf_tmgi_is_valid(&t));         /* no PLMN */
+    CHECK(!ogs_sbi_tmgi_is_valid(&t));         /* no PLMN */
     t.plmn_id = &plmn;
-    CHECK(!amf_namf_tmgi_is_valid(&t));         /* no MCC, MNC */
+    CHECK(!ogs_sbi_tmgi_is_valid(&t));         /* no MCC, MNC */
     plmn.mcc = mcc;
     plmn.mnc = mnc;
-    CHECK(amf_namf_tmgi_is_valid(&t));
+    CHECK(ogs_sbi_tmgi_is_valid(&t));
     plmn.mnc = (char *)"070";
-    CHECK(amf_namf_tmgi_is_valid(&t));
+    CHECK(ogs_sbi_tmgi_is_valid(&t));
     plmn.mnc = (char *)"7";
-    CHECK(!amf_namf_tmgi_is_valid(&t));
+    CHECK(!ogs_sbi_tmgi_is_valid(&t));
     plmn.mnc = mnc;
     plmn.mcc = (char *)"99x";
-    CHECK(!amf_namf_tmgi_is_valid(&t));
+    CHECK(!ogs_sbi_tmgi_is_valid(&t));
     plmn.mcc = mcc;
     t.mbs_service_id = (char *)"00A1f";         /* five digits */
-    CHECK(!amf_namf_tmgi_is_valid(&t));
+    CHECK(!ogs_sbi_tmgi_is_valid(&t));
     t.mbs_service_id = (char *)"00A1fFF";       /* seven */
-    CHECK(!amf_namf_tmgi_is_valid(&t));
+    CHECK(!ogs_sbi_tmgi_is_valid(&t));
     t.mbs_service_id = (char *)"00G1fF";        /* not hexadecimal */
-    CHECK(!amf_namf_tmgi_is_valid(&t));
+    CHECK(!ogs_sbi_tmgi_is_valid(&t));
     t.mbs_service_id = id;
-    CHECK(amf_namf_tmgi_is_valid(&t));
+    CHECK(ogs_sbi_tmgi_is_valid(&t));
 }
 
 /* TS 29.518 V18.14.0 cl. 5.6.2.5 step 1: "The AMF shall send a POST request targeting the notification URI received from the NF

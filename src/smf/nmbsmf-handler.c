@@ -318,11 +318,11 @@ bool smf_nmbsmf_handle_tmgi_deallocate(
             NMBSMF_TMGI_MANDATORY_QUERY_PARAM_MISSING);
         return false;
     }
-    /* the same table: 1..N TMGIs */
+    /* the same table: 1..N TMGIs. A list with anything else is parsed as an empty one. */
     if (!tmgi_list->count) {
-        ogs_error("TMGI Deallocate: the tmgi-list query parameter has no TMGI");
+        ogs_error("TMGI Deallocate: the tmgi-list query parameter is not a list of TMGIs");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-            message, "Bad Request", "Requested TMGI Deallocate failed, no TMGI in [tmgi-list]",
+            message, "Bad Request", "Requested TMGI Deallocate failed, [tmgi-list] is not a list of TMGIs",
             NMBSMF_TMGI_MANDATORY_QUERY_PARAM_INCORRECT);
         return false;
     }

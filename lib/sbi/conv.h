@@ -170,6 +170,8 @@ void ogs_sbi_decision_add_us_re_trigger(OpenAPI_sm_policy_decision_t *decision);
 void ogs_sbi_decision_add_qos_data(OpenAPI_list_t *QosDecisionList, ogs_pcc_rule_t *pcc_rule);
 void ogs_sbi_free_qos_data(OpenAPI_qos_data_t *QosData);
 
+/* Whether \p tmgi is present and has an MBS Service ID of six hexadecimal digits and a PLMN of 3 + 2 or 3 digits */
+bool ogs_sbi_tmgi_is_valid(const OpenAPI_tmgi_t *tmgi);
 bool ogs_sbi_parse_tmgi(ogs_tmgi_t *tmgi, OpenAPI_tmgi_t *Tmgi);
 OpenAPI_tmgi_t *ogs_sbi_build_tmgi(ogs_tmgi_t *tmgi);
 

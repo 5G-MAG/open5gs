@@ -2686,46 +2686,13 @@ static void amf_namf_parse_area_info_list(const OpenAPI_list_t *list, ogs_list_t
     }
 }
 
-/*
- * Whether \p tmgi can be used as the TMGI of an MBS session: the MBS Service ID is six hexadecimal digits and the PLMN
- * is an MCC of three digits and an MNC of two or three. The OpenAPI model does not check that the object, or its members,
- * are present (TS 29.571 R17 TS29571_CommonData.yaml, Tmgi: "mbsServiceId" with pattern '^[A-Fa-f0-9]{6}$', both members
- * required; PlmnId: mcc and mnc required), and ogs_sbi_parse_tmgi() asserts on what it is given.
- */
-bool amf_namf_tmgi_is_valid(const OpenAPI_tmgi_t *tmgi)
-{
-    const char *id = NULL, *mcc = NULL, *mnc = NULL;
-    size_t i;
-
-    if (!tmgi || !tmgi->mbs_service_id || !tmgi->plmn_id)
-        return false;
-
-    id = tmgi->mbs_service_id;
-    mcc = tmgi->plmn_id->mcc;
-    mnc = tmgi->plmn_id->mnc;
-    if (!mcc || !mnc || strlen(id) != 6 || strlen(mcc) != 3 || (strlen(mnc) != 2 && strlen(mnc) != 3))
-        return false;
-
-    for (i = 0; i < 6; i++)
-        if (!isxdigit((unsigned char)id[i]))
-            return false;
-    for (i = 0; i < 3; i++)
-        if (!isdigit((unsigned char)mcc[i]))
-            return false;
-    for (i = 0; mnc[i]; i++)
-        if (!isdigit((unsigned char)mnc[i]))
-            return false;
-
-    return true;
-}
-
-/* As amf_namf_tmgi_is_valid(), with the NID that \p mbs_session_id may have: TS 29.571 V19.8.0 clause 5.4.2: "Pattern:
+/* As ogs_sbi_tmgi_is_valid(), with the NID that \p mbs_session_id may have: TS 29.571 V19.8.0 clause 5.4.2: "Pattern:
  * '^[A-Fa-f0-9]{11}$'" */
 bool amf_namf_mbs_session_id_is_valid(const OpenAPI_mbs_session_id_t *mbs_session_id)
 {
     const char *nid = NULL;
 
-    if (!mbs_session_id || !amf_namf_tmgi_is_valid(mbs_session_id->tmgi))
+    if (!mbs_session_id || !ogs_sbi_tmgi_is_valid(mbs_session_id->tmgi))
         return false;
 
     nid = mbs_session_id->nid;
@@ -5993,7 +5960,7 @@ int amf_namf_mt_handle_enable_group_reachability(
         return OGS_ERROR;
     }
 
-    if (!amf_namf_tmgi_is_valid(EnableGroupReachabilityReqData->tmgi) ||
+    if (!ogs_sbi_tmgi_is_valid(EnableGroupReachabilityReqData->tmgi) ||
         !amf_namf_service_area_is_valid(EnableGroupReachabilityReqData->mbs_service_area) ||
         (EnableGroupReachabilityReqData->mbs_service_area_info_list &&
          !amf_namf_area_info_list_is_valid(EnableGroupReachabilityReqData->mbs_service_area_info_list))) {

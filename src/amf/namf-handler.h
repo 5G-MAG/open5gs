@@ -93,8 +93,7 @@ bool amf_namf_service_area_is_valid(const OpenAPI_mbs_service_area_t *area);
 /* Whether \p list, an mbsServiceAreaInfoList, has 1 to 256 items with distinct Area Session IDs in 0..65535 */
 bool amf_namf_area_info_list_is_valid(const OpenAPI_list_t *list);
 
-/* Whether \p tmgi is present and has an MBS Service ID of six hexadecimal digits and a PLMN of 3 + 2 or 3 digits */
-bool amf_namf_tmgi_is_valid(const OpenAPI_tmgi_t *tmgi);
+/* Whether the TMGI of \p mbs_session_id is valid, with a NID of eleven hexadecimal digits if it has one */
 bool amf_namf_mbs_session_id_is_valid(const OpenAPI_mbs_session_id_t *mbs_session_id);
 
 /*

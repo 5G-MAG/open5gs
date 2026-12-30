@@ -2163,6 +2163,37 @@ void ogs_sbi_free_qos_data(OpenAPI_qos_data_t *QosData)
     ogs_free(QosData);
 }
 
+/*
+ * The parsers of the OpenAPI model do not check the patterns, nor that the object and its members are present, and
+ * ogs_sbi_parse_tmgi() asserts on what it is given.
+ */
+bool ogs_sbi_tmgi_is_valid(const OpenAPI_tmgi_t *tmgi)
+{
+    const char *id = NULL, *mcc = NULL, *mnc = NULL;
+    size_t i;
+
+    if (!tmgi || !tmgi->mbs_service_id || !tmgi->plmn_id)
+        return false;
+
+    id = tmgi->mbs_service_id;
+    mcc = tmgi->plmn_id->mcc;
+    mnc = tmgi->plmn_id->mnc;
+    if (!mcc || !mnc || strlen(id) != 6 || strlen(mcc) != 3 || (strlen(mnc) != 2 && strlen(mnc) != 3))
+        return false;
+
+    for (i = 0; i < 6; i++)
+        if (!isxdigit((unsigned char)id[i]))
+            return false;
+    for (i = 0; i < 3; i++)
+        if (!isdigit((unsigned char)mcc[i]))
+            return false;
+    for (i = 0; mnc[i]; i++)
+        if (!isdigit((unsigned char)mnc[i]))
+            return false;
+
+    return true;
+}
+
 bool ogs_sbi_parse_tmgi(ogs_tmgi_t *tmgi, OpenAPI_tmgi_t *Tmgi)
 {
     ogs_assert(tmgi);

@@ -1081,6 +1081,47 @@ ogs_sbi_response_t *ogs_sbi_build_response(
     return response;
 }
 
+/* The tmgi-list query parameter; without elements when one of them is not a TMGI, or it is not a list */
+static OpenAPI_list_t *parse_tmgi_list(char *v)
+{
+    OpenAPI_list_t *list = OpenAPI_list_create();
+    char *decoded = NULL, *saveptr = NULL;
+    cJSON *json = NULL, *item = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    bool valid = false;
+
+    ogs_assert(list);
+
+    if (v)
+        decoded = ogs_sbi_parse_uri(v, "=", &saveptr);
+    if (decoded)
+        json = cJSON_Parse(decoded);
+    valid = cJSON_IsArray(json);
+    if (valid) {
+        cJSON_ArrayForEach(item, json) {
+            OpenAPI_tmgi_t *tmgi = OpenAPI_tmgi_parseFromJSON(item);
+
+            if (tmgi)
+                OpenAPI_list_add(list, tmgi);
+            if (!ogs_sbi_tmgi_is_valid(tmgi)) {
+                valid = false;
+                break;
+            }
+        }
+    }
+    if (!valid) {
+        ogs_error("tmgi-list param: not a list of TMGIs");
+        OpenAPI_list_for_each(list, node)
+            OpenAPI_tmgi_free(node->data);
+        OpenAPI_list_clear(list);
+    }
+
+    cJSON_Delete(json);
+    if (decoded)
+        ogs_free(decoded);
+    return list;
+}
+
 int ogs_sbi_parse_request(
         ogs_sbi_message_t *message, ogs_sbi_request_t *request)
 {
@@ -1453,37 +1494,7 @@ int ogs_sbi_parse_request(
                 }
             }
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_TMGI_LIST)) {
-            char *v = NULL;
-            char *value_decoded = NULL;
-            char *saveptr = NULL;
-
-            cJSON *item = NULL;
-            cJSON *tmgi = NULL;
-
-            v = ogs_hash_this_val(hi);
-            if (v) {
-                value_decoded = ogs_sbi_parse_uri(v, "=", &saveptr);
-                if (value_decoded) {
-                    item = cJSON_Parse(value_decoded);
-                    if (item) {
-                        if (cJSON_IsArray(item)) {
-                            message->param.tmgi_list = OpenAPI_list_create();
-                            cJSON_ArrayForEach(tmgi, item) {
-                                if (!cJSON_IsObject(tmgi)) {
-                                    ogs_error("tmgi-list param: Cannot decode TMGI JSON object");
-                                } else {
-                                    OpenAPI_tmgi_t *tmgi_list_item = OpenAPI_tmgi_parseFromJSON(tmgi);
-                                    OpenAPI_list_add(message->param.tmgi_list, tmgi_list_item);
-                                }
-                            }
-                        }
-                        cJSON_Delete(item);
-                    } else {
-                        ogs_error("tmgi-list param: Cannot decode TMGI JSON list");
-                    }
-                    ogs_free(value_decoded);
-                }
-            }
+            message->param.tmgi_list = parse_tmgi_list(ogs_hash_this_val(hi));
         }
     }
 
