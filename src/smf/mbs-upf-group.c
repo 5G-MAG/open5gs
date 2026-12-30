@@ -472,7 +472,7 @@ smf_mbs_upf_t *smf_mbs_sess_upf_of_ran(const smf_mbs_sess_t *mbs_sess, const cha
 }
 
 static bool assign_broadcast_amfs(smf_mbs_sess_t *mbs_sess, bool tell);
-static void tell_broadcast_amf(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
+static void tell_broadcast_amf(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, bool service_area, bool n2_info_changed);
 static bool assign_multicast_amfs(smf_mbs_sess_t *mbs_sess);
 static void assign_tunnels(smf_mbs_sess_t *mbs_sess);
 
@@ -503,25 +503,26 @@ static bool assign_broadcast_amfs(smf_mbs_sess_t *mbs_sess, bool tell)
         if (amf->leaving)
             continue;
         if (!amf->mbs_context_ref) {
-            amf->upf_changed = true;
+            amf->n2_info_changed = true;
             continue;
         }
         if (!tell)
             continue;
-        tell_broadcast_amf(mbs_sess, amf);
+        tell_broadcast_amf(mbs_sess, amf, false, true);
     }
     return changed;
 }
 
-static void tell_broadcast_amf(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
+static void tell_broadcast_amf(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, bool service_area, bool n2_info_changed)
 {
     smf_namf_context_update_param_t param;
 
     memset(&param, 0, sizeof(param));
     param.amf = amf;
-    param.n2_info_changed = true;
+    param.service_area = service_area;
+    param.n2_info_changed = n2_info_changed;
     if (smf_sbi_send_mbs_broadcast_context_update(mbs_sess, &param) != OGS_OK)
-        ogs_error("Failed to send MBS Broadcast ContextUpdate of the MB-UPF for mbsContextRef[%s]", amf->mbs_context_ref);
+        ogs_error("Failed to send MBS Broadcast ContextUpdate for mbsContextRef[%s]", amf->mbs_context_ref);
 }
 
 static bool assign_multicast_amfs(smf_mbs_sess_t *mbs_sess)
@@ -580,7 +581,7 @@ void smf_mbs_upf_tell_amfs(smf_mbs_upf_t *upf)
 
     ogs_list_for_each(&mbs_sess->amf_list, amf)
         if (amf->upf == upf && amf->mbs_context_ref && !amf->leaving)
-            tell_broadcast_amf(mbs_sess, amf);
+            tell_broadcast_amf(mbs_sess, amf, false, true);
     num = ogs_min(smf_mbs_sess_shared_amf_instances(mbs_sess, ids, OGS_ARRAY_SIZE(ids)), (int)OGS_ARRAY_SIZE(ids));
     for (i = 0; i < num; i++)
         if (smf_mbs_sess_upf_of_amf(mbs_sess, ids[i]) == upf)
@@ -589,15 +590,23 @@ void smf_mbs_upf_tell_amfs(smf_mbs_upf_t *upf)
 
 void smf_mbs_sess_amf_known(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
 {
-    bool tell = false;
+    smf_mbs_upf_t *upf = NULL;
+    bool area_changed = false, n2_info_changed = false;
 
     ogs_assert(mbs_sess);
     ogs_assert(amf);
 
-    tell = amf->upf_changed && amf->mbs_context_ref;
-    amf->upf_changed = false;
-    if (!smf_mbs_sess_assign_upfs(mbs_sess, true) && tell)
-        tell_broadcast_amf(mbs_sess, amf);
+    if (amf->mbs_context_ref) {
+        area_changed = amf->area_changed;
+        n2_info_changed = amf->n2_info_changed;
+        amf->area_changed = amf->n2_info_changed = false;
+    }
+    upf = amf->upf;
+    smf_mbs_sess_assign_upfs(mbs_sess, true);
+    if (amf->upf != upf)
+        n2_info_changed = false;        /* told with the MB-UPF */
+    if (area_changed || n2_info_changed)
+        tell_broadcast_amf(mbs_sess, amf, area_changed, n2_info_changed);
 }
 
 /* === The AMFs of a multicast MBS session === */

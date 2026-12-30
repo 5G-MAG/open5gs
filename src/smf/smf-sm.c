@@ -1689,6 +1689,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                  * before receiving SBI message */
                 ogs_error("SBI transaction has already been removed [%d]",
                         sbi_xact_id);
+                smf_mbs_release_context_without_session(&sbi_message);
                 break;
             }
 
@@ -1702,6 +1703,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
             if (!mbs_sess) {
                 ogs_error("MBS Session has already been removed");
+                smf_mbs_release_context_without_session(&sbi_message);
                 break;
             }
 

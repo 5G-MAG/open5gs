@@ -46,6 +46,14 @@ bool smf_mbs_sess_area_has_amfs(smf_mbs_sess_t *mbs_sess);
  * ContextUpdate and new AMFs a ContextCreate */
 void smf_mbs_sess_area_changed(smf_mbs_sess_t *mbs_sess, bool n2_info_changed);
 
+/* The AMF answered its ContextCreate and gave the reference of its context. Returns false when it is not needed any more, as the MBS
+ * session is being released or the AMF serves no TAI of the area that it has by now: it releases the context then. */
+bool smf_mbs_sess_keeps_context(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
+
+/* The answer \p message to a ContextCreate for which nobody waits any more: the AMF releases the context when its MBS session is
+ * gone */
+void smf_mbs_release_context_without_session(const ogs_sbi_message_t *message);
+
 /* An AMF registered in the NRF: the sessions with a TAI that no AMF served ask again */
 void smf_mbs_amf_registered(void);
 

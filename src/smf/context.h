@@ -1122,7 +1122,11 @@ typedef struct smf_mbs_amf_s {
     bool leaving;
 
     smf_mbs_upf_t *upf;         /* the MB-UPF of the MBS session that serves its NG-RAN nodes */
-    bool upf_changed;           /* another one than its ContextCreate, which is not answered yet, says */
+
+    /* What its ContextCreate, which is not answered yet, does not say: another MBS service area, or other N2 information (the MB-UPF
+     * among them) */
+    bool area_changed;
+    bool n2_info_changed;
 } smf_mbs_amf_t;
 
 /* An N3mb DL tunnel of an NG-RAN node that wants the session by unicast transport (TS 23.247 V18.8.0 cl. 7.3.1 step

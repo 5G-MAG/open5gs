@@ -21,6 +21,7 @@
 #include "ngap-path.h"
 #include "binding.h"
 #include "namf-handler.h"
+#include "mbs-amf.h"
 #include "mbs-n3mb.h"
 #include "mbs-upf-group.h"
 #include "mbs-restore.h"
@@ -389,6 +390,7 @@ bool smf_namf_handle_mbs_broadcast_context_create_response(
 
     ogs_sbi_message_t location_message;
     ogs_sbi_header_t header;
+    bool area_changed = false, is_kept = false;
     int rv;
 
     ogs_assert(mbs_sess);
@@ -440,14 +442,20 @@ bool smf_namf_handle_mbs_broadcast_context_create_response(
     }
     /* the AMF set of the instance, while its profile is known: when the instance fails, an AMF of the set takes over */
     smf_mbs_amf_note_set(amf);
-    smf_mbs_sess_amf_known(mbs_sess, amf);
-    mbs_sess->broadcast_context_pending = false;
+    area_changed = amf->area_changed;
+    is_kept = smf_mbs_sess_keeps_context(mbs_sess, amf);
+    if (is_kept)
+        smf_mbs_sess_amf_known(mbs_sess, amf);
+    /* the area may have got TAIs of other AMFs meanwhile */
+    mbs_sess->broadcast_context_pending = area_changed && !smf_mbs_sess_area_has_amfs(mbs_sess);
     /* the next session that waits for its context asks now (one Create at a time) */
     smf_mbs_create_pending_contexts();
 
     ogs_sbi_header_free(&header);
 
     ogs_info("MBS Broadcast ContextCreate: mbsContextRef[%s]", amf->mbs_context_ref);
+    if (!is_kept)
+        return true;
 
     /* TS 29.518 V18.14.0 cl. 5.6.2.2 step 2a: "The 201 Created response shall contain MBS session identifier and may
      * contain one or more N2 MBS Session Management containers". The MBS session identifier names this session;

@@ -303,6 +303,16 @@ static void remove_tunnels_of(smf_mbs_sess_t *mbs_sess, const smf_mbs_amf_t *amf
         smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes);
 }
 
+/* Whether the AMF was told to release its context, as it serves nothing of the area */
+static bool release_outside(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, const area_tais_t *tais)
+{
+    if (amf_serves_area(amf, tais) || smf_sbi_send_mbs_broadcast_context_delete(mbs_sess, amf) != OGS_OK)
+        return false;
+    amf->leaving = true;
+    remove_tunnels_of(mbs_sess, amf);
+    return true;
+}
+
 void smf_mbs_sess_area_changed(smf_mbs_sess_t *mbs_sess, bool n2_info_changed)
 {
     smf_mbs_amf_t *amf = NULL;
@@ -314,13 +324,9 @@ void smf_mbs_sess_area_changed(smf_mbs_sess_t *mbs_sess, bool n2_info_changed)
      * Namf_MBSBroadcast_ContextCreate to some AMFs in the new MBS service area, Namf_MBSBroadcast_ContextRelease to
      * some other AMFs in the old MBS service area.” (step 2) */
     area_tais_get(mbs_sess, &tais);
-    ogs_list_for_each(&mbs_sess->amf_list, amf) {
-        if (amf->mbs_context_ref && !amf->leaving && !amf_serves_area(amf, &tais) &&
-                smf_sbi_send_mbs_broadcast_context_delete(mbs_sess, amf) == OGS_OK) {
-            amf->leaving = true;
-            remove_tunnels_of(mbs_sess, amf);
-        }
-    }
+    ogs_list_for_each(&mbs_sess->amf_list, amf)
+        if (amf->mbs_context_ref && !amf->leaving)
+            release_outside(mbs_sess, amf, &tais);
     area_tais_free(&tais);
 
     smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, true, n2_info_changed);
@@ -329,4 +335,69 @@ void smf_mbs_sess_area_changed(smf_mbs_sess_t *mbs_sess, bool n2_info_changed)
         mbs_sess->broadcast_context_pending = true;
         smf_mbs_create_pending_contexts();
     }
+}
+
+/* [Implementation-defined] Jaime (UPV): TS 23.247 V19.3.0 clause 7.3.3 step 2 and clause 7.3.2 step 3 tell the AMFs, and say nothing of one
+ * that has not answered its ContextCreate, whose context has no reference yet. The Update and the Release do not wait for it: it is
+ * told when it answers. */
+bool smf_mbs_sess_keeps_context(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
+{
+    area_tais_t tais;
+    bool released = false;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(amf);
+
+    if (mbs_sess->release_triggered) {
+        amf->leaving = smf_sbi_send_mbs_broadcast_context_delete(mbs_sess, amf) == OGS_OK;
+        return false;
+    }
+    if (!amf->area_changed)
+        return true;
+    area_tais_get(mbs_sess, &tais);
+    released = release_outside(mbs_sess, amf, &tais);
+    area_tais_free(&tais);
+    return !released;
+}
+
+void smf_mbs_release_context_without_session(const ogs_sbi_message_t *message)
+{
+    const OpenAPI_context_create_rsp_data_t *rsp = NULL;
+    const char *ref = NULL;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_amf_t *amf = NULL;
+    ogs_sbi_message_t release;
+    ogs_sbi_request_t *request = NULL;
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(message);
+
+    rsp = message->ContextCreateRspData;
+    ref = message->http.location ? strrchr(message->http.location, '/') : NULL;
+    if (message->res_status != OGS_SBI_HTTP_STATUS_CREATED || !ref || !rsp || !rsp->mbs_session_id || !rsp->mbs_session_id->tmgi)
+        return;
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_sbi_parse_tmgi(&tmgi, rsp->mbs_session_id->tmgi);
+    if (!tmgi.mbs_service_id)
+        return;
+
+    /* the request may have been given up while its MBS session goes on: another ContextCreate can have got this context */
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
+        if (!smf_mbs_sess_same_tmgi(mbs_sess, &tmgi))
+            continue;
+        if (smf_mbs_sess_awaits_amf(mbs_sess))
+            return;
+        ogs_list_for_each(&mbs_sess->amf_list, amf)
+            if (strcmp(amf->mbs_context_ref, ref + 1) == 0)
+                return;
+    }
+
+    memset(&release, 0, sizeof(release));
+    release.h.method = (char *)OGS_SBI_HTTP_METHOD_DELETE;
+    release.h.uri = message->http.location;
+    request = ogs_sbi_build_request(&release);
+    ogs_assert(request);
+    ogs_warn("The MBS session of the broadcast context [%s] is gone: it is released", message->http.location);
+    if (!smf_mbs_sbi_send(ogs_sbi_client_from_uri(message->http.location), request, false, NULL, 0))
+        ogs_error("Failed to send MBS Broadcast ContextRelease [%s]", message->http.location);
 }

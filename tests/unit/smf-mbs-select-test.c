@@ -216,6 +216,60 @@ static void test_amf_selection(void)
     forget_sent();
 }
 
+static void patch_area(const char *area)
+{
+    char body[512];
+
+    ogs_snprintf(body, sizeof(body), "[{\"op\":\"replace\",\"path\":\"/mbsServiceArea\",\"value\":%s}]", area);
+    CHECK(receive_request("PATCH", session_uri, body, OGS_SBI_CONTENT_PATCH_TYPE) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+}
+
+/* TS 23.247 V19.3.0 clause 7.3.3 step 2 and clause 7.3.2 step 3: the changes and the release that an AMF misses while it has not
+ * answered its ContextCreate reach it then */
+static void test_amf_that_answers_late(void)
+{
+    static const char all[] = SEARCH_RESULT(AMF("1", TAI("000001")) "," AMF("2", TAI("000002") "," TAI("000003")));
+    sent_request_t *request = NULL;
+    ogs_pfcp_node_t *node = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
+    int i;
+
+    /* it stays, and the area has got a TAI of another one; the MB-UPF is the same, .9 */
+    forget_sent();
+    node->sm.state = (ogs_fsm_handler_t)smf_pfcp_state_will_associate;
+    create_session("BROADCAST", BROADCAST_AREA(TAI("000001")));
+    amfs_found(all);
+    patch_area(AREA(TAI("000001") "," TAI("000002")));
+    CHECK(find_sent("POST", "/update") == NULL && !create_goes_to("2"));
+    amf_accepts("1", "14");
+    request = find_sent("POST", AMF_CONTEXTS("1") "/14/update");
+    CHECK(request && strstr(request->body, "000002"));
+    amfs_found(all);
+    CHECK(create_goes_to("2") && find_sent("DELETE", CONTEXTS) == NULL);
+
+    /* the other one is not needed when it answers */
+    patch_area(AREA(TAI("000001")));
+    CHECK(find_sent("DELETE", CONTEXTS) == NULL);
+    amf_accepts("2", "24");
+    CHECK(find_sent("DELETE", AMF_CONTEXTS("2") "/24") != NULL && find_sent("POST", AMF_CONTEXTS("2")) == NULL);
+    CHECK(find_sent("DELETE", AMF_CONTEXTS("1")) == NULL);
+    release_session();
+    node->sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
+
+    /* the MBS session is being released, or has been, when it answers */
+    for (i = 0; i < 2; i++) {
+        create_session("BROADCAST", BROADCAST_AREA(TAI("000001")));
+        amfs_found(all);
+        receive_request("DELETE", session_uri, NULL, NULL);
+        CHECK(find_sent("DELETE", CONTEXTS) == NULL);
+        if (i)
+            mb_upf_accept_all();
+        amf_accepts("1", "15");
+        CHECK(find_sent("DELETE", AMF_CONTEXTS("1") "/15") != NULL);
+        mb_upf_accept_all();
+        forget_sent();
+    }
+}
+
 /* A TAI that no AMF serves waits for one to register */
 static void test_amf_that_registers_later(void)
 {
@@ -243,6 +297,7 @@ int main(void)
 
     test_mb_upf_selection();
     test_amf_selection();
+    test_amf_that_answers_late();
     test_amf_that_registers_later();
 
     printf("smf-mbs-select: %d checks, %d failed\n", checks, failures);

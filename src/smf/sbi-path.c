@@ -1688,8 +1688,14 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
     ogs_list_for_each(&mbs_sess->amf_list, amf) {
         smf_namf_context_update_param_t param;
 
-        if (!amf->mbs_context_ref || amf->leaving)
+        if (amf->leaving)
             continue;
+        if (!amf->mbs_context_ref) {
+            /* it is told when it gives its reference (smf_mbs_sess_amf_known()) */
+            amf->area_changed |= service_area;
+            amf->n2_info_changed |= n2_info_changed;
+            continue;
+        }
 
         memset(&param, 0, sizeof(param));
         param.amf = amf;
