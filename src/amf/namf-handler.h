@@ -116,6 +116,8 @@ typedef struct amf_mbs_update_plan_s {
     /* n2MbsInfoChangeInd is present and false: the container has not changed, so only the NG-RAN nodes affected by
      * the change of the service area are contacted */
     bool n2_info_unchanged;
+    /* n2MbsInfoChangeInd is present and true: with a ranIdList, those nodes are modified and not set up */
+    bool n2_info_changed;
     /* the service area of the context before this update (the same object as the context's when the update carries
      * none) */
     const ogs_mbs_service_area_t *old_area;

@@ -1004,7 +1004,9 @@ static int update_broadcast_nodes(smf_mbs_sess_t *mbs_sess, const hit_node_t *no
             continue;
         named += param.num_ran_ids;
         param.amf = amf;
-        param.no_n2_info_change_ind = true;
+        /* the AMF modifies the session in the node with it, and sets it up without it */
+        param.no_n2_info_change_ind = !n3mb_path_failure;
+        param.n2_info_changed = n3mb_path_failure;
         param.ran_ids = ran_ids;
         param.n3mb_path_failure = n3mb_path_failure;
 

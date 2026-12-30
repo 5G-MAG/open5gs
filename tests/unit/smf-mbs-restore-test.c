@@ -552,6 +552,11 @@ static ogs_pfcp_tlv_update_far_t *update_far(void)
     return request ? &request->message->pfcp_session_modification_request.update_far[0] : &none;
 }
 
+static const ogs_pfcp_tlv_update_far_t *sent_far(int i)
+{
+    return &pfcp_sent[i].message->pfcp_session_modification_request.update_far[0];
+}
+
 /* TS 23.527 V19.5.0 clause 8.3.4 steps 2a, 6 and 7 */
 static void test_error_indication_multicast(void)
 {
@@ -599,11 +604,14 @@ static void test_error_indication_multicast(void)
     release_session(&session);
 }
 
+/* The transfer of a Setup or Modification Response, without a tunnel if \p teid is 0 */
 static ogs_pkbuf_t *setup_response(uint32_t teid)
 {
     NGAP_MBSSessionSetupOrModResponseTransfer_t transfer;
 
     memset(&transfer, 0, sizeof(transfer));
+    if (!teid)
+        return ogs_asn_encode(&asn_DEF_NGAP_MBSSessionSetupOrModResponseTransfer, &transfer);
     transfer.mBS_SessionTNLInfoNGRAN = CALLOC(1, sizeof(*transfer.mBS_SessionTNLInfoNGRAN));
     transfer.mBS_SessionTNLInfoNGRAN->present = NGAP_MBS_SessionTNLInfoNGRAN_PR_locationindependent;
     transfer.mBS_SessionTNLInfoNGRAN->choice.locationindependent = tunnel_to_asn(teid);
@@ -644,13 +652,35 @@ static void test_n3mb_failures_broadcast(void)
     CHECK(smf_mbs_node_report_path_failure(session.mb_upf, &peer) == 1);
     context = find_sent("POST", CONTEXTS "/c1/update");
     CHECK(is_for(context, "ranIdList", "12") && num_of_pfcp_sent == 0);
+    CHECK(context && strstr(context->body, "\"n2MbsInfoChangeInd\":true"));
+
+    /* step 6: “If a new DL F-TEID is received from the NG-RAN, the MB-SMF instructs the MB-UPF to start delivering MBS data
+     * towards the new DL F-TEID and to stop doing so towards the old DL F-TEID.” */
+    ogs_snprintf(body, sizeof(body), "{\"n2MbsSmInfoList\":[{\"ngapIeType\":\"MBS_SES_RSP\",\"ranId\":" RAN("1") ","
+            "\"ngapData\":{\"contentId\":\"ngap-sm\"}},{\"ngapIeType\":\"MBS_SES_RSP\",\"ranId\":" RAN("2") ","
+            "\"ngapData\":{\"contentId\":\"ngap-sm\"}}],\"operationStatus\":\"MBS_SESSION_UPDATE_COMPLETE\"}");
+    answer_sent_n2(context, OGS_SBI_HTTP_STATUS_OK, NULL, body, setup_response(0x12));
+    /* both nodes had the old one, which goes with the second answer */
+    CHECK(num_of_pfcp_sent == 2);
+    if (num_of_pfcp_sent != 2)
+        return;
+    CHECK(sent_far(0)->add_mbs_unicast_parameters[0].presence && !sent_far(0)->remove_mbs_unicast_parameters[0].presence);
+    CHECK(!sent_far(1)->add_mbs_unicast_parameters[0].presence && sent_far(1)->remove_mbs_unicast_parameters[0].presence);
+    mb_upf_accept_all();
     forget_sent();
 
-    error_indication(&session, 0x11, 9);
+    /* step 4: a node that takes the data from another 5GC gives none, and nothing changes */
+    CHECK(smf_mbs_node_report_path_failure(session.mb_upf, &peer) == 1);
+    answer_sent_n2(find_sent("POST", CONTEXTS "/c1/update"), OGS_SBI_HTTP_STATUS_OK, NULL, body, setup_response(0));
+    CHECK(num_of_pfcp_sent == 0);
+    forget_sent();
+
+    error_indication(&session, 0x12, 9);
     CHECK(update_far()->remove_mbs_unicast_parameters[0].presence);
     mb_upf_accept_all();
     context = find_sent("POST", CONTEXTS "/c1/update");
     CHECK(is_for(context, "ranIdList", "12") && num_of_sent == 1);
+    CHECK(context && !strstr(context->body, "n2MbsInfoChangeInd"));
     release_session(&session);
 }
 

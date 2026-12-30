@@ -2434,6 +2434,13 @@ static bool amf_gnb_takes_mbs_session(amf_gnb_t *gnb, amf_mbs_context_t *mbs_con
  * of the service area does not affect get nothing. With noNgapSignallingInd true (TS 29.518 V18.14.0 Table 6.5.6.2.5-1: "true: the AMF
  * may consider to not trigger a NGAP signaling message to any NG-RAN."; TS 23.527 V18.6.0 cl. 8.3.2.4 step 8: "The AMF
  * may consider to not trigger any NGAP signalling towards NG-RANs covering the MBS service area.") no node gets anything.
+ *
+ * [Implementation-defined] Jaime (UPV): a ranIdList is also the way of the restoration upon an N3mb path failure.
+ * TS 23.527 V19.5.0 clause 8.5: “sends a Namf_MBSBroadcast_ContextUpdate Request including the MBS Session ID, the NG-RAN ID of the NG-RAN affected by the N3mb path failure and a Broadcast Session Modification Request Transfer including an N3mb path failure indication.”
+ * No clause says how the AMF knows it from the one of clause 8.3.2.3, and it does not look for the indication in the container.
+ * TS 38.413 V19.4.0 clause 9.3.5.3: “This IE is transparent to the AMF.”
+ * n2MbsInfoChangeInd true tells it, as the container has the indication and the one of a restoration has nothing new. A listed
+ * node that holds no session gets a Setup Request all the same.
  */
 amf_mbs_update_action_e amf_namf_mbs_update_action(
         amf_mbs_context_t *mbs_context, amf_gnb_t *gnb, const amf_mbs_update_plan_t *plan)
@@ -2447,11 +2454,14 @@ amf_mbs_update_action_e amf_namf_mbs_update_action(
     if (plan->no_ngap_signalling || !gnb->state.ng_setup_success)
         return AMF_MBS_UPDATE_SKIP;
 
-    if (plan->ran_id_list)
-        return amf_namf_ran_id_list_has_gnb(plan->ran_id_list, gnb) ?
-            AMF_MBS_UPDATE_SETUP : AMF_MBS_UPDATE_SKIP;
-
     involved = amf_mbs_context_find_involved_gnb(mbs_context, gnb);
+
+    if (plan->ran_id_list) {
+        if (!amf_namf_ran_id_list_has_gnb(plan->ran_id_list, gnb))
+            return AMF_MBS_UPDATE_SKIP;
+        return plan->n2_info_changed && involved && amf_mbs_gnb_holds_session(involved) ?
+            AMF_MBS_UPDATE_MODIFY : AMF_MBS_UPDATE_SETUP;
+    }
 
     if (!amf_gnb_takes_mbs_session(gnb, mbs_context)) {
         // TS 23.247 V18.8.0 cl. 7.3.3 step 3: "the AMF may send ... MBS Session Resource Release to some other NG-RANs in
@@ -3834,12 +3844,13 @@ int amf_namf_handle_mbs_broadcast_context_update(
         goto cleanup;
     }
 
-    // ranIdList (O): the update is performed in those NG-RANs only, with a Broadcast Session Setup Request that
-    // carries the container of the request (TS 23.527 V18.6.0 cl. 8.3.2.3 step 6: "...ContextUpdate Request ...
+    // ranIdList (O): the update is performed in those NG-RANs only, with a Broadcast Session Setup or Modification Request
+    // (amf_namf_mbs_update_action()) that carries the container of the request (TS 23.527 V18.6.0 cl. 8.3.2.3 step 6: "...ContextUpdate Request ...
     // including the MBS Session Setup or Modification Request Transfer IE and the NG-RAN ID").
     plan.no_ngap_signalling =
         ContextUpdateReqData->is_no_ngap_signalling_ind && ContextUpdateReqData->no_ngap_signalling_ind;
     plan.n2_info_unchanged = ContextUpdateReqData->is_n2_mbs_info_change_ind && !ContextUpdateReqData->n2_mbs_info_change_ind;
+    plan.n2_info_changed = ContextUpdateReqData->is_n2_mbs_info_change_ind && ContextUpdateReqData->n2_mbs_info_change_ind;
 
     if (!plan.no_ngap_signalling && ContextUpdateReqData->ran_id_list && ContextUpdateReqData->ran_id_list->count > 0) {
         if (!n2mbssmbuf) {
@@ -3918,14 +3929,14 @@ int amf_namf_handle_mbs_broadcast_context_update(
     // answer stays apart from the answers to this one.
     operation = mbs_context->operation + 1;
 
-    if (!plan.ran_id_list)
+    if (!plan.ran_id_list || plan.n2_info_changed)
         n2msgreq = ngap_build_broadcast_session_modification_request(mbs_context, has_service_area, n2mbssmbuf);
 
         // As in ContextCreate: a request that cannot be built, or that no gNB accepts, is answered here, since
         // no NG-RAN response will ever complete the deferred one. No clause names the status for this;
         // UNSPECIFIED_NF_FAILURE is TS 29.500 Table 5.2.7.2-1's generic 500 cause. The context itself stays: an
         // update that failed does not end the session.
-    if (!n2msgreq && !plan.ran_id_list) {
+    if (!n2msgreq && (!plan.ran_id_list || plan.n2_info_changed)) {
         ogs_error("MBS Broadcast ContextUpdate: the Broadcast Session Modification Request could not be built");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
             recvmsg, "Internal Server Error",
@@ -4027,7 +4038,9 @@ int amf_namf_handle_mbs_broadcast_context_update(
     }
 
     amf_mbs_context_start_update(mbs_context, &area_undo, leaving > 0);
-    amf_mbs_update_accept(mbs_context, &area_undo, n2mbssmbuf, ContextUpdateReqData->notify_uri);
+    // What has changed for the listed NG-RANs only is not what another one is set up with later
+    amf_mbs_update_accept(mbs_context, &area_undo, plan.ran_id_list && plan.n2_info_changed ? NULL : n2mbssmbuf,
+            ContextUpdateReqData->notify_uri);
     mbs_context->operation = operation;
 
     if (ContextUpdateReqData->is_max_response_time)

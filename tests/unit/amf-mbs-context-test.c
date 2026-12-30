@@ -2632,6 +2632,50 @@ static void test_late_setup_response_is_not_the_answer_to_the_update(void)
     amf_gnb_remove(b);
 }
 
+/* TS 23.527 V19.5.0 clause 8.5: “Upon receipt of the Broadcast Session Modification Request with the N3mb path failure indication, the NG-RAN may switch to N3mb data delivery from another 5GC” */
+static void test_update_of_a_node_with_a_path_failure(void)
+{
+    static const char listed[] = "\"ranIdList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},"
+        "\"gNbId\":{\"bitLength\":22,\"gNBValue\":\"000100\"}}]";
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 1);
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+    amf_mbs_context_t *ctx;
+    char body[400];
+
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(b, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED);
+
+    /* the container says something new to the node: it is modified, and its answer goes to the MB-SMF */
+    num_bc_sent = 0;
+    bc_container = "\x05\x02\x03\x04";
+    snprintf(body, sizeof(body), "%s,\"n2MbsInfoChangeInd\":true", listed);
+    CHECK(bc_request(1, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE, body) == 0);
+    CHECK(num_bc_sent == 1 && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionModification) &&
+            bc_sent[0].container == 5);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_OK &&
+            strcmp(bc_reply[1].operation_status, "MBS_SESSION_UPDATE_COMPLETE") == 0);
+    /* another one is not set up with it later */
+    ctx = amf_mbs_context_find_by_tmgi(&tmgi);
+    CHECK(ctx && ctx->n2_mbs_sm_request && *(uint8_t *)ctx->n2_mbs_sm_request->data == 1);
+    bc_container = "\x01\x02\x03\x04";
+
+    /* TS 23.527 V19.5.0 clause 8.3.2.3: “The AMF sends the N2 MBS Session Setup Request message to the NG-RAN node(s)” */
+    num_bc_sent = 0;
+    CHECK(bc_request(2, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE, listed) == 0);
+    CHECK(num_bc_sent == 1 && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionSetup));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_OK);
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
 /* TS 29.518 V19.8.0 clause 5.6.2.3: "The 200 OK response may contain one or more N2 MBS Session Management containers, if
  * such information (e.g. MBS Session Setup or Modification Response Transfer IE, MBS Session Setup or Modification Failure
  * Transfer IE or MBS Session Release Response Transfer IE in TS 38.413 [12]) needs to be transferred to the MB-SMF." The
@@ -4171,6 +4215,7 @@ int main(void)
     test_area_without_tai_list();
     test_late_setup_response_is_not_the_answer_to_the_update();
     test_context_update_is_answered_by_the_first_success();
+    test_update_of_a_node_with_a_path_failure();
     test_refused_update_does_not_release_the_node_that_leaves();
     test_update_that_every_node_refuses_changes_nothing();
     test_request_is_answered_when_its_response_time_ends();
