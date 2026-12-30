@@ -774,6 +774,14 @@ amf_mbsr_relocation_unit_exe = executable('amf-mbsr-relocation',
 
 test('amf-mbsr-relocation', amf_mbsr_relocation_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_mbsr_reroute_unit_exe = executable('amf-mbsr-reroute',
+    sources : files('amf-mbsr-reroute-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-mbsr-reroute', amf_mbsr_reroute_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_additional_uli_unit_exe = executable('amf-additional-uli',
     sources : files('amf-additional-uli-test.c'),
     include_directories : include_directories('../../src/amf'),
