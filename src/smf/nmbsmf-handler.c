@@ -2426,7 +2426,8 @@ static bool send_shared_delivery_answer(ogs_sbi_stream_t *stream, ogs_sbi_messag
         ogs_error("ContextUpdate: could not build MBS Distribution Setup Response Transfer");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
                 message, "Internal Server Error",
-                "Requested ContextUpdate failed, could not build the N2 SM information", NULL);
+                "Requested ContextUpdate failed, could not build the N2 SM information",
+                NMBSMF_MBSSESSION_SYSTEM_FAILURE);
         return false;
     }
     sendmsg.part[sendmsg.num_of_part].content_id = (char *) OGS_SBI_CONTENT_NGAP_SM_ID;
@@ -2483,7 +2484,8 @@ static void answer_tunnel_setup(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *t
         ogs_sbi_server_send_error(stream, error, NULL,
                 error == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT ? "Gateway Timeout" :
                 error == OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE ? "Service Unavailable" : "Internal Server Error",
-                "Requested ContextUpdate failed, the MB-UPF did not take the DL tunnel", NULL);
+                "Requested ContextUpdate failed, the MB-UPF did not take the DL tunnel",
+                error == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR ? NMBSMF_MBSSESSION_SYSTEM_FAILURE : NULL);
     else if (tunnel->n19mb)
         send_no_content(stream);
     else

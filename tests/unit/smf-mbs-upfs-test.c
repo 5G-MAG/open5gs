@@ -547,6 +547,18 @@ static int distribution_setup(const char *amf_id, const char *ran, uint32_t teid
     return receive_request_n2("POST", UPDATE, body, n2);
 }
 
+static bool transfer_fails = false;
+
+ogs_pkbuf_t *__real_ngap_build_distribution_setup_response_transfer(
+        smf_mbs_upf_t *upf, bool unicast, const ogs_mbs_service_area_t *node_tais);
+ogs_pkbuf_t *__wrap_ngap_build_distribution_setup_response_transfer(
+        smf_mbs_upf_t *upf, bool unicast, const ogs_mbs_service_area_t *node_tais);
+ogs_pkbuf_t *__wrap_ngap_build_distribution_setup_response_transfer(
+        smf_mbs_upf_t *upf, bool unicast, const ogs_mbs_service_area_t *node_tais)
+{
+    return transfer_fails ? NULL : __real_ngap_build_distribution_setup_response_transfer(upf, unicast, node_tais);
+}
+
 /* The TEID of the multicast transport in the answer to the Distribution Setup, 0 for none */
 static uint32_t c_teid_of_answer(void)
 {
@@ -720,6 +732,29 @@ static void test_node_that_the_amf_does_not_reach(void)
 
         CHECK(removed->presence && id_of(&removed->mbs_unicast_parameters_id) == id);
     }
+    mb_upf_accepts_all();
+    release_session();
+}
+
+/* TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected due to generic error condition in the NF.” */
+static void test_context_update_that_fails(void)
+{
+    cJSON *problem = NULL;
+
+    create_session("MULTICAST", AREA(TAI("1")));
+    CHECK(distribution_setup(AMF_ID("1"), RAN("000001"), 0x11) == 0);
+    upf_answers(MODIFICATION(7), OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE);
+    forget_pfcp_sent();
+    problem = answer_json();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR && jstr_is(problem, "cause", "SYSTEM_FAILURE"));
+    cJSON_Delete(problem);
+
+    transfer_fails = true;
+    CHECK(distribution_setup(AMF_ID("1"), RAN("000001"), 0) == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    transfer_fails = false;
+    problem = answer_json();
+    CHECK(jstr_is(problem, "cause", "SYSTEM_FAILURE"));
+    cJSON_Delete(problem);
     mb_upf_accepts_all();
     release_session();
 }
@@ -1618,6 +1653,7 @@ int main(void)
     test_multicast_transport_of_each_amf();
     test_deactivation_before_the_release();
     test_node_that_the_amf_does_not_reach();
+    test_context_update_that_fails();
     test_node_that_two_amfs_write_in_other_letters();
     test_mb_upf_that_does_not_answer();
     test_same_tunnel_that_one_leaves();

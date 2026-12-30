@@ -304,6 +304,7 @@ smf_mbs_upfs_unit_exe = executable('smf-mbs-upfs',
     sources : files('smf-mbs-upfs-test.c'),
     include_directories : include_directories('../../src/smf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ngap_build_distribution_setup_response_transfer'],
     dependencies : libsmf_dep)
 
 test('smf-mbs-upfs', smf_mbs_upfs_unit_exe, is_parallel : false, suite: 'unit')
