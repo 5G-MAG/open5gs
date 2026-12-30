@@ -1043,7 +1043,10 @@ bool smf_nsmf_handle_update_sm_context(
                 smf_sbi_send_sm_context_updated_data_ho_state(
                         sess, stream, OpenAPI_ho_state_CANCELLED);
             }
+            /* what waited for the end of the handover */
             smf_mbs_send_removals(sess);
+            smf_mbs_send_area_session_changes(sess);
+            smf_mbs_individual_update(sess);
 
         } else {
             char *strerror = ogs_msprintf("[%s:%d] Invalid hoState [%d]",

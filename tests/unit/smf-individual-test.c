@@ -3252,6 +3252,35 @@ static void test_local_mbs_session_follows_the_area_of_interest(void)
     end();
 }
 
+/* The UE goes out of the area while a handover is prepared: the source hears of it when the handover is cancelled */
+static void test_ue_goes_out_during_a_cancelled_handover(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session_in(SERVICE_ID, area_of(CELL_1), false);
+    const char *in[] = { "IN_AREA" };
+    uint8_t qfi[2];
+    int correlation_id;
+
+    located(sess, CELL_1);
+    joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+    correlation_id = evts.state;
+    amf_answers_subscription(sess, correlation_id, in, 1, NULL);
+    sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_operational;
+    ogs_pkbuf_free(ngap_build_pdu_session_resource_setup_request_transfer(sess));
+    handover_prepared(sess, WITH_MBS, "127.0.0.22", NULL, 0);
+    forget_messages();
+    amf_notifies(correlation_id, REPORT(1, "OUT_OF_AREA"));
+    CHECK(n1n2.count == 0 && num_of_n4 == 0 && has_rules(sess));
+
+    amf_updates(sess, 0, OpenAPI_ho_state_CANCELLED);
+    CHECK(n1n2.count == 1 && read_n2_modify(n1n2.n2).released.num == 2);
+    CHECK(rules_sent(sess).num_of_remove == 2 && !has_rules(sess));
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, NO_MORE_TUNNEL, 0);
+
+    remove_pdu_session(sess);
+    end();
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.4.2.1: “The SMF supplies all MBS service areas of the location dependent MBS session as Area Of Interest.”
  * The UE goes to another part: the UPF gets the data of that part, and the NG-RAN its Area Session ID. */
 static void test_location_dependent_mbs_session_changes_part(void)
@@ -4279,6 +4308,7 @@ int main(void)
     test_mbs_assistance_information();
     test_mbs_assistance_information_that_comes_after_the_join();
     test_local_mbs_session_follows_the_area_of_interest();
+    test_ue_goes_out_during_a_cancelled_handover();
     test_location_dependent_mbs_session_changes_part();
     test_grace_period_out_of_the_area();
     test_update_of_the_mbs_service_area();
