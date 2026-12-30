@@ -211,6 +211,24 @@ typedef struct ogs_sbi_nf_instance_s {
     int num_of_allowed_nssai;
     ogs_s_nssai_t allowed_nssai[OGS_MAX_NUM_OF_SLICE];
 
+    /*
+     * The S-NSSAIs that the NF supports per PLMN (NFProfile.perPlmnSnssaiList, which overrides sNssais), the PLMNs and the NF
+     * domains (patterns) that are allowed to access the NF instance (NFProfile.allowedPlmns and allowedNfDomains), and the
+     * time of the planned shutdown of an NF instance that is UNDISCOVERABLE (NFProfile.shutdownTime).
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2.
+     */
+    int num_of_per_plmn_snssai;
+    ogs_sbi_plmn_snssai_t per_plmn_snssai[OGS_MAX_NUM_OF_PLMN];
+
+    int num_of_allowed_plmn;
+    ogs_plmn_id_t allowed_plmn[OGS_MAX_NUM_OF_PLMN];
+
+#define OGS_SBI_MAX_NUM_OF_NF_DOMAIN 8
+    int num_of_allowed_nf_domain;
+    char *allowed_nf_domain[OGS_SBI_MAX_NUM_OF_NF_DOMAIN];
+
+    char *shutdown_time;
+
 #define OGS_SBI_DEFAULT_PRIORITY 0
 #define OGS_SBI_DEFAULT_CAPACITY 100
 #define OGS_SBI_DEFAULT_LOAD 0
@@ -857,6 +875,34 @@ bool ogs_sbi_discovery_option_service_names_is_matched(
         ogs_sbi_nf_instance_t *nf_instance,
         OpenAPI_nf_type_e requester_nf_type,
         ogs_sbi_discovery_option_t *discovery_option);
+/*
+ * The NF instance can be discovered: its nfStatus is not SUSPENDED and not UNDISCOVERABLE.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.3.7.
+ */
+bool ogs_sbi_nf_instance_is_discoverable(ogs_sbi_nf_instance_t *nf_instance);
+/*
+ * The S-NSSAI \p s_nssai is one that the NF of \p nf_instance supports in the PLMN \p plmn_id (any PLMN when it is NULL): in the
+ * perPlmnSnssaiList of the profile when it has one, else in its sNssais; an NF that gave neither supports any S-NSSAI. An S-NSSAI
+ * matches when the SST and the SD are both the same, an absent SD is not the same as an SD that is present.
+ * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.1.6.2.2 and 6.2.3.2.3.1.
+ */
+bool ogs_sbi_nf_instance_serves_s_nssai(
+        ogs_sbi_nf_instance_t *nf_instance, const ogs_s_nssai_t *s_nssai, const ogs_plmn_id_t *plmn_id);
+/* At least one of the snssais of the query is served (in one of the target-plmn-list when it has one) */
+bool ogs_sbi_discovery_option_snssais_is_matched(
+        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_discovery_option_t *discovery_option);
+/* At least one of the S-NSSAIs of plmn-specific-snssai-list is served in the PLMN it is given for */
+bool ogs_sbi_discovery_option_plmn_specific_snssai_list_is_matched(
+        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_discovery_option_t *discovery_option);
+/*
+ * The NF of \p nf_instance allows the requester of the query to discover it: the NF domain of the requester against allowedNfDomains,
+ * the PLMN of the requester against allowedPlmns, the S-NSSAIs of the requester against allowedNssais. A requester that did not
+ * give what a parameter of the profile needs gets only the NFs that do not have the parameter.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1, NOTE 12.
+ */
+bool ogs_sbi_discovery_option_requester_is_authorized(
+        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_discovery_option_t *discovery_option);
+
 bool ogs_sbi_discovery_option_requester_plmn_list_is_matched(
         ogs_sbi_nf_instance_t *nf_instance,
         ogs_sbi_discovery_option_t *discovery_option);

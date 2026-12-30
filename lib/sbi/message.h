@@ -396,6 +396,15 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_TARGET_PLMN_LIST
 #define OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_PLMN_LIST  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_REQUESTER_PLMN_LIST
+#define OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_NF_INSTANCE_FQDN  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_REQUESTER_NF_INSTANCE_FQDN
+#define OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_SNSSAIS  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_REQUESTER_SNSSAIS
+#define OGS_SBI_CUSTOM_DISCOVERY_PLMN_SPECIFIC_SNSSAI_LIST  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PLMN_SPECIFIC_SNSSAI_LIST
+#define OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_PLMN_SPECIFIC_SNSSAI_LIST  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON \
+        OGS_SBI_PARAM_REQUESTER_PLMN_SPECIFIC_SNSSAI_LIST
 #define OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_FEATURES  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_REQUESTER_FEATURES
 #define OGS_SBI_CUSTOM_DISCOVERY_GUAMI  \
@@ -466,6 +475,11 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_SERVICE_NAMES                 "service-names"
 #define OGS_SBI_PARAM_TARGET_PLMN_LIST              "target-plmn-list"
 #define OGS_SBI_PARAM_REQUESTER_PLMN_LIST           "requester-plmn-list"
+#define OGS_SBI_PARAM_REQUESTER_NF_INSTANCE_FQDN   "requester-nf-instance-fqdn"
+#define OGS_SBI_PARAM_REQUESTER_SNSSAIS             "requester-snssais"
+#define OGS_SBI_PARAM_PLMN_SPECIFIC_SNSSAI_LIST     "plmn-specific-snssai-list"
+#define OGS_SBI_PARAM_REQUESTER_PLMN_SPECIFIC_SNSSAI_LIST \
+    "requester-plmn-specific-snssai-list"
 #define OGS_SBI_PARAM_REQUESTER_FEATURES            "requester-features"
 
 #define OGS_SBI_PARAM_NF_ID                         "nf-id"
@@ -620,6 +634,13 @@ typedef struct ogs_sbi_part_s {
     ogs_pkbuf_t *pkbuf;
 } ogs_sbi_part_t;
 
+/* The S-NSSAIs of a PLMN (TS 29.571 PlmnSnssai: plmnId and sNssaiList), as the per PLMN lists of the NF profile and of the query keep them */
+typedef struct ogs_sbi_plmn_snssai_s {
+    ogs_plmn_id_t plmn_id;
+    int num_of_s_nssai;
+    ogs_s_nssai_t s_nssai[OGS_MAX_NUM_OF_SLICE];
+} ogs_sbi_plmn_snssai_t;
+
 typedef struct ogs_sbi_discovery_option_s {
     char *target_nf_instance_id;
     char *requester_nf_instance_id;
@@ -668,6 +689,21 @@ typedef struct ogs_sbi_discovery_option_s {
     ogs_plmn_id_t requester_plmn_list[OGS_MAX_NUM_OF_PLMN];
 
     char *hnrf_uri;
+
+    /*
+     * The information of the requester that the NRF validates the authorization parameters of the NF profiles with: its FQDN
+     * (requester-nf-instance-fqdn), its S-NSSAIs (requester-snssais) and the S-NSSAIs it supports per PLMN
+     * (requester-plmn-specific-snssai-list); and the S-NSSAIs that the NF discovered has to support per PLMN
+     * (plmn-specific-snssai-list).
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+     */
+    char *requester_nf_instance_fqdn;
+    int num_of_requester_snssais;
+    ogs_s_nssai_t requester_snssais[OGS_MAX_NUM_OF_SLICE];
+    int num_of_requester_plmn_specific_snssai_list;
+    ogs_sbi_plmn_snssai_t requester_plmn_specific_snssai_list[OGS_MAX_NUM_OF_PLMN];
+    int num_of_plmn_specific_snssai_list;
+    ogs_sbi_plmn_snssai_t plmn_specific_snssai_list[OGS_MAX_NUM_OF_PLMN];
 
     uint64_t requester_features;
 
@@ -1082,6 +1118,16 @@ int ogs_sbi_discovery_option_parse_service_names(
 
 void ogs_sbi_discovery_option_add_snssais(
         ogs_sbi_discovery_option_t *discovery_option, ogs_s_nssai_t *s_nssai);
+/*
+ * The S-NSSAIs of a query parameter as the text of a JSON array of ExtSnssai (requester-snssais), and the S-NSSAIs per PLMN as
+ * the text of a JSON array of PlmnSnssai (plmn-specific-snssai-list and requester-plmn-specific-snssai-list). The parse functions
+ * give the number of entries, or -1 when the text is not what the type says.
+ */
+char *ogs_sbi_discovery_option_build_snssai_array(const ogs_s_nssai_t *s_nssai, int num_of_s_nssai);
+int ogs_sbi_discovery_option_parse_snssai_array(ogs_s_nssai_t *s_nssai, int max, const char *text);
+char *ogs_sbi_discovery_option_build_plmn_snssai_list(const ogs_sbi_plmn_snssai_t *list, int num);
+int ogs_sbi_discovery_option_parse_plmn_snssai_list(ogs_sbi_plmn_snssai_t *list, int max, const char *text);
+
 char *ogs_sbi_discovery_option_build_snssais(
         ogs_sbi_discovery_option_t *discovery_option);
 int ogs_sbi_discovery_option_parse_snssais(
@@ -1172,6 +1218,20 @@ char *ogs_sbi_discovery_option_build_plmn_list(
         ogs_plmn_id_t *plmn_list, int num_of_plmn_list);
 int ogs_sbi_discovery_option_parse_plmn_list(
         ogs_plmn_id_t *plmn_list, char *v);
+
+/*
+ * The information of the requester and the per PLMN S-NSSAIs of the query (requester-nf-instance-fqdn, requester-snssais,
+ * plmn-specific-snssai-list, requester-plmn-specific-snssai-list). The S-NSSAI of the two per PLMN lists is added to the entry
+ * of the PLMN, which is created when it is not in the list yet.
+ */
+void ogs_sbi_discovery_option_set_requester_nf_instance_fqdn(
+        ogs_sbi_discovery_option_t *discovery_option, const char *fqdn);
+void ogs_sbi_discovery_option_add_requester_snssais(
+        ogs_sbi_discovery_option_t *discovery_option, const ogs_s_nssai_t *s_nssai);
+void ogs_sbi_discovery_option_add_plmn_specific_snssai_list(
+        ogs_sbi_discovery_option_t *discovery_option, const ogs_plmn_id_t *plmn_id, const ogs_s_nssai_t *s_nssai);
+void ogs_sbi_discovery_option_add_requester_plmn_specific_snssai_list(
+        ogs_sbi_discovery_option_t *discovery_option, const ogs_plmn_id_t *plmn_id, const ogs_s_nssai_t *s_nssai);
 
 void ogs_sbi_discovery_option_set_hnrf_uri(
         ogs_sbi_discovery_option_t *discovery_option, char *hnrf_uri);

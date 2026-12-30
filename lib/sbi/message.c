@@ -1134,6 +1134,40 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
                                 &discovery_option->requester_plmn_list[0]));
             }
         }
+        if (discovery_option->requester_nf_instance_fqdn)
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_REQUESTER_NF_INSTANCE_FQDN,
+                    discovery_option->requester_nf_instance_fqdn);
+        if (discovery_option->num_of_requester_snssais) {
+            char *v = ogs_sbi_discovery_option_build_snssai_array(
+                    discovery_option->requester_snssais, discovery_option->num_of_requester_snssais);
+
+            ogs_expect(v);
+            if (v) {
+                ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_REQUESTER_SNSSAIS, v);
+                ogs_free(v);
+            }
+        }
+        if (discovery_option->num_of_plmn_specific_snssai_list) {
+            char *v = ogs_sbi_discovery_option_build_plmn_snssai_list(
+                    discovery_option->plmn_specific_snssai_list, discovery_option->num_of_plmn_specific_snssai_list);
+
+            ogs_expect(v);
+            if (v) {
+                ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PLMN_SPECIFIC_SNSSAI_LIST, v);
+                ogs_free(v);
+            }
+        }
+        if (discovery_option->num_of_requester_plmn_specific_snssai_list) {
+            char *v = ogs_sbi_discovery_option_build_plmn_snssai_list(
+                    discovery_option->requester_plmn_specific_snssai_list,
+                    discovery_option->num_of_requester_plmn_specific_snssai_list);
+
+            ogs_expect(v);
+            if (v) {
+                ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_REQUESTER_PLMN_SPECIFIC_SNSSAI_LIST, v);
+                ogs_free(v);
+            }
+        }
         if (discovery_option->hnrf_uri) {
             ogs_sbi_header_set(request->http.params,
                     OGS_SBI_PARAM_HNRF_URI, discovery_option->hnrf_uri);
@@ -1875,6 +1909,50 @@ int ogs_sbi_parse_request(
             char *v = ogs_hash_this_val(hi);
             if (v) {
                 ogs_sbi_discovery_option_set_hnrf_uri(discovery_option, v);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_REQUESTER_NF_INSTANCE_FQDN)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                if (discovery_option->requester_nf_instance_fqdn)
+                    ogs_free(discovery_option->requester_nf_instance_fqdn);
+                discovery_option->requester_nf_instance_fqdn = ogs_strdup(v);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_REQUESTER_SNSSAIS)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                int n = ogs_sbi_discovery_option_parse_snssai_array(
+                        discovery_option->requester_snssais, OGS_MAX_NUM_OF_SLICE, v);
+                if (n < 0) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option->num_of_requester_snssais = n;
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PLMN_SPECIFIC_SNSSAI_LIST)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                int n = ogs_sbi_discovery_option_parse_plmn_snssai_list(
+                        discovery_option->plmn_specific_snssai_list, OGS_MAX_NUM_OF_PLMN, v);
+                if (n < 0) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option->num_of_plmn_specific_snssai_list = n;
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_REQUESTER_PLMN_SPECIFIC_SNSSAI_LIST)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                int n = ogs_sbi_discovery_option_parse_plmn_snssai_list(
+                        discovery_option->requester_plmn_specific_snssai_list, OGS_MAX_NUM_OF_PLMN, v);
+                if (n < 0) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option->num_of_requester_plmn_specific_snssai_list = n;
                 discovery_option_presence = true;
             }
         } else if (!strcmp(ogs_hash_this_key(hi),
@@ -5712,6 +5790,8 @@ void ogs_sbi_discovery_option_free(
 
     if (discovery_option->hnrf_uri)
         ogs_free(discovery_option->hnrf_uri);
+    if (discovery_option->requester_nf_instance_fqdn)
+        ogs_free(discovery_option->requester_nf_instance_fqdn);
 
     if (discovery_option->required_pfcp_features)
         ogs_free(discovery_option->required_pfcp_features);
@@ -6825,6 +6905,70 @@ void ogs_sbi_discovery_option_add_requester_plmn_list(
     discovery_option->num_of_requester_plmn_list++;
 }
 
+void ogs_sbi_discovery_option_set_requester_nf_instance_fqdn(
+        ogs_sbi_discovery_option_t *discovery_option, const char *fqdn)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(fqdn);
+
+    if (discovery_option->requester_nf_instance_fqdn)
+        ogs_free(discovery_option->requester_nf_instance_fqdn);
+    discovery_option->requester_nf_instance_fqdn = ogs_strdup(fqdn);
+    ogs_assert(discovery_option->requester_nf_instance_fqdn);
+}
+
+void ogs_sbi_discovery_option_add_requester_snssais(
+        ogs_sbi_discovery_option_t *discovery_option, const ogs_s_nssai_t *s_nssai)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(s_nssai);
+    ogs_assert(discovery_option->num_of_requester_snssais < OGS_MAX_NUM_OF_SLICE);
+
+    memcpy(&discovery_option->requester_snssais[discovery_option->num_of_requester_snssais++], s_nssai, sizeof(*s_nssai));
+}
+
+static void plmn_snssai_list_add(ogs_sbi_plmn_snssai_t *list, int *num, const ogs_plmn_id_t *plmn_id, const ogs_s_nssai_t *s_nssai)
+{
+    ogs_sbi_plmn_snssai_t *entry = NULL;
+    int i;
+
+    ogs_assert(list);
+    ogs_assert(num);
+    ogs_assert(plmn_id);
+    ogs_assert(s_nssai);
+
+    for (i = 0; i < *num; i++) {
+        if (memcmp(&list[i].plmn_id, plmn_id, OGS_PLMN_ID_LEN) == 0) {
+            entry = &list[i];
+            break;
+        }
+    }
+    if (!entry) {
+        ogs_assert(*num < OGS_MAX_NUM_OF_PLMN);
+        entry = &list[(*num)++];
+        memset(entry, 0, sizeof(*entry));
+        memcpy(&entry->plmn_id, plmn_id, OGS_PLMN_ID_LEN);
+    }
+    ogs_assert(entry->num_of_s_nssai < OGS_MAX_NUM_OF_SLICE);
+    memcpy(&entry->s_nssai[entry->num_of_s_nssai++], s_nssai, sizeof(*s_nssai));
+}
+
+void ogs_sbi_discovery_option_add_plmn_specific_snssai_list(
+        ogs_sbi_discovery_option_t *discovery_option, const ogs_plmn_id_t *plmn_id, const ogs_s_nssai_t *s_nssai)
+{
+    ogs_assert(discovery_option);
+    plmn_snssai_list_add(discovery_option->plmn_specific_snssai_list,
+            &discovery_option->num_of_plmn_specific_snssai_list, plmn_id, s_nssai);
+}
+
+void ogs_sbi_discovery_option_add_requester_plmn_specific_snssai_list(
+        ogs_sbi_discovery_option_t *discovery_option, const ogs_plmn_id_t *plmn_id, const ogs_s_nssai_t *s_nssai)
+{
+    ogs_assert(discovery_option);
+    plmn_snssai_list_add(discovery_option->requester_plmn_specific_snssai_list,
+            &discovery_option->num_of_requester_plmn_specific_snssai_list, plmn_id, s_nssai);
+}
+
 char *ogs_sbi_discovery_option_build_plmn_list(
         ogs_plmn_id_t *plmn_list, int num_of_plmn_list)
 {
@@ -6918,6 +7062,163 @@ cleanup:
     cJSON_Delete(item);
 
     return num_of_plmn_list;
+}
+
+/* The ExtSnssai of an S-NSSAI */
+static cJSON *ext_snssai_to_json(const ogs_s_nssai_t *s_nssai)
+{
+    OpenAPI_ext_snssai_t *ExtSnssai = OpenAPI_ext_snssai_create(
+            s_nssai->sst, ogs_s_nssai_sd_to_string(s_nssai->sd), NULL, false, 0);
+    cJSON *json = NULL;
+
+    ogs_assert(ExtSnssai);
+    json = OpenAPI_ext_snssai_convertToJSON(ExtSnssai);
+    OpenAPI_ext_snssai_free(ExtSnssai);
+    return json;
+}
+
+/* The S-NSSAI of an ExtSnssai (the SST, and the SD that is absent when the ExtSnssai has none), false when it is none */
+static bool ext_snssai_from_json(ogs_s_nssai_t *s_nssai, cJSON *json)
+{
+    OpenAPI_ext_snssai_t *ExtSnssai = NULL;
+
+    if (!cJSON_IsObject(json))
+        return false;
+    ExtSnssai = OpenAPI_ext_snssai_parseFromJSON(json);
+    if (!ExtSnssai)
+        return false;
+    s_nssai->sst = ExtSnssai->sst;
+    s_nssai->sd = ogs_s_nssai_sd_from_string(ExtSnssai->sd);
+    OpenAPI_ext_snssai_free(ExtSnssai);
+    return true;
+}
+
+char *ogs_sbi_discovery_option_build_snssai_array(const ogs_s_nssai_t *s_nssai, int num_of_s_nssai)
+{
+    cJSON *array = cJSON_CreateArray();
+    char *v = NULL;
+    int i;
+
+    ogs_assert(s_nssai);
+    ogs_assert(array);
+    for (i = 0; i < num_of_s_nssai; i++)
+        cJSON_AddItemToArray(array, ext_snssai_to_json(&s_nssai[i]));
+    v = cJSON_PrintUnformatted(array);
+    cJSON_Delete(array);
+    return v;
+}
+
+int ogs_sbi_discovery_option_parse_snssai_array(ogs_s_nssai_t *s_nssai, int max, const char *text)
+{
+    cJSON *array = NULL, *item = NULL;
+    char *v = NULL;
+    int n = 0;
+
+    ogs_assert(s_nssai);
+    ogs_assert(text);
+
+    v = ogs_sbi_url_decode(text);
+    if (!v)
+        return -1;
+    array = cJSON_Parse(v);
+    ogs_free(v);
+    if (!array || !cJSON_IsArray(array)) {
+        ogs_error("Not a JSON array of S-NSSAIs [%s]", text);
+        if (array)
+            cJSON_Delete(array);
+        return -1;
+    }
+    cJSON_ArrayForEach(item, array) {
+        if (n >= max || !ext_snssai_from_json(&s_nssai[n], item)) {
+            ogs_error("Invalid S-NSSAI in [%s]", text);
+            cJSON_Delete(array);
+            return -1;
+        }
+        n++;
+    }
+    cJSON_Delete(array);
+    return n;
+}
+
+char *ogs_sbi_discovery_option_build_plmn_snssai_list(const ogs_sbi_plmn_snssai_t *list, int num)
+{
+    cJSON *array = cJSON_CreateArray();
+    char *v = NULL;
+    int i, j;
+
+    ogs_assert(list);
+    ogs_assert(array);
+    for (i = 0; i < num; i++) {
+        OpenAPI_plmn_id_t *PlmnId = ogs_sbi_build_plmn_id((ogs_plmn_id_t *)&list[i].plmn_id);
+        cJSON *item = cJSON_CreateObject(), *plmn = NULL, *snssais = cJSON_CreateArray();
+
+        ogs_assert(PlmnId);
+        ogs_assert(item);
+        ogs_assert(snssais);
+        plmn = OpenAPI_plmn_id_convertToJSON(PlmnId);
+        ogs_sbi_free_plmn_id(PlmnId);
+        ogs_assert(plmn);
+        cJSON_AddItemToObject(item, "plmnId", plmn);
+        for (j = 0; j < list[i].num_of_s_nssai; j++)
+            cJSON_AddItemToArray(snssais, ext_snssai_to_json(&list[i].s_nssai[j]));
+        cJSON_AddItemToObject(item, "sNssaiList", snssais);
+        cJSON_AddItemToArray(array, item);
+    }
+    v = cJSON_PrintUnformatted(array);
+    cJSON_Delete(array);
+    return v;
+}
+
+int ogs_sbi_discovery_option_parse_plmn_snssai_list(ogs_sbi_plmn_snssai_t *list, int max, const char *text)
+{
+    cJSON *array = NULL, *item = NULL;
+    char *v = NULL;
+    int n = 0;
+
+    ogs_assert(list);
+    ogs_assert(text);
+
+    v = ogs_sbi_url_decode(text);
+    if (!v)
+        return -1;
+    array = cJSON_Parse(v);
+    ogs_free(v);
+    if (!array || !cJSON_IsArray(array)) {
+        ogs_error("Not a JSON array of PlmnSnssai [%s]", text);
+        if (array)
+            cJSON_Delete(array);
+        return -1;
+    }
+    cJSON_ArrayForEach(item, array) {
+        cJSON *plmn = cJSON_IsObject(item) ? cJSON_GetObjectItemCaseSensitive(item, "plmnId") : NULL;
+        cJSON *snssais = cJSON_IsObject(item) ? cJSON_GetObjectItemCaseSensitive(item, "sNssaiList") : NULL;
+        cJSON *one = NULL;
+        OpenAPI_plmn_id_t *PlmnId = plmn ? OpenAPI_plmn_id_parseFromJSON(plmn) : NULL;
+
+        /* plmnId and sNssaiList are mandatory (TS 29.571 PlmnSnssai) */
+        if (n >= max || !PlmnId || !cJSON_IsArray(snssais)) {
+            ogs_error("Invalid PlmnSnssai in [%s]", text);
+            if (PlmnId)
+                ogs_sbi_free_plmn_id(PlmnId);
+            cJSON_Delete(array);
+            return -1;
+        }
+        memset(&list[n], 0, sizeof(list[n]));
+        ogs_sbi_parse_plmn_id(&list[n].plmn_id, PlmnId);
+        ogs_sbi_free_plmn_id(PlmnId);
+        cJSON_ArrayForEach(one, snssais) {
+            if (list[n].num_of_s_nssai >= OGS_MAX_NUM_OF_SLICE ||
+                    !ext_snssai_from_json(&list[n].s_nssai[list[n].num_of_s_nssai], one)) {
+                ogs_error("Invalid S-NSSAI in PlmnSnssai [%s]", text);
+                cJSON_Delete(array);
+                return -1;
+            }
+            list[n].num_of_s_nssai++;
+        }
+        n++;
+    }
+    cJSON_Delete(array);
+    return n;
 }
 
 void ogs_sbi_discovery_option_set_hnrf_uri(

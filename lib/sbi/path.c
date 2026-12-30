@@ -1343,6 +1343,49 @@ static void build_default_discovery_parameter(
                                 &discovery_option->requester_plmn_list[0]));
             }
         }
+
+        /* the information of the requester and the S-NSSAIs per PLMN, in the 3gpp-Sbi-Discovery headers as the query has them */
+        if (discovery_option->requester_nf_instance_fqdn)
+            ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_NF_INSTANCE_FQDN,
+                    discovery_option->requester_nf_instance_fqdn);
+        if (discovery_option->num_of_requester_snssais) {
+            char *v = ogs_sbi_discovery_option_build_snssai_array(
+                    discovery_option->requester_snssais, discovery_option->num_of_requester_snssais);
+            char *encoded = v ? ogs_sbi_url_encode(v) : NULL;
+
+            if (encoded)
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_SNSSAIS, encoded);
+            if (encoded)
+                ogs_free(encoded);
+            if (v)
+                ogs_free(v);
+        }
+        if (discovery_option->num_of_plmn_specific_snssai_list) {
+            char *v = ogs_sbi_discovery_option_build_plmn_snssai_list(
+                    discovery_option->plmn_specific_snssai_list, discovery_option->num_of_plmn_specific_snssai_list);
+            char *encoded = v ? ogs_sbi_url_encode(v) : NULL;
+
+            if (encoded)
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PLMN_SPECIFIC_SNSSAI_LIST, encoded);
+            if (encoded)
+                ogs_free(encoded);
+            if (v)
+                ogs_free(v);
+        }
+        if (discovery_option->num_of_requester_plmn_specific_snssai_list) {
+            char *v = ogs_sbi_discovery_option_build_plmn_snssai_list(
+                    discovery_option->requester_plmn_specific_snssai_list,
+                    discovery_option->num_of_requester_plmn_specific_snssai_list);
+            char *encoded = v ? ogs_sbi_url_encode(v) : NULL;
+
+            if (encoded)
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_PLMN_SPECIFIC_SNSSAI_LIST,
+                        encoded);
+            if (encoded)
+                ogs_free(encoded);
+            if (v)
+                ogs_free(v);
+        }
     }
 
     if (local_discovery_option)

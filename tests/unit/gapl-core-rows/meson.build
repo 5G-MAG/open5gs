@@ -1,0 +1,11 @@
+# Unit tests whose names carry the ids of the requirement rows they prove (the o5gs core gap lane of 2026-12-30).
+
+nrf_discovery_rows_unit_exe = executable('nrf-discovery-rows',
+    sources : files('nrf-discovery-rows-test.c'),
+    include_directories : include_directories('../../../src/nrf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error'],
+    dependencies : libnrf_dep)
+
+test('nrf-discovery-rows', nrf_discovery_rows_unit_exe, is_parallel : false, suite: 'unit')

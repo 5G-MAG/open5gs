@@ -103,6 +103,35 @@ end:
     return request;
 }
 
+/*
+ * The S-NSSAI is one of those that the discovery asked for, in the PLMN \p plmn_id (any PLMN when it is NULL); every S-NSSAI is when the
+ * query has no S-NSSAI to ask for.
+ */
+static bool s_nssai_is_requested(
+        const ogs_sbi_discovery_option_t *discovery_option, const ogs_s_nssai_t *s_nssai, const ogs_plmn_id_t *plmn_id)
+{
+    int i, j;
+
+    if (!discovery_option ||
+            (!discovery_option->num_of_snssais && !discovery_option->num_of_plmn_specific_snssai_list))
+        return true;
+
+    for (i = 0; i < discovery_option->num_of_snssais; i++)
+        if (discovery_option->snssais[i].sst == s_nssai->sst && discovery_option->snssais[i].sd.v == s_nssai->sd.v)
+            return true;
+
+    for (i = 0; i < discovery_option->num_of_plmn_specific_snssai_list; i++) {
+        const ogs_sbi_plmn_snssai_t *entry = &discovery_option->plmn_specific_snssai_list[i];
+
+        if (plmn_id && memcmp(&entry->plmn_id, plmn_id, OGS_PLMN_ID_LEN) != 0)
+            continue;
+        for (j = 0; j < entry->num_of_s_nssai; j++)
+            if (entry->s_nssai[j].sst == s_nssai->sst && entry->s_nssai[j].sd.v == s_nssai->sd.v)
+                return true;
+    }
+    return false;
+}
+
 OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
         ogs_sbi_nf_instance_t *nf_instance,
         const OpenAPI_service_name_e service_name,
@@ -283,12 +312,21 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
     else
         OpenAPI_list_free(AllowedNfTypeList);
 
+    /*
+     * The S-NSSAIs that a discovery returns in the sNssais and the perPlmnSnssaiList of a profile are the intersection of those
+     * requested (snssais, plmn-specific-snssai-list) and those the NF supports.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+     */
     if (nf_instance->num_of_s_nssai) {
         OpenAPI_list_t *sNssaiList = OpenAPI_list_create();
         ogs_assert(sNssaiList);
 
         for (i = 0; i < nf_instance->num_of_s_nssai; i++) {
-            OpenAPI_ext_snssai_t *sNssai = OpenAPI_ext_snssai_create(
+            OpenAPI_ext_snssai_t *sNssai = NULL;
+
+            if (!s_nssai_is_requested(discovery_option, &nf_instance->s_nssai[i], NULL))
+                continue;
+            sNssai = OpenAPI_ext_snssai_create(
                     nf_instance->s_nssai[i].sst,
                     ogs_s_nssai_sd_to_string(nf_instance->s_nssai[i].sd),
                     NULL, false, 0);
@@ -321,6 +359,55 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
         else
             OpenAPI_list_free(allowedNssaiList);
     }
+
+    if (nf_instance->num_of_per_plmn_snssai) {
+        OpenAPI_list_t *PerPlmnList = OpenAPI_list_create();
+        ogs_assert(PerPlmnList);
+
+        for (i = 0; i < nf_instance->num_of_per_plmn_snssai; i++) {
+            const ogs_sbi_plmn_snssai_t *entry = &nf_instance->per_plmn_snssai[i];
+            OpenAPI_list_t *sNssaiList = OpenAPI_list_create();
+            int j;
+
+            ogs_assert(sNssaiList);
+            for (j = 0; j < entry->num_of_s_nssai; j++) {
+                if (!s_nssai_is_requested(discovery_option, &entry->s_nssai[j], &entry->plmn_id))
+                    continue;
+                OpenAPI_list_add(sNssaiList, OpenAPI_ext_snssai_create(entry->s_nssai[j].sst,
+                            ogs_s_nssai_sd_to_string(entry->s_nssai[j].sd), NULL, false, 0));
+            }
+            if (!sNssaiList->count) {
+                OpenAPI_list_free(sNssaiList);
+                continue;
+            }
+            OpenAPI_list_add(PerPlmnList, OpenAPI_plmn_snssai_create(ogs_sbi_build_plmn_id((ogs_plmn_id_t *)&entry->plmn_id), sNssaiList, NULL));
+        }
+        if (PerPlmnList->count)
+            NFProfile->per_plmn_snssai_list = PerPlmnList;
+        else
+            OpenAPI_list_free(PerPlmnList);
+    }
+
+    if (nf_instance->num_of_allowed_plmn) {
+        OpenAPI_list_t *PlmnIdList = OpenAPI_list_create();
+        ogs_assert(PlmnIdList);
+
+        for (i = 0; i < nf_instance->num_of_allowed_plmn; i++)
+            OpenAPI_list_add(PlmnIdList, ogs_sbi_build_plmn_id(&nf_instance->allowed_plmn[i]));
+        NFProfile->allowed_plmns = PlmnIdList;
+    }
+
+    if (nf_instance->num_of_allowed_nf_domain) {
+        OpenAPI_list_t *DomainList = OpenAPI_list_create();
+        ogs_assert(DomainList);
+
+        for (i = 0; i < nf_instance->num_of_allowed_nf_domain; i++)
+            OpenAPI_list_add(DomainList, ogs_strdup(nf_instance->allowed_nf_domain[i]));
+        NFProfile->allowed_nf_domains = DomainList;
+    }
+
+    if (nf_instance->shutdown_time)
+        NFProfile->shutdown_time = ogs_strdup(nf_instance->shutdown_time);
 
     NFServiceList = OpenAPI_list_create();
     if (!NFServiceList) {
@@ -547,6 +634,21 @@ void ogs_nnrf_nfm_free_nf_profile(OpenAPI_nf_profile_t *NFProfile)
     OpenAPI_list_for_each(NFProfile->allowed_nssais, node)
         OpenAPI_ext_snssai_free(node->data);
     OpenAPI_list_free(NFProfile->allowed_nssais);
+
+    OpenAPI_list_for_each(NFProfile->per_plmn_snssai_list, node)
+        OpenAPI_plmn_snssai_free(node->data);
+    OpenAPI_list_free(NFProfile->per_plmn_snssai_list);
+
+    OpenAPI_list_for_each(NFProfile->allowed_plmns, node)
+        ogs_sbi_free_plmn_id(node->data);
+    OpenAPI_list_free(NFProfile->allowed_plmns);
+
+    OpenAPI_list_for_each(NFProfile->allowed_nf_domains, node)
+        ogs_free(node->data);
+    OpenAPI_list_free(NFProfile->allowed_nf_domains);
+
+    if (NFProfile->shutdown_time)
+        ogs_free(NFProfile->shutdown_time);
 
     OpenAPI_list_for_each(NFProfile->nf_services, node) {
         NFService = node->data;

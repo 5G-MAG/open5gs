@@ -231,6 +231,65 @@ bool ogs_nnrf_nfm_handle_nf_profile(
         }
     }
 
+    /*
+     * The S-NSSAIs per PLMN, the PLMNs and the NF domains that are allowed to access the NF, and the time of the planned
+     * shutdown. Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2.
+     */
+    nf_instance->num_of_per_plmn_snssai = 0;
+    OpenAPI_list_for_each(NFProfile->per_plmn_snssai_list, node) {
+        OpenAPI_plmn_snssai_t *PlmnSnssai = node->data;
+        ogs_sbi_plmn_snssai_t *entry = NULL;
+        OpenAPI_lnode_t *snode = NULL;
+
+        if (!PlmnSnssai || !PlmnSnssai->plmn_id)
+            continue;
+        if (nf_instance->num_of_per_plmn_snssai >= OGS_MAX_NUM_OF_PLMN) {
+            ogs_warn("Overflow: NFProfile.perPlmnSnssaiList exceeds %d", OGS_MAX_NUM_OF_PLMN);
+            break;
+        }
+        entry = &nf_instance->per_plmn_snssai[nf_instance->num_of_per_plmn_snssai];
+        memset(entry, 0, sizeof(*entry));
+        ogs_sbi_parse_plmn_id(&entry->plmn_id, PlmnSnssai->plmn_id);
+        OpenAPI_list_for_each(PlmnSnssai->s_nssai_list, snode) {
+            OpenAPI_ext_snssai_t *sNssai = snode->data;
+
+            if (!sNssai || entry->num_of_s_nssai >= OGS_MAX_NUM_OF_SLICE)
+                continue;
+            entry->s_nssai[entry->num_of_s_nssai].sst = sNssai->sst;
+            entry->s_nssai[entry->num_of_s_nssai].sd = ogs_s_nssai_sd_from_string(sNssai->sd);
+            entry->num_of_s_nssai++;
+        }
+        nf_instance->num_of_per_plmn_snssai++;
+    }
+
+    nf_instance->num_of_allowed_plmn = 0;
+    OpenAPI_list_for_each(NFProfile->allowed_plmns, node) {
+        OpenAPI_plmn_id_t *PlmnId = node->data;
+
+        if (!PlmnId)
+            continue;
+        if (nf_instance->num_of_allowed_plmn >= OGS_MAX_NUM_OF_PLMN) {
+            ogs_warn("Overflow: NFProfile.allowedPlmns exceeds %d", OGS_MAX_NUM_OF_PLMN);
+            break;
+        }
+        ogs_sbi_parse_plmn_id(&nf_instance->allowed_plmn[nf_instance->num_of_allowed_plmn], PlmnId);
+        nf_instance->num_of_allowed_plmn++;
+    }
+
+    nf_instance->num_of_allowed_nf_domain = 0;
+    OpenAPI_list_for_each(NFProfile->allowed_nf_domains, node) {
+        if (!node->data)
+            continue;
+        if (nf_instance->num_of_allowed_nf_domain >= OGS_SBI_MAX_NUM_OF_NF_DOMAIN) {
+            ogs_warn("Overflow: NFProfile.allowedNfDomains exceeds %d", OGS_SBI_MAX_NUM_OF_NF_DOMAIN);
+            break;
+        }
+        nf_instance->allowed_nf_domain[nf_instance->num_of_allowed_nf_domain++] = ogs_strdup(node->data);
+    }
+
+    if (NFProfile->shutdown_time)
+        nf_instance->shutdown_time = ogs_strdup(NFProfile->shutdown_time);
+
     nf_instance->num_of_allowed_nssai = 0;
     OpenAPI_list_for_each(NFProfile->allowed_nssais, node) {
         OpenAPI_ext_snssai_t *sNssai = node->data;

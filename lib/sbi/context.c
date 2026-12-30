@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <regex.h>
 #include "ogs-sbi.h"
 
 int __ogs_sbi_domain;
@@ -1539,6 +1540,18 @@ void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance)
 
     nf_instance->num_of_s_nssai = 0;
     nf_instance->num_of_allowed_nssai = 0;
+
+    nf_instance->num_of_per_plmn_snssai = 0;
+    nf_instance->num_of_allowed_plmn = 0;
+    for (i = 0; i < nf_instance->num_of_allowed_nf_domain; i++) {
+        if (nf_instance->allowed_nf_domain[i])
+            ogs_free(nf_instance->allowed_nf_domain[i]);
+        nf_instance->allowed_nf_domain[i] = NULL;
+    }
+    nf_instance->num_of_allowed_nf_domain = 0;
+    if (nf_instance->shutdown_time)
+        ogs_free(nf_instance->shutdown_time);
+    nf_instance->shutdown_time = NULL;
 }
 
 void ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_t *nf_instance)
@@ -3222,6 +3235,19 @@ bool ogs_sbi_discovery_option_is_matched(
             return false;
     }
 
+    /*
+     * The S-NSSAIs of the query have to be served by the NF (the S-NSSAI of the query and that of the profile are the same when
+     * the SST and the SD are both the same), in the PLMNs of target-plmn-list for a profile with a perPlmnSnssaiList.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+     */
+    if (discovery_option->num_of_snssais &&
+            ogs_sbi_discovery_option_snssais_is_matched(nf_instance, discovery_option) == false)
+        return false;
+
+    if (discovery_option->num_of_plmn_specific_snssai_list &&
+            ogs_sbi_discovery_option_plmn_specific_snssai_list_is_matched(nf_instance, discovery_option) == false)
+        return false;
+
     /* Determine which SMF filters are requested (the MbSmfInfo of an MB-SMF has the same S-NSSAI, DNN and TAI data) */
     if (nf_instance->nf_type == OpenAPI_nf_type_SMF ||
             nf_instance->nf_type == OpenAPI_nf_type_MB_SMF) {
@@ -3459,6 +3485,225 @@ bool ogs_sbi_discovery_param_serving_plmn_list_is_matched(
         }
     }
     return false;
+}
+
+bool ogs_sbi_nf_instance_is_discoverable(ogs_sbi_nf_instance_t *nf_instance)
+{
+    ogs_assert(nf_instance);
+
+    return nf_instance->nf_status != OpenAPI_nf_status_SUSPENDED &&
+        nf_instance->nf_status != OpenAPI_nf_status_UNDISCOVERABLE;
+}
+
+static bool s_nssai_is_same(const ogs_s_nssai_t *a, const ogs_s_nssai_t *b)
+{
+    return a->sst == b->sst && a->sd.v == b->sd.v;
+}
+
+static bool s_nssai_is_in(const ogs_s_nssai_t *list, int num, const ogs_s_nssai_t *s_nssai)
+{
+    int i;
+
+    for (i = 0; i < num; i++)
+        if (s_nssai_is_same(&list[i], s_nssai))
+            return true;
+    return false;
+}
+
+static bool plmn_is_in(const ogs_plmn_id_t *list, int num, const ogs_plmn_id_t *plmn_id)
+{
+    int i;
+
+    for (i = 0; i < num; i++)
+        if (memcmp(&list[i], plmn_id, OGS_PLMN_ID_LEN) == 0)
+            return true;
+    return false;
+}
+
+bool ogs_sbi_nf_instance_serves_s_nssai(
+        ogs_sbi_nf_instance_t *nf_instance, const ogs_s_nssai_t *s_nssai, const ogs_plmn_id_t *plmn_id)
+{
+    int i;
+
+    ogs_assert(nf_instance);
+    ogs_assert(s_nssai);
+
+    /* the perPlmnSnssaiList overrides the sNssais */
+    if (nf_instance->num_of_per_plmn_snssai) {
+        for (i = 0; i < nf_instance->num_of_per_plmn_snssai; i++) {
+            const ogs_sbi_plmn_snssai_t *entry = &nf_instance->per_plmn_snssai[i];
+
+            if (plmn_id && memcmp(&entry->plmn_id, plmn_id, OGS_PLMN_ID_LEN) != 0)
+                continue;
+            if (s_nssai_is_in(entry->s_nssai, entry->num_of_s_nssai, s_nssai))
+                return true;
+        }
+        return false;
+    }
+
+    /* the sNssais are those of every PLMN of the NF; an NF without a plmnList is one of the PLMN of the NRF */
+    if (plmn_id) {
+        if (nf_instance->num_of_plmn_id) {
+            if (!plmn_is_in(nf_instance->plmn_id, nf_instance->num_of_plmn_id, plmn_id))
+                return false;
+        } else if (ogs_local_conf()->num_of_serving_plmn_id &&
+                !plmn_is_in(ogs_local_conf()->serving_plmn_id, ogs_local_conf()->num_of_serving_plmn_id, plmn_id)) {
+            return false;
+        }
+    }
+
+    /* the NF can serve any S-NSSAI when it gave neither list */
+    return nf_instance->num_of_s_nssai == 0 || s_nssai_is_in(nf_instance->s_nssai, nf_instance->num_of_s_nssai, s_nssai);
+}
+
+bool ogs_sbi_discovery_option_snssais_is_matched(
+        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_discovery_option_t *discovery_option)
+{
+    int i, j;
+
+    ogs_assert(nf_instance);
+    ogs_assert(discovery_option);
+
+    for (i = 0; i < discovery_option->num_of_snssais; i++) {
+        /* the PLMNs of target-plmn-list; the NRF assumes any of the PLMNs it supports when the query has none */
+        if (!discovery_option->num_of_target_plmn_list) {
+            if (ogs_sbi_nf_instance_serves_s_nssai(nf_instance, &discovery_option->snssais[i], NULL))
+                return true;
+            continue;
+        }
+        for (j = 0; j < discovery_option->num_of_target_plmn_list; j++)
+            if (ogs_sbi_nf_instance_serves_s_nssai(
+                        nf_instance, &discovery_option->snssais[i], &discovery_option->target_plmn_list[j]))
+                return true;
+    }
+    return false;
+}
+
+bool ogs_sbi_discovery_option_plmn_specific_snssai_list_is_matched(
+        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_discovery_option_t *discovery_option)
+{
+    int i, j;
+
+    ogs_assert(nf_instance);
+    ogs_assert(discovery_option);
+
+    for (i = 0; i < discovery_option->num_of_plmn_specific_snssai_list; i++) {
+        const ogs_sbi_plmn_snssai_t *entry = &discovery_option->plmn_specific_snssai_list[i];
+
+        for (j = 0; j < entry->num_of_s_nssai; j++)
+            if (ogs_sbi_nf_instance_serves_s_nssai(nf_instance, &entry->s_nssai[j], &entry->plmn_id))
+                return true;
+    }
+    return false;
+}
+
+/*
+ * The pattern (the regular expression of allowedNfDomains) is found in the FQDN of the requester. The pattern is read as a POSIX
+ * extended regular expression, which is the ECMA-262 dialect for the patterns of a domain name (anchors, classes, groups, alternation).
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2.
+ */
+static bool nf_domain_pattern_is_found(const char *pattern, const char *fqdn)
+{
+    regex_t re;
+    bool found;
+
+    if (regcomp(&re, pattern, REG_EXTENDED | REG_NOSUB | REG_ICASE) != 0) {
+        ogs_error("allowedNfDomains [%s] is not a regular expression", pattern);
+        return false;
+    }
+    found = regexec(&re, fqdn, 0, NULL, 0) == 0;
+    regfree(&re);
+    return found;
+}
+
+/*
+ * Why: the profile of an NF limits the PLMNs, the NF domains and the slices that may discover it, and the NRF returns it to
+ * those only. Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+ */
+bool ogs_sbi_discovery_option_requester_is_authorized(
+        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_sbi_nf_instance_t *requester = NULL;
+    const char *fqdn = NULL;
+    const ogs_plmn_id_t *plmn_list = NULL;
+    int num_of_plmn = 0, i, j;
+    bool same_plmn = true;
+
+    ogs_assert(nf_instance);
+
+    if (discovery_option && discovery_option->requester_nf_instance_id)
+        requester = ogs_sbi_nf_instance_find(discovery_option->requester_nf_instance_id);
+
+    /* the PLMNs of the requester: those of the query, else those of the NRF */
+    if (discovery_option && discovery_option->num_of_requester_plmn_list) {
+        plmn_list = discovery_option->requester_plmn_list;
+        num_of_plmn = discovery_option->num_of_requester_plmn_list;
+        same_plmn = false;
+        for (i = 0; i < num_of_plmn; i++)
+            if (!ogs_local_conf()->num_of_serving_plmn_id ||
+                    plmn_is_in(ogs_local_conf()->serving_plmn_id, ogs_local_conf()->num_of_serving_plmn_id, &plmn_list[i]))
+                same_plmn = true;
+    } else {
+        plmn_list = ogs_local_conf()->serving_plmn_id;
+        num_of_plmn = ogs_local_conf()->num_of_serving_plmn_id;
+    }
+
+    /* the PLMNs that may access the NF */
+    if (nf_instance->num_of_allowed_plmn) {
+        bool allowed = false;
+
+        for (i = 0; i < num_of_plmn; i++)
+            if (plmn_is_in(nf_instance->allowed_plmn, nf_instance->num_of_allowed_plmn, &plmn_list[i]))
+                allowed = true;
+        if (!allowed)
+            return false;
+    }
+
+    /*
+     * The NF domains that may access the NF: the FQDN of the requester of the query, else the one it registered; a requester of
+     * another PLMN has no domain among those of the PLMN of the NRF (the IE is ignored when it comes from another PLMN).
+     */
+    if (nf_instance->num_of_allowed_nf_domain) {
+        bool allowed = false;
+
+        if (same_plmn) {
+            fqdn = discovery_option ? discovery_option->requester_nf_instance_fqdn : NULL;
+            if (!fqdn && requester)
+                fqdn = requester->fqdn;
+        }
+        if (!fqdn)
+            return false;
+        for (i = 0; i < nf_instance->num_of_allowed_nf_domain; i++)
+            if (nf_domain_pattern_is_found(nf_instance->allowed_nf_domain[i], fqdn))
+                allowed = true;
+        if (!allowed)
+            return false;
+    }
+
+    /* the slices that may access the NF, when the requester gave its slices (a query without them is left to the S-NSSAIs of the query) */
+    if (nf_instance->num_of_allowed_nssai && discovery_option &&
+            (discovery_option->num_of_requester_snssais || discovery_option->num_of_requester_plmn_specific_snssai_list)) {
+        bool allowed = false;
+
+        for (i = 0; i < discovery_option->num_of_requester_snssais; i++)
+            if (s_nssai_is_in(nf_instance->allowed_nssai, nf_instance->num_of_allowed_nssai,
+                        &discovery_option->requester_snssais[i]))
+                allowed = true;
+        for (i = 0; i < discovery_option->num_of_requester_plmn_specific_snssai_list; i++) {
+            const ogs_sbi_plmn_snssai_t *entry = &discovery_option->requester_plmn_specific_snssai_list[i];
+
+            if (nf_instance->num_of_allowed_plmn &&
+                    !plmn_is_in(nf_instance->allowed_plmn, nf_instance->num_of_allowed_plmn, &entry->plmn_id))
+                continue;
+            for (j = 0; j < entry->num_of_s_nssai; j++)
+                if (s_nssai_is_in(nf_instance->allowed_nssai, nf_instance->num_of_allowed_nssai, &entry->s_nssai[j]))
+                    allowed = true;
+        }
+        if (!allowed)
+            return false;
+    }
+
+    return true;
 }
 
 bool ogs_sbi_discovery_option_requester_plmn_list_is_matched(

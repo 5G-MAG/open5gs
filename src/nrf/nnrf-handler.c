@@ -1327,6 +1327,21 @@ again:
                 nf_instance, recvmsg->param.requester_nf_type) == false)
             continue;
 
+        /*
+         * Why: an NF instance whose nfStatus is SUSPENDED or UNDISCOVERABLE cannot be discovered by other NFs.
+         * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.3.7.
+         */
+        if (ogs_sbi_nf_instance_is_discoverable(nf_instance) == false)
+            continue;
+
+        /*
+         * Why: the PLMN, the NF domain and the slices of the requester have to be allowed by the profile of the NF.
+         * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1, NOTE 12.
+         */
+        if (ogs_sbi_discovery_option_requester_is_authorized(
+                nf_instance, discovery_option) == false)
+            continue;
+
         /* the second pass names the AMFs that act as a backup for the GUAMI (see below) */
         if (discovery_option &&
             (pass == 0 ?

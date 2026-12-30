@@ -1024,3 +1024,6 @@ subdir('general-rows-2')
 subdir('general-rows-3')
 
 subdir('general-rows-4')
+
+# Unit tests whose names carry the ids of the requirement rows they prove (the o5gs core gap lane, broadcast part)
+subdir('gapl-core-rows')

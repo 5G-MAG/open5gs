@@ -1,0 +1,765 @@
+/*
+ * Row test of the NRF (src/nrf and lib/sbi) for the NF profile and the NF discovery of TS 29.510: the slices of the query and of the
+ * profile (snssais, plmn-specific-snssai-list, sNssais, perPlmnSnssaiList), the authorization of the requester (allowedPlmns,
+ * allowedNfDomains, allowedNssais against requester-nf-instance-fqdn, requester-plmn-list, requester-snssais and
+ * requester-plmn-specific-snssai-list), the NF instances that cannot be discovered (nfStatus) and the profile attributes that the NRF
+ * keeps and returns.
+ *
+ * Every test name carries the 12-hex id of the requirement row of board 84 that it proves.
+ *
+ * The NRF handler of the discovery runs here as in the NRF: the request is the one a consumer builds, parsed as the NRF parses it,
+ * and the response the handler sends is caught where it goes to the server (the stream is a placeholder).
+ *
+ * This file is self-contained (its own main): it runs on its own with `meson test nrf-discovery-rows`.
+ */
+
+#include <unistd.h>
+
+#include "ogs-core.h"
+#include "ogs-app.h"
+#include "ogs-sbi.h"
+#include "context.h"
+#include "nnrf-handler.h"
+#include "nnrf-build.h"
+
+static int checks, failures;
+
+#define CHECK(cond) do { \
+    checks++; \
+    if (!(cond)) { \
+        failures++; \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+    } \
+} while (0)
+
+#define CHECK_STR(expected, actual) do { \
+    const char *a_ = (actual); \
+    checks++; \
+    if (!a_ || strcmp((expected), a_) != 0) { \
+        failures++; \
+        fprintf(stderr, "FAIL %s:%d: expected [%s] got [%s]\n", \
+                __FILE__, __LINE__, (expected), a_ ? a_ : "(null)"); \
+    } \
+} while (0)
+
+static const char *test_config =
+    "logger:\n"
+    "  level: error\n"
+    "global:\n"
+    "  max:\n"
+    "    ue: 1024\n"
+    "nrf:\n"
+    "  serving:\n"
+    "    - plmn_id:\n"
+    "        mcc: 001\n"
+    "        mnc: 01\n"
+    "  sbi:\n"
+    "    server:\n"
+    "      - address: 127.0.0.10\n"
+    "        port: 7777\n";
+
+static int setup(void)
+{
+    const char *tmp = getenv("TMPDIR");
+    char dir[256];
+    char path[300];
+    FILE *fp;
+    const char *argv[] = { "nrf-discovery-rows", "-c", path, NULL };
+
+    snprintf(dir, sizeof(dir), "%s/nrf-discovery-rows-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    if (!mkdtemp(dir)) return OGS_ERROR;
+    snprintf(path, sizeof(path), "%s/nrf.yaml", dir);
+    fp = fopen(path, "w");
+    if (!fp) return OGS_ERROR;
+    fputs(test_config, fp);
+    fclose(fp);
+
+    if (ogs_app_initialize(NULL, path, argv) != OGS_OK) return OGS_ERROR;
+    unlink(path);
+    rmdir(dir);
+    if (ogs_app_parse_local_conf("nrf") != OGS_OK) return OGS_ERROR;
+    ogs_sbi_context_init(OpenAPI_nf_type_NRF);
+    nrf_context_init();
+    if (ogs_sbi_context_parse_config("nrf", NULL, NULL) != OGS_OK) return OGS_ERROR;
+    if (nrf_context_parse_config() != OGS_OK) return OGS_ERROR;
+    return OGS_OK;
+}
+
+/* what the NRF sends: caught where the handler hands the response to the server */
+static int answer_status;
+static char *answer_body;
+
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause);
+
+static void forget_answer(void)
+{
+    answer_status = 0;
+    if (answer_body)
+        ogs_free(answer_body);
+    answer_body = NULL;
+}
+
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    (void)stream;
+    forget_answer();
+    answer_status = response->status;
+    if (response->http.content)
+        answer_body = ogs_strndup(response->http.content, response->http.content_length);
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause)
+{
+    (void)stream; (void)message; (void)title; (void)detail; (void)cause;
+    forget_answer();
+    answer_status = status;
+    return true;
+}
+
+/* the id of the NF instance "x" is the last character of its id */
+static char *id_of(char x)
+{
+    static char id[4][40];
+    static int n;
+    char *p = id[n++ % 4];
+
+    snprintf(p, 40, "00000000-0000-4000-8000-00000000000%c", x);
+    return p;
+}
+
+static ogs_sbi_nf_instance_t *new_nf(char x, OpenAPI_nf_type_e type)
+{
+    ogs_sbi_nf_instance_t *nf_instance = ogs_sbi_nf_instance_add();
+
+    ogs_assert(nf_instance);
+    ogs_sbi_nf_instance_set_id(nf_instance, id_of(x));
+    ogs_sbi_nf_instance_set_type(nf_instance, type);
+    ogs_sbi_nf_instance_set_status(nf_instance, OpenAPI_nf_status_REGISTERED);
+    return nf_instance;
+}
+
+static ogs_plmn_id_t plmn(int mcc, int mnc)
+{
+    ogs_plmn_id_t plmn_id;
+
+    ogs_plmn_id_build(&plmn_id, mcc, mnc, 2);
+    return plmn_id;
+}
+
+static ogs_s_nssai_t snssai(uint8_t sst, uint32_t sd)
+{
+    ogs_s_nssai_t s_nssai;
+
+    memset(&s_nssai, 0, sizeof(s_nssai));
+    s_nssai.sst = sst;
+    s_nssai.sd.v = sd;
+    return s_nssai;
+}
+
+static void nf_serves(ogs_sbi_nf_instance_t *nf_instance, const ogs_s_nssai_t *s_nssai)
+{
+    nf_instance->s_nssai[nf_instance->num_of_s_nssai++] = *s_nssai;
+}
+
+static void nf_serves_in(ogs_sbi_nf_instance_t *nf_instance, const ogs_plmn_id_t *plmn_id, const ogs_s_nssai_t *s_nssai)
+{
+    ogs_sbi_plmn_snssai_t *entry = NULL;
+    int i;
+
+    for (i = 0; i < nf_instance->num_of_per_plmn_snssai; i++)
+        if (memcmp(&nf_instance->per_plmn_snssai[i].plmn_id, plmn_id, OGS_PLMN_ID_LEN) == 0)
+            entry = &nf_instance->per_plmn_snssai[i];
+    if (!entry) {
+        entry = &nf_instance->per_plmn_snssai[nf_instance->num_of_per_plmn_snssai++];
+        memset(entry, 0, sizeof(*entry));
+        entry->plmn_id = *plmn_id;
+    }
+    entry->s_nssai[entry->num_of_s_nssai++] = *s_nssai;
+}
+
+/* the NRF parses the request of the consumer: the path is the one the client sets when it sends */
+static int parse_at_the_nrf(ogs_sbi_request_t *request, ogs_sbi_message_t *parsed)
+{
+    if (!request->h.uri)
+        request->h.uri = ogs_strdup("/nnrf-disc/v1/nf-instances");
+    memset(parsed, 0, sizeof(*parsed));
+    return ogs_sbi_parse_request(parsed, request);
+}
+
+/*
+ * The consumer builds the discovery request, the NRF parses it and the NRF handler answers it. The result is the letters of the NF
+ * instances in the answer, in alphabetical order; the answer itself stays in answer_body.
+ */
+static const char *discover(OpenAPI_nf_type_e target, ogs_sbi_discovery_option_t *option)
+{
+    static char letters[32];
+    ogs_sbi_request_t *request = ogs_nnrf_disc_build_discover(target, OpenAPI_nf_type_AMF, option);
+    ogs_sbi_message_t parsed;
+    cJSON *json, *list, *item;
+    int n = 0, i, j;
+
+    letters[0] = '\0';
+    forget_answer();
+    CHECK(request != NULL);
+    if (!request)
+        return letters;
+    CHECK(parse_at_the_nrf(request, &parsed) == OGS_OK);
+    CHECK(nrf_nnrf_handle_nf_discover((ogs_sbi_stream_t *)request, &parsed) == true);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+
+    CHECK(answer_status == OGS_SBI_HTTP_STATUS_OK);
+    json = answer_body ? cJSON_Parse(answer_body) : NULL;
+    list = json ? cJSON_GetObjectItemCaseSensitive(json, "nfInstances") : NULL;
+    if (cJSON_IsArray(list)) {
+        cJSON_ArrayForEach(item, list) {
+            cJSON *id = cJSON_GetObjectItemCaseSensitive(item, "nfInstanceId");
+
+            if (cJSON_IsString(id) && n < (int)sizeof(letters) - 1) {
+                size_t len = strlen(id->valuestring);
+
+                letters[n++] = id->valuestring[len - 1];
+            }
+        }
+    }
+    letters[n] = '\0';
+    for (i = 0; i < n; i++)
+        for (j = i + 1; j < n; j++)
+            if (letters[j] < letters[i]) {
+                char c = letters[i];
+
+                letters[i] = letters[j];
+                letters[j] = c;
+            }
+    if (json)
+        cJSON_Delete(json);
+    return letters;
+}
+
+/* the profile of the NF instance "x" in the last answer (the caller frees the document it belongs to) */
+static cJSON *profile_in_answer(cJSON *json, char x)
+{
+    cJSON *list = json ? cJSON_GetObjectItemCaseSensitive(json, "nfInstances") : NULL, *item;
+
+    cJSON_ArrayForEach(item, list) {
+        cJSON *id = cJSON_GetObjectItemCaseSensitive(item, "nfInstanceId");
+
+        if (cJSON_IsString(id) && id->valuestring[strlen(id->valuestring) - 1] == x)
+            return item;
+    }
+    return NULL;
+}
+
+static ogs_sbi_discovery_option_t *option_with_snssai(uint8_t sst, uint32_t sd)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    ogs_s_nssai_t s_nssai = snssai(sst, sd);
+
+    ogs_sbi_discovery_option_add_snssais(option, &s_nssai);
+    return option;
+}
+
+/*
+ * The query carries the information of the requester and the S-NSSAIs per PLMN as the JSON of the types they are, and the NRF reads
+ * the same values from the request.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If included, this IE shall contain the FQDN of the Requester NF that is invoking the Nnrf_NFDiscovery service.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If included, this IE shall contain the list of S-NSSAI of the requester NF.”
+ */
+static void test_bcd1f5dbe768_the_query_carries_the_requester_and_the_per_plmn_snssais(void)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new(), *got;
+    ogs_plmn_id_t p1 = plmn(1, 1), p2 = plmn(2, 2);
+    ogs_s_nssai_t s1 = snssai(1, 0x000001), s2 = snssai(2, OGS_S_NSSAI_NO_SD_VALUE), s3 = snssai(3, 0xabcdef);
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t parsed;
+    ogs_s_nssai_t array[3];
+    ogs_sbi_plmn_snssai_t list[2];
+    char *text;
+
+    ogs_sbi_discovery_option_set_requester_nf_instance_fqdn(option, "amf1.region1.example.net");
+    ogs_sbi_discovery_option_add_requester_snssais(option, &s1);
+    ogs_sbi_discovery_option_add_requester_snssais(option, &s2);
+    ogs_sbi_discovery_option_add_plmn_specific_snssai_list(option, &p1, &s1);
+    ogs_sbi_discovery_option_add_plmn_specific_snssai_list(option, &p2, &s2);
+    ogs_sbi_discovery_option_add_plmn_specific_snssai_list(option, &p2, &s3);
+    ogs_sbi_discovery_option_add_requester_plmn_specific_snssai_list(option, &p1, &s3);
+
+    request = ogs_nnrf_disc_build_discover(OpenAPI_nf_type_NEF, OpenAPI_nf_type_AMF, option);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("amf1.region1.example.net", ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_REQUESTER_NF_INSTANCE_FQDN));
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_REQUESTER_SNSSAIS) != NULL);
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_PLMN_SPECIFIC_SNSSAI_LIST) != NULL);
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_REQUESTER_PLMN_SPECIFIC_SNSSAI_LIST) != NULL);
+
+        CHECK(parse_at_the_nrf(request, &parsed) == OGS_OK);
+        got = parsed.param.discovery_option;
+        CHECK(got != NULL);
+        if (got) {
+            CHECK_STR("amf1.region1.example.net", got->requester_nf_instance_fqdn);
+            CHECK(got->num_of_requester_snssais == 2);
+            if (got->num_of_requester_snssais == 2) {
+                CHECK(got->requester_snssais[0].sst == 1 && got->requester_snssais[0].sd.v == 0x000001);
+                CHECK(got->requester_snssais[1].sst == 2 && got->requester_snssais[1].sd.v == OGS_S_NSSAI_NO_SD_VALUE);
+            }
+            CHECK(got->num_of_plmn_specific_snssai_list == 2);
+            if (got->num_of_plmn_specific_snssai_list == 2) {
+                CHECK(memcmp(&got->plmn_specific_snssai_list[0].plmn_id, &p1, OGS_PLMN_ID_LEN) == 0);
+                CHECK(got->plmn_specific_snssai_list[0].num_of_s_nssai == 1);
+                CHECK(memcmp(&got->plmn_specific_snssai_list[1].plmn_id, &p2, OGS_PLMN_ID_LEN) == 0);
+                CHECK(got->plmn_specific_snssai_list[1].num_of_s_nssai == 2);
+                CHECK(got->plmn_specific_snssai_list[1].s_nssai[1].sst == 3 &&
+                        got->plmn_specific_snssai_list[1].s_nssai[1].sd.v == 0xabcdef);
+            }
+            CHECK(got->num_of_requester_plmn_specific_snssai_list == 1);
+            if (got->num_of_requester_plmn_specific_snssai_list == 1) {
+                CHECK(memcmp(&got->requester_plmn_specific_snssai_list[0].plmn_id, &p1, OGS_PLMN_ID_LEN) == 0);
+                CHECK(got->requester_plmn_specific_snssai_list[0].num_of_s_nssai == 1);
+                CHECK(got->requester_plmn_specific_snssai_list[0].s_nssai[0].sst == 3);
+            }
+        }
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_request_free(request);
+    }
+    ogs_sbi_discovery_option_free(option);
+
+    /* what is not a list of the type is refused; the SCP gets the value percent-encoded */
+    CHECK(ogs_sbi_discovery_option_parse_snssai_array(array, 3, "not a list") == -1);
+    CHECK(ogs_sbi_discovery_option_parse_snssai_array(array, 3, "[{\"sd\":\"000001\"}]") == -1);
+    CHECK(ogs_sbi_discovery_option_parse_snssai_array(array, 3, "%5B%7B%22sst%22%3A4%2C%22sd%22%3A%22000009%22%7D%5D") == 1);
+    CHECK(ogs_sbi_discovery_option_parse_snssai_array(array, 3, "%5B%7B%22sst%22%3A4%2C%22sd%22%3A%22000009%22%7D%5D") == 1 &&
+            array[0].sst == 4 && array[0].sd.v == 0x000009);
+    CHECK(ogs_sbi_discovery_option_parse_plmn_snssai_list(list, 2, "[{\"sNssaiList\":[{\"sst\":1}]}]") == -1);
+    text = ogs_sbi_discovery_option_build_snssai_array(&s1, 1);
+    CHECK(text != NULL && strstr(text, "\"sst\":1") != NULL && strstr(text, "\"sd\":\"000001\"") != NULL);
+    if (text)
+        cJSON_free(text);
+}
+
+/*
+ * An S-NSSAI of the query is served when the SST and the SD of one in the profile are both the same: the S-NSSAI without an SD is not
+ * the one with an SD. The perPlmnSnssaiList of the profile overrides its sNssais, and an NF that gave neither serves any S-NSSAI.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “If not provided, and if the perPlmnSnssaiList attribute is not present, the NF can serve any S-NSSAI.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “When present, this IE shall override sNssais IE.”
+ */
+static void test_bcd1f5dbe768_an_snssai_is_served_when_sst_and_sd_are_the_same(void)
+{
+    ogs_sbi_nf_instance_t *any, *plain, *per_plmn;
+    ogs_s_nssai_t s11 = snssai(1, 1), s12 = snssai(1, 2), s1 = snssai(1, OGS_S_NSSAI_NO_SD_VALUE), s2 = snssai(2, OGS_S_NSSAI_NO_SD_VALUE),
+        s33 = snssai(3, 3);
+    ogs_plmn_id_t p1 = plmn(1, 1), p2 = plmn(2, 2);
+
+    any = new_nf('a', OpenAPI_nf_type_NEF);
+    CHECK(ogs_sbi_nf_instance_serves_s_nssai(any, &s11, NULL) == true);
+    CHECK(ogs_sbi_nf_instance_serves_s_nssai(any, &s2, &p1) == true);
+    /* an NF that gave no plmnList is one of the PLMN of the NRF (001/01) */
+    CHECK(ogs_sbi_nf_instance_serves_s_nssai(any, &s2, &p2) == false);
+
+    plain = new_nf('b', OpenAPI_nf_type_NEF);
+    nf_serves(plain, &s11);
+    nf_serves(plain, &s2);
+    CHECK(ogs_sbi_nf_instance_serves_s_nssai(plain, &s11, NULL) == true);
+    CHECK(ogs_sbi_nf_instance_serves_s_nssai(plain, &s2, NULL) == true);
+    CHECK(ogs_sbi_nf_instance_serves_s_nssai(plain, &s12, NULL) == false);
+    CHECK(ogs_sbi_nf_instance_serves_s_nssai(plain, &s1, NULL) == false);
+    CHECK(ogs_sbi_nf_instance_serves_s_nssai(plain, &s33, NULL) == false);
+
+    per_plmn = new_nf('c', OpenAPI_nf_type_NEF);
+    nf_serves(per_plmn, &s11);
+    nf_serves_in(per_plmn, &p1, &s2);
+    nf_serves_in(per_plmn, &p2, &s33);
+    CHECK(ogs_sbi_nf_instance_serves_s_nssai(per_plmn, &s11, NULL) == false);
+    CHECK(ogs_sbi_nf_instance_serves_s_nssai(per_plmn, &s2, &p1) == true);
+    CHECK(ogs_sbi_nf_instance_serves_s_nssai(per_plmn, &s2, &p2) == false);
+    CHECK(ogs_sbi_nf_instance_serves_s_nssai(per_plmn, &s33, &p2) == true);
+    CHECK(ogs_sbi_nf_instance_serves_s_nssai(per_plmn, &s33, &p1) == false);
+    CHECK(ogs_sbi_nf_instance_serves_s_nssai(per_plmn, &s33, NULL) == true);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
+ * The NRF returns the NF instances that have at least one of the S-NSSAIs of the query (in one of the target-plmn-list when the NF
+ * has a perPlmnSnssaiList), and the S-NSSAIs of the profile it returns are those of the query that the NF supports.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The NRF shall return those NF profiles/NF services of NF (Service) Instances that have at least one of the S-NSSAIs in this list.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “the NRF shall assume that the discovery request is for any of the PLMNs it supports.”
+ */
+static void test_bcd1f5dbe768_the_nrf_returns_the_nfs_that_serve_the_snssais_of_the_query(void)
+{
+    ogs_sbi_nf_instance_t *a, *b, *c, *d, *e, *f;
+    ogs_s_nssai_t s11 = snssai(1, 1), s12 = snssai(1, 2), s22 = snssai(2, 2);
+    ogs_plmn_id_t p1 = plmn(1, 1), p2 = plmn(2, 2);
+    ogs_sbi_discovery_option_t *option;
+    cJSON *json, *profile, *list;
+
+    /*
+     * a: the slices 1/1 and 2/2; b: 1/2; c: any; d: 1/1 in the PLMN of the NRF; e: 1/1 in the PLMN 002/02 that it serves alone;
+     * f: 2/2 in 001/01 and 1/1 in 002/02. An NF without a plmnList is one of the PLMN of the NRF.
+     */
+    a = new_nf('a', OpenAPI_nf_type_NEF);
+    nf_serves(a, &s11);
+    nf_serves(a, &s22);
+    b = new_nf('b', OpenAPI_nf_type_NEF);
+    nf_serves(b, &s12);
+    c = new_nf('c', OpenAPI_nf_type_NEF);
+    (void)c;
+    d = new_nf('d', OpenAPI_nf_type_NEF);
+    nf_serves_in(d, &p1, &s11);
+    e = new_nf('e', OpenAPI_nf_type_NEF);
+    e->plmn_id[e->num_of_plmn_id++] = p2;
+    nf_serves_in(e, &p2, &s11);
+    f = new_nf('f', OpenAPI_nf_type_NEF);
+    f->plmn_id[f->num_of_plmn_id++] = p1;
+    f->plmn_id[f->num_of_plmn_id++] = p2;
+    nf_serves_in(f, &p1, &s22);
+    nf_serves_in(f, &p2, &s11);
+
+    /* no target-plmn-list: any of the PLMNs the NF supports (f serves 1/1 in one of its two, e in the only one it has) */
+    option = option_with_snssai(1, 1);
+    CHECK_STR("acdef", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    option = option_with_snssai(1, 2);
+    CHECK_STR("bc", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* the SD that is absent is not an SD that is present */
+    option = option_with_snssai(1, OGS_S_NSSAI_NO_SD_VALUE);
+    CHECK_STR("c", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* the PLMNs of the target-plmn-list: the NF with the per PLMN list serves the slice in the PLMN it gave for it */
+    option = option_with_snssai(1, 1);
+    ogs_sbi_discovery_option_add_target_plmn_list(option, &p1);
+    CHECK_STR("acd", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    option = option_with_snssai(1, 1);
+    ogs_sbi_discovery_option_add_target_plmn_list(option, &p2);
+    CHECK_STR("ef", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* the profile that is returned has the S-NSSAIs that are both requested and supported (a supports 1/1 and 2/2) */
+    option = option_with_snssai(1, 1);
+    CHECK_STR("acdef", discover(OpenAPI_nf_type_NEF, option));
+    json = answer_body ? cJSON_Parse(answer_body) : NULL;
+    profile = profile_in_answer(json, 'a');
+    list = profile ? cJSON_GetObjectItemCaseSensitive(profile, "sNssais") : NULL;
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 1);
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 1 &&
+            cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(list, 0), "sst")->valueint == 1);
+    profile = profile_in_answer(json, 'd');
+    list = profile ? cJSON_GetObjectItemCaseSensitive(profile, "perPlmnSnssaiList") : NULL;
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 1);
+    /* f supports 2/2 in 001/01 (not requested: that entry is left out) and 1/1 in 002/02 */
+    profile = profile_in_answer(json, 'f');
+    list = profile ? cJSON_GetObjectItemCaseSensitive(profile, "perPlmnSnssaiList") : NULL;
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 1);
+    if (json)
+        cJSON_Delete(json);
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
+ * The plmn-specific-snssai-list of the query: the NRF returns the NF instances that support at least one of its S-NSSAIs in the PLMN
+ * it is given for, and the per PLMN list of the profile returned is the intersection of the two lists.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The NRF shall return the NF profiles that have at least one S-NSSAI supported in any of the PLMNs provided in this list.”
+ */
+static void test_bcd1f5dbe768_the_nrf_applies_the_per_plmn_list_of_the_query(void)
+{
+    ogs_sbi_nf_instance_t *a, *d, *e;
+    ogs_s_nssai_t s11 = snssai(1, 1), s22 = snssai(2, 2), s33 = snssai(3, 3);
+    ogs_plmn_id_t p1 = plmn(1, 1), p2 = plmn(2, 2);
+    ogs_sbi_discovery_option_t *option;
+    cJSON *json, *profile, *list, *entry;
+
+    a = new_nf('a', OpenAPI_nf_type_NEF);
+    nf_serves(a, &s11);
+    d = new_nf('d', OpenAPI_nf_type_NEF);
+    d->plmn_id[d->num_of_plmn_id++] = p1;
+    d->plmn_id[d->num_of_plmn_id++] = p2;
+    nf_serves_in(d, &p1, &s11);
+    nf_serves_in(d, &p2, &s22);
+    e = new_nf('e', OpenAPI_nf_type_NEF);
+    e->plmn_id[e->num_of_plmn_id++] = p2;
+    nf_serves_in(e, &p2, &s11);
+
+    /* 1/1 in the PLMN 002/02: only e supports it there (a is an NF of the PLMN of the NRF, d has 2/2 there) */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_plmn_specific_snssai_list(option, &p2, &s11);
+    CHECK_STR("e", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* 1/1 in 001/01 and 2/2 in 002/02: a and d */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_plmn_specific_snssai_list(option, &p1, &s11);
+    ogs_sbi_discovery_option_add_plmn_specific_snssai_list(option, &p2, &s22);
+    ogs_sbi_discovery_option_add_plmn_specific_snssai_list(option, &p2, &s33);
+    CHECK_STR("ad", discover(OpenAPI_nf_type_NEF, option));
+    json = answer_body ? cJSON_Parse(answer_body) : NULL;
+    profile = profile_in_answer(json, 'd');
+    list = profile ? cJSON_GetObjectItemCaseSensitive(profile, "perPlmnSnssaiList") : NULL;
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 2);
+    cJSON_ArrayForEach(entry, list) {
+        cJSON *s_nssai_list = cJSON_GetObjectItemCaseSensitive(entry, "sNssaiList");
+
+        CHECK(cJSON_IsArray(s_nssai_list) && cJSON_GetArraySize(s_nssai_list) == 1);
+    }
+    if (json)
+        cJSON_Delete(json);
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
+ * An NF instance whose status is SUSPENDED or UNDISCOVERABLE cannot be discovered by other NFs.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.3.7: “An NF instance cannot be discovered by other NFs if the NF status is set to "SUSPENDED" or "UNDISCOVERABLE".”
+ */
+static void test_88abee9def38_a_suspended_or_undiscoverable_nf_is_not_discovered(void)
+{
+    ogs_sbi_nf_instance_t *a, *b, *c, *d;
+    ogs_sbi_discovery_option_t *option;
+
+    a = new_nf('a', OpenAPI_nf_type_NEF);
+    b = new_nf('b', OpenAPI_nf_type_NEF);
+    c = new_nf('c', OpenAPI_nf_type_NEF);
+    d = new_nf('d', OpenAPI_nf_type_NEF);
+    ogs_sbi_nf_instance_set_status(b, OpenAPI_nf_status_SUSPENDED);
+    ogs_sbi_nf_instance_set_status(c, OpenAPI_nf_status_UNDISCOVERABLE);
+    ogs_sbi_nf_instance_set_status(d, OpenAPI_nf_status_REGISTERED);
+
+    CHECK(ogs_sbi_nf_instance_is_discoverable(a) == true);
+    CHECK(ogs_sbi_nf_instance_is_discoverable(b) == false);
+    CHECK(ogs_sbi_nf_instance_is_discoverable(c) == false);
+    CHECK(ogs_sbi_nf_instance_is_discoverable(d) == true);
+
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_target_nf_instance_id(option, id_of('a'));
+    CHECK_STR("a", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("ad", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
+static void set_domains(ogs_sbi_nf_instance_t *nf_instance, const char *first, const char *second)
+{
+    nf_instance->allowed_nf_domain[nf_instance->num_of_allowed_nf_domain++] = ogs_strdup(first);
+    if (second)
+        nf_instance->allowed_nf_domain[nf_instance->num_of_allowed_nf_domain++] = ogs_strdup(second);
+}
+
+/*
+ * The NRF returns the NF profiles that include an entry in allowedNfDomains that matches the domain of the requester, the PLMN of the
+ * requester among allowedPlmns, and a slice of the requester among allowedNssais; a requester that gave none of it gets the NF
+ * profiles that do not have the attribute, and the FQDN of a requester of another PLMN is ignored.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The NRF shall use this to return only those NF profiles that include at least one NF service containing an entry in the "allowedNfDomains" list (see clause 6.1.6.2.3) that matches the domain of the requester NF.”
+ */
+static void test_bcd1f5dbe768_the_nrf_returns_the_nfs_that_allow_the_requester(void)
+{
+    ogs_sbi_nf_instance_t *open_nf, *domains, *plmns, *slices, *amf;
+    ogs_s_nssai_t s11 = snssai(1, 1), s12 = snssai(1, 2);
+    ogs_plmn_id_t p1 = plmn(1, 1), p2 = plmn(2, 2);
+    ogs_sbi_discovery_option_t *option;
+
+    open_nf = new_nf('a', OpenAPI_nf_type_NEF);
+    domains = new_nf('b', OpenAPI_nf_type_NEF);
+    set_domains(domains, "^[a-z0-9]+\\.region1\\.example\\.net$", "^nef\\.example\\.org$");
+    plmns = new_nf('c', OpenAPI_nf_type_NEF);
+    plmns->allowed_plmn[plmns->num_of_allowed_plmn++] = p1;
+    slices = new_nf('d', OpenAPI_nf_type_NEF);
+    slices->allowed_nssai[slices->num_of_allowed_nssai++] = s11;
+    (void)open_nf;
+
+    /* the FQDN of the query against the domains: one of the entries matches */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_requester_nf_instance_fqdn(option, "amf1.region1.example.net");
+    CHECK_STR("abcd", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_requester_nf_instance_fqdn(option, "nef.example.org");
+    CHECK_STR("abcd", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_requester_nf_instance_fqdn(option, "amf1.region2.example.net");
+    CHECK_STR("acd", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* no FQDN in the query: the one the requester registered is taken */
+    amf = new_nf('f', OpenAPI_nf_type_AMF);
+    amf->fqdn = ogs_strdup("amf2.region1.example.net");
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_requester_nf_instance_id(option, id_of('f'));
+    CHECK_STR("abcd", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* no domain at all: only the NFs that do not restrict the domains */
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("acd", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* a requester of another PLMN: its FQDN is ignored, the PLMN it gives is not among those allowed by c */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_requester_nf_instance_fqdn(option, "amf1.region1.example.net");
+    ogs_sbi_discovery_option_add_requester_plmn_list(option, &p2);
+    CHECK_STR("ad", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* the PLMN of the requester is one that c allows */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_requester_plmn_list(option, &p1);
+    CHECK_STR("acd", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* the slices of the requester against allowedNssais */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_requester_snssais(option, &s11);
+    CHECK_STR("acd", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_requester_snssais(option, &s12);
+    CHECK_STR("ac", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_requester_snssais(option, &s12);
+    ogs_sbi_discovery_option_add_requester_snssais(option, &s11);
+    CHECK_STR("acd", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* the slices of the requester per PLMN: allowedNssais and allowedPlmns are both applied */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_requester_plmn_specific_snssai_list(option, &p1, &s11);
+    CHECK_STR("acd", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_requester_plmn_specific_snssai_list(option, &p1, &s12);
+    CHECK_STR("ac", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
+ * The NRF keeps the perPlmnSnssaiList, the allowedPlmns, the allowedNfDomains and the shutdownTime that an NF registers, and returns
+ * them with the profile.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “PLMNs allowed to access the NF instance.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “When present, it shall indicate the timestamp when the NF Instance is planned to be shut down.”
+ */
+static void test_88abee9def38_the_profile_keeps_the_per_plmn_list_the_allowed_attributes_and_the_shutdown_time(void)
+{
+    ogs_sbi_nf_instance_t *source, *stored;
+    OpenAPI_nf_profile_t *profile, *parsed = NULL, *again;
+    ogs_s_nssai_t s11 = snssai(1, 1), s2 = snssai(2, OGS_S_NSSAI_NO_SD_VALUE);
+    ogs_plmn_id_t p1 = plmn(1, 1), p2 = plmn(2, 2);
+    cJSON *json;
+    char *text;
+
+    source = new_nf('a', OpenAPI_nf_type_NEF);
+    nf_serves_in(source, &p1, &s11);
+    nf_serves_in(source, &p1, &s2);
+    nf_serves_in(source, &p2, &s2);
+    source->allowed_plmn[source->num_of_allowed_plmn++] = p1;
+    source->allowed_plmn[source->num_of_allowed_plmn++] = p2;
+    set_domains(source, "^a\\.example\\.net$", "^b\\.example\\.net$");
+    ogs_sbi_nf_instance_set_status(source, OpenAPI_nf_status_UNDISCOVERABLE);
+    source->shutdown_time = ogs_strdup("2026-12-31T23:00:00.000000+01:00");
+
+    profile = ogs_nnrf_nfm_build_nf_profile(source, OpenAPI_service_name_NULL, NULL, false);
+    CHECK(profile != NULL);
+    if (!profile) {
+        ogs_sbi_nf_instance_remove_all();
+        return;
+    }
+    CHECK(profile->per_plmn_snssai_list != NULL && profile->per_plmn_snssai_list->count == 2);
+    CHECK(profile->allowed_plmns != NULL && profile->allowed_plmns->count == 2);
+    CHECK(profile->allowed_nf_domains != NULL && profile->allowed_nf_domains->count == 2);
+    CHECK_STR("2026-12-31T23:00:00.000000+01:00", profile->shutdown_time);
+
+    /* what the NRF receives: the JSON text of the profile, parsed, then stored in an NF instance of its own */
+    json = OpenAPI_nf_profile_convertToJSON(profile);
+    text = json ? cJSON_PrintUnformatted(json) : NULL;
+    if (json)
+        cJSON_Delete(json);
+    CHECK(text != NULL && strstr(text, "\"perPlmnSnssaiList\"") != NULL && strstr(text, "\"allowedPlmns\"") != NULL &&
+            strstr(text, "\"allowedNfDomains\"") != NULL && strstr(text, "\"shutdownTime\"") != NULL);
+    if (text) {
+        json = cJSON_Parse(text);
+        parsed = json ? OpenAPI_nf_profile_parseFromJSON(json) : NULL;
+        if (json)
+            cJSON_Delete(json);
+        cJSON_free(text);
+    }
+    CHECK(parsed != NULL);
+    stored = new_nf('b', OpenAPI_nf_type_NEF);
+    if (parsed) {
+        CHECK(ogs_nnrf_nfm_handle_nf_profile(stored, parsed) == true);
+        CHECK(stored->num_of_per_plmn_snssai == 2);
+        if (stored->num_of_per_plmn_snssai == 2) {
+            CHECK(memcmp(&stored->per_plmn_snssai[0].plmn_id, &p1, OGS_PLMN_ID_LEN) == 0);
+            CHECK(stored->per_plmn_snssai[0].num_of_s_nssai == 2);
+            CHECK(stored->per_plmn_snssai[1].num_of_s_nssai == 1 && stored->per_plmn_snssai[1].s_nssai[0].sst == 2);
+        }
+        CHECK(stored->num_of_allowed_plmn == 2);
+        CHECK(stored->num_of_allowed_nf_domain == 2);
+        if (stored->num_of_allowed_nf_domain == 2)
+            CHECK_STR("^b\\.example\\.net$", stored->allowed_nf_domain[1]);
+        CHECK_STR("2026-12-31T23:00:00.000000+01:00", stored->shutdown_time);
+
+        /* the stored values are the ones the profile returned by the NRF has */
+        again = ogs_nnrf_nfm_build_nf_profile(stored, OpenAPI_service_name_NULL, NULL, false);
+        CHECK(again != NULL);
+        if (again) {
+            CHECK(again->per_plmn_snssai_list != NULL && again->per_plmn_snssai_list->count == 2);
+            CHECK(again->allowed_plmns != NULL && again->allowed_plmns->count == 2);
+            CHECK(again->allowed_nf_domains != NULL && again->allowed_nf_domains->count == 2);
+            CHECK_STR("2026-12-31T23:00:00.000000+01:00", again->shutdown_time);
+            ogs_nnrf_nfm_free_nf_profile(again);
+        }
+        OpenAPI_nf_profile_free(parsed);
+    }
+    ogs_nnrf_nfm_free_nf_profile(profile);
+    ogs_sbi_nf_instance_remove_all();
+}
+
+int main(void)
+{
+    if (setup() != OGS_OK) {
+        fprintf(stderr, "FAIL: cannot set up the NRF context\n");
+        return 2;
+    }
+
+    test_bcd1f5dbe768_the_query_carries_the_requester_and_the_per_plmn_snssais();
+    test_bcd1f5dbe768_an_snssai_is_served_when_sst_and_sd_are_the_same();
+    test_bcd1f5dbe768_the_nrf_returns_the_nfs_that_serve_the_snssais_of_the_query();
+    test_bcd1f5dbe768_the_nrf_applies_the_per_plmn_list_of_the_query();
+    test_88abee9def38_a_suspended_or_undiscoverable_nf_is_not_discovered();
+    test_bcd1f5dbe768_the_nrf_returns_the_nfs_that_allow_the_requester();
+    test_88abee9def38_the_profile_keeps_the_per_plmn_list_the_allowed_attributes_and_the_shutdown_time();
+
+    forget_answer();
+    fprintf(stderr, "%d checks, %d failed\n", checks, failures);
+    return failures ? 1 : 0;
+}
