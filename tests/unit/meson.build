@@ -633,6 +633,16 @@ smf_mbs_takeover_unit_exe = executable('smf-mbs-takeover',
 
 test('smf-mbs-takeover', smf_mbs_takeover_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_nmbsmf_ctxrows_unit_exe = executable('smf-mbs-nmbsmf-ctxrows',
+    sources : files('smf-mbs-nmbsmf-ctxrows-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-nmbsmf-ctxrows', smf_mbs_nmbsmf_ctxrows_unit_exe, is_parallel : false, suite: 'unit')
+
 nef_unit_exe = executable('nef',
     sources : files('nef-test.c'),
     include_directories : include_directories('../../src/nef'),
