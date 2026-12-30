@@ -242,6 +242,10 @@ typedef struct smf_context_s {
      * session, a TMGI that another MB-SMF allocated. On unless configured off. */
     bool mbs_accept_foreign_tmgi;
 
+    /* The Area Session IDs that the MB-SMF allocates (smf.yaml `mbsAreaSessionIdRange`) */
+    uint16_t mbs_area_session_id_first;
+    uint16_t mbs_area_session_id_last;
+
     /* The TMGIs that the AFs are configured with and that NG-RAN maps to each other (smf.yaml `mbsAssociatedTmgi`) */
     int num_of_mbs_associated_tmgi;
     struct {
@@ -1658,6 +1662,9 @@ bool smf_mbs_policy_control_configure(const char *enabled, const char *failure_a
 /* The configuration smf.mbsAcceptForeignTmgi: "true" or "false"; false is returned, and the setting left, for any other
  * text. */
 bool smf_mbs_foreign_tmgi_configure(const char *value);
+/* The configuration smf.mbsAreaSessionIdRange: two numbers from 0 to 65535, in order. Returns false, and the setting stays, for
+ * anything else. */
+bool smf_mbs_area_session_id_range_configure(const char *start, const char *end);
 bool smf_mbs_accepts_foreign_tmgi(void);
 /* The room of the profile at the NRF: the range of the PLMN of the MB-SMF, and a range for each TMGI of another PLMN (at most 8) */
 #define SMF_MBS_MAX_ASSOCIATED_TMGI     7
@@ -1693,6 +1700,7 @@ typedef enum smf_mbs_sess_create_result_e {
     SMF_MBS_SESS_CREATE_POOL_FULL,                      /* no free MBS session: not a collision */
     SMF_MBS_SESS_CREATE_ALREADY_CREATED,                /* the MBS session already exists */
     SMF_MBS_SESS_CREATE_OVERLAPPING_MBS_SERVICE_AREA,   /* its area overlaps that of a session with the same ID */
+    SMF_MBS_SESS_CREATE_NO_AREA_SESSION_ID,             /* the MBS session has all those of this MB-SMF */
     SMF_MBS_SESS_CREATE_SSM_OF_OTHER_AREA,              /* the SSM of a part of the location dependent MBS session in another area */
 } smf_mbs_sess_create_result_e;
 

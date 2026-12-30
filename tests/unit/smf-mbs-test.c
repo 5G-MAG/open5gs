@@ -193,6 +193,9 @@ static const char *test_config =
     "  dns:\n"
     "    - 8.8.8.8\n"
     "  mbsTmgiValidity: 600\n"
+    "  mbsAreaSessionIdRange:\n"
+    "    start: 1\n"
+    "    end: 60000\n"
     "  mbsOutsideAreaGraceTimer: 60\n"
     "  mbsFsaIds:\n"
     "    - 00A001\n"
@@ -677,6 +680,7 @@ static void test_tmgi_validity(void)
     size_t i;
 
     CHECK(smf_mbs_tmgi_validity() == 600);
+    CHECK(smf_self()->mbs_area_session_id_first == 1 && smf_self()->mbs_area_session_id_last == 60000);
 
     memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
     tmgi_server_actions.send_response = tmgi_send_response;
@@ -831,6 +835,52 @@ static void test_create_outcomes(void)
         if (many[n]) smf_mbs_sess_release(many[n]);
     CHECK(smf_tmgi_count() == tmgis_before);
     CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before);
+}
+
+/* TS 23.247 V19.3.0 clause 6.2.3: “MB-SMF allocates Area Session ID for each MBS services area which is unique within the MBS session.”
+ * They are of the range of this MB-SMF (smf.mbsAreaSessionIdRange), and there may be none left, which is a refusal and not the end of the
+ * MB-SMF. */
+static void test_area_session_id_range(void)
+{
+    static const char *not_a_range[][2] = {
+        { NULL, NULL }, { "1", NULL }, { NULL, "2" }, { "2", "1" }, { "0", "65536" }, { "-1", "2" }, { "1", "2x" }, { "", "2" },
+        { "1", "99999999999999999999" }
+    };
+    char *expiration = smf_tmgi_gen_expiration_time(60);
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(expiration);
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *a, *b, *c, *d;
+    unsigned int i;
+
+    ogs_free(expiration);
+    CHECK(tmgi != NULL);
+    if (!tmgi) return;
+
+    CHECK(smf_mbs_area_session_id_range_configure("500", "501"));
+    for (i = 0; i < OGS_ARRAY_SIZE(not_a_range); i++)
+        CHECK(!smf_mbs_area_session_id_range_configure(not_a_range[i][0], not_a_range[i][1]));
+    CHECK(smf_self()->mbs_area_session_id_first == 500 && smf_self()->mbs_area_session_id_last == 501);
+
+    a = create_session(tmgi, true, true, "1", NULL, &result);
+    b = create_session(tmgi, false, true, "2", NULL, &result);
+    CHECK(a != NULL && b != NULL);
+    if (a && b)
+        CHECK(a->area_session_id == 500 && b->area_session_id == 501);
+
+    /* none is left: the part is not created, and nothing is left of it */
+    c = create_session(tmgi, false, true, "3", NULL, &result);
+    CHECK(c == NULL && result == SMF_MBS_SESS_CREATE_NO_AREA_SESSION_ID);
+
+    /* the one that is released is free again */
+    if (a) smf_mbs_sess_release(a);
+    d = create_session(tmgi, false, true, "3", NULL, &result);
+    CHECK(d != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    if (d)
+        CHECK(d->area_session_id == 500);
+
+    if (b) smf_mbs_sess_release(b);
+    if (d) smf_mbs_sess_release(d);
+    CHECK(smf_mbs_area_session_id_range_configure("1", "65535"));
 }
 
 /* An SSM of the Create request, IPv4: the multicast destination and the source address */
@@ -24778,6 +24828,7 @@ int main(void)
     test_tmgi_kept_after_release();
     test_tmgi_validity();
     test_create_outcomes();
+    test_area_session_id_range();
     test_ee006c1217ed_location_dependent_parts_use_different_ssm();
     test_own_service_area();
     test_reduced_area_is_used();

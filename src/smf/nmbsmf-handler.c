@@ -1410,6 +1410,12 @@ bool smf_nmbsmf_handle_mbs_session_create(
                             message, "Insufficient resources", "MBS Session Create failed, no free MBS session",
                             NMBSMF_MBSSESSION_INSUFFICIENT_RESOURCES);
             break;
+        case SMF_MBS_SESS_CREATE_NO_AREA_SESSION_ID:
+            ogs_error("MBS Session Create: no free Area Session ID in `smf.mbsAreaSessionIdRange`");
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+                            message, "Insufficient resources", "MBS Session Create failed, no free Area Session ID",
+                            NMBSMF_MBSSESSION_INSUFFICIENT_RESOURCES);
+            break;
         case SMF_MBS_SESS_CREATE_OVERLAPPING_MBS_SERVICE_AREA:
             ogs_error("MBS Session Create: the MBS Service Area overlaps that of a session with the same MBS Session Id");
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN,

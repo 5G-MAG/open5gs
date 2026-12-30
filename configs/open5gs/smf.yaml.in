@@ -23,6 +23,11 @@ smf:
 #  # Whether the MB-SMF accepts, for a location dependent broadcast MBS session, a TMGI that another MB-SMF allocated (TS 29.532
 #  # clause 5.3.2.2.1, "based on operator's policy"; TS 23.247 clause 7.3.4). true when absent.
 #  mbsAcceptForeignTmgi: true
+#  # The Area Session IDs that this MB-SMF gives to the parts of location dependent MBS sessions (TS 23.247 clause 6.2.3). When
+#  # several MB-SMFs serve parts of the same broadcast MBS session, their ranges have none in common. 1 to 65535 when absent.
+#  mbsAreaSessionIdRange:
+#    start: 1
+#    end: 9999
 #  # The TMGIs that the AFs are configured with and that NG-RAN maps to each other (TS 23.247 clause 6.18): the MB-SMF accepts the
 #  # creation of a broadcast MBS session with one of them without prior allocation, lists them in its NF profile (those of another
 #  # PLMN than its own get a range of their own) and never allocates them to other MBS services. An entry is an MBS Service ID
