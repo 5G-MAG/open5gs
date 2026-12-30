@@ -906,3 +906,6 @@ pcf_iptv_unit_exe = executable('pcf-iptv',
 test('pcf-iptv', pcf_iptv_unit_exe, is_parallel : false, suite: 'unit')
 
 subdir('general-rows-3')
+
+# Unit tests whose names carry the ids of the requirement rows they prove (rows of general scope, fourth chunk, multicast part)
+subdir('general-rows-4-mc')

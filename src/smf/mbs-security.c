@@ -100,6 +100,11 @@ bool smf_mbs_security_context_check(const OpenAPI_mbs_security_context_t *contex
             *detail = "[msk] is missing or is not the Base64 of 16 bytes";
             return false;
         }
+        /* TS 29.571 V19.8.0 table 5.9.4.13-1: mskLifetime is a DateTime */
+        if (info->msk_lifetime && !smf_is_date_time(info->msk_lifetime)) {
+            *detail = "[mskLifetime] is not a date-time";
+            return false;
+        }
         if (info->mtk_id && !base64_length_is(info->mtk_id, SMF_MBS_SECURITY_MTK_ID_LEN)) {
             *detail = "[mtkID] is not the Base64 of 2 bytes";
             return false;

@@ -47,8 +47,8 @@ extern "C" {
 #define SMF_MBS_SECURITY_NAS_KEYS_SET_LEN   (1 + SMF_MBS_SECURITY_KEY_DOMAIN_ID_LEN + SMF_MBS_SECURITY_MSK_ID_LEN + SMF_MBS_SECURITY_MSK_LEN)
 
 /* Whether \p context is a usable MbsSecurityContext of a request: at least one entry, the key of the map no longer than 32
- * characters, keyDomainId, mskID and msk present and the Base64 attributes of the length they encode. Returns false, with the
- * reason in *detail (a string constant), when it is not.
+ * characters, keyDomainId, mskID and msk present, the Base64 attributes of the length they encode and an mskLifetime, when there is
+ * one, that is a date-time. Returns false, with the reason in *detail (a string constant), when it is not.
  * Basis: 3GPP TS 29.571 V19.8.0, clauses 5.9.4.12 and 5.9.4.13. */
 bool smf_mbs_security_context_check(const OpenAPI_mbs_security_context_t *context, const char **detail);
 
