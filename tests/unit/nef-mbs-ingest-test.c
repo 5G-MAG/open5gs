@@ -307,7 +307,7 @@ static void test_ingest_session_update(void)
     r = next_request();
     CHECK(r && !strcmp(r->method, "PUT") && has(r, "/mbsUserServId", "'us-7'"));
     answer(r, 403, "{'cause':'OVERLAPPING_MBS_SERVICE_AREA','causes':{'a':{'cause':'OVERLAPPING_MBS_SERVICE_AREA',"
-            "'redMbsServArea':{'reducedMbsServArea':{'taiList':[" TAI("000002") "]}}}}}", NULL);
+            "'redMbsServArea':{'reducedMbsServArea':{'taiList':[{'plmnId':{'mcc':'999','mnc':'70'}}," TAI("000002") "]}}}}}", NULL);
     CHECK(status_of(s) == 403);
     CHECK(has(response_of(s), "/cause", "'OVERLAPPING_MBS_SERVICE_AREA'"));
     CHECK(has(response_of(s), "/causes/a/redMbsServArea/reducedExtMbsServArea", PLACES(STREET("Colon"))));

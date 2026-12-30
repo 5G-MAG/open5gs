@@ -648,8 +648,10 @@ bool nef_tai_is_equal(const cJSON *a, const cJSON *b)
     const cJSON *plmn_b = cJSON_GetObjectItemCaseSensitive(b, "plmnId");
     const char *nid_a = nef_json_string(a, "nid");
     const char *nid_b = nef_json_string(b, "nid");
+    const char *tac_a = nef_json_string(a, "tac");
+    const char *tac_b = nef_json_string(b, "tac");
 
-    return ogs_sbi_json_is_equal(plmn_a, plmn_b) &&
+    return tac_a && tac_b && ogs_sbi_json_is_equal(plmn_a, plmn_b) &&
         !ogs_strcasecmp(nid_a ? nid_a : "", nid_b ? nid_b : "") &&
-        !ogs_strcasecmp(nef_json_string(a, "tac"), nef_json_string(b, "tac"));
+        !ogs_strcasecmp(tac_a, tac_b);
 }
