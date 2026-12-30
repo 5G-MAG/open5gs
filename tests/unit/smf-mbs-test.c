@@ -8509,9 +8509,20 @@ static void test_17086d750472_208316a7279c_45627c03d488_mbs_pcf_classify(void)
     check_answer(c, 308, NULL, rej, rjt, 500, "SYSTEM_FAILURE");
 }
 
+/*
+ * TS 29.537 V19.3.0 Table 6.1.6.2.2-1: “mbsSessionId | MbsSessionId | M | 1 | Represents the identifier of the MBS Session. |” (case bf838b7df7d5)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.2-1: “mbsServInfo | MbsServiceInfo | C | 0..1 | Represents the MBS Service Information. This attribute shall be provided, if available. |” (case b40ceb2f58eb)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.2-1: “suppFeat | SupportedFeatures | C | 0..1 | Contains the list of the supported features defined in clause 6.1.8. This attribute shall be present when feature negotiation needs to take place. |” (case 0ca6996498ec)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.2-1: “areaSessPolId | AreaSessionPolicyId | C | 0..1 | Represents the Area Session Policy ID. This attribute shall be present if available. | AreaSessPolicy” (case f530d3e1e1b3)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.2-1: “dnn | Dnn | O | 0..1 | Represents the DNN of the MBS session. |” (case af58fda20ab4)
+ * TS 29.537 V19.3.0 Table 6.1.6.2.2-1: “snssai | Snssai | O | 0..1 | Represents the S-NSSAI of the MBS session. |” (case b4a198bb10d3)
+ * The request of the Create carries the mbsSessionId always, the mbsServInfo when the MB-SMF has the service information, the
+ * suppFeat and the areaSessPolId for a session that is an instance of a location-dependent service, and the dnn and the snssai when the
+ * session has them; the request has no mbsServInfo, suppFeat, areaSessPolId or dnn when the session has nothing of it.
+ */
 /* TS 29.537 cl. 5.2.2.2.2 step 1: mbsSessionId, mbsServInfo "if available", suppFeat and areaSessPolId for an MBS session
  * of a location-dependent service, dnn and snssai */
-static void test_68a9af2222f6_a6b377930429_e8a02b7d782a_d7f3c9cfe0a0_24d45c685c3e_mbs_pcf_create_request(void)
+static void test_68a9af2222f6_a6b377930429_e8a02b7d782a_d7f3c9cfe0a0_24d45c685c3e_bf838b7df7d5_b40ceb2f58eb_0ca6996498ec_f530d3e1e1b3_af58fda20ab4_b4a198bb10d3_mbs_pcf_create_request(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_sbi_request_t *request;
@@ -8858,7 +8869,15 @@ static bool wanted_with(smf_mbs_sess_t *mbs_sess, const char *path1, const char 
     return wanted;
 }
 
-static void test_2349af78bb4a_291ed2f61516_mbs_pcf_update(void)
+/*
+ * TS 29.537 V19.3.0 Table 6.1.3.3.4.1-1: “Update | /mbs-policies/{mbsPolicyId}/update | Update (POST) | Request the update of an existing MBS Policy Association.” (case 7fadbae3253b)
+ * TS 29.537 V19.3.0 clause 6.1.6.2.11: “mbsServInfo | MbsServiceInfo | O | 0..1 | Represents the updated MBS Service Information. |” (case 8aff7e79d1f8)
+ * TS 29.537 V19.3.0 clause 6.1.6.2.11: “mbsPcrts | array(MbsPcrt) | O | 1..N | Represents the list of MBS Policy Control Request Triggers that are met. |” (case ab344dec3a29)
+ * The Update goes to the custom operation update of the association (POST of mbs-policies, the identifier and update), carries the
+ * updated service information in mbsServInfo and the trigger that is met in mbsPcrts, and with no service information the request has
+ * the trigger only.
+ */
+static void test_2349af78bb4a_291ed2f61516_7fadbae3253b_8aff7e79d1f8_ab344dec3a29_mbs_pcf_update(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     const char *new_info = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}";
@@ -14881,11 +14900,11 @@ int main(void)
     test_0ba1128ca3ca_mbs_policy_control_config();
     test_npcf_mbspolicycontrol_messages();
     test_17086d750472_208316a7279c_45627c03d488_mbs_pcf_classify();
-    test_68a9af2222f6_a6b377930429_e8a02b7d782a_d7f3c9cfe0a0_24d45c685c3e_mbs_pcf_create_request();
+    test_68a9af2222f6_a6b377930429_e8a02b7d782a_d7f3c9cfe0a0_24d45c685c3e_bf838b7df7d5_b40ceb2f58eb_0ca6996498ec_f530d3e1e1b3_af58fda20ab4_b4a198bb10d3_mbs_pcf_create_request();
     test_area_session_policy_id();
     test_associated_session_id();
     test_intended_service_area();
-    test_2349af78bb4a_291ed2f61516_mbs_pcf_update();
+    test_2349af78bb4a_291ed2f61516_7fadbae3253b_8aff7e79d1f8_ab344dec3a29_mbs_pcf_update();
     test_34b92d001c84_a_false_indication_means_that_the_pcf_is_not_contacted();
     test_6259e482cfad_the_indication_says_whether_the_pcf_is_contacted();
     test_c0e19bf8ed08_a_true_indication_means_that_the_pcf_is_contacted();

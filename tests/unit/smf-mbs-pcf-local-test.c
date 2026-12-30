@@ -643,6 +643,44 @@ static void test_aa609daf8655_e32459ced1bc_the_pcf_is_discovered_at_the_nrf_or_t
     smf_mbs_sess_release(mbs_sess);
 }
 
+/*
+ * TS 29.537 V19.3.0 clause 6.1.6.2.11: “mbsErrorReport | MbsErrorReport | O | 0..1 | Contains the reporting of MBS Policy decision level failure(s) and/or MBS PCC rule level failure(s). |” (case ffbb27bf913e)
+ * TS 29.537 V19.3.0 clause 6.1.6.2.10: “mbsReports | array(MbsReport) | O | 1..N | Contains the reporting of MBS Policy decision level failure(s) and/or MBS PCC rule level failure(s). |” (case 152673357c80)
+ * The error report goes to the PCF in the Update of the association, in the mbsErrorReport member, which is the only member of the
+ * request, and its mbsReports member is the array of the reports (the failure code of each).
+ */
+static void test_ffbb27bf913e_152673357c80_the_error_report_goes_in_the_update_as_mbs_error_report_of_mbs_reports(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_with_policy();
+    cJSON *json, *report, *reports, *first;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(smf_mbs_pcf_configure_local("local", "http://127.0.0.1:7791"));
+    CHECK(send_report(mbs_sess));
+    CHECK_STR("POST", sent[0].method);
+    CHECK_STR("update", sent[0].operation);
+    json = sent[0].content ? cJSON_Parse(sent[0].content) : NULL;
+    CHECK(json != NULL);
+    if (json) {
+        CHECK(cJSON_GetArraySize(json) == 1);
+        report = cJSON_GetObjectItemCaseSensitive(json, "mbsErrorReport");
+        CHECK(report != NULL && cJSON_GetArraySize(report) == 1);
+        reports = cJSON_GetObjectItemCaseSensitive(report, "mbsReports");
+        CHECK(cJSON_IsArray(reports) && cJSON_GetArraySize(reports) == 1);
+        first = cJSON_GetArrayItem(reports, 0);
+        CHECK(first != NULL && cJSON_GetObjectItemCaseSensitive(first, "failureCode") != NULL);
+        CHECK(first != NULL && cJSON_GetObjectItemCaseSensitive(first, "failureCode") &&
+                cJSON_IsString(cJSON_GetObjectItemCaseSensitive(first, "failureCode")) &&
+                !strcmp(cJSON_GetObjectItemCaseSensitive(first, "failureCode")->valuestring, "NF_MALFUNCTION"));
+        cJSON_Delete(json);
+    }
+    mbs_sess->pcf_pending = 0;
+    sent_clear();
+    CHECK(smf_mbs_pcf_configure_local("nrf", NULL));
+    smf_mbs_sess_release(mbs_sess);
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -657,6 +695,7 @@ int main(void)
     test_c64f90fdfbb2_the_mb_smf_retrieves_the_individual_mbs_policy();
     test_c64f90fdfbb2_the_retrieval_after_a_timeout_is_configured();
     test_c589b1b78d9e_the_504_for_a_pcf_that_does_not_answer_names_its_cause();
+    test_ffbb27bf913e_152673357c80_the_error_report_goes_in_the_update_as_mbs_error_report_of_mbs_reports();
 
     printf("smf-mbs-pcf-local: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
