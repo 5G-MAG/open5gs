@@ -166,7 +166,7 @@ static void test_identifier_93f5b1d6ef66(void)
  * The resource: GET /policy-data/mbs-session-pol-data/{polSessionId} with the optional supp-feat query parameter, whose
  * answer is the MbsSessPolCtrlData with the negotiated features when the consumer offered some.
  */
-static void test_wire_mbs_session_pol_data_42d5dd6e4ea2(void)
+static void test_4b563437b5bd_wire_mbs_session_pol_data_42d5dd6e4ea2(void)
 {
     ogs_sbi_message_t message, parsed;
     ogs_sbi_request_t *request;
@@ -268,7 +268,7 @@ int main(void)
 
     test_get_200_data_e898577385a5();
     test_identifier_93f5b1d6ef66();
-    test_wire_mbs_session_pol_data_42d5dd6e4ea2();
+    test_4b563437b5bd_wire_mbs_session_pol_data_42d5dd6e4ea2();
 
     ogs_sbi_message_final();
     udr_context_final();

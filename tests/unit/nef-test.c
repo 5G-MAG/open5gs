@@ -1401,7 +1401,7 @@ static void test_session_checks(void)
     CHECK_STR("MANDATORY_IE_MISSING", cause);
     cJSON_Delete(doc);
 
-    /* a service area that is of no form is incorrect (the areas of each form are checked in test_session_area_910069203cdd) */
+    /* a service area that is of no form is incorrect (the areas of each form are checked in test_966ec8456d24_session_area_910069203cdd) */
     doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
             "\"extMbsServiceArea\":{}}}");
     CHECK(nef_session_check_create(doc, &detail, &cause) == 400);
@@ -2871,7 +2871,7 @@ static void test_session_pcf_routing_binding_d957f8104333(void)
  * TS 29.522 V19.7.0 clause 4.4.29.3.2: “if the received MBS Service Area is not supported (e.g., the received MBS Service Area cannot be covered by the service area(s) of any MB-SMF), the NEF shall skip the following steps below and respond to the AF with an HTTP "403 Forbidden" status code with the response body including the "MBS_SERVICE_AREA_NOT_SUPPORTED" application error.”
  * TS 29.571 V19.8.0 clause 5.9.4.6: “This IE may be present only over the N33 interface; it shall not be present over other interfaces.”
  */
-static void test_session_area_910069203cdd(void)
+static void test_966ec8456d24_session_area_910069203cdd(void)
 {
     const char *detail = NULL, *cause = NULL;
     cJSON *doc = NULL, *af = NULL, *rsp = NULL, *area = NULL;
@@ -3944,7 +3944,7 @@ int main(void)
     test_37ff23ade4df_the_indication_is_in_the_set_of_requested_modifications();
     test_session_pcf_binding();
     test_session_pcf_routing_binding_d957f8104333();
-    test_session_area_910069203cdd();
+    test_966ec8456d24_session_area_910069203cdd();
     test_session_area_patch_734f808d726f();
     test_session_error_causes_362a9952a498();
     test_session_subsc_of_creation_4e18911085f7();

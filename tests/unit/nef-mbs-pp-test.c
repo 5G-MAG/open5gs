@@ -328,7 +328,7 @@ static void test_patch(void)
  * TS 29.503 V19.7.0 clause 5.6.2.3.4: “The NF service consumer sends a PUT request to the resource .../mbs-group-membership/{extGroupId}, to create a 5G MBS Group as present in the message body.”
  * TS 29.503 V19.7.0 clause 6.5.3.2.2: “If representing a group of UEs, this parameter shall contain the External GroupId.”
  */
-static void test_plan_creation(void)
+static void test_6a0406dc6333_plan_creation(void)
 {
     const char *auth = "{\"5mbsAuthorizationInfo\":{\"5mbsSessionIds\":[" TMGI1 "]}}";
     char *expected = NULL;
@@ -363,7 +363,7 @@ static void test_plan_creation(void)
  * TS 29.503 V19.7.0 clause 6.5.6.2.2: “Before the mbsAssistanceInfo for a MBS session can be provisioned using the external group id, an external group shall be selected by the AF/NEF.”
  * TS 29.522 V19.7.0 clause 4.4.29.4.3: “the NEF shall trigger the Nudm_ParameterProvision service API of the UDM to request the provisioning of the received MBS Session Assistance information.”
  */
-static void test_plan_assistance(void)
+static void test_8160386e19db_plan_assistance(void)
 {
     char *expected = NULL;
 
@@ -386,7 +386,7 @@ static void test_plan_assistance(void)
  * TS 29.522 V19.7.0 clause 4.4.29.4.2: “After authorizing the request, the NEF shall interact with the UDM via the the Nudm_ParameterProvision service API to request the provisioning of the received updated MBS Session Authorization information.”
  * TS 29.522 V19.7.0 clause 4.4.29.4.2: “After authorizing the request, the NEF shall interact with the UDM via the the Nudm_ParameterProvision service API to request to update accordingly the MBS Session Authorization information.”
  */
-static void test_plan_update(void)
+static void test_8160386e19db_plan_update(void)
 {
     const char *doc_new_sessions = "{\"afId\":\"af-1\",\"mbsSessAuthData\":{\"extGroupId\":\"" GROUP1 "\",\"mbsSessionIdList\":"
             "{\"5mbsSessionIds\":[" TMGI2 "]}}}";
@@ -621,9 +621,9 @@ int main(void)
     test_stored_and_representation();
     test_patch();
     test_collection();
-    test_plan_creation();
-    test_plan_assistance();
-    test_plan_update();
+    test_6a0406dc6333_plan_creation();
+    test_8160386e19db_plan_assistance();
+    test_8160386e19db_plan_update();
     test_steps();
 
     nef_context_final();

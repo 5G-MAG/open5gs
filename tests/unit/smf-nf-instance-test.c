@@ -1451,7 +1451,7 @@ static bool mb_upf_discovery_matches(ogs_sbi_nf_instance_t *nf_instance, const c
  * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “When required-pfcp-features is used as query parameter, the NRF shall return a list of candidate UPFs supporting all the required PFCP features.”
  * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The NRF may also return UPF profiles not including the "SupportedPfcpFeatures" attribute (e.g. pre-Rel-17 UPFs) but matching the other query parameters.”
  */
-static void test_mb_upf_info_kept_by_the_nrf(void)
+static void test_977ecdd1fb1a_mb_upf_info_kept_by_the_nrf(void)
 {
     ogs_sbi_nf_instance_t *mbupf, *stored;
     ogs_sbi_nf_info_t *nf_info;
@@ -1599,7 +1599,7 @@ static void test_mb_upf_info_kept_by_the_nrf(void)
  * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If included, this IE shall contain the serving area of the MB-SMF. It may be included if the target NF type is "MB-UPF".”
  * TS 29.510 V19.8.0 clause 6.1.6.2.13: “Each character in the string shall take a value of "0" to "9", "a" to "f" or "A" to "F" and each two characters shall represent one octet of "UP Function Features" IE (starting from Octet 5, to higher octets).”
  */
-static void test_mb_upf_discovery_query(void)
+static void test_977ecdd1fb1a_mb_upf_discovery_query(void)
 {
     ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
     ogs_sbi_request_t *request;
@@ -1887,8 +1887,8 @@ int main(void)
     test_mb_smf_info_of_the_profile();
     test_24e53bf210ef_the_configured_tmgis_are_in_the_profile();
     test_mb_smf_info_kept_by_the_nrf();
-    test_mb_upf_info_kept_by_the_nrf();
-    test_mb_upf_discovery_query();
+    test_977ecdd1fb1a_mb_upf_info_kept_by_the_nrf();
+    test_977ecdd1fb1a_mb_upf_discovery_query();
     test_mbs_session_list_kept_by_the_nrf();
     test_mbs_session_list_updated_by_nfupdate();
     test_mbs_session_list_update_refused();
