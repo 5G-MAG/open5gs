@@ -110,6 +110,11 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             break;
         }
 
+        if (ogs_sbi_server_refuse_query_params(stream, &message, request)) {
+            ogs_sbi_message_free(&message);
+            break;
+        }
+
         service_name_id = ogs_sbi_service_name_id_from_string(
                 message.h.service.name);
         switch (service_name_id) {

@@ -226,6 +226,31 @@ static void test_a_tmgi_list_with_something_else(void)
     CHECK(smf_tmgi_count() == 0);
 }
 
+/* TS 29.500 V19.7.1 clause 5.2.9: “the invalidParams attribute indicating the unsupported query parameters;” */
+static void test_unsupported_query_parameters(void)
+{
+    static const struct {
+        const char *method, *uri, *body;
+    } requests[] = {
+        { "POST", TMGI_COLLECTION "?a=1", "{\"tmgiNumber\":1}" },
+        { "DELETE", TMGI_COLLECTION "?a=1", NULL },
+        { "POST", MBS_SESSIONS "?a=1", "{\"mbsSession\":{\"tmgiAllocReq\":true,\"serviceType\":\"BROADCAST\"}}" },
+        { "POST", MBS_SESSIONS "?tmgi-list=1", "{\"mbsSession\":{\"tmgiAllocReq\":true,\"serviceType\":\"BROADCAST\"}}" },
+    };
+    unsigned int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(requests); i++) {
+        cJSON *problem = NULL;
+
+        CHECK(receive_request(requests[i].method, requests[i].uri, requests[i].body, NULL) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+        problem = answer_json();
+        CHECK(jstr_is(problem, "cause", "INVALID_QUERY_PARAM"));
+        CHECK(jstr_is(problem, "invalidParams.0.param", i == 3 ? "query: tmgi-list" : "query: a"));
+        cJSON_Delete(problem);
+        CHECK(smf_tmgi_count() == 0);
+    }
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -241,6 +266,7 @@ int main(void)
     test_the_tmgi_of_another_mb_smf();
     test_an_own_tmgi_that_is_no_longer_allocated();
     test_a_tmgi_list_with_something_else();
+    test_unsupported_query_parameters();
 
     printf("smf-mbs-tmgi: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

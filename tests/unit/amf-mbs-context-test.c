@@ -4116,6 +4116,30 @@ static void test_guamis_of_the_backup_are_registered(void)
     ogs_sbi_self()->nf_instance = NULL;
 }
 
+/* TS 29.500 V19.7.1 clause 5.2.9: “reject the request with a 400 Bad Request”, before the MBS context is looked for */
+static void test_unsupported_query_parameter(void)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    ogs_fsm_t sm;
+    amf_event_t e;
+
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_DELETE);
+    request->h.uri = ogs_strdup("/namf-mbs-bc/v1/mbs-contexts/no-such-ref");
+    ogs_sbi_header_set(request->http.params, "a", "1");
+    memset(&sm, 0, sizeof(sm));
+    memset(&e, 0, sizeof(e));
+    e.h.id = OGS_EVENT_SBI_SERVER;
+    e.h.sbi.request = request;
+    e.h.sbi.data = OGS_UINT_TO_POINTER(BC_FIRST_STREAM);
+
+    bc_start();
+    bc_stream_of(0);
+    amf_state_operational(&sm, &e);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    bc_recording = false;
+    ogs_sbi_request_free(request);
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -4142,6 +4166,7 @@ int main(void)
     test_n2_message_transfer_response_waits_for_the_ran();
     test_report_of_the_nodes_not_reached();
     test_method_not_taken_by_an_mbs_broadcast_resource();
+    test_unsupported_query_parameter();
     test_context_create_is_answered_by_the_first_success();
     test_area_without_tai_list();
     test_late_setup_response_is_not_the_answer_to_the_update();

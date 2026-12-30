@@ -163,6 +163,11 @@ static void test_association_lifecycle(void)
 
     request("GET", path, NULL);
     CHECK(answer.status == 200 && is_value(answer.body, "mbsPolicies.mbsQosDecs.qos-1.5qi", 2));
+    /* TS 29.500 V19.7.1 clause 5.2.9: “ignore the unsupported query parameters” in a GET, and “reject the request” in the others */
+    request_with_query("GET", path, "a=1", NULL, NULL);
+    CHECK(answer.status == 200);
+    request_with_query("DELETE", path, "a=1", NULL, NULL);
+    CHECK(answer.status == 400 && is_text(answer.body, "cause", "INVALID_QUERY_PARAM"));
     delete(path);
     request("GET", path, NULL);
     CHECK(answer.status == 404 && is_text(answer.body, "cause", "MBS_POLICY_ASSOCIATION_NOT_FOUND"));

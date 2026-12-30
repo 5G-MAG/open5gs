@@ -402,6 +402,96 @@ bool ogs_sbi_server_send_error(ogs_sbi_stream_t *stream,
     return true;
 }
 
+static bool is_mbs_service(const char *name);
+static bool is_query_param_of(const ogs_sbi_message_t *message, const char *name);
+static char *supported_features_of(const char *service_name);
+
+/*
+ * TS 29.500 V19.7.1 clause 5.2.9: “reject the request with a 400 Bad Request including a ProblemDetails IE with:”
+ *
+ * That is for the non-safe methods; in a GET the unknown ones are ignored.
+ *
+ * [Not implemented] Jaime (UPV): it is not done in the APIs that are not of MBS. Several of them have query parameters in
+ * their non-safe methods that this NF does not use, such as the supported-features of a PATCH of Nudm and Nudr, and other
+ * NFs that work with it now would be refused.
+ */
+bool ogs_sbi_server_refuse_query_params(ogs_sbi_stream_t *stream,
+        const ogs_sbi_message_t *message, const ogs_sbi_request_t *request)
+{
+    OpenAPI_problem_details_t problem;
+    OpenAPI_lnode_t *node = NULL;
+    ogs_hash_index_t *hi = NULL;
+
+    ogs_assert(stream);
+    ogs_assert(message);
+    ogs_assert(request);
+
+    if (!is_mbs_service(message->h.service.name) || !message->h.method ||
+        !strcmp(message->h.method, OGS_SBI_HTTP_METHOD_GET))
+        return false;
+
+    memset(&problem, 0, sizeof(problem));
+    for (hi = ogs_hash_first(request->http.params); hi; hi = ogs_hash_next(hi)) {
+        const char *name = ogs_hash_this_key(hi);
+
+        if (is_query_param_of(message, name))
+            continue;
+        ogs_error("[%s] %s: unsupported query parameter [%s]",
+                message->h.service.name, message->h.method, name);
+        if (!problem.invalid_params)
+            problem.invalid_params = OpenAPI_list_create();
+        OpenAPI_list_add(problem.invalid_params, OpenAPI_invalid_param_create(ogs_msprintf("query: %s", name), NULL));
+    }
+    if (!problem.invalid_params)
+        return false;
+
+    problem.is_status = true;
+    problem.status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+    problem.title = (char *)"Bad Request";
+    problem.detail = (char *)"Unsupported query parameters";
+    problem.cause = (char *)"INVALID_QUERY_PARAM";
+    problem.supported_features = supported_features_of(message->h.service.name);
+    ogs_sbi_server_send_problem(stream, &problem);
+
+    OpenAPI_list_for_each(problem.invalid_params, node)
+        OpenAPI_invalid_param_free(node->data);
+    OpenAPI_list_free(problem.invalid_params);
+    return true;
+}
+
+static bool is_mbs_service(const char *name)
+{
+    static const char *mbs_services[] = {
+        "nmbsmf-tmgi", "nmbsmf-mbssession", "namf-mbs-bc", "namf-mbs-comm", "npcf-mbspolicycontrol", "npcf-mbspolicyauth",
+    };
+    int i;
+
+    for (i = 0; name && i < OGS_ARRAY_SIZE(mbs_services); i++)
+        if (!strcmp(name, mbs_services[i]))
+            return true;
+    return false;
+}
+
+/* TS 29.532 V19.3.0 table 6.1.3.2.3.2-1: the only one that a non-safe method of the MBS services has */
+static bool is_query_param_of(const ogs_sbi_message_t *message, const char *name)
+{
+    return !strcmp(message->h.service.name, "nmbsmf-tmgi") &&
+        !strcmp(message->h.method, OGS_SBI_HTTP_METHOD_DELETE) && !strcmp(name, OGS_SBI_PARAM_TMGI_LIST);
+}
+
+/* Those that this NF registers for the service, NULL without them */
+static char *supported_features_of(const char *service_name)
+{
+    ogs_sbi_nf_service_t *nf_service = NULL;
+    OpenAPI_service_name_e name = OpenAPI_service_name_FromString((char *)service_name);
+
+    if (ogs_sbi_self()->nf_instance)
+        ogs_list_for_each(&ogs_sbi_self()->nf_instance->nf_service_list, nf_service)
+            if (nf_service->name == name)
+                return nf_service->supported_features;
+    return NULL;
+}
+
 static bool has_json(const ogs_sbi_request_t *request)
 {
     const char *type =

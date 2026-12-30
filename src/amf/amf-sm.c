@@ -165,6 +165,11 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
             break;
         }
 
+        if (ogs_sbi_server_refuse_query_params(stream, &sbi_message, sbi_request)) {
+            ogs_sbi_message_free(&sbi_message);
+            break;
+        }
+
         switch (service_name_id) {
         case OpenAPI_service_name_nnrf_nfm:
 
