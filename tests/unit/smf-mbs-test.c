@@ -2390,7 +2390,7 @@ static void test_enforced_bit_rates(void)
     CHECK(detail && strstr(detail, "mbsSessionAmbr") != NULL);
 }
 
-static void test_1f974b9d142b_c9f111c36592_update(void)
+static void test_1f974b9d142b_c9f111c36592_7c5120777959_967fda57a084_update(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_mbs_update_t update;
@@ -10682,7 +10682,7 @@ static int join_command_container(uint8_t *out, int size)
  * multicast MBS session and include in it the MBS TAI list, the NR CGI list or both, that identify the service area(s) for
  * the local MBS service;". The accepted join of a session with an area gets it as an MBS TAI list (MSAI 01); a location
  * dependent session, whose areas are given by the service announcement (NOTE 2), gets none. */
-static void test_be39466b7c7d_join_gives_the_service_area(void)
+static void test_be39466b7c7d_97a3139cff41_join_gives_the_service_area(void)
 {
     static const uint8_t area_octets[] = { 0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x01 };
     join_fixture_t f;
@@ -12700,7 +12700,7 @@ out:
 /* TS 23.247 V19.3.0 clause 7.2.6, step 3: "The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer service operation (MBS
  * Session ID, [Area Session ID], N2 SM message container (TMGI, [QoS profile(s) for multicast MBS session], [MBS Service Area],
  * [Area Session Id])) to the AMF(s)." */
-static void test_multicast_area_update_goes_to_the_amfs(void)
+static void test_b7c8d49440d6_multicast_area_update_goes_to_the_amfs(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
 
@@ -14812,7 +14812,7 @@ int main(void)
     test_media_component_takes_its_qos_from_mbs_qos_req();
     test_enforced_bit_rates();
     test_json_patch();
-    test_1f974b9d142b_c9f111c36592_update();
+    test_1f974b9d142b_c9f111c36592_7c5120777959_967fda57a084_update();
     test_flow_sdf_filters();
     test_representation_leaves_out_write_only_attributes();
     test_update_reduced_area();
@@ -14835,7 +14835,7 @@ int main(void)
     test_context_update_answer_keeps_a_c_teid_of_32_bits();
     test_cb80855b9e2a_multicast_n2_message_transfer();
     test_multicast_qos_update_transfer();
-    test_multicast_area_update_goes_to_the_amfs();
+    test_b7c8d49440d6_multicast_area_update_goes_to_the_amfs();
     test_activity_status_is_taken_with_the_update();
     test_multicast_session_created_without_activity_status_is_active();
     test_refused_apply_action_is_sent_once_more();
@@ -14928,7 +14928,7 @@ int main(void)
     test_refused_join_keeps_the_pdu_session();
     test_refused_join_in_a_request_of_several_tmgis();
     test_pdu_session_is_used_after_a_refused_join();
-    test_be39466b7c7d_join_gives_the_service_area();
+    test_be39466b7c7d_97a3139cff41_join_gives_the_service_area();
     test_join_more_mbs_sessions_than_a_pdu_session_takes();
     test_join_of_a_broadcast_session_is_rejected();
     test_setup_transfer_names_the_joined_mbs_sessions();

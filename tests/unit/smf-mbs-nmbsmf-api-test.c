@@ -374,7 +374,7 @@ static void cleanup_tmgis(void)
 /*
  * - TS 29.532 V19.3.0 Table 6.1.3.1-1: "TMGI collection | /tmgi | POST | Allocate |"
  */
-static void test_a74b44b1e33e_52f073ac21fa_5f1ab466958b_post_on_the_tmgi_collection_is_the_allocate(void)
+static void test_a74b44b1e33e_52f073ac21fa_5f1ab466958b_8027f4bea15f_post_on_the_tmgi_collection_is_the_allocate(void)
 {
     int before = smf_tmgi_count();
 
@@ -388,7 +388,7 @@ static void test_a74b44b1e33e_52f073ac21fa_5f1ab466958b_post_on_the_tmgi_collect
  * - TS 29.532 V19.3.0 Table 6.1.3.1-1: "TMGI collection | /tmgi | DELETE | Deallocate |"
  * - TS 29.532 V19.3.0 Table 6.1.3.2.3.2-3: "n/a | | | 204 No Content | This case represents a successful deletion of TMGI list."
  */
-static void test_0538241d2ddb_delete_on_the_tmgi_collection_is_the_deallocate(void)
+static void test_0538241d2ddb_d421fb324e33_delete_on_the_tmgi_collection_is_the_deallocate(void)
 {
     char tmgi[256], expiration[64], list[300];
     int before = smf_tmgi_count();
@@ -402,7 +402,7 @@ static void test_0538241d2ddb_delete_on_the_tmgi_collection_is_the_deallocate(vo
     cleanup_tmgis();
 }
 
-static void test_0735a4a372f6_a_successful_deallocation_answers_204_with_no_body(void)
+static void test_0735a4a372f6_7fc78bdf5320_a_successful_deallocation_answers_204_with_no_body(void)
 {
     char tmgi[256], expiration[64], list[300];
 
@@ -479,7 +479,7 @@ static void test_983656e4dc0a_tmgi_number_is_taken_from_1_to_255(void)
 /*
  * - TS 29.532 V19.3.0 Table 6.1.3.2.3.1-3: “ProblemDetails | O | 0..1 | 403 Forbidden | When used to represent an unsuccessful TMGI allocation or TMGI refreshment, the "cause" attribute of the "ProblemDetails" may be used to include one of the following application error codes: - MANDATORY_IE_INCORRECT, if the required TMGI number for TMGI allocation is not valid.”
  */
-static void test_aacc007eea8f_an_invalid_tmgi_number_is_a_403_with_mandatory_ie_incorrect(void)
+static void test_aacc007eea8f_4e7bf6b036f8_an_invalid_tmgi_number_is_a_403_with_mandatory_ie_incorrect(void)
 {
     static const char *bodies[] = { "{\"tmgiNumber\":0}", "{\"tmgiNumber\":256}", "{\"tmgiNumber\":1000}" };
     size_t i;
@@ -518,7 +518,7 @@ static void test_9c1bc879e4cb_52f073ac21fa_the_request_body_has_the_number_of_tm
 /*
  * - TS 29.532 V19.3.0 Table 6.1.6.2.2-1: "tmgiList | array(Tmgi) | C | 1..N | This IE shall be present if the expiration time of previously allocated TMGIs needs to be refreshed. When present, this IE shall contain the list of TMGI(s) to be refreshed. |"
  */
-static void test_603851942539_the_tmgi_list_refreshes_the_expiration_time_of_the_tmgis(void)
+static void test_603851942539_b753138e875d_the_tmgi_list_refreshes_the_expiration_time_of_the_tmgis(void)
 {
     char tmgi[256], expiration[64], body[320], later[64];
     ogs_tmgi_t *held;
@@ -666,7 +666,7 @@ static void test_9821c1957576_one_expiration_time_goes_with_all_the_allocated_tm
  * - TS 29.532 V19.3.0 Table 6.1.3.2.3.1-2: "Data type | P | Cardinality | Description"
  * The request is a TmgiAllocate and the 200 a TmgiAllocated (TS29532_Nmbsmf_TMGI.yaml: required tmgiList and expirationTime).
  */
-static void test_da5d30104855_post_takes_a_tmgi_allocate_and_answers_a_tmgi_allocated(void)
+static void test_da5d30104855_0c4292410227_post_takes_a_tmgi_allocate_and_answers_a_tmgi_allocated(void)
 {
     cJSON *json, *list, *tmgi, *plmn;
 
@@ -721,7 +721,7 @@ static void test_47dfc5fc5681_a_delete_without_the_tmgi_list_is_refused(void)
 /*
  * - TS 29.532 V19.3.0 clause 6.1.3.2.3.2: "This method shall support the URI query parameters specified in table 6.1.3.2.3.2-1."
  */
-static void test_8741a17b93df_the_delete_takes_the_tmgi_list_as_a_query_parameter(void)
+static void test_8741a17b93df_e4d193127bbb_the_delete_takes_the_tmgi_list_as_a_query_parameter(void)
 {
     char tmgi[256], expiration[64], list[300];
     int before = smf_tmgi_count();
@@ -739,7 +739,7 @@ static void test_8741a17b93df_the_delete_takes_the_tmgi_list_as_a_query_paramete
 /*
  * - TS 29.532 V19.3.0 Table 6.1.3.2.3.2-3: “ProblemDetails | O | 0..1 | 404 Not Found | When used to represent an unsuccessful deletion of TMGI, the "cause" attribute of the "ProblemDetails" may be used to include one of the following application error codes: - UNKNOWN_TMGI, if the TMGI to be deleted is not found in MB-SMF.”
  */
-static void test_962d3b7e1c6a_a_tmgi_to_delete_that_is_not_found_is_a_404_with_unknown_tmgi_and_none_is_removed(void)
+static void test_962d3b7e1c6a_c1d3d6191f56_a_tmgi_to_delete_that_is_not_found_is_a_404_with_unknown_tmgi_and_none_is_removed(void)
 {
     char tmgi[256], expiration[64], list[400];
 
@@ -1169,7 +1169,7 @@ static void test_95c15c517c18_eaf35f00b8cd_the_mbs_sessions_collection_has_no_qu
 /*
  * - TS 29.532 V19.3.0 Table 6.2.3.2.3.1-3: “ProblemDetails | O | 0..1 | 404 Not Found | When used to represent an unsuccessful MBS session creation, the "cause" attribute of the "ProblemDetails" may be used to include one of the following application error codes: - UNKNOWN_TMGI, if the TMGI indicated in the mbsSessionId IE is not found in the MB-SMF. This application error shall not apply to a location dependent broadcast MBS session if, based on operator's policy, the MB-SMF shall accept a TMGI value allocated by another MB-SMF.”
  */
-static void test_a4ebef4e97a6_a_create_with_a_tmgi_that_is_not_held_is_a_404_with_unknown_tmgi(void)
+static void test_a4ebef4e97a6_9380fafcaafd_a_create_with_a_tmgi_that_is_not_held_is_a_404_with_unknown_tmgi(void)
 {
     char *body = ogs_msprintf("{\"mbsSession\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"123456\","
             "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},\"tmgiAllocReq\":false,\"serviceType\":\"BROADCAST\","
@@ -1237,7 +1237,7 @@ static int session_tai_count(const smf_mbs_sess_t *mbs_sess)
  * - TS 29.532 V19.3.0 Table 6.2.3.3.3.1-3: "n/a | | | 204 No Content | Successful response"
  * The PATCH of the individual MBS session is the Update: the service area of the session changes and the answer is a 204.
  */
-static void test_16cfdf186577_3f9afca02d84_289df3592153_66a656a5ba24_a_patch_of_the_session_updates_it_and_answers_204(void)
+static void test_16cfdf186577_3f9afca02d84_289df3592153_66a656a5ba24_38de1f4a9e95_a_patch_of_the_session_updates_it_and_answers_204(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     char *path;
@@ -1570,7 +1570,7 @@ static smf_mbs_sess_t *create_answered(const char *members)
  * The Create is routed to the MBS sessions collection; the consumer is answered when the MB-UPF has accepted the N4mb session:
  * 201 Created, with the Location of the new session (its mbsSessionRef) and the CreateRspData of the session.
  */
-static void test_5596d8ebb298_a1ac0917e7e8_f2cf537d4c53_b208c1987cdc_the_create_is_answered_201_with_the_location_and_the_create_rsp_data(void)
+static void test_5596d8ebb298_a1ac0917e7e8_f2cf537d4c53_b208c1987cdc_f065f0f91672_the_create_is_answered_201_with_the_location_and_the_create_rsp_data(void)
 {
     smf_mbs_sess_t *mbs_sess = create_waiting("\"tmgiAllocReq\":true");
     cJSON *json, *session, *id, *tmgi, *service_id, *type;
@@ -1609,7 +1609,7 @@ static void test_5596d8ebb298_a1ac0917e7e8_f2cf537d4c53_b208c1987cdc_the_create_
  * The DELETE of the individual session releases the session: the N4mb session at the MB-UPF is deleted (the ingress resource is
  * released) and the consumer is answered 204 No Content, without a body.
  */
-static void test_6b75e72e0e84_668e01d4f477_a_delete_releases_the_n4mb_session_and_answers_204(void)
+static void test_6b75e72e0e84_668e01d4f477_662c907d2513_a_delete_releases_the_n4mb_session_and_answers_204(void)
 {
     smf_mbs_sess_t *mbs_sess = create_answered("\"tmgiAllocReq\":true");
     ogs_pfcp_node_t *node;
@@ -1641,7 +1641,7 @@ static void test_6b75e72e0e84_668e01d4f477_a_delete_releases_the_n4mb_session_an
  * part with an area that overlaps the area of another part (OVERLAPPING_MBS_SERVICE_AREA) and a broadcast session that is given
  * no area while the MB-SMF has none (MBS_POLICY_CONTEXT_DENIED, the case of operator policies and/or local configuration).
  */
-static void test_6b49d9e7a973_the_create_refusals_are_403_with_their_application_errors(void)
+static void test_6b49d9e7a973_1340f9f8e164_9380fafcaafd_the_create_refusals_are_403_with_their_application_errors(void)
 {
     char tmgi[160], expiration[64], *members, *second;
     smf_mbs_sess_t *a;
@@ -1973,25 +1973,25 @@ int main(void)
     ogs_assert(fake_server);
     fake_server->actions = &fake_actions;
 
-    test_a74b44b1e33e_52f073ac21fa_5f1ab466958b_post_on_the_tmgi_collection_is_the_allocate();
-    test_0538241d2ddb_delete_on_the_tmgi_collection_is_the_deallocate();
-    test_0735a4a372f6_a_successful_deallocation_answers_204_with_no_body();
+    test_a74b44b1e33e_52f073ac21fa_5f1ab466958b_8027f4bea15f_post_on_the_tmgi_collection_is_the_allocate();
+    test_0538241d2ddb_d421fb324e33_delete_on_the_tmgi_collection_is_the_deallocate();
+    test_0735a4a372f6_7fc78bdf5320_a_successful_deallocation_answers_204_with_no_body();
 
     test_03b51354555b_the_allocated_tmgis_carry_the_nid_of_the_snpn_of_the_mb_smf();
     test_983656e4dc0a_tmgi_number_is_taken_from_1_to_255();
-    test_aacc007eea8f_an_invalid_tmgi_number_is_a_403_with_mandatory_ie_incorrect();
+    test_aacc007eea8f_4e7bf6b036f8_an_invalid_tmgi_number_is_a_403_with_mandatory_ie_incorrect();
     test_9c1bc879e4cb_52f073ac21fa_the_request_body_has_the_number_of_tmgis_or_a_list_of_them();
-    test_603851942539_the_tmgi_list_refreshes_the_expiration_time_of_the_tmgis();
+    test_603851942539_b753138e875d_the_tmgi_list_refreshes_the_expiration_time_of_the_tmgis();
     test_ed40261e0ac6_a_tmgi_to_refresh_that_is_unknown_or_expired_is_a_404_with_unknown_tmgi();
     test_bdeb1ea579aa_a7ac339ee8cb_the_200_holds_the_tmgis_and_their_expiration_time_for_an_allocation_and_a_refresh();
     test_d9f832e75bc4_the_expiration_time_is_a_utc_date_time_of_the_validity_of_the_mb_smf();
     test_e93bbb0bc877_the_tmgi_allocated_always_has_a_tmgi_list_of_one_or_more();
     test_9821c1957576_one_expiration_time_goes_with_all_the_allocated_tmgis();
-    test_da5d30104855_post_takes_a_tmgi_allocate_and_answers_a_tmgi_allocated();
+    test_da5d30104855_0c4292410227_post_takes_a_tmgi_allocate_and_answers_a_tmgi_allocated();
     test_e8fe5b144547_post_on_the_tmgi_collection_has_no_query_parameter();
     test_47dfc5fc5681_a_delete_without_the_tmgi_list_is_refused();
-    test_8741a17b93df_the_delete_takes_the_tmgi_list_as_a_query_parameter();
-    test_962d3b7e1c6a_a_tmgi_to_delete_that_is_not_found_is_a_404_with_unknown_tmgi_and_none_is_removed();
+    test_8741a17b93df_e4d193127bbb_the_delete_takes_the_tmgi_list_as_a_query_parameter();
+    test_962d3b7e1c6a_c1d3d6191f56_a_tmgi_to_delete_that_is_not_found_is_a_404_with_unknown_tmgi_and_none_is_removed();
     test_957699f526f8_the_delete_has_no_request_body_and_answers_204_or_404();
     test_a66ab21d8d0f_the_collection_holds_the_tmgis_that_the_mb_smf_assigned();
     test_996252eff7c8_the_tmgi_collection_offers_post_and_delete_only();
@@ -2010,10 +2010,10 @@ int main(void)
 
     test_6e52b4e2fcc4_a_create_without_the_create_req_data_is_refused();
     test_95c15c517c18_eaf35f00b8cd_the_mbs_sessions_collection_has_no_query_parameter_and_is_under_the_api_root();
-    test_a4ebef4e97a6_a_create_with_a_tmgi_that_is_not_held_is_a_404_with_unknown_tmgi();
+    test_a4ebef4e97a6_9380fafcaafd_a_create_with_a_tmgi_that_is_not_held_is_a_404_with_unknown_tmgi();
     test_26f9e4569f23_the_individual_session_is_found_by_the_reference_assigned_at_create();
 
-    test_16cfdf186577_3f9afca02d84_289df3592153_66a656a5ba24_a_patch_of_the_session_updates_it_and_answers_204();
+    test_16cfdf186577_3f9afca02d84_289df3592153_66a656a5ba24_38de1f4a9e95_a_patch_of_the_session_updates_it_and_answers_204();
     test_855f260f7699_ea6b2c080193_a_patch_beyond_the_mb_smf_service_area_answers_200_with_the_reduced_area();
 
     test_18b88044d4ed_the_nf_profile_carries_the_mb_smf_info_list_as_a_map();
@@ -2024,9 +2024,9 @@ int main(void)
     test_5a253f8c93da_a_patch_of_the_subscription_has_no_query_parameter();
     test_1a50400e1f3b_a_delete_of_the_mbs_session_has_no_query_parameter();
 
-    test_5596d8ebb298_a1ac0917e7e8_f2cf537d4c53_b208c1987cdc_the_create_is_answered_201_with_the_location_and_the_create_rsp_data();
-    test_6b75e72e0e84_668e01d4f477_a_delete_releases_the_n4mb_session_and_answers_204();
-    test_6b49d9e7a973_the_create_refusals_are_403_with_their_application_errors();
+    test_5596d8ebb298_a1ac0917e7e8_f2cf537d4c53_b208c1987cdc_f065f0f91672_the_create_is_answered_201_with_the_location_and_the_create_rsp_data();
+    test_6b75e72e0e84_668e01d4f477_662c907d2513_a_delete_releases_the_n4mb_session_and_answers_204();
+    test_6b49d9e7a973_1340f9f8e164_9380fafcaafd_the_create_refusals_are_403_with_their_application_errors();
     test_7cf746a7f434_the_create_refusals_are_400_with_their_application_errors();
     test_8e8bffff2aac_a4fa3da2a0c4_aa6a4edb0678_f8c1c7fb23ff_the_context_update_of_a_leave_is_answered_204();
     test_7acd78ec831c_the_context_update_that_starts_the_reception_is_answered_200_with_the_context_update_rsp_data();

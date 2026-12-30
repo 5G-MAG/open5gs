@@ -173,7 +173,7 @@ static const OpenAPI_collocated_nf_instance_t *collocated_entry(
  * TS 29.510 V19.8.0 clause 6.1.6.2.99: "In order to retrieve the NFProfile of the collocated NF instance, the NF service consumer shall trigger a separate discovery procedure using the nfType and nfInstanceId in the CollocatedNfInstance data type."
  * TS 29.510 V19.8.0 clause 6.1.6.2.99: "a MB-SMF may be collocated with a SMF (N16mb internal interface)"
  */
-static void test_profiles_of_the_smf_and_the_mb_smf(void)
+static void test_54b6f37a4c26_cc7e3661e1aa_profiles_of_the_smf_and_the_mb_smf(void)
 {
     ogs_sbi_nf_instance_t *self, *mbs;
     OpenAPI_nf_profile_t *smf_profile = NULL, *mbs_profile = NULL;
@@ -401,7 +401,7 @@ static const OpenAPI_mb_smf_info_t *first_mb_smf_info(const OpenAPI_nf_profile_t
  * TS 29.510 V19.8.0 clause 6.1.6.2.85: “List of TAIs the MB-SMF can serve.”
  * TS 29.510 V19.8.0 clause 6.1.6.2.88: “List of parameters supported by the MB-SMF per DNN”
  */
-static void test_d96cc8c5e7a7_mb_smf_info_of_the_profile(void)
+static void test_d96cc8c5e7a7_87d3514b0af9_d285509d3a4a_mb_smf_info_of_the_profile(void)
 {
     ogs_sbi_nf_instance_t *self, *mbs;
     OpenAPI_nf_profile_t *smf_profile, *mbs_profile;
@@ -597,7 +597,7 @@ static void test_24e53bf210ef_the_configured_tmgis_are_in_the_profile(void)
     reset_nf_instances();
 }
 
-static void test_mb_smf_info_kept_by_the_nrf(void)
+static void test_fe281a786c76_mb_smf_info_kept_by_the_nrf(void)
 {
     ogs_sbi_nf_instance_t *mbs, *stored;
     OpenAPI_nf_profile_t *profile, *parsed_profile, *again;
@@ -1451,7 +1451,7 @@ static bool mb_upf_discovery_matches(ogs_sbi_nf_instance_t *nf_instance, const c
  * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “When required-pfcp-features is used as query parameter, the NRF shall return a list of candidate UPFs supporting all the required PFCP features.”
  * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The NRF may also return UPF profiles not including the "SupportedPfcpFeatures" attribute (e.g. pre-Rel-17 UPFs) but matching the other query parameters.”
  */
-static void test_977ecdd1fb1a_1b419ef2604e_mb_upf_info_kept_by_the_nrf(void)
+static void test_977ecdd1fb1a_1b419ef2604e_fe281a786c76_mb_upf_info_kept_by_the_nrf(void)
 {
     ogs_sbi_nf_instance_t *mbupf, *stored;
     ogs_sbi_nf_info_t *nf_info;
@@ -1599,7 +1599,7 @@ static void test_977ecdd1fb1a_1b419ef2604e_mb_upf_info_kept_by_the_nrf(void)
  * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If included, this IE shall contain the serving area of the MB-SMF. It may be included if the target NF type is "MB-UPF".”
  * TS 29.510 V19.8.0 clause 6.1.6.2.13: “Each character in the string shall take a value of "0" to "9", "a" to "f" or "A" to "F" and each two characters shall represent one octet of "UP Function Features" IE (starting from Octet 5, to higher octets).”
  */
-static void test_977ecdd1fb1a_mb_upf_discovery_query(void)
+static void test_977ecdd1fb1a_5cbcb2066e01_mb_upf_discovery_query(void)
 {
     ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
     ogs_sbi_request_t *request;
@@ -1705,7 +1705,7 @@ static bool mb_smf_discovery_matches(ogs_sbi_nf_instance_t *mbsmf, const char *l
 #define SSM_OF_LIST     "[{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}}]"
 #define SSM_UNKNOWN     "[{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.2\"}}}]"
 
-static void test_83d511bb475a_mb_smf_discovery_by_mbs_session(void)
+static void test_83d511bb475a_fd22573d2f79_mb_smf_discovery_by_mbs_session(void)
 {
     ogs_sbi_nf_instance_t *mbsmf = add_mb_smf_with_sessions();
     ogs_sbi_discovery_option_t *option;
@@ -1812,7 +1812,7 @@ static void test_83d511bb475a_mb_smf_discovery_by_mbs_session(void)
  * TS 29.500 V19.7.1 clause 5.2.3.2.7: “The discovery headers shall be used to include any of the discovery query parameters listed in TS 29.510 [8], Table 6.2.3.2.3.1-1.”
  * TS 29.500 V19.7.1 clause 5.2.3.2.7: “The name of each NF service discovery factors header shall be constructed by concatenating the string "3gpp-Sbi-Discovery-" with the name of the conveyed discovery parameter, i.e. "3gpp-Sbi-Discovery-<discovery parameter>".”
  */
-static void test_13ee3ac3197e_mb_smf_discovery_scp_headers(void)
+static void test_13ee3ac3197e_fd22573d2f79_mb_smf_discovery_scp_headers(void)
 {
     ogs_sbi_discovery_option_t *sent = ogs_sbi_discovery_option_new();
     ogs_sbi_discovery_option_t *received = ogs_sbi_discovery_option_new();
@@ -1881,20 +1881,20 @@ int main(void)
         return 2;
     }
 
-    test_profiles_of_the_smf_and_the_mb_smf();
+    test_54b6f37a4c26_cc7e3661e1aa_profiles_of_the_smf_and_the_mb_smf();
     test_registration_requests_of_the_mb_smf();
     test_no_mb_smf_without_the_nmbsmf_services();
-    test_d96cc8c5e7a7_mb_smf_info_of_the_profile();
+    test_d96cc8c5e7a7_87d3514b0af9_d285509d3a4a_mb_smf_info_of_the_profile();
     test_24e53bf210ef_the_configured_tmgis_are_in_the_profile();
-    test_mb_smf_info_kept_by_the_nrf();
-    test_977ecdd1fb1a_1b419ef2604e_mb_upf_info_kept_by_the_nrf();
-    test_977ecdd1fb1a_mb_upf_discovery_query();
+    test_fe281a786c76_mb_smf_info_kept_by_the_nrf();
+    test_977ecdd1fb1a_1b419ef2604e_fe281a786c76_mb_upf_info_kept_by_the_nrf();
+    test_977ecdd1fb1a_5cbcb2066e01_mb_upf_discovery_query();
     test_mbs_session_list_kept_by_the_nrf();
     test_mbs_session_list_updated_by_nfupdate();
     test_mbs_session_list_update_refused();
     test_9ca9be296eca_d96cc8c5e7a7_mb_smf_updates_its_sessions_at_the_nrf();
-    test_83d511bb475a_mb_smf_discovery_by_mbs_session();
-    test_13ee3ac3197e_mb_smf_discovery_scp_headers();
+    test_83d511bb475a_fd22573d2f79_mb_smf_discovery_by_mbs_session();
+    test_13ee3ac3197e_fd22573d2f79_mb_smf_discovery_scp_headers();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

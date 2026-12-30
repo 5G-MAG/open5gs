@@ -895,7 +895,7 @@ static void test_dbe3205c8330_the_delete_of_a_subscription_has_no_query_paramete
  * The DELETE of an MBS session that the MB-SMF does not hold is a 404 with a ProblemDetails (content type problem+json) whose
  * status is 404 and whose cause is UNKNOWN_MBS_SESSION; no session is touched.
  */
-static void test_dc6f8bbc4e3c_the_delete_of_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session(void)
+static void test_dc6f8bbc4e3c_c0b9dd3ea6d8_the_delete_of_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     int sessions = ogs_list_count(&smf_self()->smf_mbs_sess_list);
@@ -917,7 +917,7 @@ static void test_dc6f8bbc4e3c_the_delete_of_an_unknown_mbs_session_is_a_404_with
  * The PATCH of an MBS session that the MB-SMF does not hold is a 404 with a ProblemDetails (content type problem+json) whose
  * status is 404 and whose cause is UNKNOWN_MBS_SESSION, whatever the patch list is; the other session is not changed.
  */
-static void test_de0315bdec6d_the_patch_of_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session(void)
+static void test_de0315bdec6d_a6faa62d75f4_the_patch_of_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     cJSON *json;
@@ -1533,7 +1533,7 @@ static void test_8be39d57a0c3_a_create_of_a_session_that_is_already_created_is_4
  * with the same TMGI and the same area is refused 403 with MBS_SESSION_ALREADY_CREATED, and the same TMGI with another area
  * (a disjoint one) is the next part of the MBS session and is taken in.
  */
-static void test_42d158e42cd7_a_location_dependent_create_of_the_same_tmgi_and_area_is_403_with_mbs_session_already_created(void)
+static void test_42d158e42cd7_2974c51d4a51_a_location_dependent_create_of_the_same_tmgi_and_area_is_403_with_mbs_session_already_created(void)
 {
     smf_mbs_sess_t *first = create_answered("\"tmgiAllocReq\":true,\"locationDependent\":true," AREA_OF_TAC("1")), *second;
     int before = ogs_list_count(&smf_self()->smf_mbs_sess_list);
@@ -1920,7 +1920,7 @@ static void test_4959d77ed35a_the_establishment_request_of_a_location_dependent_
  * Each area of a location dependent MBS session is a PFCP session of its own: two Creates of the same TMGI for two areas send
  * two Establishment Requests, with their own CP F-SEID (SEID) and their own Area Session ID, and the same MBS Session Identifier.
  */
-static void test_9edafe9b08dd_each_area_of_a_location_dependent_session_has_its_own_pfcp_session(void)
+static void test_9edafe9b08dd_2974c51d4a51_each_area_of_a_location_dependent_session_has_its_own_pfcp_session(void)
 {
     smf_mbs_sess_t *first = create_waiting("\"tmgiAllocReq\":true,\"locationDependent\":true," AREA_OF_TAC("1")), *second;
     ogs_pfcp_message_t *msg;
@@ -2791,8 +2791,8 @@ int main(void)
     test_c15726092f33_59f6cacbe11d_the_location_of_the_201_is_the_uri_of_the_new_subscription();
     test_c27b087de5bb_2a2ad6b9a864_the_patch_of_the_subscription_takes_a_list_of_patch_items();
     test_dbe3205c8330_the_delete_of_a_subscription_has_no_query_parameter();
-    test_dc6f8bbc4e3c_the_delete_of_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session();
-    test_de0315bdec6d_the_patch_of_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session();
+    test_dc6f8bbc4e3c_c0b9dd3ea6d8_the_delete_of_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session();
+    test_de0315bdec6d_a6faa62d75f4_the_patch_of_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session();
     test_eb9e8991ff2b_the_individual_resource_is_the_session_that_the_create_made();
     test_f411e0f67be8_the_individual_subscription_is_found_by_the_subscription_id_that_the_mb_smf_assigned();
     test_0bfa43d35729_the_event_notification_reports_the_observed_event_to_the_subscribed_consumer();
@@ -2809,13 +2809,13 @@ int main(void)
     test_3ecb42fcd695_the_problem_details_extension_adds_the_acceptable_service_information();
     test_7ee05703080d_the_errors_are_problem_details_of_ts_29_571();
     test_8be39d57a0c3_a_create_of_a_session_that_is_already_created_is_403_with_mbs_session_already_created();
-    test_42d158e42cd7_a_location_dependent_create_of_the_same_tmgi_and_area_is_403_with_mbs_session_already_created();
+    test_42d158e42cd7_2974c51d4a51_a_location_dependent_create_of_the_same_tmgi_and_area_is_403_with_mbs_session_already_created();
     test_7d79bc735684_the_tmgi_of_another_mb_smf_is_accepted_for_a_location_dependent_broadcast_session_by_policy();
     test_59c9cd34dca2_the_update_rsp_data_carries_the_updated_session_with_the_reduced_service_area();
     test_852ae49f8f1c_9b18fe24aad6_620d6892f17e_4b56fc23639c_the_n2_mbs_sm_info_names_its_ie_type_and_refers_to_the_part_that_holds_the_ngap_data();
 
     test_4959d77ed35a_the_establishment_request_of_a_location_dependent_part_has_its_area_session_id();
-    test_9edafe9b08dd_each_area_of_a_location_dependent_session_has_its_own_pfcp_session();
+    test_9edafe9b08dd_2974c51d4a51_each_area_of_a_location_dependent_session_has_its_own_pfcp_session();
     test_bc3350e29b5a_the_establishment_request_identifies_the_session_by_its_tmgi_and_nid_and_ssm();
     test_669391b6f2cf_each_flow_has_a_create_qer_with_its_qfi_and_the_iqfisn_flag();
     test_bc3ff41be15e_the_downlink_pdr_has_the_ip_multicast_addressing_info_of_the_ssm_address();
