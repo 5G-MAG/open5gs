@@ -23,6 +23,7 @@
 #include "sbi-path.h"
 #include "nas-path.h"
 #include "namf-handler.h"
+#include "namf-reloc.h"
 #include "gmm-handler.h"
 #include "nmbsmf-build.h"
 
@@ -4104,6 +4105,26 @@ void ngap_handle_handover_request_ack(
 
     target_ue->ran_ue_ngap_id = *RAN_UE_NGAP_ID;
 
+    /* This AMF is the target AMF of a handover with AMF relocation: there is no source NG connection, the source AMF
+     * is answered. The PDU Session Resources Admitted List is ignored, as the handover is for a mobile IAB node
+     * without PDU sessions. Basis: 3GPP TS 38.413 V19.4.0, clause 8.4.2.2. */
+    amf_ue = amf_ue_find_by_id(target_ue->amf_ue_id);
+    if (amf_ue && amf_ue->handover.relocation.target_amf) {
+        if (!TargetToSource_TransparentContainer) {
+            ogs_error("No TargetToSource_TransparentContainer");
+            r = ngap_send_error_indication(
+                    gnb, &target_ue->ran_ue_ngap_id, &target_ue->amf_ue_ngap_id,
+                    NGAP_Cause_PR_protocol, NGAP_CauseProtocol_semantic_error);
+            ogs_expect(r == OGS_OK);
+            ogs_assert(r != OGS_ERROR);
+            return;
+        }
+        r = amf_namf_comm_send_ue_context_created(
+                amf_ue, TargetToSource_TransparentContainer);
+        ogs_expect(r == OGS_OK);
+        return;
+    }
+
     source_ue = ran_ue_find_by_id(target_ue->source_ue_id);
     if (!source_ue) {
         ogs_error("Cannot find Source-UE Context [%lld]",
@@ -4328,6 +4349,19 @@ void ngap_handle_handover_failure(
         ogs_expect(r == OGS_OK);
         ogs_assert(r != OGS_ERROR);
         return;
+    }
+
+    /* The target AMF of a handover with AMF relocation answers the source AMF, and the UE context that the request
+     * created is removed: the target NG-RAN node has no UE context after a failure. */
+    if (target_ue->amf_ue_id) {
+        amf_ue_t *relocated = amf_ue_find_by_id(target_ue->amf_ue_id);
+
+        if (relocated && relocated->handover.relocation.target_amf) {
+            amf_namf_comm_send_ue_context_create_error(relocated);
+            ran_ue_remove(target_ue);
+            amf_ue_remove(relocated);
+            return;
+        }
     }
 
     source_ue = ran_ue_find_by_id(target_ue->source_ue_id);
@@ -4680,6 +4714,7 @@ void ngap_handle_handover_notification(
     char buf[OGS_ADDRSTRLEN];
     int i, r;
     int xact_count;
+    bool relocated = false;
 
     amf_ue_t *amf_ue = NULL;
     amf_sess_t *sess = NULL;
@@ -4768,8 +4803,12 @@ void ngap_handle_handover_notification(
         return;
     }
 
+    /* The target AMF of a handover with AMF relocation has no source NG connection */
+    amf_ue = amf_ue_find_by_id(target_ue->amf_ue_id);
+    relocated = amf_ue && amf_ue->handover.relocation.target_amf;
+
     source_ue = ran_ue_find_by_id(target_ue->source_ue_id);
-    if (!source_ue) {
+    if (!source_ue && !relocated) {
         ogs_error("Cannot find Source-UE Context [%lld]",
                 (long long)amf_ue_ngap_id);
         r = ngap_send_error_indication(
@@ -4834,12 +4873,14 @@ void ngap_handle_handover_notification(
     ngap_additional_uli_from_asn(
             UserLocationInformationNR, &target_ue->saved.additional_uli);
 
-    ogs_debug("    Source : RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld] ",
-        (long long)source_ue->ran_ue_ngap_id,
-        (long long)source_ue->amf_ue_ngap_id);
-    ogs_debug("    Source : TAC[%d] CellID[0x%llx]",
-        source_ue->saved.nr_tai.tac.v,
-        (long long)source_ue->saved.nr_cgi.cell_id);
+    if (source_ue) {
+        ogs_debug("    Source : RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld] ",
+            (long long)source_ue->ran_ue_ngap_id,
+            (long long)source_ue->amf_ue_ngap_id);
+        ogs_debug("    Source : TAC[%d] CellID[0x%llx]",
+            source_ue->saved.nr_tai.tac.v,
+            (long long)source_ue->saved.nr_cgi.cell_id);
+    }
     ogs_debug("    Target : RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld] ",
         (long long)target_ue->ran_ue_ngap_id,
         (long long)target_ue->amf_ue_ngap_id);
@@ -4854,6 +4895,15 @@ void ngap_handle_handover_notification(
     amf_ue->nr_cgi_gnb_id_length = target_ue->saved.nr_cgi_gnb_id_length;
     amf_ue->additional_uli = target_ue->saved.additional_uli;
     amf_evts_ue_location_changed(amf_ue);
+
+    /* The handover has been successful in the target side: the source AMF is told, and releases the UE context and the
+     * source NG connection. No SMF is involved. Basis: 3GPP TS 29.518 V19.8.0, clause 5.2.2.3.6.2. */
+    if (relocated) {
+        amf_ue->handover.relocation.target_amf = false;
+        r = amf_namf_comm_send_handover_completed(amf_ue);
+        ogs_expect(r == OGS_OK);
+        return;
+    }
 
     r = ngap_send_ran_ue_context_release_command(source_ue,
             NGAP_Cause_PR_radioNetwork,
@@ -4886,9 +4936,10 @@ void ngap_handle_handover_notification(
 
     /*
      * If no SMF sessions were processed (transaction count unchanged),
-     * send partial-handover error
+     * send partial-handover error. An MBSR that hands over with a dummy PDU session has no PDU session: no SMF is involved.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.3.4.
      */
-    if (xact_count == amf_sess_xact_count(amf_ue)) {
+    if (xact_count == amf_sess_xact_count(amf_ue) && !amf_ue->handover.dummy_pdu_session) {
         ogs_error("No SMF sessions were processed");
         r = ngap_send_error_indication2(source_ue,
                 NGAP_Cause_PR_radioNetwork,

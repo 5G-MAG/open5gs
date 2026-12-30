@@ -29,6 +29,7 @@
 #include "namf-oam.h"
 #include "nsmf-handler.h"
 #include "nnssf-handler.h"
+#include "namf-reloc.h"
 #include "nas-security.h"
 
 void amf_state_initial(ogs_fsm_t *s, amf_event_t *e)
@@ -269,6 +270,14 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
                     break;
 
                 DEFAULT
+                    /* PUT on the individual ueContext: CreateUEContext of an N2 handover with AMF relocation. */
+                    if (!sbi_message.h.resource.component[2] &&
+                            sbi_message.h.resource.component[1] &&
+                            !strcmp(sbi_message.h.method, OGS_SBI_HTTP_METHOD_PUT)) {
+                        amf_namf_comm_handle_create_ue_context(
+                                stream, &sbi_message);
+                        break;
+                    }
                     ogs_error("Invalid resource name [%s]",
                             sbi_message.h.resource.component[2]);
                     ogs_assert(true ==

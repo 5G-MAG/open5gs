@@ -1491,8 +1491,6 @@ static void amf_namf_comm_decode_ue_session_context_list(
 int amf_namf_comm_handle_ue_context_transfer_response(
         ogs_sbi_message_t *recvmsg, amf_ue_t *amf_ue)
 {
-    OpenAPI_ue_context_t *UeContext = NULL;
-
     if (!recvmsg->UeContextTransferRspData) {
         ogs_error("No UeContextTransferRspData");
         return OGS_ERROR;
@@ -1503,7 +1501,15 @@ int amf_namf_comm_handle_ue_context_transfer_response(
         return OGS_ERROR;
     }
 
-    UeContext = recvmsg->UeContextTransferRspData->ue_context;
+    return amf_namf_comm_decode_ue_context(
+            amf_ue, recvmsg->UeContextTransferRspData->ue_context);
+}
+
+int amf_namf_comm_decode_ue_context(
+        amf_ue_t *amf_ue, OpenAPI_ue_context_t *UeContext)
+{
+    ogs_assert(amf_ue);
+    ogs_assert(UeContext);
 
     if (!UeContext->supi) {
         ogs_error("No SUPI");
@@ -1540,6 +1546,18 @@ int amf_namf_comm_handle_ue_context_transfer_response(
                 strlen(UeContext->seaf_data->key_amf->key_val),
                 amf_ue->kamf,
                 sizeof(amf_ue->kamf));
+        }
+
+        /* The next hop and its chaining counter, which the NG-RAN node is given in a handover */
+        if (UeContext->seaf_data->nh &&
+                strlen(UeContext->seaf_data->nh) == sizeof(amf_ue->nh) * 2) {
+            ogs_ascii_to_hex(
+                UeContext->seaf_data->nh,
+                strlen(UeContext->seaf_data->nh),
+                amf_ue->nh,
+                sizeof(amf_ue->nh));
+            if (UeContext->seaf_data->is_ncc)
+                amf_ue->nhcc = UeContext->seaf_data->ncc;
         }
     }
 

@@ -789,6 +789,16 @@ struct amf_ue_s {
         NGAP_PDUSessionID_t dummy_psi;
         OCTET_STRING_t dummy_transfer;
         bool dummy_path_switch;
+
+        /* This AMF is the target AMF of an N2 handover with AMF relocation: the Namf_Communication_CreateUEContext
+         * request of the source AMF waits for the HANDOVER REQUEST ACKNOWLEDGE of the target NG-RAN node (stream_id
+         * is the deferred SBI stream, looked up again with ogs_sbi_stream_find_by_id()), and n2_notify_uri is the
+         * callback URI of the source AMF for the N2 Information Notification. */
+        struct {
+            bool target_amf;
+            ogs_pool_id_t stream_id;
+            char *n2_notify_uri;
+        } relocation;
     } handover;
 
     /* SubscriptionId of Subscription to Data Change Notification to UDM */

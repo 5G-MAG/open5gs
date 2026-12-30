@@ -761,6 +761,19 @@ amf_mbsr_handover_unit_exe = executable('amf-mbsr-handover',
 
 test('amf-mbsr-handover', amf_mbsr_handover_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_mbsr_relocation_unit_exe = executable('amf-mbsr-relocation',
+    sources : files('amf-mbsr-relocation-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libamf_dep)
+
+test('amf-mbsr-relocation', amf_mbsr_relocation_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_additional_uli_unit_exe = executable('amf-additional-uli',
     sources : files('amf-additional-uli-test.c'),
     include_directories : include_directories('../../src/amf'),

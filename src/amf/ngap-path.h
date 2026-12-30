@@ -75,6 +75,9 @@ int ngap_send_path_switch_ack(amf_sess_t *sess);
 int ngap_send_path_switch_ack_to_ue(amf_ue_t *amf_ue);
 
 int ngap_send_handover_request(amf_ue_t *amf_ue);
+/* The HANDOVER REQUEST for the NG connection \p target_ue of the target NG-RAN node, also where no source NG connection
+ * exists (the target AMF of a handover with AMF relocation) */
+int ngap_send_handover_request_to_target(ran_ue_t *target_ue);
 int ngap_send_handover_preparation_failure(
         ran_ue_t *source_ue, NGAP_Cause_t *cause);
 int ngap_send_handover_command(amf_ue_t *amf_ue);

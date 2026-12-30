@@ -256,6 +256,14 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_ue_context_transfer_req_data_free(message->UeContextTransferReqData);
     if (message->UeContextTransferRspData)
         OpenAPI_ue_context_transfer_rsp_data_free(message->UeContextTransferRspData);
+    if (message->UeContextCreateData)
+        OpenAPI_ue_context_create_data_free(message->UeContextCreateData);
+    if (message->UeContextCreatedData)
+        OpenAPI_ue_context_created_data_free(message->UeContextCreatedData);
+    if (message->UeContextCreateError)
+        OpenAPI_ue_context_create_error_free(message->UeContextCreateError);
+    if (message->N2InformationNotification)
+        OpenAPI_n2_information_notification_free(message->N2InformationNotification);
     if (message->UeRegStatusUpdateReqData)
         OpenAPI_ue_reg_status_update_req_data_free(message->UeRegStatusUpdateReqData);
     if (message->UeRegStatusUpdateRspData)
@@ -2654,6 +2662,22 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_ue_context_transfer_rsp_data_convertToJSON(
                 message->UeContextTransferRspData);
         ogs_assert(item);
+    } else if (message->UeContextCreateData) {
+        item = OpenAPI_ue_context_create_data_convertToJSON(
+                message->UeContextCreateData);
+        ogs_assert(item);
+    } else if (message->UeContextCreatedData) {
+        item = OpenAPI_ue_context_created_data_convertToJSON(
+                message->UeContextCreatedData);
+        ogs_assert(item);
+    } else if (message->UeContextCreateError) {
+        item = OpenAPI_ue_context_create_error_convertToJSON(
+                message->UeContextCreateError);
+        ogs_assert(item);
+    } else if (message->N2InformationNotification) {
+        item = OpenAPI_n2_information_notification_convertToJSON(
+                message->N2InformationNotification);
+        ogs_assert(item);
     } else if (message->UeRegStatusUpdateReqData) {
         item = OpenAPI_ue_reg_status_update_req_data_convertToJSON(
                 message->UeRegStatusUpdateReqData);
@@ -3993,6 +4017,35 @@ static int parse_json(ogs_sbi_message_t *message,
                     break;
 
                 DEFAULT
+                    if (!message->h.resource.component[2]) {
+                        /* The individual ueContext: CreateUEContext puts the UE context to the target AMF.
+                         * Basis: 3GPP TS 29.518 V19.8.0, clause 6.1.3.2.3.1. */
+                        if (message->res_status == 0) {
+                            message->UeContextCreateData =
+                                OpenAPI_ue_context_create_data_parseFromJSON(item);
+                            if (!message->UeContextCreateData) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        } else if (message->res_status ==
+                                OGS_SBI_HTTP_STATUS_CREATED) {
+                            message->UeContextCreatedData =
+                                OpenAPI_ue_context_created_data_parseFromJSON(item);
+                            if (!message->UeContextCreatedData) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        } else if (message->res_status ==
+                                OGS_SBI_HTTP_STATUS_FORBIDDEN) {
+                            message->UeContextCreateError =
+                                OpenAPI_ue_context_create_error_parseFromJSON(item);
+                            if (!message->UeContextCreateError) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        }
+                        break;
+                    }
                     rv = OGS_ERROR;
                     ogs_error("Unknown resource name [%s]",
                             message->h.resource.component[2]);

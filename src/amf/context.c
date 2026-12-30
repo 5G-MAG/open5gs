@@ -2411,6 +2411,8 @@ void amf_ue_remove(amf_ue_t *amf_ue)
     /* Clear Transparent Container */
     OGS_ASN_CLEAR_DATA(&amf_ue->handover.container);
     OGS_ASN_CLEAR_DATA(&amf_ue->handover.dummy_transfer);
+    if (amf_ue->handover.relocation.n2_notify_uri)
+        ogs_free(amf_ue->handover.relocation.n2_notify_uri);
 
     if (amf_ue->mbsr.operation_allowed)
         OpenAPI_mbsr_operation_allowed_free(amf_ue->mbsr.operation_allowed);

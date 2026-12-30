@@ -22,6 +22,7 @@ libamf_sources = files('''
     event.c
     timer.c
     mbsr-recur.c
+    namf-reloc.c
 
     nausf-build.c
     nausf-handler.c

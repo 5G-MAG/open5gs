@@ -644,10 +644,7 @@ int ngap_send_path_switch_ack_to_ue(amf_ue_t *amf_ue)
 
 int ngap_send_handover_request(amf_ue_t *amf_ue)
 {
-    int rv;
-
     ran_ue_t *source_ue = NULL, *target_ue = NULL;
-    ogs_pkbuf_t *ngapbuf = NULL;
 
     if (!amf_ue) {
         ogs_error("UE(amf-ue) context has already been removed");
@@ -665,6 +662,17 @@ int ngap_send_handover_request(amf_ue_t *amf_ue)
         ogs_error("NG context has already been removed");
         return OGS_NOTFOUND;
     }
+
+    return ngap_send_handover_request_to_target(target_ue);
+}
+
+int ngap_send_handover_request_to_target(ran_ue_t *target_ue)
+{
+    int rv;
+
+    ogs_pkbuf_t *ngapbuf = NULL;
+
+    ogs_assert(target_ue);
 
     ngapbuf = ngap_build_handover_request(target_ue);
     if (!ngapbuf) {

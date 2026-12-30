@@ -46,6 +46,9 @@ int amf_namf_comm_handle_ue_context_transfer_request(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 int amf_namf_comm_handle_ue_context_transfer_response(
         ogs_sbi_message_t *recvmsg, amf_ue_t *amf_ue);
+/* The UE context of a UeContext that a source or old AMF gave, put in the UE context \p amf_ue */
+int amf_namf_comm_decode_ue_context(
+        amf_ue_t *amf_ue, OpenAPI_ue_context_t *UeContext);
 int amf_namf_comm_handle_registration_status_update_request(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 int amf_namf_comm_handle_registration_status_update_response(

@@ -575,6 +575,113 @@ static void test_dc7c423a6f06_n2_handover_of_an_mbsr_without_pdu_sessions(void)
     ogs_ngap_free(&sent);
 }
 
+/* A HANDOVER NOTIFY of \p gnb: the UE is now in the target cell */
+static void receive_handover_notify(amf_gnb_t *gnb, uint64_t ran_ue_ngap_id, uint64_t amf_ue_ngap_id)
+{
+    ogs_ngap_message_t pdu, decoded;
+    NGAP_InitiatingMessage_t *initiating;
+    NGAP_HandoverNotify_t *message;
+    NGAP_HandoverNotifyIEs_t *ie;
+    NGAP_UserLocationInformationNR_t *nr;
+    ogs_nr_cgi_t cgi;
+    ogs_5gs_tai_t tai;
+    ogs_pkbuf_t *pkbuf;
+
+    new_pdu(&pdu, NGAP_ProcedureCode_id_HandoverNotification, NGAP_InitiatingMessage__value_PR_HandoverNotify,
+            &initiating);
+    initiating->criticality = NGAP_Criticality_ignore;
+    message = ogs_calloc(1, sizeof(*message));
+    initiating->value.choice.HandoverNotify = message;
+    message->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_HandoverNotify);
+
+    ie = ogs_calloc(1, sizeof(*ie));
+    ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_HandoverNotifyIEs__value_PR_AMF_UE_NGAP_ID;
+    ie->value.choice.AMF_UE_NGAP_ID = ogs_calloc(1, sizeof(NGAP_AMF_UE_NGAP_ID_t));
+    asn_uint642INTEGER(ie->value.choice.AMF_UE_NGAP_ID, amf_ue_ngap_id);
+
+    ie = ogs_calloc(1, sizeof(*ie));
+    ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_RAN_UE_NGAP_ID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_HandoverNotifyIEs__value_PR_RAN_UE_NGAP_ID;
+    ie->value.choice.RAN_UE_NGAP_ID = ogs_calloc(1, sizeof(NGAP_RAN_UE_NGAP_ID_t));
+    *ie->value.choice.RAN_UE_NGAP_ID = ran_ue_ngap_id;
+
+    ie = ogs_calloc(1, sizeof(*ie));
+    ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_UserLocationInformation;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present = NGAP_HandoverNotifyIEs__value_PR_UserLocationInformation;
+    ie->value.choice.UserLocationInformation = ogs_calloc(1, sizeof(NGAP_UserLocationInformation_t));
+    ie->value.choice.UserLocationInformation->present = NGAP_UserLocationInformation_PR_userLocationInformationNR;
+    nr = ogs_calloc(1, sizeof(*nr));
+    ie->value.choice.UserLocationInformation->choice.userLocationInformationNR = nr;
+    nr->nR_CGI = ogs_calloc(1, sizeof(NGAP_NR_CGI_t));
+    nr->tAI = ogs_calloc(1, sizeof(NGAP_TAI_t));
+    memset(&cgi, 0, sizeof(cgi));
+    ogs_plmn_id_build(&cgi.plmn_id, 999, 70, 2);
+    cgi.cell_id = 0x5678;
+    ogs_ngap_nr_cgi_to_ASN(&cgi, nr->nR_CGI);
+    memset(&tai, 0, sizeof(tai));
+    ogs_plmn_id_build(&tai.plmn_id, 999, 70, 2);
+    tai.tac.v = 1;
+    ogs_ngap_5gs_tai_to_ASN(&tai, nr->tAI);
+
+    pkbuf = encode_and_decode(&pdu, &decoded);
+    if (!pkbuf)
+        return;
+    ogs_pkbuf_free(pkbuf);
+    ngap_handle_handover_notification(gnb, &decoded);
+    ogs_ngap_free(&decoded);
+}
+
+/* TS 23.501 V19.9.0 clause 5.35A.3.4: “The AMF shall then perform the handover procedures as specified in clause 4.9.1.3 of
+ * TS 23.502 [3] without involving any SMF” */
+static void test_dc7c423a6f06_n2_handover_notify_of_an_mbsr_without_pdu_sessions_is_not_a_partial_handover(void)
+{
+    amf_gnb_t *source = add_gnb(0x100, 4121), *target = add_gnb(0x200, 4122);
+    amf_ue_t *amf_ue;
+    ran_ue_t *source_ue, *target_ue;
+    ogs_ngap_message_t sent;
+    bool error_indication = false;
+
+    source->sctp.type = SOCK_STREAM;
+    target->sctp.type = SOCK_STREAM;
+    amf_ue = mbsr_without_pdu_sessions(source, 31);
+    if (!amf_ue)
+        return;
+    source_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    CHECK(source_ue != NULL);
+    if (!source_ue)
+        return;
+
+    receive_handover_required(source, source_ue, 0x200, OGS_NAS_PDU_SESSION_IDENTITY_UNASSIGNED);
+    CHECK(take_sent(target, &sent));
+    ogs_ngap_free(&sent);
+    target_ue = ran_ue_find_by_id(source_ue->target_ue_id);
+    CHECK(target_ue != NULL);
+    if (!target_ue)
+        return;
+    receive_handover_request_ack(target, 88, target_ue->amf_ue_ngap_id, OGS_NAS_PDU_SESSION_IDENTITY_UNASSIGNED);
+    while (take_sent(source, &sent))
+        ogs_ngap_free(&sent);
+
+    /* the UE has arrived in the target cell: no SMF has a session to switch, and that is not a failure */
+    receive_handover_notify(target, 88, target_ue->amf_ue_ngap_id);
+    while (take_sent(source, &sent)) {
+        if (sent.present == NGAP_NGAP_PDU_PR_initiatingMessage &&
+                sent.choice.initiatingMessage->procedureCode == NGAP_ProcedureCode_id_ErrorIndication)
+            error_indication = true;
+        ogs_ngap_free(&sent);
+    }
+    /* the handler ran to its end (the release of the source NG connection is delayed by a timer) */
+    CHECK(source_ue->ue_ctx_rel_action == NGAP_UE_CTX_REL_NG_HANDOVER_COMPLETE);
+    CHECK(!error_indication);
+}
+
 /* A PATH SWITCH REQUEST of \p gnb for the UE \p ran_ue, with one PDU session item */
 static void receive_path_switch_request(amf_gnb_t *gnb, ran_ue_t *ran_ue, uint8_t psi)
 {
@@ -759,6 +866,7 @@ int main(void)
     }
 
     test_dc7c423a6f06_n2_handover_of_an_mbsr_without_pdu_sessions();
+    test_dc7c423a6f06_n2_handover_notify_of_an_mbsr_without_pdu_sessions_is_not_a_partial_handover();
     test_a731d44f5b9f_xn_handover_of_an_mbsr_without_pdu_sessions();
 
     amf_context_final();
