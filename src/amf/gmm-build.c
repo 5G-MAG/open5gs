@@ -20,6 +20,7 @@
 #include "nas-security.h"
 #include "gmm-build.h"
 #include "amf-sm.h"
+#include "cag.h"
 
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __gmm_log_domain
@@ -27,10 +28,32 @@
 static uint16_t get_pdu_session_status(amf_ue_t *amf_ue);
 static uint16_t get_pdu_session_reactivation_result(amf_ue_t *amf_ue);
 
+/* The size of the contents of the CAG information list IE that a message can carry */
+#define GMM_CAG_INFORMATION_LIST_SIZE 512
+
+/* The CAG information list IE for the UE that supports CAG, when the AMF holds the complete CAG information of the UE (see
+ * amf_ue_build_cag_information_list()); \p buf holds the contents until the message is encoded.
+ * Basis: 3GPP TS 23.501 V19.9.0, clause 5.30.3.3. */
+static bool set_cag_information_list(amf_ue_t *amf_ue, ogs_nas_cag_information_list_t *cag_information_list,
+        uint8_t *buf)
+{
+    int length;
+
+    if (!amf_ue->gmm_capability.closed_access_group)
+        return false;
+    length = amf_ue_build_cag_information_list(amf_ue, ogs_time_now(), buf, GMM_CAG_INFORMATION_LIST_SIZE);
+    if (length < 0)
+        return false;
+    cag_information_list->length = length;
+    cag_information_list->buffer = buf;
+    return true;
+}
+
 ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
 {
     int rv, served_tai_index = 0, mbsrai;
     ogs_pkbuf_t *pkbuf = NULL;
+    uint8_t cag_information[GMM_CAG_INFORMATION_LIST_SIZE];
 
     ogs_nas_5gs_message_t message;
     ogs_nas_5gs_registration_accept_t *registration_accept =
@@ -182,6 +205,11 @@ ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
         registration_accept->feature_authorization_indication.mbsrai = mbsrai;
     }
 
+    /* The UE is given the CAG information when the UDM has indicated a change of it.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.30.3.3. */
+    if (set_cag_information_list(amf_ue, &registration_accept->cag_information_list, cag_information))
+        registration_accept->presencemask |= OGS_NAS_5GS_REGISTRATION_ACCEPT_CAG_INFORMATION_LIST_PRESENT;
+
     pkbuf = nas_5gs_security_encode(amf_ue, &message);
 
     return pkbuf;
@@ -195,6 +223,7 @@ ogs_pkbuf_t *gmm_build_registration_reject(
         &message.gmm.registration_reject;
     ogs_nas_rejected_nssai_t *rejected_nssai =
         &registration_reject->rejected_nssai;
+    uint8_t cag_information[GMM_CAG_INFORMATION_LIST_SIZE];
 
     ogs_assert(amf_ue);
 
@@ -212,6 +241,12 @@ ogs_pkbuf_t *gmm_build_registration_reject(
         registration_reject->presencemask |=
             OGS_NAS_5GS_REGISTRATION_REJECT_REJECTED_NSSAI_PRESENT;
     }
+
+    /* The rejection for the CAG restrictions includes the CAG information.
+     * Basis: 3GPP TS 24.501 V19.9.0, clause 5.5.1.2.5. */
+    if (gmm_cause == OGS_5GMM_CAUSE_NOT_AUTHORIZED_FOR_THIS_CAG_OR_AUITHORIZED_FOR_CAG_CELLS_ONLY &&
+            set_cag_information_list(amf_ue, &registration_reject->cag_information_list, cag_information))
+        registration_reject->presencemask |= OGS_NAS_5GS_REGISTRATION_REJECT_CAG_INFORMATION_LIST_PRESENT;
 
     return ogs_nas_5gs_plain_encode(&message);
 }
@@ -269,6 +304,7 @@ ogs_pkbuf_t *gmm_build_service_reject(
     ogs_nas_5gs_message_t message;
     ogs_nas_5gs_service_reject_t *service_reject = &message.gmm.service_reject;
     ogs_nas_pdu_session_status_t *pdu_session_status = NULL;
+    uint8_t cag_information[GMM_CAG_INFORMATION_LIST_SIZE];
 
     ogs_assert(amf_ue);
 
@@ -289,6 +325,11 @@ ogs_pkbuf_t *gmm_build_service_reject(
         ogs_debug("[%s]    PDU Session Status : %04x",
                 amf_ue->supi, pdu_session_status->psi);
     }
+
+    /* Basis: 3GPP TS 23.501 V19.9.0, clause 5.30.3.4. */
+    if (gmm_cause == OGS_5GMM_CAUSE_NOT_AUTHORIZED_FOR_THIS_CAG_OR_AUITHORIZED_FOR_CAG_CELLS_ONLY &&
+            set_cag_information_list(amf_ue, &service_reject->cag_information_list, cag_information))
+        service_reject->presencemask |= OGS_NAS_5GS_SERVICE_REJECT_CAG_INFORMATION_LIST_PRESENT;
 
     return ogs_nas_5gs_plain_encode(&message);
 }

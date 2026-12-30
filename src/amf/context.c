@@ -2373,6 +2373,8 @@ void amf_ue_remove(amf_ue_t *amf_ue)
     OpenAPI_list_free(amf_ue->to_release_session_list);
     if (amf_ue->qmc_config_info)
         OpenAPI_qmc_config_info_free(amf_ue->qmc_config_info);
+    if (amf_ue->cag_data)
+        OpenAPI_cag_data_free(amf_ue->cag_data);
 
     /* Remove all session context */
     amf_sess_remove_all(amf_ue);

@@ -440,6 +440,8 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_update(
             = gmm_capability->lte_positioning_protocol_capability;
         amf_ue->gmm_capability.ho_attach = gmm_capability->ho_attach;
         amf_ue->gmm_capability.s1_mode = gmm_capability->s1_mode;
+        amf_ue->gmm_capability.closed_access_group =
+            gmm_capability->closed_access_group_capability;
 
         ogs_debug("    5GMM Capability:[LPP:%d, HO_ATTACH:%d, S1_MODE:%d]",
             amf_ue->gmm_capability.lte_positioning_protocol_capability,

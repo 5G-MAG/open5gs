@@ -22,6 +22,7 @@
 #include "sbi-path.h"
 #include "nas-path.h"
 #include "namf-reroute.h"
+#include "cag.h"
 
 /*
  * The Registration continues when the subscription data of the UE are known, and (when the AMF asked the NSSF) when the NSSF
@@ -79,6 +80,7 @@ int amf_nudm_sdm_handle_provisioned(
         amf_ue_t *amf_ue, int state, ogs_sbi_message_t *recvmsg)
 {
     int i, r;
+    ran_ue_t *ran_ue = NULL;
 
     ogs_assert(amf_ue);
     ogs_assert(recvmsg);
@@ -150,6 +152,10 @@ int amf_nudm_sdm_handle_provisioned(
             amf_ue_set_mbsr_operation_allowed(amf_ue,
                 recvmsg->AccessAndMobilitySubscriptionData->
                     mbsr_operation_allowed);
+
+            /* The CAG information is replaced by what the UDM gave: none if it gave none. */
+            amf_ue_set_cag_data(amf_ue,
+                recvmsg->AccessAndMobilitySubscriptionData->cag_data);
 
             /* Clear Subscribed-UE-AMBR */
             amf_ue->ue_ambr.uplink = 0;
@@ -252,6 +258,24 @@ int amf_nudm_sdm_handle_provisioned(
                         qmc_config_info);
                 if (!amf_ue->qmc_config_info)
                     ogs_error("[%s] Cannot keep the QMC job", amf_ue->supi);
+            }
+        }
+
+        /* The UE that accesses 5GS through a cell that its CAG information does not allow is rejected, and the NAS signalling
+         * connection is released (the caller takes the UE to the exception state for it).
+         * Basis: 3GPP TS 23.501 V19.9.0, clause 5.30.3.4. */
+        ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+        if (ran_ue) {
+            ogs_nas_5gmm_cause_t gmm_cause =
+                amf_ue_check_cag_access(amf_ue, ran_ue, ogs_time_now());
+
+            if (gmm_cause != OGS_5GMM_CAUSE_REQUEST_ACCEPTED) {
+                ogs_error("[%s] Registration rejected [%d]: the CAG information does not allow the access",
+                        amf_ue->supi, gmm_cause);
+                r = nas_5gs_send_gmm_reject(ran_ue, amf_ue, gmm_cause);
+                ogs_expect(r == OGS_OK);
+                ogs_assert(r != OGS_ERROR);
+                return OGS_ERROR;
             }
         }
 

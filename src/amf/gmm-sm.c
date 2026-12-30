@@ -20,6 +20,7 @@
 #include "ngap-handler.h"
 #include "gmm-handler.h"
 #include "gmm-build.h"
+#include "cag.h"
 #include "nas-path.h"
 #include "nas-security.h"
 #include "ngap-path.h"
@@ -1896,6 +1897,19 @@ static void common_register_state(ogs_fsm_t *s, amf_event_t *e,
                 ogs_expect(r == OGS_OK);
                 ogs_assert(r != OGS_ERROR);
                 AMF_RESTORE_CONTEXT_ON_FAILURE(amf_ue, s);
+                break;
+            }
+
+            /* The access through the cell is verified against the CAG information of the UE when it goes from CM-IDLE to
+             * CM-CONNECTED: the Service Request is rejected and the NAS signalling connection is released, and the UE stays
+             * registered. Basis: 3GPP TS 23.501 V19.9.0, clause 5.30.3.4. */
+            gmm_cause = amf_ue_check_cag_access(amf_ue, ran_ue, ogs_time_now());
+            if (gmm_cause != OGS_5GMM_CAUSE_REQUEST_ACCEPTED) {
+                ogs_error("[%s] Service request rejected [%d]: the CAG information does not allow the access",
+                            amf_ue->suci, gmm_cause);
+                r = amf_cag_reject_service_request(ran_ue, amf_ue, gmm_cause);
+                ogs_expect(r == OGS_OK);
+                ogs_assert(r != OGS_ERROR);
                 break;
             }
 

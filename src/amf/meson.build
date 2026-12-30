@@ -62,6 +62,7 @@ libamf_sources = files('''
     nas-security.c
 
     qmc.c
+    cag.c
 
     gmm-build.c
     gmm-handler.c

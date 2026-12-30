@@ -713,6 +713,7 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
     NGAP_FiveG_S_TMSI_t *FiveG_S_TMSI = NULL;
     NGAP_UEContextRequest_t *UEContextRequest = NULL;
     NGAP_MobileIABNodeIndication_t *MobileIABNodeIndication = NULL;
+    NGAP_NPN_AccessInformation_t *NPNAccessInformation = NULL;
 
     ogs_assert(gnb);
     ogs_assert(gnb->sctp.sock);
@@ -745,6 +746,9 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
             break;
         case NGAP_ProtocolIE_ID_id_MobileIABNodeIndication:
             MobileIABNodeIndication = ie->value.choice.MobileIABNodeIndication;
+            break;
+        case NGAP_ProtocolIE_ID_id_NPN_AccessInformation:
+            NPNAccessInformation = ie->value.choice.NPN_AccessInformation;
             break;
         default:
             break;
@@ -941,6 +945,25 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
             UserLocationInformationNR->tAI, &ran_ue->saved.nr_tai);
     ngap_additional_uli_from_asn(
             UserLocationInformationNR, &ran_ue->saved.additional_uli);
+
+    /* The CAG Identifier(s) of the cell give the AMF the access control of the UE (a cell without any is a non-CAG cell).
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.30.3.4. */
+    ran_ue->saved.num_of_cag_id = 0;
+    if (NPNAccessInformation &&
+            NPNAccessInformation->present == NGAP_NPN_AccessInformation_PR_pNI_NPN_Access_Information &&
+            NPNAccessInformation->choice.pNI_NPN_Access_Information) {
+        NGAP_CellCAGList_t *CellCAGList = NPNAccessInformation->choice.pNI_NPN_Access_Information;
+
+        for (i = 0; i < CellCAGList->list.count; i++) {
+            if (ran_ue->saved.num_of_cag_id >= AMF_MAX_NUM_OF_CELL_CAG_ID) {
+                ogs_error("Ignore CAG-ID; max %d reached", AMF_MAX_NUM_OF_CELL_CAG_ID);
+                break;
+            }
+            ogs_asn_BIT_STRING_to_uint32(CellCAGList->list.array[i],
+                    &ran_ue->saved.cag_id[ran_ue->saved.num_of_cag_id]);
+            ran_ue->saved.num_of_cag_id++;
+        }
+    }
 
     ogs_info("    RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld] "
             "TAC[%d] CellID[0x%llx]",

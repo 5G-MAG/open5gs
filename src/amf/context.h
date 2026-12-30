@@ -51,6 +51,10 @@ typedef struct amf_additional_uli_s {
 } amf_additional_uli_t;
 
 typedef struct ran_ue_s ran_ue_t;
+
+/* The most CAG Identifiers of a cell that are kept (maxnoofCAGSperCell of TS 38.413) */
+#define AMF_MAX_NUM_OF_CELL_CAG_ID 64
+
 typedef struct amf_ue_s amf_ue_t;
 
 typedef uint32_t amf_m_tmsi_t;
@@ -334,6 +338,10 @@ struct ran_ue_s {
         ogs_nr_cgi_t    nr_cgi;
         uint8_t         nr_cgi_gnb_id_length;
         amf_additional_uli_t additional_uli;
+        /* CAG Identifier(s) of the cell, from the NPN Access Information IE of the Initial UE Message (none: the cell is
+         * not a CAG cell) */
+        int             num_of_cag_id;
+        uint32_t        cag_id[AMF_MAX_NUM_OF_CELL_CAG_ID];
     } saved;
 
     /* NG Holding timer for removing this context */
@@ -564,6 +572,7 @@ struct amf_ue_s {
         bool lte_positioning_protocol_capability;
         bool ho_attach;
         bool s1_mode;
+        bool closed_access_group;   /* Closed Access Group (CAG) capability, TS 24.501 V19.9.0 clause 9.11.3.1 */
     } gmm_capability;
 
 #define SECURITY_CONTEXT_IS_VALID(__aMF) \
@@ -681,6 +690,10 @@ struct amf_ue_s {
      * table 6.1.6.2.4-1); NULL if it has none. It is given to the NG-RAN node in the QMC Configuration Information
      * IE (see qmc.h). */
     OpenAPI_qmc_config_info_t *qmc_config_info;
+
+    /* The CAG information of the subscription (cagData of the Access and Mobility Subscription Data, TS 29.503 V19.7.0
+     * clause 6.1.6.2.36); NULL if the subscription has none. See cag.h. */
+    OpenAPI_cag_data_t *cag_data;
 
     uint64_t        am_policy_control_features; /* SBI Features */
 
