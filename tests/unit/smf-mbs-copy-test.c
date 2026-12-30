@@ -471,6 +471,21 @@ static void test_location_dependent_session(void)
     CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == 0);
 }
 
+/* An Area Session ID that is no Uint16 (TS 29.571 V19.8.0 table 5.9.2-1) is of no area, and without any the context is of no use */
+static void test_context_without_a_valid_area(void)
+{
+    smf_sess_t *sess = new_pdu_session("imsi-001010000000009");
+    sent_request_t *request = join_up_to_the_subscription(sess, 0xabcd17, SEARCH_RESULT("ABCD17"));
+    int count = answer.count;
+
+    answer_sent(request, OGS_SBI_HTTP_STATUS_CREATED, THE_SUBSCRIPTION, CONTEXT_OF("ABCD17", "",
+                "\"llSsm\":" LL_SSM("232.0.0.1") ",\"cTeid\":257,\"mbsServiceAreaInfoList\":{" PART("70000", "000001") "}"));
+    CHECK(answer.count == count + 1 && join_decision() != DECISION_ACCEPTED && copy_of("ABCD17") == NULL);
+    CHECK(find_sent("DELETE", THE_SUBSCRIPTION) != NULL);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == 0);
+    end(sess);
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.1.3: “the SMF invokes Nmbsmf_MBSSession_ContextUpdate request (MBS Session ID, [DL
  * tunnel info]) towards the MB-SMF” (step 11b) */
 static void test_the_smf_asks_for_the_delivery_to_a_upf(void)
@@ -736,6 +751,7 @@ int main(void)
     test_the_mb_smf_redirects();
     test_the_subscription_is_renewed();
     test_location_dependent_session();
+    test_context_without_a_valid_area();
     test_the_smf_asks_for_the_delivery_to_a_upf();
     test_the_tunnels_of_the_upfs_go_to_the_mb_smf();
     test_the_pdu_sessions_follow_the_mb_smf();

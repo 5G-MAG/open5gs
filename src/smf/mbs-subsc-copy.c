@@ -575,10 +575,13 @@ static bool take_context(context_copy_t *copy, OpenAPI_context_status_subscribe_
             take_area_info_list(copy, part, info->mbs_service_area_info_list);
         else if (info->mbs_service_area)
             take_area(part, info->mbs_service_area);
-        if (info->is_c_teid)
-            take_ll_ssm(next_part(copy, NULL), info->ll_ssm, info->c_teid);
+        part = next_part(copy, NULL);       /* an MBS service area may have ended it */
+        if (part && info->is_c_teid)
+            take_ll_ssm(part, info->ll_ssm, info->c_teid);
     }
-    return true;
+    if (!part)
+        ogs_error("The MB-SMF [%s] gave no MBS service area of the MBS session that can be used", copy->mb_smf_id);
+    return part != NULL;
 }
 
 static void subscribed(uint32_t copy_id, ogs_sbi_message_t *message, const char *location)
