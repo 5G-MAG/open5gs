@@ -536,11 +536,19 @@ static bool has_mbs_assistance_info(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
     (struct NGAP_ProtocolExtensionContainer *)__container; \
 })
 
-/* The MBS Session ID of an entry of the Requested MBS container, with the NID of the MBS session */
-static NGAP_MBS_SessionID_t *mbs_session_id_of(const smf_mbs_nas_session_info_t *info)
+/* The MBS Session ID of an entry of the Requested MBS container, with the NID of the MBS session: that of the association or of
+ * the removal, which outlive the MBS session, or else that of the MBS session itself */
+static NGAP_MBS_SessionID_t *mbs_session_id_of(smf_sess_t *sess, const smf_mbs_nas_session_info_t *info)
 {
-    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_tmgi((ogs_tmgi_t *)&info->tmgi);
+    smf_mbs_assoc_t *assoc = smf_mbs_assoc_find_by_info(sess, info);
+    smf_mbs_sess_t *mbs_sess = NULL;
 
+    if (assoc)
+        return mbs_session_id_to_ASN(&info->tmgi, assoc->nid[0] ? assoc->nid : NULL);
+    if (info->nid[0])
+        return mbs_session_id_to_ASN(&info->tmgi, info->nid);
+    mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(
+            (ogs_tmgi_t *)&info->tmgi, info->has_area_session_id, info->area_session_id);
     return mbs_session_id_to_ASN(&info->tmgi, mbs_sess ? mbs_sess->mbs_session_id.nid : NULL);
 }
 
@@ -969,7 +977,7 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
             ogs_assert(MBSSessionSetuporModifyRequestItem);
             ASN_SEQUENCE_ADD(&MBSSessionSetuporModifyRequestList->list, MBSSessionSetuporModifyRequestItem);
 
-            MBSSessionSetuporModifyRequestItem->mBS_SessionID = mbs_session_id_of(mbs_nas_session_info);
+            MBSSessionSetuporModifyRequestItem->mBS_SessionID = mbs_session_id_of(sess, mbs_nas_session_info);
 
             if (mbs_nas_session_info->has_area_session_id) {
                 MBSSessionSetuporModifyRequestItem->mBS_AreaSessionID =
@@ -1041,7 +1049,7 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
             ASN_SEQUENCE_ADD(&MBSSessionToReleaseList->list,
                     MBSSessionToReleaseItem);
 
-            MBSSessionToReleaseItem->mBS_SessionID = mbs_session_id_of(mbs_nas_session_info);
+            MBSSessionToReleaseItem->mBS_SessionID = mbs_session_id_of(sess, mbs_nas_session_info);
 
             MBSSessionToReleaseItem->cause = CALLOC(1, sizeof(*MBSSessionToReleaseItem->cause));
             ogs_assert(MBSSessionToReleaseItem->cause);

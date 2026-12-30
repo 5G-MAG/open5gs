@@ -85,10 +85,7 @@ static void smf_mbs_nas_decode_tmgi(const uint8_t *buf, ogs_tmgi_t *tmgi)
     char mbs_service_id[7];
     int i;
 
-    /* MBS Service ID: 3 octets of ASCII-hex -> 6 hex characters, uppercased
-     * to match this deployment's own generator
-     * (smf_tmgi_gen_random_mbs_service_id(), src/smf/context.c, uses "%06X")
-     * and smf_tmgi_find_by_tmgi()'s case-sensitive strcmp(). */
+    /* MBS Service ID: 3 octets, written as smf_tmgi_gen_random_mbs_service_id() does ("%06X") */
     ogs_hex_to_ascii(buf, 3, mbs_service_id, sizeof(mbs_service_id));
     for (i = 0; mbs_service_id[i]; i++)
         mbs_service_id[i] = (char)toupper((unsigned char)mbs_service_id[i]);

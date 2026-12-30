@@ -226,6 +226,7 @@ static void take_identity(smf_mbs_assoc_t *assoc, smf_mbs_sess_t *mbs_sess)
     assoc->tmgi.mbs_service_id = ogs_strdup(mbs_sess->tmgi->mbs_service_id);
     ogs_assert(assoc->tmgi.mbs_service_id);
     assoc->tmgi.expiration_time = NULL;
+    ogs_cpystrn(assoc->nid, mbs_sess->mbs_session_id.nid ? mbs_sess->mbs_session_id.nid : "", sizeof(assoc->nid));
     assoc->has_area_session_id = mbs_sess->location_dependent;
     assoc->area_session_id = mbs_sess->area_session_id;
 }

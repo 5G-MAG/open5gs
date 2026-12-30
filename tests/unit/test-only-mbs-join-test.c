@@ -51,6 +51,12 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi(ogs_tmgi_t *tmgi_to_find)
 {
     return NULL;
 }
+/* and these ones for ngap-build.c */
+smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_area(
+        ogs_tmgi_t *tmgi_to_find, bool has_area_session_id, int area_session_id)
+{
+    return NULL;
+}
 ogs_pkbuf_t *gsm_build_pdu_session_modification_command(
         smf_sess_t *sess,
         uint8_t qos_rule_code, uint8_t qos_flow_description_code)

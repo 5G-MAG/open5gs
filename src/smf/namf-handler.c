@@ -1207,6 +1207,7 @@ void smf_mbs_removals_sent_to_ran(smf_sess_t *sess, ogs_list_t *mbs_list, bool u
         sent->ran_refusals = info->ran_refusals;
         sent->released_qfi = info->released_qfi;
         assoc = smf_mbs_assoc_find_by_info(sess, info);
+        ogs_cpystrn(sent->nid, assoc ? assoc->nid : info->nid, sizeof(sent->nid));
         if (assoc)
             ogs_list_for_each(&assoc->flow_list, flow)
                 if (smf_mbs_assoc_flow_to_release_in_ran(sess, assoc, flow))

@@ -96,6 +96,7 @@ typedef struct smf_mbs_nas_session_info_s {
      * many times it refused, and the QoS flows of the MBS session that it was to release (a bit for each QFI). */
     bool ue_left;
     int ran_refusals;
+    char nid[OGS_NID_STRLEN+1];     /* of that MBS session, which may end before; empty without one */
     uint64_t released_qfi;
 } smf_mbs_nas_session_info_t;
 

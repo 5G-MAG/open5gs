@@ -79,6 +79,7 @@ typedef struct smf_mbs_assoc_s {
 
     ogs_pool_id_t mbs_sess_id;
     ogs_tmgi_t tmgi;
+    char nid[OGS_NID_STRLEN+1];     /* of the MBS session, empty without one */
     bool has_area_session_id;
     uint16_t area_session_id;
 

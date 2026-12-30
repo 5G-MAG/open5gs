@@ -3282,6 +3282,37 @@ static void test_ue_goes_out_during_a_cancelled_handover(void)
     end();
 }
 
+/* The NID is that of the MBS session the UE is in: not that of another with the same TMGI, and also once it is released */
+static void test_nid_of_an_mbs_session_with_the_same_tmgi(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = NULL;
+    n2_content_t n2;
+
+    mbs_session_in(SERVICE_ID, area_of(CELL_1), true);
+    mbs_sess = mbs_session_in(SERVICE_ID, area_of(CELL_2), true);
+    mbs_sess->mbs_session_id.nid = ogs_strdup(NID);
+    located(sess, CELL_2);
+    requested(sess, JOIN, SERVICE_ID);
+    n2 = read_n2_modify(answer.n2);
+    CHECK(n2.mbs_sessions == 1 && n2.with_nid == 1);
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+
+    forget_messages();
+    smf_nmbsmf_mbs_session_release_start(mbs_sess, NULL);
+    n2 = read_n2_modify(n1n2.n2);
+    CHECK(n2.released_mbs_sessions == 1 && n2.with_nid == 1);
+    mbs_sess->upf->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+    forget_messages();
+    ran_refuses_modification(sess);
+    n2 = read_n2_modify(n1n2.n2);
+    CHECK(n2.released_mbs_sessions == 1 && n2.with_nid == 1);
+
+    remove_pdu_session(sess);
+    end();
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.4.2.1: “The SMF supplies all MBS service areas of the location dependent MBS session as Area Of Interest.”
  * The UE goes to another part: the UPF gets the data of that part, and the NG-RAN its Area Session ID. */
 static void test_location_dependent_mbs_session_changes_part(void)
@@ -4481,6 +4512,7 @@ int main(void)
     test_multicast_transport_over_n19mb();
     test_new_low_layer_ssm_after_a_relocation();
     test_nid_of_the_mbs_session();
+    test_nid_of_an_mbs_session_with_the_same_tmgi();
     test_rules_refused_by_the_upf();
     test_error_indication_on_the_n19mb_tunnel();
     test_another_n19mb_tunnel_of_the_same_upf();
