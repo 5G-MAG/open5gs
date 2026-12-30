@@ -315,6 +315,130 @@ bool nrf_nnrf_profile_has_changed(OpenAPI_nf_status_e old_status, const char *ol
     return (old_recovery_time != NULL) != (nf_instance->recovery_time != NULL);
 }
 
+#define PATCH_PATH_SHUTDOWN_TIME "/shutdownTime"
+#define PATCH_PATH_SERVICE_LIST "/nfServiceList/"
+
+/*
+ * The target of a PATCH item that acts on a shutdownTime: 0 when the path is not one of those, 1 for the shutdownTime of the NF profile
+ * (/shutdownTime), 2 for the one of an NF service (/nfServiceList/<id>/shutdownTime, set in *service), 3 for a path of an NF service
+ * that is not registered. The id is the key of the map of the NF services, as a JSON pointer token (~1 for the slash, ~0 for the tilde).
+ */
+static int shutdown_time_target(ogs_sbi_nf_instance_t *nf_instance, const char *path, ogs_sbi_nf_service_t **service)
+{
+    size_t prefix = strlen(PATCH_PATH_SERVICE_LIST), suffix = strlen(PATCH_PATH_SHUTDOWN_TIME), len;
+    char *id, *to;
+    const char *from;
+
+    *service = NULL;
+    if (!path)
+        return 0;
+    if (strcmp(path, PATCH_PATH_SHUTDOWN_TIME) == 0)
+        return 1;
+    len = strlen(path);
+    if (len <= prefix + suffix || strncmp(path, PATCH_PATH_SERVICE_LIST, prefix) != 0 ||
+            strcmp(path + len - suffix, PATCH_PATH_SHUTDOWN_TIME) != 0)
+        return 0;
+
+    id = ogs_strndup(path + prefix, len - prefix - suffix);
+    ogs_assert(id);
+    for (from = to = id; *from; from++) {
+        if (from[0] == '~' && from[1] == '1') {
+            *to++ = '/';
+            from++;
+        } else if (from[0] == '~' && from[1] == '0') {
+            *to++ = '~';
+            from++;
+        } else
+            *to++ = *from;
+    }
+    *to = '\0';
+    *service = ogs_sbi_nf_service_find_by_id(nf_instance, id);
+    ogs_free(id);
+    return *service ? 2 : 3;
+}
+
+/*
+ * Why: an NF that leaves the status UNDISCOVERABLE removes the shutdownTime of its profile or of one of its NF services with a partial
+ * update, which adds, replaces or deletes an individual parameter; the operations are executed all or none, and one on an IE that
+ * does not exist is a conflict.
+ * Basis: 3GPP TS 29.510 V19.8.0, clauses 5.2.2.3.1B and 6.1.6.2.2.
+ * The items of the PATCH on a shutdownTime are checked in order (commit false: the answer is 0 or the status to send, with the reason
+ * in *detail) and applied (commit true, after every other check has passed).
+ */
+static int handle_shutdown_time_patch(ogs_sbi_nf_instance_t *nf_instance, OpenAPI_list_t *PatchItemList, bool commit, const char **detail)
+{
+    struct { ogs_sbi_nf_service_t *service; bool present; } *state = NULL;
+    ogs_sbi_nf_service_t *service = NULL;
+    OpenAPI_lnode_t *node;
+    int num = 0, status = 0, kind, i;
+
+    *detail = NULL;
+    if (!commit) {
+        ogs_list_for_each(&nf_instance->nf_service_list, service)
+            num++;
+        state = ogs_calloc(num + 1, sizeof(*state));
+        ogs_assert(state);
+        state[0].present = nf_instance->shutdown_time != NULL;
+        i = 1;
+        ogs_list_for_each(&nf_instance->nf_service_list, service) {
+            state[i].service = service;
+            state[i].present = service->shutdown_time != NULL;
+            i++;
+        }
+    }
+
+    OpenAPI_list_for_each(PatchItemList, node) {
+        const OpenAPI_patch_item_t *item = node->data;
+        char **where;
+
+        if (!item)
+            continue;
+        kind = shutdown_time_target(nf_instance, item->path, &service);
+        if (kind == 0)
+            continue;
+        if (item->op != OpenAPI_patch_operation_add && item->op != OpenAPI_patch_operation_replace &&
+                item->op != OpenAPI_patch_operation__remove)
+            continue;
+        if (kind == 3) {
+            status = OGS_SBI_HTTP_STATUS_CONFLICT;
+            *detail = "No such NF service";
+            break;
+        }
+        if (item->op != OpenAPI_patch_operation__remove &&
+                !(item->value && item->value->json && cJSON_IsString(item->value->json))) {
+            status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+            *detail = "The shutdownTime is a DateTime";
+            break;
+        }
+
+        if (!commit) {
+            for (i = 0; i <= num; i++)
+                if (state[i].service == (kind == 2 ? service : NULL))
+                    break;
+            ogs_assert(i <= num);
+            if (item->op == OpenAPI_patch_operation_add) {
+                state[i].present = true;
+            } else if (!state[i].present) {
+                status = OGS_SBI_HTTP_STATUS_CONFLICT;
+                *detail = "No shutdownTime to change";
+                break;
+            } else if (item->op == OpenAPI_patch_operation__remove) {
+                state[i].present = false;
+            }
+            continue;
+        }
+
+        where = (kind == 2) ? &service->shutdown_time : &nf_instance->shutdown_time;
+        if (*where)
+            ogs_free(*where);
+        *where = (item->op == OpenAPI_patch_operation__remove) ? NULL : ogs_strdup(item->value->json->valuestring);
+    }
+
+    if (state)
+        ogs_free(state);
+    return status;
+}
+
 /*
  * Why: the NRF notifies the NFs subscribed to the changes of a profile when the recovery time of the profile or its status changes,
  * which tells them that an NF has restarted or has stopped being available.
@@ -364,6 +488,7 @@ static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
     int i;
     int mbs_status = 0;
     const char *mbs_detail = NULL;
+    ogs_sbi_nf_service_t *shutdown_service = NULL;
 
     SWITCH(recvmsg->h.method)
     CASE(OGS_SBI_HTTP_METHOD_PUT)
@@ -397,6 +522,18 @@ static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
             return false;
         }
 
+        /* the shutdownTime items too are applied together with the others or not at all */
+        mbs_status = handle_shutdown_time_patch(
+                nf_instance, PatchItemList, false, &mbs_detail);
+        if (mbs_status) {
+            ogs_error("[%s] NFUpdate of the shutdownTime refused [%d:%s]",
+                    nf_instance->id, mbs_status, mbs_detail);
+            ogs_assert(true == ogs_sbi_server_send_error(
+                stream, mbs_status, recvmsg,
+                "Invalid shutdownTime update", mbs_detail, NULL));
+            return false;
+        }
+
         /* Iterate through the PatchItemList */
         OpenAPI_list_for_each(PatchItemList, node) {
             OpenAPI_patch_item_t *patch_item = node->data;
@@ -409,6 +546,14 @@ static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
             }
 
             if (ogs_nnrf_is_mb_smf_info_list_path(patch_item->path))
+                continue;
+
+            /* applied after the loop, when nothing else has failed */
+            if (shutdown_time_target(nf_instance, patch_item->path,
+                        &shutdown_service) &&
+                    (patch_item->op == OpenAPI_patch_operation_add ||
+                     patch_item->op == OpenAPI_patch_operation__remove ||
+                     patch_item->op == OpenAPI_patch_operation_replace))
                 continue;
 
             if (patch_item->op != OpenAPI_patch_operation_replace) {
@@ -541,8 +686,11 @@ static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
             END
         }
 
-        /* nothing failed: the mbsSessionList items are kept */
+        /* nothing failed: the mbsSessionList and shutdownTime items are kept */
         mbs_status = ogs_nnrf_handle_mb_smf_patch(
+                nf_instance, PatchItemList, true, &mbs_detail);
+        ogs_assert(mbs_status == 0);
+        mbs_status = handle_shutdown_time_patch(
                 nf_instance, PatchItemList, true, &mbs_detail);
         ogs_assert(mbs_status == 0);
 

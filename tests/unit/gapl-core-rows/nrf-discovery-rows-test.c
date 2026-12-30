@@ -1184,6 +1184,145 @@ static void test_bcd1f5dbe768_the_snssais_of_an_nf_service_prevail_over_those_of
     ogs_sbi_nf_instance_remove_all();
 }
 
+/* one operation of a PATCH request: the value is the JSON text of the value, or NULL */
+struct patch_op {
+    OpenAPI_patch_operation_e op;
+    const char *path;
+    const char *value;
+};
+
+/* the NF instance sends a PATCH with the operations to the NRF; the result is the status of the answer */
+static int send_patch(ogs_sbi_nf_instance_t *nf_instance, const struct patch_op *ops, int n)
+{
+    ogs_sbi_message_t message;
+    OpenAPI_list_t *items = OpenAPI_list_create();
+    OpenAPI_lnode_t *node;
+    int i;
+
+    for (i = 0; i < n; i++) {
+        cJSON *value = ops[i].value ? cJSON_Parse(ops[i].value) : NULL;
+        OpenAPI_any_type_t *any = value ? OpenAPI_any_type_create(value) : NULL;
+
+        if (value)
+            cJSON_Delete(value);
+        OpenAPI_list_add(items, OpenAPI_patch_item_create(ops[i].op, ogs_strdup(ops[i].path), NULL, false, any));
+    }
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_PATCH;
+    message.PatchItemList = items;
+    forget_answer();
+    (void)nrf_nnrf_handle_nf_update(nf_instance, (ogs_sbi_stream_t *)&message, &message);
+    OpenAPI_list_for_each(items, node)
+        OpenAPI_patch_item_free(node->data);
+    OpenAPI_list_free(items);
+    return answer_status;
+}
+
+/*
+ * An NF that leaves the status UNDISCOVERABLE removes its shutdownTime, with a complete replacement (PUT) or with a partial update
+ * (PATCH): the NRF applies add, replace and delete (remove) of /shutdownTime on the NF profile and of the shutdownTime of an NF service
+ * (/nfServiceList/<id>/shutdownTime); the operations of one request are executed all or none, and an operation on an IE that does
+ * not exist is a conflict (409). A PUT stores the profile it carries, so a shutdownTime that it does not carry is gone.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “the NF shall remove the shutdownTime IE if this IE had been registered in the NF profile when being in the "UNDISCOVERABLE" state, by using one of the methods specified in clause 5.2.2.3.1A and clause 5.2.2.3.1B.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.3: “the NF shall remove the shutdownTime IE if this IE had been registered in the NF service profile when being in the "UNDISCOVERABLE" state, by using one of the methods specified in clause 5.2.2.3.1A and clause 5.2.2.3.1B.”
+ * TS 29.510 V19.8.0 clause 5.2.2.3.1B: “This partial update shall be used to add/delete/replace individual parameters of the NF Instance, and also to add/delete/replace any of the services (and their parameters) offered by the NF Instance.”
+ * TS 29.510 V19.8.0 clause 5.2.2.3.1B: “In order to leave the NF Profile in a consistent state, all the operations specified by the PATCH request body shall be executed atomically.”
+ * TS 29.510 V19.8.0 clause 5.2.2.3.1B: “If no precondition was defined in the request and another confliction has been detected (e.g. to change value of a non-existing IE), the NRF shall return "409 Conflicting" status code with the ProblemDetails IE providing details of the error.”
+ * TS 29.510 V19.8.0 clause 5.2.2.3.1A: “The content of the PUT request shall contain a representation of the NF Instance to be completely replaced in the NRF.”
+ */
+static void test_88abee9def38_an_nf_that_leaves_undiscoverable_removes_its_shutdown_time_with_a_put_or_a_patch(void)
+{
+    static const char *when = "\"2026-12-31T23:00:00.000000+01:00\"";
+    static const char *later = "\"2027-01-31T23:00:00.000000+01:00\"";
+    static const char *profile_text = ",\"shutdownTime\":\"2026-12-31T23:00:00.000000+01:00\",\"nfServices\":["
+            SERVICE("s1", "nnef-eventexposure", ",\"shutdownTime\":\"2026-12-31T23:00:00.000000+01:00\"") "]";
+    ogs_sbi_nf_instance_t *a;
+    ogs_sbi_nf_service_t *service;
+    OpenAPI_nf_profile_t *profile;
+    struct patch_op ops[3];
+
+    a = register_json('a', OpenAPI_nf_type_NEF, profile_text);
+    ogs_sbi_nf_instance_set_status(a, OpenAPI_nf_status_UNDISCOVERABLE);
+    service = ogs_sbi_nf_service_find_by_id(a, (char *)"s1");
+    CHECK(service != NULL);
+    CHECK_STR("2026-12-31T23:00:00.000000+01:00", a->shutdown_time);
+
+    /* the NF becomes REGISTERED again and removes the shutdownTime of its profile, in one request */
+    ops[0] = (struct patch_op){ OpenAPI_patch_operation_replace, "/nfStatus", "\"REGISTERED\"" };
+    ops[1] = (struct patch_op){ OpenAPI_patch_operation__remove, "/shutdownTime", NULL };
+    CHECK(send_patch(a, ops, 2) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(a->nf_status == OpenAPI_nf_status_REGISTERED);
+    CHECK(a->shutdown_time == NULL);
+    profile = ogs_nnrf_nfm_build_nf_profile(a, OpenAPI_service_name_NULL, NULL, false);
+    CHECK(profile != NULL && profile->shutdown_time == NULL);
+    if (profile)
+        ogs_nnrf_nfm_free_nf_profile(profile);
+    /* the shutdownTime of the NF service is its own */
+    CHECK(service != NULL && service->shutdown_time != NULL);
+
+    /* and the one of its NF service, named by the id of the service in the map of the NF services */
+    ops[0] = (struct patch_op){ OpenAPI_patch_operation__remove, "/nfServiceList/s1/shutdownTime", NULL };
+    CHECK(send_patch(a, ops, 1) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(service != NULL && service->shutdown_time == NULL);
+
+    /* add sets a value that is not there, replace changes the one that is there */
+    ops[0] = (struct patch_op){ OpenAPI_patch_operation_add, "/shutdownTime", when };
+    ops[1] = (struct patch_op){ OpenAPI_patch_operation_add, "/nfServiceList/s1/shutdownTime", when };
+    CHECK(send_patch(a, ops, 2) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK_STR("2026-12-31T23:00:00.000000+01:00", a->shutdown_time);
+    CHECK_STR("2026-12-31T23:00:00.000000+01:00", service ? service->shutdown_time : NULL);
+    ops[0] = (struct patch_op){ OpenAPI_patch_operation_replace, "/shutdownTime", later };
+    ops[1] = (struct patch_op){ OpenAPI_patch_operation_replace, "/nfServiceList/s1/shutdownTime", later };
+    CHECK(send_patch(a, ops, 2) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK_STR("2027-01-31T23:00:00.000000+01:00", a->shutdown_time);
+    CHECK_STR("2027-01-31T23:00:00.000000+01:00", service ? service->shutdown_time : NULL);
+
+    /* the operations are all or none: the second one fails (the value is gone after the first), so the first is not kept */
+    ops[0] = (struct patch_op){ OpenAPI_patch_operation__remove, "/shutdownTime", NULL };
+    ops[1] = (struct patch_op){ OpenAPI_patch_operation__remove, "/shutdownTime", NULL };
+    CHECK(send_patch(a, ops, 2) == OGS_SBI_HTTP_STATUS_CONFLICT);
+    CHECK_STR("2027-01-31T23:00:00.000000+01:00", a->shutdown_time);
+    ops[0] = (struct patch_op){ OpenAPI_patch_operation_replace, "/nfStatus", "\"SUSPENDED\"" };
+    ops[1] = (struct patch_op){ OpenAPI_patch_operation__remove, "/nfServiceList/not-there/shutdownTime", NULL };
+    CHECK(send_patch(a, ops, 2) == OGS_SBI_HTTP_STATUS_CONFLICT);
+    CHECK(a->nf_status == OpenAPI_nf_status_REGISTERED);
+
+    /* a value of the wrong type is a bad request and changes nothing */
+    ops[0] = (struct patch_op){ OpenAPI_patch_operation_replace, "/shutdownTime", "5" };
+    CHECK(send_patch(a, ops, 1) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR("2027-01-31T23:00:00.000000+01:00", a->shutdown_time);
+
+    /* delete or replace of an IE that does not exist is a conflict */
+    ops[0] = (struct patch_op){ OpenAPI_patch_operation__remove, "/shutdownTime", NULL };
+    CHECK(send_patch(a, ops, 1) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(a->shutdown_time == NULL);
+    CHECK(send_patch(a, ops, 1) == OGS_SBI_HTTP_STATUS_CONFLICT);
+    ops[0] = (struct patch_op){ OpenAPI_patch_operation_replace, "/shutdownTime", when };
+    CHECK(send_patch(a, ops, 1) == OGS_SBI_HTTP_STATUS_CONFLICT);
+    CHECK(a->shutdown_time == NULL);
+
+    /* a PUT stores the profile it carries: the NF that registers again without the shutdownTime has none */
+    ogs_sbi_nf_instance_remove_all();
+    a = register_json('a', OpenAPI_nf_type_NEF, profile_text);
+    CHECK_STR("2026-12-31T23:00:00.000000+01:00", a->shutdown_time);
+    {
+        cJSON *json = cJSON_Parse("{\"nfInstanceId\":\"00000000-0000-4000-8000-00000000000a\",\"nfType\":\"NEF\",\"nfStatus\":\"REGISTERED\"}");
+        OpenAPI_nf_profile_t *replacing = json ? OpenAPI_nf_profile_parseFromJSON(json) : NULL;
+
+        CHECK(replacing != NULL);
+        if (replacing) {
+            CHECK(ogs_nnrf_nfm_handle_nf_profile(a, replacing) == true);
+            OpenAPI_nf_profile_free(replacing);
+        }
+        if (json)
+            cJSON_Delete(json);
+    }
+    CHECK(a->shutdown_time == NULL);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -1203,6 +1342,7 @@ int main(void)
     test_bcd1f5dbe768_the_sd_ranges_and_the_wildcard_sd_serve_the_slices_of_the_requester();
     test_88abee9def38_an_nf_service_has_its_own_allowed_attributes_that_prevail_over_the_profile();
     test_bcd1f5dbe768_the_snssais_of_an_nf_service_prevail_over_those_of_the_nf();
+    test_88abee9def38_an_nf_that_leaves_undiscoverable_removes_its_shutdown_time_with_a_put_or_a_patch();
 
     forget_answer();
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
