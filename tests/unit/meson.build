@@ -980,3 +980,5 @@ nef_rows_pp_unit_exe = executable('nef-rows-pp',
 
 test('nef-rows-pp', nef_rows_pp_unit_exe, is_parallel : false, suite: 'unit')
 subdir('misc-rows')
+
+subdir('general-rows')
