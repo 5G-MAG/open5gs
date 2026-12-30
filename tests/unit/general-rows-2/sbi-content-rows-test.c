@@ -169,7 +169,7 @@ static bool test_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *res
     return true;
 }
 
-static void test_a2c349e13051_902fbbcb945b_the_problem_details_are_signalled_by_application_problem_json(void)
+static void test_a2c349e13051_902fbbcb945b_13306f119f91_the_problem_details_are_signalled_by_application_problem_json(void)
 {
     ogs_sbi_message_t parsed;
     ogs_sbi_response_t *received = NULL;
@@ -236,7 +236,7 @@ int main(void)
     ogs_local_conf()->time.message.duration = ogs_time_from_sec(10);
 
     test_9d2944453fd3_d7e6f6e77c53_7c0bdb115a27_deb71058a6cd_the_json_bodies_are_signalled_by_application_json();
-    test_a2c349e13051_902fbbcb945b_the_problem_details_are_signalled_by_application_problem_json();
+    test_a2c349e13051_902fbbcb945b_13306f119f91_the_problem_details_are_signalled_by_application_problem_json();
 
     ogs_sbi_message_final();
     printf("sbi-content-rows: %d checks, %d failed\n", checks, failures);
