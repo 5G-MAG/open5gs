@@ -644,7 +644,7 @@ static void test_producer_check(const char *priv, const char *other_priv)
  * TS 29.500 V19.7.1 clause 6.7.3: “- both, the service name of the NF Service, and a string that uniquely represents the type of operation (e.g. create/modify/read), the resource and the service; those two scopes, together, grant access to those operations on resources that require a specific authorization.”
  * For each of the APIs of the MBS services the consumer asks for the token of the service before the first request (the scope is the name of the service, the audience the NF type of the producer), and the producer takes the token of its service and no other: a token for another API of the MBS services is refused with insufficient_scope naming its own.
  */
-static void test_mbs_apis(const char *priv)
+static void test_93442c597901_fde7423a5c4e_mbs_apis(const char *priv)
 {
     static const struct {
         const char *service;
@@ -1221,7 +1221,7 @@ int main(void)
     test_claims();
     test_messages();
     test_producer_check(k1, k2);
-    test_mbs_apis(k1);
+    test_93442c597901_fde7423a5c4e_mbs_apis(k1);
     test_cache();
     test_request_helpers();
     test_server_check(k1, k2);
