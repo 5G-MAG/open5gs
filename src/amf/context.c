@@ -2120,6 +2120,8 @@ int amf_gnb_set_gnb_id(amf_gnb_t *gnb, uint32_t gnb_id, uint8_t gnb_id_length)
 
     gnb->gnb_id = gnb_id;
     gnb->gnb_id_length = gnb_id_length;
+    /* The entry of another gNB with this ID goes first: a new value in it would keep the key, which is of that gNB */
+    ogs_hash_set(self.gnb_id_hash, &gnb->gnb_id, sizeof(gnb->gnb_id), NULL);
     ogs_hash_set(self.gnb_id_hash, &gnb->gnb_id, sizeof(gnb->gnb_id), gnb);
 
     gnb->gnb_id_presence = true;

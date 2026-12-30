@@ -3172,6 +3172,16 @@ static void test_the_gnb_id_finds_the_last_association_that_took_it(void)
     amf_gnb_remove(c);
     amf_gnb_remove(b);
     CHECK(!amf_gnb_find_by_gnb_id(0x700) && !amf_gnb_find_by_gnb_id(0x701));
+
+    /* the first one with an ID changes its own */
+    a = add_gnb(&tac_a, 1);
+    b = add_gnb(&tac_a, 1);
+    CHECK(amf_gnb_set_gnb_id(a, 0x700, 22) == OGS_OK && amf_gnb_set_gnb_id(b, 0x700, 22) == OGS_OK);
+    CHECK(amf_gnb_set_gnb_id(a, 0x701, 22) == OGS_OK);
+    CHECK(amf_gnb_find_by_gnb_id(0x700) == b && amf_gnb_find_by_gnb_id(0x701) == a);
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+    CHECK(!amf_gnb_find_by_gnb_id(0x700) && !amf_gnb_find_by_gnb_id(0x701));
 }
 
 /*
