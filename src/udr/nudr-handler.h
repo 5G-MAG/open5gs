@@ -46,6 +46,13 @@ bool udr_nudr_dr_handle_application_data(
  */
 OpenAPI_mbsr_operation_allowed_t *udr_mbsr_operation_allowed(const char *supi, const char *json);
 
+/*
+ * The CagData of the Access and Mobility Subscription data of a UE, from the JSON text that the subscriber document holds
+ * (ogs_subscription_data_t.cag_data); NULL when there is none or the text is not a CagData. To be freed with
+ * OpenAPI_cag_data_free().
+ */
+OpenAPI_cag_data_t *udr_cag_data(const char *supi, const char *json);
+
 #ifdef __cplusplus
 }
 #endif

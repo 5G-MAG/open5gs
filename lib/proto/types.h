@@ -195,6 +195,7 @@ bool ogs_pdu_session_id_is_valid(int psi);
 #define OGS_MBS_SERVICE_ID_STRING "mbs_service_id"
 #define OGS_QMC_CONFIG_INFO_STRING "qmc_config_info"
 #define OGS_MBSR_OPERATION_ALLOWED_STRING "mbsr_operation_allowed"
+#define OGS_CAG_DATA_STRING "cag_data"
 #define OGS_MCC_STRING "mcc"
 #define OGS_MNC_STRING "mnc"
 #define OGS_SST_STRING "sst"
@@ -1042,6 +1043,14 @@ typedef struct ogs_subscription_data_s {
      * (mbsrOperationAllowedInd, mbsrLocationInfo, mbsrTimeInfo), is how it is provisioned here.
      */
     char *mbsr_operation_allowed;
+
+    /*
+     * The CAG information of the subscription (the Allowed CAG list per PLMN with its time validity, and the CAG-only indication),
+     * as the JSON text of a CagData of TS 29.503 V19.7.0 clause 6.1.6.2.36; NULL when the subscriber has none. NON-STANDARD: the
+     * key cag_data of the subscriber document, a document with the members of CagData (cagInfos, conditionalCagInfos,
+     * provisioningTime), is how it is provisioned here.
+     */
+    char *cag_data;
 
     char *imsi;
 

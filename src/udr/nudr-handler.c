@@ -506,6 +506,34 @@ OpenAPI_mbsr_operation_allowed_t *udr_mbsr_operation_allowed(const char *supi, c
     return allowed;
 }
 
+/*
+ * The CAG information of the UE goes to the Access and Mobility Subscription data as it is provisioned: it is the cagData that
+ * the UDM gives to the AMF.
+ * Basis: 3GPP TS 29.503 V19.7.0, clause 6.1.6.2.4.
+ */
+OpenAPI_cag_data_t *udr_cag_data(const char *supi, const char *json)
+{
+    cJSON *document = NULL;
+    OpenAPI_cag_data_t *cag_data = NULL;
+
+    if (!json)
+        return NULL;
+
+    document = cJSON_Parse(json);
+    if (document && cJSON_IsObject(document))
+        cag_data = OpenAPI_cag_data_parseFromJSON(document);
+    if (document)
+        cJSON_Delete(document);
+
+    if (!cag_data)
+        ogs_error("[%s] %s is not a CagData "
+                "(TS 29.503 table 6.1.6.2.36-1): no CAG information "
+                "is given",
+                supi ? supi : "", OGS_CAG_DATA_STRING);
+
+    return cag_data;
+}
+
 bool udr_nudr_dr_handle_subscription_provisioned(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -526,6 +554,7 @@ bool udr_nudr_dr_handle_subscription_provisioned(
         AccessAndMobilitySubscriptionData;
     OpenAPI_qmc_config_info_t *QmcConfigInfo = NULL;
     OpenAPI_mbsr_operation_allowed_t *MbsrOperationAllowed = NULL;
+    OpenAPI_cag_data_t *CagData = NULL;
     OpenAPI_list_t *SessionManagementSubscriptionDataList = NULL;
     OpenAPI_session_management_subscription_data_t
         *SessionManagementSubscriptionData = NULL;
@@ -753,6 +782,7 @@ bool udr_nudr_dr_handle_subscription_provisioned(
         bool processNssai = false;
         bool processQmcConfigInfo = false;
         bool processMbsrOperationAllowed = false;
+        bool processCagData = false;
 
         /* Apply filtering based on fields query parameter */
         if (recvmsg->param.num_of_fields) {
@@ -773,6 +803,9 @@ bool udr_nudr_dr_handle_subscription_provisioned(
                 CASE(OGS_SBI_PARAM_FIELDS_MBSR_OPERATION_ALLOWED)
                     processMbsrOperationAllowed = true;
                     break;
+                CASE(OGS_SBI_PARAM_FIELDS_CAG_DATA)
+                    processCagData = true;
+                    break;
                 DEFAULT
                     ogs_error("Unexpected field! [%s]",
                             recvmsg->param.fields[i]);
@@ -784,6 +817,18 @@ bool udr_nudr_dr_handle_subscription_provisioned(
             processNssai = true;
             processQmcConfigInfo = true;
             processMbsrOperationAllowed = true;
+            processCagData = true;
+        }
+
+        /*
+         * The CAG information of the subscriber, which the UDM gives to the AMF in the Access and Mobility Subscription data. A
+         * subscriber that has none is given no cagData.
+         * Basis: 3GPP TS 29.503 V19.7.0, clause 6.1.6.2.4.
+         */
+        if (processCagData && subscription_data.cag_data) {
+            CagData = udr_cag_data(supi, subscription_data.cag_data);
+            if (CagData)
+                AccessAndMobilitySubscriptionData.cag_data = CagData;
         }
 
         /*
@@ -1337,6 +1382,8 @@ bool udr_nudr_dr_handle_subscription_provisioned(
             OpenAPI_qmc_config_info_free(QmcConfigInfo);
         if (MbsrOperationAllowed)
             OpenAPI_mbsr_operation_allowed_free(MbsrOperationAllowed);
+        if (CagData)
+            OpenAPI_cag_data_free(CagData);
     }
     if (processSmfSel) {
         OpenAPI_lnode_t *node = NULL, *node2 = NULL;
