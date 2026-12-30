@@ -922,6 +922,64 @@ static void test_answers_to_a_report(void)
     CHECK(ogs_list_count(&upf_self()->upf_mbs_sess_list) == 0);
 }
 
+static bool has_downlink_data_with_seid(int n, uint64_t seid)
+{
+    return smf[n].num == 1 && has_downlink_data(n) && smf[n].message->h.seid == seid &&
+        !smf[n].message->pfcp_session_report_request.old_cp_f_seid.presence &&
+        !smf[n].message->pfcp_session_report_request.smf_change_reason.presence;
+}
+
+/* The report that an SMF has not answered when it fails goes to the SMF that is asked for the PFCP session, or that has it already.
+ * TS 29.244 V19.6.0 clause 5.22.3: “When sending the request to the new entity, the UPF shall set the SEID field to zero in the PFCP header of the PFCP request and include the CP F-SEID assigned by the previous SMF in the request.” */
+static void test_report_in_flight_when_the_smf_fails(bool mbs)
+{
+    upf_sess_t *sess = NULL;
+    upf_mbs_sess_t *mbs_sess = NULL;
+    uint64_t seid;
+    int n;
+
+    for (n = 1; n <= 3; n++)
+        associate(n, SET_1, n == 1 ? 2 : 0);
+    if (mbs)
+        mbs_sess = mbs_session(1, 11);
+    else
+        sess = establish(1, 11);
+    ogs_assert(mbs ? (void *)mbs_sess : (void *)sess);
+    seid = mbs ? mbs_sess->upf_n4mb_seid : sess->upf_n4_seid;
+    report_downlink_data(sess, mbs_sess);
+    report_downlink_data(sess, mbs_sess);
+    forget();
+    fails(1);
+    CHECK(asked_to_take_over(2, 1, 11, 0x01) && only_asks_for_the_change(2));
+
+    /* the other one has not answered yet */
+    forget();
+    does_not_answer(1);
+    CHECK(asked_to_take_over(2, 1, 11, 0x01) && has_downlink_data(2));
+
+    /* now it has the PFCP session */
+    answer_report(2, 2, seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 22, 2);
+    forget();
+    does_not_answer(1);
+    CHECK(has_downlink_data_with_seid(2, 22) && !(sess ? sess->smf_control.moved : mbs_sess->smf_control.moved));
+
+    /* a report that has the old CP F-SEID, after another SMF has taken the PFCP session over */
+    forget();
+    fails(2);
+    CHECK(asked_to_take_over(3, 2, 22, 0x01));
+    report_downlink_data(sess, mbs_sess);
+    CHECK(asked_to_take_over(3, 2, 22, 0x01) && has_downlink_data(3));
+    associate(1, SET_1, 0);
+    CHECK(modify(1, seid, true, 33, 1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    forget();
+    does_not_answer(3);
+    CHECK(smf[3].num == 0 && has_downlink_data_with_seid(1, 33));
+
+    for (n = 1; n <= 3; n++)
+        release(n);
+    CHECK(ogs_list_count(&upf_self()->sess_list) == 0 && ogs_list_count(&upf_self()->upf_mbs_sess_list) == 0);
+}
+
 /* TS 29.244 V19.6.0 clause 5.22.3: “The UPF shall allow the PFCP session modification or deletion request to come from any other PFCP
  * association from the same SMF set.”
  *
@@ -1004,6 +1062,8 @@ int main(void)
     test_failure_in_a_set();
     test_several_alternatives();
     test_answers_to_a_report();
+    test_report_in_flight_when_the_smf_fails(false);
+    test_report_in_flight_when_the_smf_fails(true);
     test_another_smf_takes_over(false);
     test_another_smf_takes_over(true);
     test_without_the_feature();

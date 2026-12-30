@@ -286,12 +286,6 @@ static bool move_sessions(ogs_pfcp_node_t *node, uint8_t change_reason)
     return true;
 }
 
-static void set_tried(upf_smf_control_t *control, ogs_pfcp_node_t *node)
-{
-    if (control->num_of_tried < UPF_MAX_NUM_OF_TRIED_SMF)
-        control->tried[control->num_of_tried++] = node;
-}
-
 static bool is_tried(const upf_smf_control_t *control, const ogs_pfcp_node_t *node)
 {
     int i;
@@ -300,6 +294,13 @@ static bool is_tried(const upf_smf_control_t *control, const ogs_pfcp_node_t *no
         if (control->tried[i] == node)
             return true;
     return false;
+}
+
+static void set_tried(upf_smf_control_t *control, ogs_pfcp_node_t *node)
+{
+    /* several reports of a PFCP session can fail at the same SMF */
+    if (control->num_of_tried < UPF_MAX_NUM_OF_TRIED_SMF && !is_tried(control, node))
+        control->tried[control->num_of_tried++] = node;
 }
 
 /* The SMF to ask next for a PFCP session that is with \p node, NULL when all those of the set have been tried */
@@ -516,31 +517,52 @@ ogs_pfcp_node_t *upf_smf_set_node_of_report(ogs_pfcp_node_t *from, const ogs_pfc
     return from;
 }
 
+/* The IEs of a PFCP Session Report Request without what upf_smf_set_add_old_f_seid() added */
+static ogs_pkbuf_t *copy_without_old_f_seid(const ogs_pkbuf_t *sent)
+{
+    ogs_pkbuf_t *n4buf = ogs_pkbuf_alloc(NULL, OGS_TLV_MAX_HEADROOM + sent->len);
+    const uint8_t *ie = sent->data + OGS_PFCP_HEADER_LEN, *end = sent->data + sent->len;
+
+    ogs_assert(n4buf);
+    ogs_pkbuf_reserve(n4buf, OGS_TLV_MAX_HEADROOM);
+    while (end - ie >= 4) {
+        int type = ie[0] << 8 | ie[1], len = 4 + (ie[2] << 8 | ie[3]);
+
+        ogs_assert(len <= end - ie);
+        if (type != OGS_PFCP_F_SEID_TYPE && type != OGS_PFCP_SMF_CHANGE_REASON_TYPE)
+            ogs_pkbuf_put_data(n4buf, ie, len);
+        ie += len;
+    }
+    return n4buf;
+}
+
+/* The report of \p xact to the SMF that the PFCP session has now */
+static bool send_to_current(controlled_t *s, ogs_pfcp_xact_t *xact)
+{
+    ogs_pkbuf_t *n4buf = copy_without_old_f_seid(xact->seq[0].pkbuf);
+
+    if (s->control->moved)
+        n4buf = upf_smf_set_add_old_f_seid(s->sess, s->mbs_sess, n4buf);
+    return (s->sess ? upf_pfcp_send_session_report(s->sess, n4buf) :
+            upf_pfcp_n4mb_send_session_report(s->mbs_sess, n4buf)) == OGS_OK;
+}
+
 /* The report of \p xact again, to another SMF of the set */
 static bool send_again(controlled_t *s, ogs_pfcp_xact_t *xact, ogs_pfcp_node_t *to, uint8_t change_reason)
 {
-    const ogs_pkbuf_t *sent = xact->seq[0].pkbuf;
-    ogs_pkbuf_t *n4buf = NULL;
-
-    if (!to || is_tried(s->control, to) || !sent || sent->len < OGS_PFCP_HEADER_LEN) {
+    if (!to || is_tried(s->control, to)) {
         ogs_error("No SMF of the set takes the PFCP Session Report Request");
         s->control->num_of_tried = 0;
         return false;
     }
 
-    n4buf = ogs_pkbuf_alloc(NULL, OGS_TLV_MAX_HEADROOM + sent->len);
-    ogs_assert(n4buf);
-    ogs_pkbuf_reserve(n4buf, OGS_TLV_MAX_HEADROOM);
-    ogs_pkbuf_put_data(n4buf, sent->data + OGS_PFCP_HEADER_LEN, sent->len - OGS_PFCP_HEADER_LEN);
     if (!s->control->moved) {
         s->control->moved = true;
         s->control->from = *s->node;
         s->control->change_reason = change_reason;
-        n4buf = upf_smf_set_add_old_f_seid(s->sess, s->mbs_sess, n4buf);
     }
     *s->node = to;
-    return (s->sess ? upf_pfcp_send_session_report(s->sess, n4buf) :
-            upf_pfcp_n4mb_send_session_report(s->mbs_sess, n4buf)) == OGS_OK;
+    return send_to_current(s, xact);
 }
 
 bool upf_smf_set_handle_report_response(upf_sess_t *sess, upf_mbs_sess_t *mbs_sess, ogs_pfcp_node_t *from,
@@ -596,10 +618,10 @@ bool upf_smf_set_report_not_answered(upf_sess_t *sess, upf_mbs_sess_t *mbs_sess,
 
     if (!(*s.node)->smf_set_id)
         return false;
-    set_tried(s.control, xact->node);
-    /* it went to another SMF meanwhile, and that one is asked */
+    /* the PFCP session went to another SMF meanwhile: that one gets the report too, whether it has taken it over or is still asked to */
     if (*s.node != xact->node)
-        return send_again(&s, xact, *s.node, SMF_NOT_RESPONDING);
+        return send_to_current(&s, xact);
+    set_tried(s.control, xact->node);
     /* TS 29.244 V19.6.0 clause 5.22.3: “The UPF shall initiate PFCP session related requests (e.g. PFCP Session Report
      * Request) towards another PFCP entity pertaining to the same SMF or to another SMF in the SMF set” (6)) */
     return send_again(&s, xact, next_smf(*s.node, s.control), SMF_NOT_RESPONDING);
