@@ -20,6 +20,7 @@
 /* Nnef_MBSTMGI, and what the northbound APIs have in common (TS 29.522 clause 5.19) */
 
 #include "nef-fixture.h"
+#include "mbs-tmgi.h"
 
 #define ALLOCATE "/3gpp-mbs-tmgi/v1/allocate"
 #define DEALLOCATE "/3gpp-mbs-tmgi/v1/deallocate"
@@ -378,6 +379,27 @@ static void test_expiry_is_notified(void)
     free(later);
 }
 
+static void test_expiry_with_a_clock_that_goes_back(void)
+{
+    cJSON *json = cJSON_Parse("{\"mbsServiceId\":\"000108\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}");
+    nef_tmgi_t *tmgi = NULL;
+    sent_t *n;
+
+    have_tmgi("000108", "af-1", SMF_A, time_in(60), ",'notificationUri':'http://127.0.0.30:8080/expiry'");
+    tmgi = nef_tmgi_find(json);
+    CHECK(tmgi != NULL);
+    if (tmgi)
+        tmgi->expiration_time += ogs_time_from_msec(150);
+    run_timers(80);
+    CHECK(!next_notification());
+    run_timers(200);
+    n = next_notification();
+    CHECK(has(n, "", "{'tmgis':[" TMGI("000108") "]}"));
+    if (n)
+        af_answers(n, 204, NULL);
+    cJSON_Delete(json);
+}
+
 static void test_expiry_of_two_uris_and_a_refresh(void)
 {
     char *time = strdup(time_in(60));
@@ -589,6 +611,7 @@ int main(void)
     test_area_that_no_mb_smf_covers_alone();
     test_places();
     test_expiry_is_notified();
+    test_expiry_with_a_clock_that_goes_back();
     test_expiry_of_two_uris_and_a_refresh();
     test_test_notification();
     test_notifications_to_many_afs();

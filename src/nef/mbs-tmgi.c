@@ -470,9 +470,15 @@ static void notify_expiry(ogs_pool_id_t id)
     char *uri = NULL;
     cJSON *body = NULL, *tmgis = NULL;
 
-    /* it may have been refreshed or deallocated meanwhile */
-    if (!expired || expired->expiration_time > ogs_time_now())
+    /* it may have been deallocated meanwhile */
+    if (!expired)
         return;
+    /* or refreshed, or the clock went back, which the timer does not follow */
+    if (expired->expiration_time > ogs_time_now()) {
+        ogs_timer_start(expired->t_expiry,
+                expired->expiration_time - ogs_time_now());
+        return;
+    }
 
     if (!expired->notification_uri) {
         remove_tmgi(expired);
