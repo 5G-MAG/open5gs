@@ -763,6 +763,17 @@ upf_sess_t *upf_sess_find_by_id(ogs_pool_id_t id)
     return ogs_pool_find_by_id(&upf_sess_pool, id);
 }
 
+/* The CP F-SEIDs of the PDU sessions and of the MBS sessions are in the same hash: whether the one found there is an MBS session */
+static bool is_mbs_sess(const void *found)
+{
+    upf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_list_for_each(&self.upf_mbs_sess_list, mbs_sess)
+        if (mbs_sess == found)
+            return true;
+    return false;
+}
+
 upf_sess_t *upf_sess_add_by_message(ogs_pfcp_message_t *message)
 {
     upf_sess_t *sess = NULL;
@@ -783,6 +794,10 @@ upf_sess_t *upf_sess_add_by_message(ogs_pfcp_message_t *message)
     f_seid->seid = be64toh(f_seid->seid);
 
     sess = upf_sess_find_by_smf_n4_f_seid(f_seid);
+    if (sess && is_mbs_sess(sess)) {
+        ogs_error("The CP F-SEID is that of an MBS session");
+        return NULL;
+    }
     if (!sess) {
         sess = upf_sess_add(f_seid);
         if (!sess) {
@@ -1610,6 +1625,10 @@ upf_mbs_sess_t *upf_mbs_sess_add_by_message(ogs_pfcp_message_t *message)
     f_seid->seid = be64toh(f_seid->seid);
 
     mbs_sess = upf_mbs_sess_find_by_smf_n4mb_f_seid(f_seid);
+    if (mbs_sess && !is_mbs_sess(mbs_sess)) {
+        ogs_error("The CP F-SEID is that of a PDU session");
+        return NULL;
+    }
     if (!mbs_sess) {
         mbs_sess = upf_mbs_sess_add(f_seid);
         if (!mbs_sess) {

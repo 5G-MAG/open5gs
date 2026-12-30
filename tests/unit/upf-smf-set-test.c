@@ -742,6 +742,26 @@ static void test_same_seid_of_two_smfs(void)
     CHECK(ogs_list_count(&upf_self()->sess_list) == 0);
 }
 
+/* TS 29.244 V19.6.0 clause 5.6.2: “The SEID uniquely identifies a PFCP session at an IP address of a PFCP entity.” One PFCP session is
+ * not established again as one of the other kind. */
+static void test_same_f_seid_of_a_pdu_session_and_an_mbs_session(void)
+{
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
+
+    associate(1, NULL, 0);
+    CHECK(establish(1, 11) != NULL);
+    put_f_seid(&message->pfcp_session_establishment_request.cp_f_seid, 1, 11);
+    CHECK(upf_mbs_sess_add_by_message(message) == NULL);
+    ogs_free(message);
+
+    mbs_session(1, 12);
+    establish(1, 12);
+    CHECK(smf[1].message && smf[1].message->h.type == OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE &&
+            smf[1].message->pfcp_session_establishment_response.cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(ogs_list_count(&upf_self()->sess_list) == 1 && ogs_list_count(&upf_self()->upf_mbs_sess_list) == 1);
+    release(1);
+}
+
 /* TS 29.244 V19.6.0 clause 5.22.3: “any PFCP sessions that were still served by this SMF shall be maintained by the SMF set and the
  * UPF if there is at least one PFCP association remaining established between the UPF and another SMF of the SMF set” */
 static void test_release_in_a_set(void)
@@ -1058,6 +1078,7 @@ int main(void)
     test_association_over_an_existing_one();
     test_ue_ip_address_that_the_upf_chooses();
     test_same_seid_of_two_smfs();
+    test_same_f_seid_of_a_pdu_session_and_an_mbs_session();
     test_release_in_a_set();
     test_failure_in_a_set();
     test_several_alternatives();
