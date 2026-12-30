@@ -423,6 +423,8 @@ amf:
 #      presence of the UE in an Area of Interest (TS 23.502 clause D.1, optional; default: false)
 #    area_code: the TACs of each Area Code that a subscription may have in place of TAIs (mbsrLocationAreas). An MBSR is
 #      not authorized in the codes that are not here (default: none)
+#    management_dnn: the DNNs, up to 8, of the PDU sessions that an MBSR uses for its O&M access. The SMF is asked to
+#      release them when it is not authorized but remains registered (TS 23.501 clause 5.35A.4, optional; default: none)
 #  mbsr:
 #    supported: true
 #    additional_location: true
@@ -435,3 +437,4 @@ amf:
 #    unauthorized: accept
 #    update: command
 #    release_time: 10
+#    management_dnn: [oam]

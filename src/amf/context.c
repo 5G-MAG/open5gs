@@ -714,6 +714,8 @@ void amf_context_final(void)
         ogs_free(self.mbsr.area_code[i].code);
     if (self.mbsr.area_code)
         ogs_free(self.mbsr.area_code);
+    for (i = 0; i < self.mbsr.num_of_management_dnn; i++)
+        ogs_free(self.mbsr.management_dnn[i]);
 
     ogs_assert(self.gnb_addr_hash);
     ogs_hash_destroy(self.gnb_addr_hash);
@@ -1078,6 +1080,33 @@ static int parse_mbsr_area_code(ogs_yaml_iter_t *parent)
     return OGS_OK;
 }
 
+/* amf.mbsr.management_dnn: a DNN or a list of them */
+static int parse_mbsr_management_dnn(ogs_yaml_iter_t *parent)
+{
+    ogs_yaml_iter_t iter;
+
+    ogs_yaml_iter_recurse(parent, &iter);
+    if (ogs_yaml_iter_type(&iter) == YAML_MAPPING_NODE) {
+        ogs_error("Invalid amf.mbsr.management_dnn in '%s': a list of DNNs", ogs_app()->file);
+        return OGS_ERROR;
+    }
+    do {
+        const char *dnn = NULL;
+
+        if (ogs_yaml_iter_type(&iter) == YAML_SEQUENCE_NODE && !ogs_yaml_iter_next(&iter))
+            break;
+        dnn = ogs_yaml_iter_value(&iter);
+        if (!dnn || !*dnn || self.mbsr.num_of_management_dnn == AMF_MBSR_MAX_NUM_OF_DNN) {
+            ogs_error("Invalid amf.mbsr.management_dnn `%s` in '%s': up to %d DNNs", dnn ? dnn : "", ogs_app()->file,
+                    AMF_MBSR_MAX_NUM_OF_DNN);
+            return OGS_ERROR;
+        }
+        self.mbsr.management_dnn[self.mbsr.num_of_management_dnn++] = ogs_strdup(dnn);
+    } while (ogs_yaml_iter_type(&iter) == YAML_SEQUENCE_NODE);
+
+    return OGS_OK;
+}
+
 static int parse_mbsr(ogs_yaml_iter_t *parent)
 {
     ogs_yaml_iter_t iter;
@@ -1087,7 +1116,7 @@ static int parse_mbsr(ogs_yaml_iter_t *parent)
         const char *key = ogs_yaml_iter_key(&iter), *v = NULL;
 
         ogs_assert(key);
-        if (strcmp(key, "area_code"))
+        if (strcmp(key, "area_code") && strcmp(key, "management_dnn"))
             v = ogs_yaml_iter_value(&iter);
         if (!strcmp(key, "supported")) {
             self.mbsr.supported = ogs_yaml_iter_bool(&iter);
@@ -1119,6 +1148,9 @@ static int parse_mbsr(ogs_yaml_iter_t *parent)
             self.mbsr.locates_its_ues = ogs_yaml_iter_bool(&iter);
         } else if (!strcmp(key, "area_code")) {
             if (parse_mbsr_area_code(&iter) != OGS_OK)
+                return OGS_ERROR;
+        } else if (!strcmp(key, "management_dnn")) {
+            if (parse_mbsr_management_dnn(&iter) != OGS_OK)
                 return OGS_ERROR;
         } else
             ogs_warn("unknown key `%s`", key);

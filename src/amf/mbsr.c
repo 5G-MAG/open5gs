@@ -405,6 +405,7 @@ static void wait_for_a_change(amf_ue_t *amf_ue, ogs_time_t now, ogs_time_t chang
 #define RETRY_TIME ogs_time_from_sec(1)
 
 static bool is_busy(amf_ue_t *amf_ue);
+static void release_management_sessions(amf_ue_t *amf_ue);
 static void deregister(amf_ue_t *amf_ue);
 
 /*
@@ -459,7 +460,42 @@ void amf_mbsr_check(amf_ue_t *amf_ue)
         r = nas_5gs_send_configuration_update_command(amf_ue, &param);
         ogs_expect(r == OGS_OK);
     }
+    if (!amf_ue->mbsr.authorized)
+        release_management_sessions(amf_ue);
     wait_for_a_change(amf_ue, now, change);
+}
+
+/*
+ * TS 23.501 V19.9.0 clause 5.35A.4: “If a PDU session is used to provide OAM access for MBSR when it is not authorized but remains registered, the AMF of the MBSR (IAB-UE) may notify the SMF serving the PDU session for O&M access to trigger the release of the PDU Session.”
+ * [Implementation-defined] Jaime (UPV): they are the ones of the DNNs that are configured.
+ */
+static void release_management_sessions(amf_ue_t *amf_ue)
+{
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    amf_sess_t *sess = NULL;
+    int r, i;
+
+    ogs_list_for_each(&amf_ue->sess_list, sess) {
+        amf_nsmf_pdusession_sm_context_param_t param;
+        bool is_one = false;
+
+        for (i = 0; i < amf_self()->mbsr.num_of_management_dnn; i++)
+            if (sess->dnn && !ogs_strcasecmp(sess->dnn, amf_self()->mbsr.management_dnn[i]))
+                is_one = true;
+        if (!is_one || !SESSION_CONTEXT_IN_SMF(sess) || sess->mbsr_releasing)
+            continue;
+
+        /* TS 29.502 V19.8.0 clause 5.2.2.3.27 */
+        memset(&param, 0, sizeof(param));
+        param.release = 1;
+        param.cause = OpenAPI_cause_REL_DUE_TO_MBSR_NOT_AUTHORIZED;
+        sess->mbsr_releasing = true;
+        ogs_info("[%s:%d] PDU session of an MBSR that is not authorized: asking for its release", amf_ue->supi, sess->psi);
+        r = amf_sess_sbi_discover_and_send(OpenAPI_service_name_nsmf_pdusession, NULL,
+                amf_nsmf_pdusession_build_update_sm_context, ran_ue, sess,
+                AMF_UPDATE_SM_CONTEXT_MBSR_NOT_AUTHORIZED, &param);
+        ogs_expect(r == OGS_OK);
+    }
 }
 
 static bool is_busy(amf_ue_t *amf_ue)

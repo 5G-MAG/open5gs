@@ -20,6 +20,7 @@
 #include "namf-handler.h"
 #include "gmm-build.h"
 #include "metrics.h"
+#include "nsmf-handler.h"
 
 static int checks, failures;
 
@@ -84,6 +85,7 @@ static const char *test_config =
     "      - code: abroad\n"
     "        plmn_id: { mcc: 001, mnc: 01 }\n"
     "        tac: 1\n"
+    "    management_dnn: [oam, oam2]\n"
     "  time:\n"
     "    t3512:\n"
     "      value: 540\n";
@@ -122,6 +124,30 @@ bool __wrap_ogs_sbi_send_request_to_client(
         ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data)
 {
     return true;
+}
+
+/* What the AMF asks the SMF for a PDU session: its body, that goes no further */
+static struct {
+    int count, state, psi;
+    char body[256];
+} asked;
+
+int __wrap_amf_sess_sbi_discover_and_send(OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(amf_sess_t *sess, void *data), ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data);
+int __wrap_amf_sess_sbi_discover_and_send(OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(amf_sess_t *sess, void *data), ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data)
+{
+    ogs_sbi_request_t *request = build(sess, data);
+
+    ogs_assert(request);
+    asked.count++;
+    asked.state = state;
+    asked.psi = sess->psi;
+    ogs_cpystrn(asked.body, request->http.content ? request->http.content : "", sizeof(asked.body));
+    ogs_sbi_request_free(request);
+    if (discovery_option)
+        ogs_sbi_discovery_option_free(discovery_option);
+    return OGS_OK;
 }
 
 /* A request on a recorded stream: the status of its answer */
@@ -827,6 +853,58 @@ static void test_change_is_told_with_a_command(amf_gnb_t *gnb)
     remove_ue(amf_ue);
 }
 
+static void smf_answers(amf_ue_t *amf_ue, amf_sess_t *sess, int status)
+{
+    ogs_sbi_message_t message;
+
+    memset(&message, 0, sizeof(message));
+    message.res_status = status;
+    amf_nsmf_pdusession_handle_update_sm_context(
+            amf_ue, ran_ue_find_by_id(amf_ue->ran_ue_id), sess, asked.state, &message);
+}
+
+/* TS 23.501 V19.9.0 clause 5.35A.4: “If a PDU session is used to provide OAM access for MBSR when it is not authorized but remains registered, the AMF of the MBSR (IAB-UE) may notify the SMF serving the PDU session for O&M access to trigger the release of the PDU Session.” */
+static void test_management_session_is_released(amf_gnb_t *gnb)
+{
+    static const char *dnn[] = { "internet", "OAM2", "oam" };
+    amf_ue_t *amf_ue = add_mbsr(gnb, 1, ALLOWED);
+    amf_sess_t *sess[3];
+    int i;
+
+    CHECK(amf_self()->mbsr.num_of_management_dnn == 2);
+    for (i = 0; i < 3; i++) {
+        sess[i] = amf_sess_add(amf_ue, 5 + i);
+        ogs_assert(sess[i]);
+        sess[i]->dnn = ogs_strdup(dnn[i]);
+        /* the last one is not in the SMF yet */
+        if (i < 2)
+            STORE_SESSION_CONTEXT(sess[i], "http://127.0.0.4:7777/nsmf-pdusession/v1/sm-contexts/1", "1");
+    }
+    memset(&asked, 0, sizeof(asked));
+    amf_mbsr_check(amf_ue);
+    CHECK(asked.count == 0);
+
+    CHECK(subscription_changes("{\"op\":\"REMOVE\",\"path\":\"" MBSR "\"}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(command_sent(amf_ue, gnb, MBSR_NOT_AUTHORIZED));
+    CHECK(asked.count == 1 && asked.psi == 6);
+    CHECK(strstr(asked.body, "\"release\":true") && strstr(asked.body, "\"cause\":\"REL_DUE_TO_MBSR_NOT_AUTHORIZED\""));
+
+    /* once, unless the SMF refuses it */
+    smf_answers(amf_ue, sess[1], OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    amf_mbsr_check(amf_ue);
+    CHECK(asked.count == 1);
+    smf_answers(amf_ue, sess[1], OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+    amf_mbsr_check(amf_ue);
+    CHECK(asked.count == 2 && asked.psi == 6);
+    CHECK(amf_nsmf_pdusession_handle_no_answer(amf_ue, ran_ue_find_by_id(amf_ue->ran_ue_id), sess[1], asked.state));
+    amf_mbsr_check(amf_ue);
+    CHECK(asked.count == 3);
+
+    remove_ue(amf_ue);
+    amf_ue = NULL;
+}
+
 static void test_change_waits_for_the_ue(amf_gnb_t *gnb)
 {
     amf_ue_t *amf_ue = add_mbsr(gnb, 1, ALLOWED);
@@ -1311,6 +1389,7 @@ int main(void)
     test_time_restrictions();
     test_an_invalid_area_code_is_refused();
     test_change_is_told_with_a_command(gnb);
+    test_management_session_is_released(gnb);
     test_change_waits_for_the_ue(gnb);
     test_change_with_a_time_restriction(gnb);
     test_change_is_told_with_a_deregistration(gnb);

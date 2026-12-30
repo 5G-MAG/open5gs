@@ -134,7 +134,8 @@ amf_mbsr_unit_exe = executable('amf-mbsr',
     sources : files('amf-mbsr-test.c'),
     include_directories : include_directories('../../src/amf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
-    link_args : ['-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    link_args : ['-Wl,--wrap=ogs_sbi_send_request_to_client',
+        '-Wl,--wrap=amf_sess_sbi_discover_and_send'],
     dependencies : libamf_dep)
 
 test('amf-mbsr', amf_mbsr_unit_exe, is_parallel : false, suite: 'unit')

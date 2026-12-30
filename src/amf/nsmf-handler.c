@@ -896,9 +896,10 @@ int amf_nsmf_pdusession_handle_update_sm_context(
                     }
                 }
 
-            } else if (state == AMF_UPDATE_SM_CONTEXT_HANDOVER_NOTIFY) {
+            } else if (state == AMF_UPDATE_SM_CONTEXT_HANDOVER_NOTIFY ||
+                    state == AMF_UPDATE_SM_CONTEXT_MBSR_NOT_AUTHORIZED) {
 
-                /* Nothing to do */
+                /* Nothing to do: the SMF sends the commands of the release */
 
             } else if (state == AMF_REMOVE_S1_CONTEXT_BY_LO_CONNREFUSED) {
                 if (AMF_SESSION_SYNC_DONE(amf_ue, state)) {
@@ -1153,6 +1154,14 @@ int amf_nsmf_pdusession_handle_update_sm_context(
             return OGS_OK;
         }
 
+        if (state == AMF_UPDATE_SM_CONTEXT_MBSR_NOT_AUTHORIZED) {
+            /* the PDU session goes on, until the authorization is checked again */
+            ogs_warn("[%s:%d] RELEASE FAILED [%d:%s]", amf_ue->supi, sess->psi, recvmsg->res_status,
+                    ProblemDetails && ProblemDetails->cause ? ProblemDetails->cause : "Unknown");
+            sess->mbsr_releasing = false;
+            return OGS_OK;
+        }
+
         if (state == AMF_UPDATE_SM_CONTEXT_DEACTIVATED) {
             /* The PDU session may be under release in the SMF. The NG-RAN node waits for the command all the same.
              * Basis: 3GPP TS 38.413 V19.4.0, clause 8.3.2.2. */
@@ -1277,6 +1286,9 @@ bool amf_nsmf_pdusession_handle_no_answer(
     case AMF_UPDATE_SM_CONTEXT_HANDOVER_REQUIRED:
     case AMF_UPDATE_SM_CONTEXT_HANDOVER_REQ_ACK:
         handover_refused_for_session(amf_ue, sess, state, NULL);
+        return true;
+    case AMF_UPDATE_SM_CONTEXT_MBSR_NOT_AUTHORIZED:
+        sess->mbsr_releasing = false;
         return true;
     default:
         return false;

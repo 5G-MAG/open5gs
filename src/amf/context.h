@@ -173,6 +173,10 @@ typedef struct amf_context_s {
             char            *code;
             ogs_5gs_tai_t   tai;
         } *area_code;                       /* one for each TAI of each Area Code; none unless configured */
+
+#define AMF_MBSR_MAX_NUM_OF_DNN 8
+        int         num_of_management_dnn;
+        char        *management_dnn[AMF_MBSR_MAX_NUM_OF_DNN];   /* of the PDU sessions of an MBSR for its O&M access */
     } mbsr;
 
     /* Generator for unique identification */
@@ -963,6 +967,7 @@ typedef struct amf_sess_s {
 
     /* the target NG-RAN node or the SMF did not accept it in the handover that is being prepared or executed */
     bool handover_refused;
+    bool mbsr_releasing;        /* the SMF is asked to release it: its MBSR is not authorized */
 
 #define AMF_SESS_STORE_N2_TRANSFER(__sESS, __n2Type, __n2Buf) \
     do { \

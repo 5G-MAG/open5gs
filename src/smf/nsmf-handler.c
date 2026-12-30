@@ -1079,6 +1079,16 @@ bool smf_nsmf_handle_update_sm_context(
             ogs_assert(true ==
                     ogs_sbi_server_send_response(stream, response));
 
+        } else if (SmContextUpdateData->cause == OpenAPI_cause_REL_DUE_TO_MBSR_NOT_AUTHORIZED &&
+                !HOME_ROUTED_ROAMING_IN_VSMF(sess)) {
+            /* TS 23.502 V19.10.0 clause 4.3.4.2: “the SMF responds to the AMF with the Nsmf_PDUSession_UpdateSMContext Response which may contain the N1 SM container (PDU Session Release Command) to release the PDU session at the UE.”
+             * [Implementation-defined] Jaime (UPV): the command goes later, once the UPF has ended the session, as in a
+             * release that the PCF asks for.
+             * [Not implemented] Jaime (UPV): the command to the UE in the V-SMF of a Home-routed Roaming session. An MBSR reaches the
+             * O&M of the serving PLMN with a local one. */
+            ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
+            smf_trigger_session_release(sess, NULL, OGS_PFCP_DELETE_TRIGGER_PCF_INITIATED);
+
         } else {
             if (HOME_ROUTED_ROAMING_IN_VSMF(sess)) {
     /*

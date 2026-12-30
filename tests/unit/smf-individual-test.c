@@ -4147,6 +4147,45 @@ static void upf_answers_the_deletion(smf_sess_t *sess, uint64_t octets)
             OGS_SBI_HTTP_STATUS_OK);
 }
 
+/* TS 29.502 V19.8.0 clause 5.2.2.3.27: the AMF asks for the release of the PDU session of an MBSR that is not authorized any more.
+ * TS 23.502 V19.10.0 clause 4.3.4.2: the UE gets the PDU Session Release Command, so it is not as that of a duplicated session. */
+static void test_release_for_an_mbsr_that_is_not_authorized(void)
+{
+    static const struct {
+        OpenAPI_cause_e cause;
+        int trigger, answers;
+    } cases[] = {
+        { OpenAPI_cause_REL_DUE_TO_MBSR_NOT_AUTHORIZED, OGS_PFCP_DELETE_TRIGGER_PCF_INITIATED, 1 },
+        { OpenAPI_cause_REL_DUE_TO_DUPLICATE_SESSION_ID, OGS_PFCP_DELETE_TRIGGER_AMF_UPDATE_SM_CONTEXT, 0 },
+    };
+    unsigned int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        smf_sess_t *sess = pdu_session(1);
+        OpenAPI_sm_context_update_data_t data;
+        ogs_sbi_message_t message;
+        smf_event_t *e = NULL;
+
+        memset(&data, 0, sizeof(data));
+        memset(&message, 0, sizeof(message));
+        data.is_release = true;
+        data.release = 1;
+        data.cause = cases[i].cause;
+        message.SmContextUpdateData = &data;
+        while (ogs_queue_trypop(ogs_app()->queue, (void **)&e) == OGS_OK && e)
+            ogs_event_free(e);
+        CHECK(smf_nsmf_handle_update_sm_context(sess, STREAM, &message));
+        CHECK(answer.count == cases[i].answers && (!answer.count || answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT));
+        e = NULL;
+        CHECK(ogs_queue_trypop(ogs_app()->queue, (void **)&e) == OGS_OK && e && e->h.id == SMF_EVT_SESSION_RELEASE &&
+                e->sess_id == sess->id && e->h.sbi.state == cases[i].trigger && !e->h.sbi.data == (cases[i].answers == 1));
+        if (e)
+            ogs_event_free(e);
+        remove_pdu_session(sess);
+        end();
+    }
+}
+
 /* TS 32.255 V19.7.0 table 5.2.1.4.1: the join and the leave are chargeable events that the CHF is told of at once, and the end
  * of the PDU session terminates the charging session. Clause 5.1.3: with the volume of 5GC Individual MBS traffic delivery. */
 static void test_charging_of_the_individual_delivery(void)
@@ -4581,6 +4620,7 @@ int main(void)
     test_move_to_eps_without_n26();
     test_without_the_policy_nothing_is_prepared();
     test_activation_tells_the_amf_where_to_page();
+    test_release_for_an_mbsr_that_is_not_authorized();
     test_charging_of_the_individual_delivery();
     test_charging_of_a_change_of_delivery_method();
     test_charging_of_two_mbs_sessions();
