@@ -948,8 +948,7 @@ static char *binding_parameter(const char *binding, const char *name)
 
 /*
  * TS 29.500 V19.7.1 clause 6.5.3.3: “If an SCP detects that the target NF service producer is not available, the SCP shall reselect a new NF
- * service producer based on the Routing Binding Indication and/or 3gpp-Sbi-Discovery headers, if such information has been provided by the NF
- * service consumer in the request.”
+ * service producer based on the Routing Binding Indication”
  *
  * [Not implemented] Jaime (UPV): another NF service instance of the same NF instance, as ogs_sbi_client_find_by_service() knows only one, and
  * the backup NF instances and the AMF sets of the binding, which no NF here gives. The NF set and the NF service set are enough for the PCF of

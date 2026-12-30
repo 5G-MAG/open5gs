@@ -4492,7 +4492,7 @@ void amf_namf_handle_mbs_broadcast_ng_setup(amf_gnb_t *gnb)
     restore_sessions_in_gnb(gnb, false);
 }
 
-/* TS 23.527 V19.5.0 clause 8.3.2.2 NOTE 2: "This procedure can also be used in other scenarios where an existing MBS session
+/* TS 23.527 V19.5.0 clause 8.3.2.2: "This procedure can also be used in other scenarios where an existing MBS session
  * needs to be started in a new NG-RAN, e.g. an NG-RAN that is reconfigured by OAM to support a new TA that is part of the
  * MBS service area of an existing MBS session." */
 void amf_namf_handle_mbs_broadcast_supported_ta_change(amf_gnb_t *gnb)
@@ -5875,9 +5875,10 @@ void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_t
                 NGAP_CauseTransport_transport_resource_unavailable);
 }
 
-/* TS 23.247 V19.3.0 clause 7.2.5.2 step 8a: "For UE(s) that do not respond to paging, the AMF informs the SMF of the paging
- * failure in Namf_MT_UEReachabilityInfoNotify." They keep their record: "When later UE is reachable, the UE reachability
- * Notification Address is used by the AMF to identify and notify the related SMF." (step 3). A UE that is in CM-CONNECTED
+/* TS 23.247 V19.3.0 clause 7.2.5.2: "For UE(s) that do not respond to paging, the AMF informs the SMF of the paging
+ * failure in Namf_MT_UEReachabilityInfoNotify." They keep their record (step 3):
+ * TS 23.247 V19.3.0 clause 7.2.5.2: "When later UE is reachable, the UE reachability Notification Address is used by the AMF
+ * to identify and notify the related SMF." A UE that is in CM-CONNECTED
  * did respond, and is reported when its Service Request is accepted. */
 static void group_paging_end(amf_mbs_group_paging_t *paging)
 {

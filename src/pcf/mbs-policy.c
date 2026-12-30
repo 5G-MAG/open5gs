@@ -635,7 +635,8 @@ static void session_redirect(mbs_session_t *session, const cJSON *problem, const
 
 /*
  * There is a binding for the MBS session. If it is of another PCF, the BSF only says its address, and it is asked for its NF Instance ID, which
- * is in the binding.
+ * is in the binding. The binding of this PCF does not say its URI either, and it cannot be deleted: the BSF removes it with the recoveryTime
+ * of the next one that this PCF registers.
  *
  * TS 29.500 V19.7.1 clause 6.10.9.1: “When redirecting a request to a different NF instance (e.g. in a same NF set), the NF (service) instance ID of the target NF (service) instance towards which the request is redirected should be indicated in the 3gpp-Sbi-Target-Nf-Id header”
  */

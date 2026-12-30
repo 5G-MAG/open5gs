@@ -301,7 +301,7 @@ static void test_notify_uri_is_replaced(void)
     amf_mbs_context_remove(ctx);
 }
 
-/* TS 29.532 V19.3.0 table 6.2.6.2.5-1, ranNodeId: "This IE shall be included by the AMF. When present, it shall
+/* TS 29.532 V19.3.0 table 6.2.6.2.5-1: "This IE shall be included by the AMF. When present, it shall
  * indicate the RAN Node ID of the RAN having sent the N2 information." The node is the one of the entry, also after its
  * association ended (the entry holds the identity, not the association). */
 static void test_multicast_context_update_carries_ran_node_id(void)
@@ -340,7 +340,7 @@ static void test_multicast_context_update_carries_ran_node_id(void)
                             cJSON_GetObjectItemCaseSensitive(ran, "plmnId"), "mcc")->valuestring, "999") == 0);
             nid = json ? cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(json, "mbsSessionId"), "nid") : NULL;
             CHECK(nid && strcmp(nid->valuestring, tmgi.nid) == 0);
-            /* TS 29.532 V19.3.0 table 6.2.6.2.5-1, requestedAction: "This IE shall be set by an SMF." */
+            /* requestedAction, TS 29.532 V19.3.0 table 6.2.6.2.5-1: "This IE shall be set by an SMF." */
             CHECK(json && !cJSON_GetObjectItemCaseSensitive(json, "requestedAction"));
             if (json) cJSON_Delete(json);
         }
@@ -431,7 +431,7 @@ static void remove_shared_delivery(void)
         amf_mbs_multicast_gnb_context_remove(ctx);
 }
 
-/* TS 23.247 V19.3.0 clause 7.2.2.4 step 6: "The AMF removes the information of the RAN node from the context of the multicast
+/* TS 23.247 V19.3.0 clause 7.2.2.4: "The AMF removes the information of the RAN node from the context of the multicast
  * MBS session (or location dependent part of the multicast MBS session if an Area Session ID was received)." The entry is
  * found by the node and the session (and area), not by the association. */
 static void test_multicast_release_removes_the_node(void)
@@ -3022,7 +3022,7 @@ static void test_area_is_added_to_the_session_of_a_node(void)
     bc_container = "\x05\x06\x07\x08";
     bc_request(5, OGS_SBI_HTTP_METHOD_POST, bc_reply[1].ref, OGS_SBI_RESOURCE_NAME_UPDATE, "");
     bc_answer(a, BC_MODIFICATION_RESPONSE);
-    CHECK(bc_reply[5].status == OGS_SBI_HTTP_STATUS_OK || bc_reply[5].status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(bc_reply[5].status == OGS_SBI_HTTP_STATUS_OK);
     bc_container = "\x01\x02\x03\x04";
     amf_self()->mbs_restoration = AMF_MBS_RESTORATION_BY_AMF;
     num_bc_sent = num_bc_notified = 0;
@@ -3819,7 +3819,7 @@ static void test_gnb_connects_anew_before_its_loss_is_noticed(void)
     amf_gnb_remove(other);
 }
 
-/* TS 23.527 V19.5.0 clause 8.3.2.2 NOTE 2: "This procedure can also be used in other scenarios where an existing MBS session
+/* TS 23.527 V19.5.0 clause 8.3.2.2: "This procedure can also be used in other scenarios where an existing MBS session
  * needs to be started in a new NG-RAN, e.g. an NG-RAN that is reconfigured by OAM to support a new TA that is part of the
  * MBS service area of an existing MBS session." */
 static void test_gnb_that_adds_a_tracking_area_gets_the_session(void)

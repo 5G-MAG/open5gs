@@ -737,8 +737,6 @@ static bool command_sent(amf_ue_t *amf_ue, amf_gnb_t *gnb, mbsr_state_e told)
     return good;
 }
 
-/* TS 23.501 V19.9.0 clause 5.35A.4: "When the MBSR authorization state changes for a registered MBSR node (either
- * authorized, or not authorized), the AMF of the MBSR (IAB-UE) updates the MBSR (IAB-UE) and the NG-RAN accordingly." */
 /* These are the RAT restrictions of the UE, in this order; there are two if the third is 0 */
 static bool rat_restrictions(const amf_ue_t *amf_ue, long first, long second, long third)
 {
@@ -752,6 +750,8 @@ static bool rat_restrictions(const amf_ue_t *amf_ue, long first, long second, lo
     return n == (third ? 3 : 2);
 }
 
+/* TS 23.501 V19.9.0 clause 5.35A.4: "When the MBSR authorization state changes for a registered MBSR node (either
+ * authorized, or not authorized), the AMF of the MBSR (IAB-UE) updates the MBSR (IAB-UE) and the NG-RAN accordingly." */
 static void test_change_is_told_with_a_command(amf_gnb_t *gnb)
 {
     /* the TAI list of TACs 1 and 2, and that of TAC 1 */

@@ -4938,8 +4938,8 @@ void amf_mbs_multicast_gnb_context_leave(amf_mbs_multicast_gnb_context_t *ctx)
     amf_mbs_multicast_gnb_context_end_release(ctx);
 }
 
-/* TS 23.527 V19.5.0 clause 8.4.1.2 NOTE 3: "This avoids that the MB-SMF requests an AMF to send requests to NG RAN nodes that
- * have failed or restarted, i.e. that have no more shared delivery established."
+/* TS 23.527 V19.5.0 clause 8.4.1.2: "This avoids that the MB-SMF requests an AMF to send requests to NG RAN nodes that
+ * have failed or restarted, i.e. that have no more shared delivery established." (NOTE 3)
  * [Implementation-defined] Jaime (UPV): what the AMF does with the shared delivery of a node whose association is lost is
  * not specified. It ends as if the node had released it, without waiting for the node to connect again: it sets the
  * shared delivery up again then. */
