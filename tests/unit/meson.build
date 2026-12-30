@@ -388,7 +388,8 @@ smf_mbs_unit_exe = executable('smf-mbs',
                  '-Wl,--wrap=smf_sbi_send_amf_event_unsubscribe',
                  '-Wl,--wrap=smf_sbi_send_amf_event_update',
                  '-Wl,--wrap=smf_gtp2_send_modify_bearer_response',
-                 '-Wl,--wrap=ogs_sbi_stream_find_by_id'],
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_log_printf'],
     dependencies : libsmf_dep)
 
 test('smf-mbs', smf_mbs_unit_exe, is_parallel : false, suite: 'unit')

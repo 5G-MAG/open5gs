@@ -5230,6 +5230,22 @@ static int decode_transport_answer(smf_mbs_transport_answer_t *answer, ogs_tmgi_
     return kind;
 }
 
+static int not_handled;     /* the containers of a type that the MB-SMF says that it does not handle */
+
+void __wrap_ogs_log_printf(ogs_log_level_e level, int id, ogs_err_t err, const char *file, int line, const char *func,
+        int content_only, const char *format, ...);
+void __wrap_ogs_log_printf(ogs_log_level_e level, int id, ogs_err_t err, const char *file, int line, const char *func,
+        int content_only, const char *format, ...)
+{
+    va_list ap;
+
+    if (strstr(format, "container of type"))
+        not_handled++;
+    va_start(ap, format);
+    ogs_log_vprintf(level, id, err, file, line, func, content_only, format, ap);
+    va_end(ap);
+}
+
 /* TS 29.518 V18.14.0 clause 5.6.2.5 step 2a: the MB-SMF "shall return a "200 OK" with the ContextStatusNotification
  * Response containing one or more N2 MBS Session Management containers encapsulating a Broadcast Session Transport
  * Response Transfer IE or a Broadcast Session Transport Failure Transfer IE."; TS 38.413 V18.8.0 clause 8.17.5.2: "the
@@ -5275,6 +5291,10 @@ static void test_f5f0129401a1_d753311a0033_transport_requests(void)
     OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_BC_TRA_REQ, "n2-other", ran_a_text));
     OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_BC_TRA_REQ, "n2-garbage", ran_a_text));
     OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_BC_TRA_REQ, "n2-absent", ran_a_text));
+    /* a request is not an answer that is not handled */
+    not_handled = 0;
+    CHECK(smf_mbs_sess_take_amf_answer(mbs_sess, amf_of_answer, OpenAPI_operation_status_NULL, list, &message, NULL) == 0);
+    CHECK(not_handled == 0);
     OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_RSP, "n2-good", ran_a_text)); /* not a request */
 
     memset(answers, 0, sizeof(answers));
