@@ -46,7 +46,13 @@ void OpenAPI_conditional_cag_info_free(OpenAPI_conditional_cag_info_t *condition
         OpenAPI_list_for_each(conditional_cag_info->cag_specific_valid_time_period_list, node) {
             OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
             ogs_free(localKeyValue->key);
-            OpenAPI_valid_time_period_free(localKeyValue->value);
+            if (localKeyValue->value) {
+                OpenAPI_lnode_t *node_period = NULL;
+                OpenAPI_list_for_each((OpenAPI_list_t *)localKeyValue->value, node_period) {
+                    OpenAPI_valid_time_period_free(node_period->data);
+                }
+                OpenAPI_list_free((OpenAPI_list_t *)localKeyValue->value);
+            }
             OpenAPI_map_free(localKeyValue);
         }
         OpenAPI_list_free(conditional_cag_info->cag_specific_valid_time_period_list);
@@ -120,9 +126,29 @@ cJSON *OpenAPI_conditional_cag_info_convertToJSON(OpenAPI_conditional_cag_info_t
                 ogs_error("OpenAPI_conditional_cag_info_convertToJSON() failed [cag_specific_valid_time_period_list]");
                 goto end;
             }
-            cJSON *itemLocal = localKeyValue->value ?
-                OpenAPI_valid_time_period_convertToJSON(localKeyValue->value) :
-                cJSON_CreateNull();
+            /* TS 29.503 V19.7.0 clause 6.1.6.2.94: the value of the map is an array of ValidTimePeriod */
+            cJSON *itemLocal = NULL;
+            if (localKeyValue->value) {
+                OpenAPI_lnode_t *node_period = NULL;
+
+                itemLocal = cJSON_CreateArray();
+                if (itemLocal == NULL) {
+                    ogs_error("OpenAPI_conditional_cag_info_convertToJSON() failed [inner]");
+                    goto end;
+                }
+                OpenAPI_list_for_each((OpenAPI_list_t *)localKeyValue->value, node_period) {
+                    cJSON *period = OpenAPI_valid_time_period_convertToJSON(node_period->data);
+
+                    if (period == NULL) {
+                        ogs_error("OpenAPI_conditional_cag_info_convertToJSON() failed [inner]");
+                        cJSON_Delete(itemLocal);
+                        goto end;
+                    }
+                    cJSON_AddItemToArray(itemLocal, period);
+                }
+            } else {
+                itemLocal = cJSON_CreateNull();
+            }
             if (itemLocal == NULL) {
                 ogs_error("OpenAPI_conditional_cag_info_convertToJSON() failed [inner]");
                 goto end;
@@ -199,9 +225,25 @@ OpenAPI_conditional_cag_info_t *OpenAPI_conditional_cag_info_parseFromJSON(cJSON
             OpenAPI_map_t *localMapKeyPair = NULL;
             cJSON_ArrayForEach(cag_specific_valid_time_period_list_local_map, cag_specific_valid_time_period_list) {
                 cJSON *localMapObject = cag_specific_valid_time_period_list_local_map;
-                if (cJSON_IsObject(localMapObject)) {
-                    localMapKeyPair = OpenAPI_map_create(
-                        ogs_strdup(localMapObject->string), OpenAPI_valid_time_period_parseFromJSON(localMapObject));
+                if (cJSON_IsArray(localMapObject)) {
+                    /* TS 29.503 V19.7.0 clause 6.1.6.2.94: the value of the map is an array of ValidTimePeriod */
+                    OpenAPI_list_t *periodList = OpenAPI_list_create();
+                    cJSON *period_local = NULL;
+
+                    cJSON_ArrayForEach(period_local, localMapObject) {
+                        OpenAPI_valid_time_period_t *period = OpenAPI_valid_time_period_parseFromJSON(period_local);
+
+                        if (!period) {
+                            ogs_error("OpenAPI_conditional_cag_info_parseFromJSON() failed [inner]");
+                            OpenAPI_list_for_each(periodList, node) {
+                                OpenAPI_valid_time_period_free(node->data);
+                            }
+                            OpenAPI_list_free(periodList);
+                            goto end;
+                        }
+                        OpenAPI_list_add(periodList, period);
+                    }
+                    localMapKeyPair = OpenAPI_map_create(ogs_strdup(localMapObject->string), periodList);
                 } else if (cJSON_IsNull(localMapObject)) {
                     localMapKeyPair = OpenAPI_map_create(ogs_strdup(localMapObject->string), NULL);
                 } else {
@@ -238,7 +280,13 @@ end:
         OpenAPI_list_for_each(cag_specific_valid_time_period_listList, node) {
             OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
             ogs_free(localKeyValue->key);
-            OpenAPI_valid_time_period_free(localKeyValue->value);
+            if (localKeyValue->value) {
+                OpenAPI_lnode_t *node_period = NULL;
+                OpenAPI_list_for_each((OpenAPI_list_t *)localKeyValue->value, node_period) {
+                    OpenAPI_valid_time_period_free(node_period->data);
+                }
+                OpenAPI_list_free((OpenAPI_list_t *)localKeyValue->value);
+            }
             OpenAPI_map_free(localKeyValue);
         }
         OpenAPI_list_free(cag_specific_valid_time_period_listList);
