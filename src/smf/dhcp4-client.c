@@ -309,6 +309,26 @@ bool smf_dhcp4_dnn_configured(const char *dnn)
     return find_cfg(dnn) != NULL;
 }
 
+int smf_dhcp4_get_config(const char *dnn, smf_dhcp4_config_info_t *info)
+{
+    dnn_cfg_t *c = find_cfg(dnn);
+    int i;
+
+    if (!c || !info)
+        return OGS_ERROR;
+    memset(info, 0, sizeof(*info));
+    info->num_servers = c->num_servers;
+    for (i = 0; i < c->num_servers; i++)
+        info->servers[i] = c->servers[i]->sin.sin_addr.s_addr;
+    info->port = c->port;
+    info->rapid_commit = c->rapid_commit;
+    info->retransmit_ms = c->retransmit_ms;
+    info->retries = c->retries;
+    snprintf(info->local, sizeof(info->local), "%s", local_name);
+    info->local_port = local_port_cfg ? local_port_cfg : SMF_DHCP4_CLIENT_PORT;
+    return OGS_OK;
+}
+
 bool smf_dhcp4_rapid_commit(const char *dnn)
 {
     dnn_cfg_t *c = find_cfg(dnn);
@@ -329,6 +349,91 @@ void smf_dhcp4_reset(void)
     }
     memset(local_name, 0, sizeof(local_name));
     local_port_cfg = 0;
+}
+
+/* smf.dhcp4: `local` and `local_port` (68) are the address and the port of the socket of the client; each entry of `dnn` has the
+ * `name` of the DNN whose PDU sessions take their IPv4 address from an external DHCPv4 server, the `server` addresses (one or a list;
+ * none means a limited broadcast), their `port` (67), `rapid_commit` (RFC 4039, default no), `timeout` (milliseconds of the first
+ * retransmission, default 1000) and `retries` (retransmissions, default 2). */
+int smf_dhcp4_parse_config(ogs_yaml_iter_t *iter)
+{
+    ogs_yaml_iter_t dhcp4_iter;
+    const char *local = NULL;
+    uint16_t local_port = 0;
+
+    ogs_assert(iter);
+    smf_dhcp4_reset();
+    ogs_yaml_iter_recurse(iter, &dhcp4_iter);
+    while (ogs_yaml_iter_next(&dhcp4_iter)) {
+        const char *key = ogs_yaml_iter_key(&dhcp4_iter);
+
+        ogs_assert(key);
+        if (!strcmp(key, "local")) {
+            local = ogs_yaml_iter_value(&dhcp4_iter);
+        } else if (!strcmp(key, "local_port")) {
+            local_port = atoi(ogs_yaml_iter_value(&dhcp4_iter));
+        } else if (!strcmp(key, "dnn")) {
+            ogs_yaml_iter_t dnn_array, dnn_iter;
+
+            ogs_yaml_iter_recurse(&dhcp4_iter, &dnn_array);
+            do {
+                const char *name = NULL, *servers[SMF_DHCP4_MAX_SERVERS];
+                int num_servers = 0;
+                uint16_t port = 0;
+                bool rapid = false;
+                uint32_t timeout = 0;
+                uint8_t retries = DEFAULT_RETRIES;
+
+                OGS_YAML_ARRAY_NEXT(&dnn_array, &dnn_iter);
+                while (ogs_yaml_iter_next(&dnn_iter)) {
+                    const char *k = ogs_yaml_iter_key(&dnn_iter);
+
+                    ogs_assert(k);
+                    if (!strcmp(k, "name")) {
+                        name = ogs_yaml_iter_value(&dnn_iter);
+                    } else if (!strcmp(k, "server")) {
+                        ogs_yaml_iter_t server_array;
+
+                        ogs_yaml_iter_recurse(&dnn_iter, &server_array);
+                        do {
+                            const char *v;
+
+                            if (ogs_yaml_iter_type(&server_array) == YAML_SEQUENCE_NODE && !ogs_yaml_iter_next(&server_array))
+                                break;
+                            v = ogs_yaml_iter_value(&server_array);
+                            if (v && v[0]) {
+                                if (num_servers >= SMF_DHCP4_MAX_SERVERS) {
+                                    ogs_error("`smf.dhcp4` takes at most %d servers per DNN", SMF_DHCP4_MAX_SERVERS);
+                                    return OGS_ERROR;
+                                }
+                                servers[num_servers++] = v;
+                            }
+                        } while (ogs_yaml_iter_type(&server_array) == YAML_SEQUENCE_NODE);
+                    } else if (!strcmp(k, "port")) {
+                        port = atoi(ogs_yaml_iter_value(&dnn_iter));
+                    } else if (!strcmp(k, "rapid_commit")) {
+                        rapid = ogs_yaml_iter_bool(&dnn_iter);
+                    } else if (!strcmp(k, "timeout")) {
+                        timeout = atoi(ogs_yaml_iter_value(&dnn_iter));
+                    } else if (!strcmp(k, "retries")) {
+                        retries = atoi(ogs_yaml_iter_value(&dnn_iter));
+                    } else {
+                        ogs_warn("unknown key `%s`", k);
+                    }
+                }
+                if (!name || !name[0]) {
+                    ogs_error("an entry of `smf.dhcp4.dnn` needs a `name`");
+                    return OGS_ERROR;
+                }
+                if (smf_dhcp4_config_dnn(name, servers, num_servers, port, rapid, timeout, retries) != OGS_OK)
+                    return OGS_ERROR;
+            } while (ogs_yaml_iter_type(&dnn_array) == YAML_SEQUENCE_NODE);
+        } else {
+            ogs_warn("unknown key `%s`", key);
+        }
+    }
+    smf_dhcp4_config_local(local, local_port);
+    return OGS_OK;
 }
 
 /* ------------------------------------------------------------------------------------------------------------------ */

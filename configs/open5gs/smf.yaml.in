@@ -224,6 +224,26 @@ smf:
 #    local: 2001:db8:cafe::1
 #    local_port: 547
 #
+#  DHCPv4 client function (TS 29.561 clause 10.2.2): the PDU sessions of a DNN listed here take their IPv4 address, and the
+#  configuration parameters (DNS servers, MTU), from an external DHCPv4 server. The DNN needs an IPv4 subnet in `session` too (the
+#  address of the server is allocated in it as a given address). `server` is one address or a list; without one the
+#  DHCPDISCOVER is sent as a limited broadcast. `port` (67) is the port of the servers, `rapid_commit` (default false) the
+#  Rapid Commit option of RFC 4039, `timeout` (1000) the milliseconds before the first retransmission, doubled each time, and
+#  `retries` (2) the retransmissions. `local` (any address) and `local_port` (68) are the address and port of the socket of the
+#  SMF. The lease is renewed at T1 and T2 of the server; when it is lost the PDU session is released.
+#  dhcp4:
+#    local: 192.0.2.1
+#    local_port: 68
+#    dnn:
+#      - name: iptv
+#        server:
+#          - 192.0.2.10
+#          - 192.0.2.11
+#        port: 67
+#        rapid_commit: false
+#        timeout: 1000
+#        retries: 2
+#
 #  The features of Npcf_SMPolicyControl (TS 29.512 table 5.8-1, by number) that the SMF offers to the PCF beyond the ones it acts on
 #  (AuthorizationWithRequiredQoS, number 25, and PDUSetHandling, number 94, are always offered). The user plane does not act on
 #  these; for tests and interoperability only, so leave it unset in a deployment:

@@ -497,6 +497,10 @@ smf_dhcp4_client_unit_exe = executable('smf-dhcp4-client',
     sources : files('smf-dhcp4-client-test.c'),
     include_directories : include_directories('../../src/smf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=smf_sbi_discover_and_send',
+                 '-Wl,--wrap=smf_sbi_send_sm_context_create_error',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id'],
     dependencies : libsmf_dep)
 
 test('smf-dhcp4-client', smf_dhcp4_client_unit_exe, is_parallel : false, suite: 'unit')

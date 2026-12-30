@@ -17,6 +17,8 @@
  * TS 29.561 V19.7.0 clause 10.2.2: “2) The external DHCPv4 server replies with a DHCPACK message confirming the renewed lease and the T1 and T2 timers are restarted.”
  * TS 23.501 V19.9.0 clause 5.8.2.2.1: “In the case that the UE IP address is obtained from the external data network, additionally, the SMF shall also send the allocation, renewal and release related request messages to the external data network, i.e. DHCP/DN-AAA server and maintain the corresponding state information.”
  * TS 23.501 V19.9.0 clause 5.8.2.2.1: “The IP address/prefix is released by the SMF (e.g. upon release of the PDU Session), likewise the UPF considers that any IP address it has allocated within a N4 session are released when this N4 session is released.”
+ * TS 29.561 V19.7.0 clause 10.2.2: “The SMF or SMF+PGW-C shall further deliver the IPv4 address and the configuration parameters to the UE by SM NAS message.”
+ * TS 23.501 V19.9.0 clause 5.8.2.2.1: “When DHCP is used for external data network assigned addressing and parameter configuration, the SMF shall act as the DHCP client towards the external DHCP server.”
  *
  * Runs on its own with `meson test smf-dhcp4-client`.
  */
@@ -32,6 +34,10 @@
 #include "context.h"
 #include "metrics.h"
 #include "dhcp4-client.h"
+#include "sbi-path.h"
+#include "nudm-handler.h"
+#include "smf-sm.h"
+#include "gsm-build.h"
 
 static int checks, failures;
 
@@ -70,8 +76,26 @@ static const char *test_config =
     "    - subnet: 10.45.0.0/16\n"
     "      gateway: 10.45.0.1\n"
     "      dnn: internet\n"
+    "    - subnet: 192.0.2.0/24\n"
+    "      gateway: 192.0.2.254\n"
+    "      dnn: iptv\n"
     "  dns:\n"
-    "    - 8.8.8.8\n";
+    "    - 8.8.8.8\n"
+    "  dhcp4:\n"
+    "    local: 127.0.0.1\n"
+    "    local_port: 54768\n"
+    "    dnn:\n"
+    "      - name: yamldnn\n"
+    "        server:\n"
+    "          - 127.0.0.1\n"
+    "          - 127.0.0.3\n"
+    "        port: 54767\n"
+    "        rapid_commit: true\n"
+    "        timeout: 250\n"
+    "        retries: 4\n"
+    "      - name: yamlbroadcast\n"
+    "      - name: yamlone\n"
+    "        server: 127.0.0.5\n";
 
 static int smf_context_setup(void)
 {
@@ -1382,6 +1406,307 @@ static void test_e71bbbc6b1be_the_lease_lives_through_renewals_with_the_server_a
     smf_dhcp4_set_ops(NULL);
 }
 
+/* ---- the PDU session establishment ------------------------------------------------------------------------------------------- */
+
+/* the way to the AMF: counted, with the stand-ins of the stream of the request */
+static int discover_calls, error_calls, error_status;
+static bool error_had_n1, stream_alive = true;
+static OpenAPI_service_name_e discover_service;
+static ogs_sbi_stream_t *discover_stream;
+static ogs_sbi_stream_t *const fake_stream = (ogs_sbi_stream_t *)0x1000;
+
+int __wrap_smf_sbi_discover_and_send(
+        OpenAPI_service_name_e service_name,
+        ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(smf_sess_t *sess, void *data),
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, int state, void *data);
+void __wrap_smf_sbi_send_sm_context_create_error(
+        ogs_sbi_stream_t *stream, int status, ogs_sbi_app_errno_e err, const char *title, const char *detail,
+        ogs_pkbuf_t *n1smbuf);
+ogs_pool_id_t __wrap_ogs_sbi_id_from_stream(ogs_sbi_stream_t *stream);
+void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
+
+int __wrap_smf_sbi_discover_and_send(
+        OpenAPI_service_name_e service_name,
+        ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(smf_sess_t *sess, void *data),
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, int state, void *data)
+{
+    discover_calls++;
+    discover_service = service_name;
+    discover_stream = stream;
+    return OGS_OK;
+}
+
+void __wrap_smf_sbi_send_sm_context_create_error(
+        ogs_sbi_stream_t *stream, int status, ogs_sbi_app_errno_e err, const char *title, const char *detail,
+        ogs_pkbuf_t *n1smbuf)
+{
+    error_calls++;
+    error_status = status;
+    error_had_n1 = n1smbuf != NULL;
+    if (n1smbuf)
+        ogs_pkbuf_free(n1smbuf);
+}
+
+ogs_pool_id_t __wrap_ogs_sbi_id_from_stream(ogs_sbi_stream_t *stream)
+{
+    return OGS_MIN_POOL_ID;
+}
+
+void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id)
+{
+    return stream_alive ? (void *)fake_stream : NULL;
+}
+
+static void sbi_reset(void)
+{
+    discover_calls = error_calls = error_status = 0;
+    error_had_n1 = false;
+    stream_alive = true;
+    discover_stream = NULL;
+    discover_service = 0;
+}
+
+/* The answer of the UDM: the SM data of the DNN, the PDU session type IPv4, SSC mode 1 */
+static ogs_sbi_message_t *sm_data_of(const char *dnn)
+{
+    static ogs_sbi_message_t msg;
+    OpenAPI_session_management_subscription_data_t *data;
+    OpenAPI_dnn_configuration_t *conf;
+    OpenAPI_list_t *allowed_types = OpenAPI_list_create(), *allowed_ssc = OpenAPI_list_create();
+
+    memset(&msg, 0, sizeof(msg));
+    data = ogs_calloc(1, sizeof(*data));
+    conf = ogs_calloc(1, sizeof(*conf));
+    OpenAPI_list_add(allowed_types, (void *)(uintptr_t)OpenAPI_pdu_session_type_IPV4);
+    OpenAPI_list_add(allowed_ssc, (void *)(uintptr_t)OpenAPI_ssc_mode_SSC_MODE_1);
+    conf->pdu_session_types = OpenAPI_pdu_session_types_create(OpenAPI_pdu_session_type_IPV4, allowed_types);
+    conf->ssc_modes = OpenAPI_ssc_modes_create(OpenAPI_ssc_mode_SSC_MODE_1, allowed_ssc);
+    conf->session_ambr = OpenAPI_ambr_create(ogs_strdup("1 Gbps"), ogs_strdup("1 Gbps"));
+    data->dnn_configurations = OpenAPI_list_create();
+    OpenAPI_list_add(data->dnn_configurations, OpenAPI_map_create(ogs_strdup(dnn), conf));
+    msg.SessionManagementSubscriptionDataList = OpenAPI_list_create();
+    OpenAPI_list_add(msg.SessionManagementSubscriptionDataList, data);
+    return &msg;
+}
+
+static smf_sess_t *new_sess_without_dnn(void)
+{
+    char supi[32];
+    smf_ue_t *ue;
+    smf_sess_t *sess;
+
+    snprintf(supi, sizeof(supi), "imsi-00101%010d", ++ue_counter);
+    ue = smf_ue_add_by_supi(supi);
+    ogs_assert(ue);
+    sess = smf_sess_add_by_psi(ue, 5);
+    ogs_assert(sess);
+    return sess;
+}
+
+static bool one_discover_call(void)
+{
+    return discover_calls >= 1 || error_calls >= 1;
+}
+
+static void test_e71bbbc6b1be_the_dhcpv4_servers_of_a_dnn_are_read_from_the_configuration(void)
+{
+    smf_dhcp4_config_info_t i;
+
+    CHECK(smf_dhcp4_get_config("yamldnn", &i) == OGS_OK);
+    CHECK(i.num_servers == 2 && i.servers[0] == 0x0100007f && i.servers[1] == 0x0300007f);
+    CHECK(i.port == 54767 && i.rapid_commit && i.retransmit_ms == 250 && i.retries == 4);
+    CHECK(strcmp(i.local, "127.0.0.1") == 0 && i.local_port == 54768);
+    /* no server: the DHCPDISCOVER is a broadcast; the defaults are the port 67, no Rapid Commit, 1 s and 2 retransmissions */
+    CHECK(smf_dhcp4_get_config("yamlbroadcast", &i) == OGS_OK);
+    CHECK(i.num_servers == 0 && i.port == 67 && !i.rapid_commit && i.retransmit_ms == 1000 && i.retries == 2);
+    /* one server as a scalar */
+    CHECK(smf_dhcp4_get_config("yamlone", &i) == OGS_OK);
+    CHECK(i.num_servers == 1 && i.servers[0] == 0x0500007f);
+    CHECK(smf_dhcp4_get_config("internet", &i) == OGS_ERROR);
+    CHECK(smf_dhcp4_sess_wants_address(make_session("yamlone", OGS_PDU_SESSION_TYPE_IPV4)));
+}
+
+static void test_e71bbbc6b1be_the_pdu_session_establishment_waits_for_the_address_of_the_dhcpv4_server(void)
+{
+    smf_sess_t *sess;
+    ogs_sbi_message_t *msg;
+
+    configure();
+    use_capture();
+    inj_init();
+    sbi_reset();
+    sess = new_sess_without_dnn();
+    msg = sm_data_of("iptv");
+    CHECK(smf_nudm_sdm_handle_get(sess, fake_stream, msg) == true);
+
+    /* the DHCPDISCOVER is sent, the establishment waits: the subscription to the SM data goes to the UDM later */
+    CHECK(sess->session.session_type == OGS_PDU_SESSION_TYPE_IPV4);
+    CHECK(count_type(1) == 1);
+    CHECK(discover_calls == 0 && error_calls == 0);
+    CHECK(sess->ipv4 == NULL);
+    CHECK(inject(2, seen[0].buf, 0xc0000264u) == OGS_OK);
+    CHECK(discover_calls == 0);
+    CHECK(inject(5, last_of(3)->buf, 0xc0000264u) == OGS_OK);
+
+    /* the address of the lease is the address of the PDU session, and the establishment goes on */
+    CHECK(error_calls == 0);
+    CHECK(discover_calls == 1 && discover_service == OpenAPI_service_name_nudm_sdm && discover_stream == fake_stream);
+    CHECK(sess->ipv4 != NULL);
+    if (sess->ipv4) {
+        CHECK(sess->ipv4->addr[0] == be32(0xc0000264u));
+        CHECK(sess->ipv4->static_ip);
+        CHECK(sess->paa.addr == be32(0xc0000264u));
+        CHECK(sess->paa.session_type == OGS_PDU_SESSION_TYPE_IPV4);
+    }
+    CHECK(sess->dhcp4 != NULL);
+
+    /* the PDU session ends: the address goes back to the server */
+    seen_reset();
+    smf_sess_remove(sess);
+    CHECK(count_type(7) == 1);
+    CHECK(last_of(7) && rd32(last_of(7)->buf + 12) == 0xc0000264u);
+    smf_dhcp4_set_ops(NULL);
+}
+
+static void test_e71bbbc6b1be_the_pdu_session_is_rejected_when_the_dhcpv4_server_gives_no_address(void)
+{
+    smf_sess_t *sess;
+    ogs_sbi_message_t *msg;
+
+    configure();
+    sbi_reset();
+    srv.silent = true;
+    CHECK(srv_open() == OGS_OK);
+    CHECK(smf_dhcp4_open() == OGS_OK);
+    sess = new_sess_without_dnn();
+    msg = sm_data_of("iptv");
+    CHECK(smf_nudm_sdm_handle_get(sess, fake_stream, msg) == true);
+    pump(one_discover_call, 5000);
+
+    /* no DHCPOFFER: the PDU Session Establishment Reject, no insufficient resources, nothing sent to the UDM */
+    CHECK(error_calls == 1);
+    CHECK(error_status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(error_had_n1);
+    CHECK(discover_calls == 0);
+    CHECK(sess->ipv4 == NULL);
+    CHECK(OGS_FSM_STATE(&sess->sm) == (ogs_fsm_handler_t)smf_gsm_state_exception);
+    smf_dhcp4_close();
+    srv_close();
+    smf_dhcp4_set_ops(NULL);
+    smf_sess_remove(sess);
+}
+
+static void test_e71bbbc6b1be_a_dnn_without_dhcpv4_servers_and_a_static_address_keep_their_way_to_the_address(void)
+{
+    smf_sess_t *sess;
+    ogs_sbi_message_t *msg;
+
+    configure();
+    use_capture();
+    sbi_reset();
+    /* the DNN has no entry in smf.dhcp4: the pool of the SMF, no DHCPDISCOVER */
+    sess = new_sess_without_dnn();
+    msg = sm_data_of("internet");
+    CHECK(smf_nudm_sdm_handle_get(sess, fake_stream, msg) == true);
+    CHECK(num_seen == 0);
+    CHECK(discover_calls == 1 && error_calls == 0);
+    CHECK(sess->ipv4 != NULL && !sess->ipv4->static_ip);
+    CHECK(sess->dhcp4 == NULL);
+    smf_sess_remove(sess);
+
+    /* an address of the subscription is the address of the PDU session, though the DNN has a DHCPv4 server */
+    sbi_reset();
+    sess = new_sess_without_dnn();
+    sess->session.ue_ip.addr = be32(0xc0000232u); /* 192.0.2.50 */
+    msg = sm_data_of("iptv");
+    CHECK(smf_nudm_sdm_handle_get(sess, fake_stream, msg) == true);
+    CHECK(num_seen == 0);
+    CHECK(discover_calls == 1 && error_calls == 0);
+    CHECK(sess->ipv4 != NULL && sess->ipv4->addr[0] == be32(0xc0000232u));
+    CHECK(sess->dhcp4 == NULL);
+    smf_sess_remove(sess);
+    smf_dhcp4_set_ops(NULL);
+}
+
+static void test_e71bbbc6b1be_when_the_request_of_the_amf_is_gone_the_lease_is_given_back(void)
+{
+    smf_sess_t *sess;
+    ogs_sbi_message_t *msg;
+
+    configure();
+    use_capture();
+    inj_init();
+    sbi_reset();
+    sess = new_sess_without_dnn();
+    msg = sm_data_of("iptv");
+    CHECK(smf_nudm_sdm_handle_get(sess, fake_stream, msg) == true);
+    CHECK(inject(2, seen[0].buf, 0xc0000264u) == OGS_OK);
+    stream_alive = false;
+    CHECK(inject(5, last_of(3)->buf, 0xc0000264u) == OGS_OK);
+    CHECK(count_type(7) == 1);
+    CHECK(sess->dhcp4 == NULL);
+    CHECK(discover_calls == 0 && error_calls == 0);
+    CHECK(sess->ipv4 == NULL);
+    smf_sess_remove(sess);
+    smf_dhcp4_set_ops(NULL);
+}
+
+/* the ePCO of the UE: Configuration protocol 0, a request for the DNS server IPv4 address (000Dh) and the IPv4 link MTU (0010h) */
+static const uint8_t epco_request[] = { 0x80, 0x00, 0x0d, 0x00, 0x00, 0x10, 0x00 };
+
+static void test_e71bbbc6b1be_the_dns_servers_and_the_mtu_of_the_dhcpv4_server_go_to_the_ue(void)
+{
+    smf_sess_t *sess = bind_lease("iptv", 3000, 0, 0);
+    uint8_t out[OGS_MAX_PCO_LEN], plain[OGS_MAX_PCO_LEN];
+    int n, n_plain;
+    ogs_pco_t pco, pco_plain;
+    int i, dns = 0, mtus = 0;
+    uint32_t addrs[2] = { 0, 0 };
+
+    /* the configuration of the SMF (smf.dns 8.8.8.8, no mtu) is what a PDU session without a lease gets */
+    n_plain = smf_pco_build(plain, (uint8_t *)epco_request, sizeof(epco_request));
+    CHECK(n_plain > 0);
+    CHECK(ogs_pco_parse(&pco_plain, plain, n_plain) == n_plain);
+    for (i = 0; i < pco_plain.num_of_id; i++) {
+        if (pco_plain.ids[i].id == OGS_PCO_ID_DNS_SERVER_IPV4_ADDRESS_REQUEST) {
+            uint32_t a;
+
+            CHECK(pco_plain.ids[i].len == 4);
+            memcpy(&a, pco_plain.ids[i].data, 4);
+            CHECK(a == be32(0x08080808u));
+        }
+        CHECK(pco_plain.ids[i].id != OGS_PCO_ID_IPV4_LINK_MTU_REQUEST);
+    }
+
+    /* with the lease: the DNS servers and the MTU of the DHCPACK */
+    n = smf_pco_build_sess(sess, out, (uint8_t *)epco_request, sizeof(epco_request));
+    CHECK(n > 0);
+    CHECK(ogs_pco_parse(&pco, out, n) == n);
+    for (i = 0; i < pco.num_of_id; i++) {
+        if (pco.ids[i].id == OGS_PCO_ID_DNS_SERVER_IPV4_ADDRESS_REQUEST) {
+            CHECK(pco.ids[i].len == 4);
+            if (dns < 2)
+                memcpy(&addrs[dns], pco.ids[i].data, 4);
+            dns++;
+        } else if (pco.ids[i].id == OGS_PCO_ID_IPV4_LINK_MTU_REQUEST) {
+            CHECK(pco.ids[i].len == 2);
+            CHECK(((const uint8_t *)pco.ids[i].data)[0] == 0x05 && ((const uint8_t *)pco.ids[i].data)[1] == 0x78);
+            mtus++;
+        }
+    }
+    CHECK(dns == 2);
+    CHECK(addrs[0] == be32(0xc0000235u) && addrs[1] == be32(0xc0000236u));
+    CHECK(mtus == 1);
+    end_all(sess);
+
+    /* a PDU session without a lease has the parameters of the configuration */
+    sess = make_session("internet", OGS_PDU_SESSION_TYPE_IPV4);
+    n = smf_pco_build_sess(sess, out, (uint8_t *)epco_request, sizeof(epco_request));
+    CHECK(n == n_plain && memcmp(out, plain, n) == 0);
+}
+
 int main(int argc, const char *argv[])
 {
     (void)argc;
@@ -1392,6 +1717,7 @@ int main(int argc, const char *argv[])
         return 2;
     }
 
+    test_e71bbbc6b1be_the_dhcpv4_servers_of_a_dnn_are_read_from_the_configuration();
     test_e71bbbc6b1be_a_pdu_session_takes_its_address_from_dhcpv4_when_its_dnn_has_a_server();
     test_e71bbbc6b1be_the_dhcpdiscover_is_a_bootrequest_with_the_options_of_rfc_2131();
     test_e71bbbc6b1be_the_dhcp_options_of_a_server_message_are_read_with_their_limits();
@@ -1413,6 +1739,11 @@ int main(int argc, const char *argv[])
     test_e71bbbc6b1be_a_lease_without_end_has_no_timers();
     test_e71bbbc6b1be_t1_and_t2_of_the_server_are_used_when_they_fit_the_lease_else_the_defaults();
     test_e71bbbc6b1be_the_lease_lives_through_renewals_with_the_server_and_is_given_back_at_the_end();
+    test_e71bbbc6b1be_the_pdu_session_establishment_waits_for_the_address_of_the_dhcpv4_server();
+    test_e71bbbc6b1be_the_pdu_session_is_rejected_when_the_dhcpv4_server_gives_no_address();
+    test_e71bbbc6b1be_a_dnn_without_dhcpv4_servers_and_a_static_address_keep_their_way_to_the_address();
+    test_e71bbbc6b1be_when_the_request_of_the_amf_is_gone_the_lease_is_given_back();
+    test_e71bbbc6b1be_the_dns_servers_and_the_mtu_of_the_dhcpv4_server_go_to_the_ue();
 
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

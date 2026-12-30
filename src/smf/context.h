@@ -1514,6 +1514,8 @@ smf_pf_t *smf_pf_first(smf_bearer_t *bearer);
 smf_pf_t *smf_pf_next(smf_pf_t *pf);
 
 int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length);
+/* The same for a PDU session whose IPv4 address and parameters came from a DHCPv4 server (dhcp4-client.h): its DNS servers and MTU */
+int smf_pco_build_sess(smf_sess_t *sess, uint8_t *pco_buf, uint8_t *buffer, int length);
 
 void smf_qfi_pool_init(smf_sess_t *sess);
 void smf_qfi_pool_final(smf_sess_t *sess);

@@ -28,6 +28,9 @@ extern "C" {
 
 bool smf_nudm_sdm_handle_get(smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *recvmsg);
+/* The IPv4 address and IPv6 prefix of the PDU session are allocated (the address of an external DHCPv4 server is in
+ * sess->session.ue_ip), then the subscription to the changes of the SM data goes to the UDM; false if the PDU session was rejected. */
+bool smf_nudm_sdm_set_ue_ip(smf_sess_t *sess, ogs_sbi_stream_t *stream);
 bool smf_nudm_sdm_handle_subscription(smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *recvmsg);
 /* TS 23.247 V18.8.0 cl.6.4.2's own proactive fetch -- caches the result on

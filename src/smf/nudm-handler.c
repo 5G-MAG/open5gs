@@ -20,13 +20,95 @@
 #include "nudm-handler.h"
 #include "sbi-path.h"
 #include "mbs-update.h"
+#include "dhcp4-client.h"
+#include "smf-sm.h"
+
+/* The PDU session cannot have an IPv4 address: the PDU Session Establishment Reject, no IP addresses available */
+static bool reject_no_ip_address(smf_sess_t *sess, ogs_sbi_stream_t *stream)
+{
+    char *strerror = NULL;
+    smf_ue_t *smf_ue = NULL;
+    ogs_pkbuf_t *n1smbuf = NULL;
+
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_assert(smf_ue);
+
+    strerror = ogs_msprintf("[%s:%d] No IP addresses available",
+            smf_ue->supi, sess->psi);
+    ogs_assert(strerror);
+
+    n1smbuf = gsm_build_pdu_session_establishment_reject(sess,
+        OGS_5GSM_CAUSE_INSUFFICIENT_RESOURCES_FOR_SPECIFIC_SLICE_AND_DNN);
+    ogs_assert(n1smbuf);
+
+    ogs_error("%s", strerror);
+    smf_sbi_send_sm_context_create_error(stream,
+            OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+            OGS_SBI_APP_ERRNO_NULL, strerror, NULL, n1smbuf);
+    ogs_free(strerror);
+
+    return false;
+}
+
+bool smf_nudm_sdm_set_ue_ip(smf_sess_t *sess, ogs_sbi_stream_t *stream)
+{
+    int r;
+    uint8_t cause_value;
+
+    /* Set UE IP Address to the Default DL PDR */
+    cause_value = smf_sess_set_ue_ip(sess);
+
+    if (cause_value == OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE)
+        return reject_no_ip_address(sess, stream);
+
+    ogs_assert(cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+
+    r = smf_sbi_discover_and_send(OpenAPI_service_name_nudm_sdm, NULL,
+            smf_nudm_sdm_build_subscription, sess, stream, 0,
+            (char *)OGS_SBI_RESOURCE_NAME_SM_DATA);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+
+    return true;
+}
+
+/* The exchange with the DHCPv4 server ended: with the address of the lease the PDU session establishment goes on where it
+ * stopped, without one it is rejected. The stream of the request of the AMF is still the one to answer. */
+static void dhcp4_done(smf_sess_t *sess, int result, void *arg)
+{
+    ogs_pool_id_t stream_id = OGS_POINTER_TO_UINT(arg);
+    ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(stream_id);
+    const smf_dhcp4_params_t *params = smf_dhcp4_get_params(sess);
+    bool ok;
+
+    if (!stream) {
+        ogs_error("STREAM has already been removed [%d]", stream_id);
+        smf_dhcp4_sess_end(sess);
+        return;
+    }
+    if (result != OGS_OK || !params) {
+        reject_no_ip_address(sess, stream);
+        OGS_FSM_TRAN(&sess->sm, smf_gsm_state_exception);
+        return;
+    }
+    /* The address that the DHCPv4 server gave is the address of the PDU session. It is allocated as a static address of the
+     * subnet of the DNN. Basis: 3GPP TS 29.561 V19.7.0, clause 10.2.2. */
+    sess->session.ue_ip.addr = params->addr;
+    ok = smf_nudm_sdm_set_ue_ip(sess, stream);
+    if (!ok) {
+        /* the PDU session was rejected (no subnet of the DNN for the address, for example): the lease is given back */
+        smf_dhcp4_sess_end(sess);
+        OGS_FSM_TRAN(&sess->sm, smf_gsm_state_exception);
+    } else if (!sess->ipv4) {
+        /* an IPv4v6 PDU session of a DNN without an IPv4 subnet goes on with the IPv6 prefix only; the address is not used */
+        smf_dhcp4_sess_end(sess);
+    }
+}
 
 bool smf_nudm_sdm_handle_get(smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *recvmsg)
 {
-    int r;
     char *strerror = NULL;
-    uint8_t cause_value = 0;
     smf_ue_t *smf_ue = NULL;
     ogs_pkbuf_t *n1smbuf = NULL;
 
@@ -347,37 +429,16 @@ bool smf_nudm_sdm_handle_get(smf_sess_t *sess, ogs_sbi_stream_t *stream,
         return false;
     }
 
-    /* Set UE IP Address to the Default DL PDR */
-    cause_value = smf_sess_set_ue_ip(sess);
-
-    if (cause_value == OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE) {
-        strerror = ogs_msprintf("[%s:%d] No IP addresses available",
-                smf_ue->supi, sess->psi);
-        ogs_assert(strerror);
-
-        n1smbuf = gsm_build_pdu_session_establishment_reject(sess,
-            OGS_5GSM_CAUSE_INSUFFICIENT_RESOURCES_FOR_SPECIFIC_SLICE_AND_DNN);
-        ogs_assert(n1smbuf);
-
-        ogs_error("%s", strerror);
-        smf_sbi_send_sm_context_create_error(stream,
-                OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
-                OGS_SBI_APP_ERRNO_NULL, strerror, NULL, n1smbuf);
-        ogs_free(strerror);
-
-        return false;
+    /* The IPv4 address of a PDU session whose DNN has DHCPv4 servers is the address that an external DHCPv4 server gives; the
+     * establishment goes on when the exchange has ended (dhcp4_done). Basis: 3GPP TS 29.561 V19.7.0, clause 10.2.2. */
+    if (smf_dhcp4_sess_wants_address(sess)) {
+        if (smf_dhcp4_acquire(sess, dhcp4_done,
+                    OGS_UINT_TO_POINTER(ogs_sbi_id_from_stream(stream))) == OGS_OK)
+            return true;
+        return reject_no_ip_address(sess, stream);
     }
 
-    ogs_assert(cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
-
-
-    r = smf_sbi_discover_and_send(OpenAPI_service_name_nudm_sdm, NULL,
-            smf_nudm_sdm_build_subscription, sess, stream, 0,
-            (char *)OGS_SBI_RESOURCE_NAME_SM_DATA);
-    ogs_expect(r == OGS_OK);
-    ogs_assert(r != OGS_ERROR);
-
-    return true;
+    return smf_nudm_sdm_set_ue_ip(sess, stream);
 
 cleanup:
     ogs_assert(strerror);

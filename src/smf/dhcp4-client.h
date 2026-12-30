@@ -107,8 +107,24 @@ int smf_dhcp4_config_dnn(const char *dnn, const char **servers, int num_servers,
         uint32_t retransmit_ms, uint8_t retries);
 void smf_dhcp4_config_local(const char *local, uint16_t local_port);
 bool smf_dhcp4_dnn_configured(const char *dnn);
+
+/* What is configured for a DNN and for the socket (addresses in network byte order); OGS_ERROR if the DNN has no entry. */
+typedef struct smf_dhcp4_config_info_s {
+    int num_servers;
+    uint32_t servers[SMF_DHCP4_MAX_SERVERS];
+    uint16_t port;
+    bool rapid_commit;
+    uint32_t retransmit_ms;
+    uint8_t retries;
+    char local[OGS_ADDRSTRLEN];
+    uint16_t local_port;
+} smf_dhcp4_config_info_t;
+int smf_dhcp4_get_config(const char *dnn, smf_dhcp4_config_info_t *info);
 bool smf_dhcp4_rapid_commit(const char *dnn);
 void smf_dhcp4_reset(void);
+
+/* The `dhcp4` mapping of the `smf` section (iter is the iterator at the key dhcp4); OGS_OK or OGS_ERROR. */
+int smf_dhcp4_parse_config(ogs_yaml_iter_t *iter);
 
 /* The socket of the client: opened with the GTP-U sockets of the SMF, closed with them. */
 int smf_dhcp4_open(void);

@@ -40,6 +40,7 @@
 #include "pfcp-path.h"
 #include "s5c-build.h"
 #include "gn-build.h"
+#include "dhcp4-client.h"
 #include "dhcp6-relay.h"
 
 static bool check_if_router_solicit(ogs_pkbuf_t *pkbuf);
@@ -284,6 +285,7 @@ int smf_gtp_open(void)
     OGS_SETUP_GTPU_SERVER;
 
     if (smf_dhcp6_relay_open() != OGS_OK) return OGS_ERROR;
+    if (smf_dhcp4_open() != OGS_OK) return OGS_ERROR;
 
     /* Fetch link-local address for router advertisement */
     if (ogs_gtp_self()->link_local_addr)
@@ -298,6 +300,7 @@ int smf_gtp_open(void)
 void smf_gtp_close(void)
 {
     smf_dhcp6_relay_close();
+    smf_dhcp4_close();
 
     if (ogs_gtp_self()->link_local_addr)
         ogs_freeaddrinfo(ogs_gtp_self()->link_local_addr);

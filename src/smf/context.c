@@ -23,6 +23,7 @@
 #include "mbs-legs.h"
 #include "context.h"
 #include "gtp-path.h"
+#include "dhcp4-client.h"
 #include "dhcp6-relay.h"
 #include "pfcp-path.h"
 #include "sbi-path.h"
@@ -720,6 +721,11 @@ int smf_context_parse_config(void)
                         return OGS_ERROR;
                     }
                     smf_dhcp6_relay_set_server(server, server_port, local, local_port);
+                } else if (!strcmp(smf_key, "dhcp4")) {
+                    /* The external DHCPv4 servers of the DNNs whose PDU sessions take their IPv4 address from them, see dhcp4-client.c.
+                     * Basis: 3GPP TS 29.561 V19.7.0, clause 10.2.2. */
+                    if (smf_dhcp4_parse_config(&smf_iter) != OGS_OK)
+                        return OGS_ERROR;
                 } else if (!strcmp(smf_key, "p-cscf")) {
                     ogs_yaml_iter_t p_cscf_iter;
                     ogs_yaml_iter_recurse(&smf_iter, &p_cscf_iter);
@@ -3041,6 +3047,9 @@ void smf_sess_remove(smf_sess_t *sess)
     smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
     smf_mbs_aoi_sess_removed(sess);
 
+    /* the lease of the IPv4 address of an external DHCPv4 server is given back with the PDU session */
+    smf_dhcp4_sess_end(sess);
+
     smf_iptv_sess_final(sess);
     smf_vn_remove(sess);
 
@@ -4538,7 +4547,7 @@ static const uint8_t *ipcp_contains_option(
 #include "../version.h"
 static const char *pap_welcome = "Welcome to open5gs-smfd " OPEN5GS_VERSION;
 
-int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length)
+static int pco_build(const smf_dhcp4_params_t *dhcp, uint8_t *pco_buf, uint8_t *buffer, int length)
 {
     int rv;
     ogs_pco_t ue, smf;
@@ -4553,6 +4562,9 @@ int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length)
     int size = 0;
     int i = 0;
     uint16_t mtu = 0;
+    /* the DNS servers and the MTU of the DHCPv4 server of the PDU session, if it has one */
+    bool dhcp_dns = dhcp && dhcp->num_dns > 0;
+    bool dhcp_mtu = dhcp && dhcp->mtu > 0;
 
     ogs_assert(pco_buf);
     ogs_assert(buffer);
@@ -4619,7 +4631,7 @@ int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length)
                 uint16_t out_len = 0;
                 int num_of_option = 0;
 
-                ogs_assert(smf_self()->dns[0] || smf_self()->dns[1]);
+                ogs_assert((dhcp && dhcp->num_dns) || smf_self()->dns[0] || smf_self()->dns[1]);
 
                 ogs_assert(ipcp);
                 in_len = be16toh(ipcp->len);
@@ -4629,13 +4641,19 @@ int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length)
                 pco_ipcp[num_of_ipcp].identifier = ipcp->identifier; /* ID: Needs to match request */
 
                 out_len = 4;
+                /* The DNS servers that the DHCPv4 server gave are those of the PDU session (TS 29.561 clause 10.2.2) */
+
                 /* Primary DNS Server IP Address */
-                if (smf_self()->dns[0] &&
+                if ((dhcp_dns || smf_self()->dns[0]) &&
                     ipcp_contains_option(ipcp, in_len,
                         OGS_IPCP_OPT_PRIMARY_DNS, 4)) {
-                    rv = ogs_ipsubnet(
-                            &dns_primary, smf_self()->dns[0], NULL);
-                    ogs_assert(rv == OGS_OK);
+                    if (dhcp_dns) {
+                        dns_primary.sub[0] = dhcp->dns[0];
+                    } else {
+                        rv = ogs_ipsubnet(
+                                &dns_primary, smf_self()->dns[0], NULL);
+                        ogs_assert(rv == OGS_OK);
+                    }
                     ogs_assert(
                             num_of_option <= OGS_PCO_MAX_NUM_OF_IPCP_OPTIONS);
                     pco_ipcp[num_of_ipcp].options[num_of_option].type =
@@ -4649,12 +4667,16 @@ int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length)
                 }
 
                 /* Secondary DNS Server IP Address */
-                if (smf_self()->dns[1] &&
+                if (((dhcp_dns && dhcp->num_dns > 1) || (!dhcp_dns && smf_self()->dns[1])) &&
                     ipcp_contains_option(ipcp, in_len,
                         OGS_IPCP_OPT_SECONDARY_DNS, 4)) {
-                    rv = ogs_ipsubnet(
-                            &dns_secondary, smf_self()->dns[1], NULL);
-                    ogs_assert(rv == OGS_OK);
+                    if (dhcp_dns) {
+                        dns_secondary.sub[0] = dhcp->dns[1];
+                    } else {
+                        rv = ogs_ipsubnet(
+                                &dns_secondary, smf_self()->dns[1], NULL);
+                        ogs_assert(rv == OGS_OK);
+                    }
                     ogs_assert(
                             num_of_option <= OGS_PCO_MAX_NUM_OF_IPCP_OPTIONS);
                     pco_ipcp[num_of_ipcp].options[num_of_option].type =
@@ -4679,6 +4701,17 @@ int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length)
             }
             break;
         case OGS_PCO_ID_DNS_SERVER_IPV4_ADDRESS_REQUEST:
+            if (dhcp_dns) {
+                int k;
+
+                for (k = 0; k < dhcp->num_dns && k < 2; k++) {
+                    smf.ids[smf.num_of_id].id = ue.ids[i].id;
+                    smf.ids[smf.num_of_id].len = OGS_IPV4_LEN;
+                    smf.ids[smf.num_of_id].data = (uint8_t *)&dhcp->dns[k];
+                    smf.num_of_id++;
+                }
+                break;
+            }
             if (smf_self()->dns[0]) {
                 rv = ogs_ipsubnet(
                         &dns_primary, smf_self()->dns[0], NULL);
@@ -4749,8 +4782,8 @@ int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length)
             }
             break;
         case OGS_PCO_ID_IPV4_LINK_MTU_REQUEST:
-            if (smf_self()->mtu) {
-                mtu = htobe16(smf_self()->mtu);
+            if (dhcp_mtu || smf_self()->mtu) {
+                mtu = htobe16(dhcp_mtu ? dhcp->mtu : smf_self()->mtu);
                 smf.ids[smf.num_of_id].id = ue.ids[i].id;
                 smf.ids[smf.num_of_id].len = sizeof(uint16_t);
                 smf.ids[smf.num_of_id].data = &mtu;
@@ -4780,6 +4813,20 @@ int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length)
     size = ogs_pco_build(pco_buf, OGS_MAX_PCO_LEN, &smf);
     ogs_expect(size > 0);
     return size;
+}
+
+int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length)
+{
+    return pco_build(NULL, pco_buf, buffer, length);
+}
+
+/* The configuration parameters of the DHCPv4 server of the PDU session (DNS servers, MTU) are delivered to the UE in the SM NAS
+ * message, not those of the configuration of the SMF.
+ * Basis: 3GPP TS 29.561 V19.7.0, clause 10.2.2. */
+int smf_pco_build_sess(smf_sess_t *sess, uint8_t *pco_buf, uint8_t *buffer, int length)
+{
+    ogs_assert(sess);
+    return pco_build(smf_dhcp4_get_params(sess), pco_buf, buffer, length);
 }
 
 void smf_qfi_pool_init(smf_sess_t *sess)
