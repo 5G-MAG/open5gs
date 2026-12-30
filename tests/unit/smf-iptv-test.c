@@ -296,7 +296,7 @@ static void allow_and_deny(smf_sess_t *sess)
  * TS 29.244 V19.6.0 clause 5.25: “this PDR may also contain IP Multicast Addressing Info IE(s) identifying (ranges of) IP multicast group(s); if no IP Multicast Addressing Info IE is included, the PDR is meant to match any IP multicast group.”
  * Cases 8c8b272a09da, e9a2c962af18, 14ad51d90ec2, 233cac89e686 and b30fa9fda00b: the UL rules for the groups that the PCF allows and denies.
  */
-static void test_uplink_rules(void)
+static void test_9c4c595754a8_uplink_rules(void)
 {
     smf_sess_t *sess = make_session("iptv", true, true);
     smf_bearer_t *qos_flow = smf_default_bearer_in_sess(sess);
@@ -356,7 +356,7 @@ static void test_uplink_rules(void)
  * TS 29.244 V19.6.0 clause 5.25: “optionally an associated QER indicating the QoS to use for the PDU session for the IP Multicast traffic that has been replicated.”
  * Cases 0ad8ad2f192d, 463bc2eb141f, fd4cec29effe and 446c27eba50e: the DL rules of the flows that the PCF allows, and any flow when the configuration allows.
  */
-static void test_downlink_rules(void)
+static void test_9c4c595754a8_downlink_rules(void)
 {
     smf_sess_t *sess = make_session("iptv", true, true);
     smf_bearer_t *qos_flow = smf_default_bearer_in_sess(sess);
@@ -890,8 +890,8 @@ int main(void)
         return 2;
     }
 
-    test_uplink_rules();
-    test_downlink_rules();
+    test_9c4c595754a8_uplink_rules();
+    test_9c4c595754a8_downlink_rules();
     test_join_leave_urr();
     test_session_used_for_iptv();
     test_pcc_rules_of_the_pcf();

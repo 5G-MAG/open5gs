@@ -337,7 +337,7 @@ static ogs_pfcp_message_t *build_and_parse_establishment(smf_mbs_sess_t *mbs_ses
 
 /* TS 23.003 V18.8.0 clause 12.7.1: "The NID shall consist of 11 hexadecimal digits"; TS 29.244 V18.10.0
  * clause 8.2.206: the NID field of the MBS Session Identifier. */
-static void test_nid(void)
+static void test_77677b1106fb_nid(void)
 {
     uint8_t octets[6];
     smf_mbs_sess_t *mbs_sess;
@@ -417,7 +417,7 @@ static void test_nid(void)
 
 /* TS 29.532 V18.6.0 cl. 5.3.2.2.1: DNN and S-NSSAI of the Create request; TS 29.518 V18.14.0 table 6.5.6.2.2-1
  * (snssai) and NOTE 2: the S-NSSAI received, else a pre-configured default. */
-static void test_dnn_snssai(void)
+static void test_a1a2a6ce3af6_dnn_snssai(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_pfcp_message_t *msg;
@@ -1647,7 +1647,7 @@ static void test_flow_description_restrictions(void)
 /* TS 29.244 V18.10.0 cl. 5.34.2.2: "for each MBS QoS flow: a Create PDR ... a Create QER ... (associated with the
  * PDR ...) ...; the IQFISN ... flag in the Create QER IE shall be set to "1" ... a Create FAR ... (associated with
  * the PDR ...)", and table 7.5.2.7-1: the Traffic Endpoint ID that the DL PDR and the endpoint share. */
-static void test_per_flow_user_plane(void)
+static void test_3aa7b98e1c79_per_flow_user_plane(void)
 {
     char *expiration = smf_tmgi_gen_expiration_time(60);
     ogs_tmgi_t *tmgi = smf_tmgi_allocate(expiration);
@@ -5004,7 +5004,7 @@ static void test_drop_until_dl_tunnels(void)
  * MB-UPF "to change the Apply Action IE from "FSSM and/or MBSU" to "DROP" or "BUFF" in the FAR of the PFCP session
  * corresponding to the MBS session, if the deactivation is requested by the AF;", and at the (re)activation "by setting the
  * Apply Action IE from "BUFF" (with or without NOCP") or "DROP" to "FSSM and/or MBSU" in the FAR of the PFCP session;" */
-static void test_deactivation_stops_forwarding(void)
+static void test_4fc67beaf008_5c79932cf5a6_56bb631d557b_e0c55ae6718d_deactivation_stops_forwarding(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_n4mb_modification_t mod;
@@ -5180,7 +5180,7 @@ static void test_unicast_tunnel_modification(void)
  * octet 6 "MCC digit 2 | MCC digit 1", octet 7 "MNC digit 3 | MCC digit 3", octet 8 "MNC digit 2 | MNC digit 1"
  * (a two-digit MNC leaves digit 3 as F, as the identity form of the IE says: "If a network operator decides to use
  * only two digits in the MNC, bits 5 to 8 of octet 6b shall be coded as "1111"."). */
-static void test_tmgi_octets(void)
+static void test_77677b1106fb_tmgi_octets(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_pfcp_message_t *msg;
@@ -5727,7 +5727,7 @@ static void test_establishment_without_answer(void)
     CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == sessions_before);
 }
 
-static void test_restoration_request(void)
+static void test_0a0ada690b43_d871f37873ef_a2174bed8417_72bf4fc6ae6e_906914f55cfc_4d9957743738_restoration_request(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_pfcp_message_t *msg;
@@ -9035,7 +9035,7 @@ static void test_reduced_area_cells(void)
 
 /* TS 29.244 V18.10.0 clause 5.34.2.2: "the Area Session ID, for a location dependent MBS service", in the MBS Session
  * N4mb Control Information; clause 8.2.213: two octets */
-static void test_area_session_id_in_establishment(void)
+static void test_a48a76df9c63_area_session_id_in_establishment(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_pfcp_message_t *msg;
@@ -9180,7 +9180,7 @@ static void test_session_report_request(void)
  * volume-based measurement"; the MB-UPF "shall set the MBSCH feature flag"; the URR is as src/upf/mbs-charging.c checks it
  * (Measurement Method volume 0x02, Reporting Triggers octet 5 PERIO 0x01 and VOLTH 0x02, Measurement Period, Volume
  * Threshold) */
-static void test_mbs_charging_urr(void)
+static void test_bc611374a04e_mbs_charging_urr(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_pfcp_node_t node;
@@ -10680,7 +10680,7 @@ static int join_command_container(uint8_t *out, int size)
  * multicast MBS session and include in it the MBS TAI list, the NR CGI list or both, that identify the service area(s) for
  * the local MBS service;". The accepted join of a session with an area gets it as an MBS TAI list (MSAI 01); a location
  * dependent session, whose areas are given by the service announcement (NOTE 2), gets none. */
-static void test_join_gives_the_service_area(void)
+static void test_be39466b7c7d_join_gives_the_service_area(void)
 {
     static const uint8_t area_octets[] = { 0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x01 };
     join_fixture_t f;
@@ -11552,7 +11552,7 @@ static smf_mbs_sess_t *chf_test_open(const char *answer_features, const char *an
 
 /* TS 32.279 V19.0.0 clauses 5.2.2.2.2 (the Initial at the start of the MBS session) and 5.2.2.2.3 (the Termination at its end)
  * and tables 6.1.1.2-1 and 6.2.2-1 (what they carry) */
-static void test_mbs_chf_create_release(void)
+static void test_2fe696366072_32a08739cb0f_6e8c0ea8475a_7c57cc2607c0_c304b8820fd4_d349ce2aeb3a_d77816e2d1a1_mbs_chf_create_release(void)
 {
     smf_mbs_sess_t *mbs_sess;
     ogs_pool_id_t id;
@@ -11757,7 +11757,7 @@ static void test_mbs_chf_update(void)
  * TS 32.279 V19.0.0 table 6.2.2-1: “MBS Service Area | IUT-”
  * TS 32.291 V19.7.0 table 6.1.6.2.14.6-1: “serviceArea | ServiceArea | OC | 0..1 | MBS Service Area or a list of gNBs and UPFs.”
  * TS 32.291 V19.7.0 table 6.1.6.2.14.7-1: “mBSServiceArea | MbsServiceArea | OC | 0..1 | MBS Service Area.” */
-static void test_mbs_chf_service_area(void)
+static void test_7972570cf296_f0951780b0d2_mbs_chf_service_area(void)
 {
     static const char *area_json = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}]}";
     cJSON *json = cJSON_Parse(area_json);
@@ -12793,7 +12793,7 @@ static bool modify_transfer_names_mbs_session(ogs_pkbuf_t *pkbuf)
  * message, and shall set the MBS decision to "MBS service area update" in the Received MBS information." Each joined UE
  * gets a network-requested COMMAND (no PTI) with the new area and N2 SM information that names the session; an update
  * that leaves the area as it was sends none. */
-static void test_multicast_area_update_goes_to_the_joined_ues(void)
+static void test_57c804c9f21f_multicast_area_update_goes_to_the_joined_ues(void)
 {
     static const uint8_t area_octets[] = { 0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x02 };
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
@@ -14770,8 +14770,8 @@ int main(void)
     test_pick_mbs_service_id();
     test_tmgi_pool_default_holds_a_maximal_request();
     test_tmgi_plmn();
-    test_nid();
-    test_dnn_snssai();
+    test_77677b1106fb_nid();
+    test_a1a2a6ce3af6_dnn_snssai();
     test_default_s_nssai();
     test_tmgi_index_after_refresh();
     test_tmgi_kept_after_release();
@@ -14803,7 +14803,7 @@ int main(void)
     test_mbs_session_found_by_its_ssm();
     test_service_info_validity();
     test_flow_description_restrictions();
-    test_per_flow_user_plane();
+    test_3aa7b98e1c79_per_flow_user_plane();
     test_requested_arp();
     test_966d79a8a4ae_the_reservation_priority_of_the_media_component_gives_the_arp();
     test_requested_flow_bit_rates();
@@ -14825,7 +14825,7 @@ int main(void)
     test_release_response_transfer();
     test_unicast_tunnel_modification();
     test_drop_until_dl_tunnels();
-    test_deactivation_stops_forwarding();
+    test_4fc67beaf008_5c79932cf5a6_56bb631d557b_e0c55ae6718d_deactivation_stops_forwarding();
     test_98d31e9d77ec_64d18c7eeda2_context_update_request();
     test_f41844233143_shared_delivery_of_a_multicast_session();
     test_context_update_takes_the_part_of_its_area_session_id();
@@ -14838,7 +14838,7 @@ int main(void)
     test_multicast_session_created_without_activity_status_is_active();
     test_refused_apply_action_is_sent_once_more();
     test_df607e5111ab_a_removal_that_the_mb_upf_refused_is_retained_and_sent_again();
-    test_multicast_area_update_goes_to_the_joined_ues();
+    test_57c804c9f21f_multicast_area_update_goes_to_the_joined_ues();
     test_activation_goes_once_to_each_joined_pdu_session();
     test_activation_sets_up_a_deactivated_user_plane();
     test_activation_reaches_only_the_deactivated_user_planes();
@@ -14856,7 +14856,7 @@ int main(void)
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();
     test_5805ff611607_ip_multicast_addressing_info_layout();
-    test_tmgi_octets();
+    test_77677b1106fb_tmgi_octets();
     test_find_by_tmgi_ignores_the_case_of_the_service_id();
     test_notification_routing();
     test_ngu_failure_indication();
@@ -14866,15 +14866,15 @@ int main(void)
     test_node_report();
     test_establishment_without_answer();
     test_sbi_transactions_go_with_the_session();
-    test_restoration_request();
-    test_area_session_id_in_establishment();
+    test_0a0ada690b43_d871f37873ef_a2174bed8417_72bf4fc6ae6e_906914f55cfc_4d9957743738_restoration_request();
+    test_a48a76df9c63_area_session_id_in_establishment();
     test_changes_during_restoration();
     test_apply_action_drop();
     test_relocation();
     test_multicast_transport_information_answer();
     test_node_report_several_peers();
     test_session_report_request();
-    test_mbs_charging_urr();
+    test_bc611374a04e_mbs_charging_urr();
     test_usage_reports();
     test_query_all_urrs();
     test_local_ingress_tunnel_answer();
@@ -14926,7 +14926,7 @@ int main(void)
     test_refused_join_keeps_the_pdu_session();
     test_refused_join_in_a_request_of_several_tmgis();
     test_pdu_session_is_used_after_a_refused_join();
-    test_join_gives_the_service_area();
+    test_be39466b7c7d_join_gives_the_service_area();
     test_join_more_mbs_sessions_than_a_pdu_session_takes();
     test_join_of_a_broadcast_session_is_rejected();
     test_setup_transfer_names_the_joined_mbs_sessions();
@@ -14935,9 +14935,9 @@ int main(void)
     test_rejected_request_applies_the_leaves_and_no_join();
     test_mbs_chf_config();
     test_mbs_chf_classify();
-    test_mbs_chf_create_release();
+    test_2fe696366072_32a08739cb0f_6e8c0ea8475a_7c57cc2607c0_c304b8820fd4_d349ce2aeb3a_d77816e2d1a1_mbs_chf_create_release();
     test_mbs_chf_update();
-    test_mbs_chf_service_area();
+    test_7972570cf296_f0951780b0d2_mbs_chf_service_area();
     test_mbs_chf_feature_negotiation();
     test_mbs_chf_create_failures();
     test_mbs_chf_charging_id();
