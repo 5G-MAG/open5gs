@@ -164,7 +164,7 @@ static void test_the_internal_group_ids_are_unique_and_of_the_plmn(void)
  * TS 29.503 V19.7.0 clause 6.5.6.2.23: “When present, this IE shall indicate a list of multicast group members, each member is identified by GPSI.”
  * Case e7cd22d9a870, 2a9a50f6c2b2.
  */
-static void test_4073416fe05a_the_body_is_a_multicast_mbs_group_memb(void)
+static void test_4073416fe05a_89a777e4d8dd_the_body_is_a_multicast_mbs_group_memb(void)
 {
     config_set("999", "70", 1001);
     CHECK(!request("PUT", EXT, JSON, "{\"multicastGroupMemb\":[\"msisdn-1\"],\"internalGroupIdentifier\":\"00000001-001-01-0a0b0c0d\"}", NULL));
@@ -509,7 +509,7 @@ int main(void)
 
     test_c6a3f01b5a6a_23a06822a324_put_creates_the_group_with_an_internal_group_id();
     test_the_internal_group_ids_are_unique_and_of_the_plmn();
-    test_4073416fe05a_the_body_is_a_multicast_mbs_group_memb();
+    test_4073416fe05a_89a777e4d8dd_the_body_is_a_multicast_mbs_group_memb();
     test_the_ext_group_id_has_its_pattern();
     test_6e2d6d2ddd27_put_checks_the_af();
     test_6b22b00e0c58_df1129a19051_58986ff48b96_patch_goes_to_the_udr_as_instructions();
