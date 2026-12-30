@@ -1075,6 +1075,16 @@ bool smf_nmbsmf_handle_mbs_session_create(
         }
     }
 
+    /* TS 23.247 V19.3.0 clause 7.1.1.2: "If requested to do so, or if a source specific multicast is provided as MBS
+     * Session ID in step 11, the MB-SMF allocates a TMGI." A TMGI that the request brings (as MBS Session ID or as tmgi)
+     * is the one of the session, and is not allocated again. */
+    if (is_multicast_service && CreateReqData->mbs_session->mbs_session_id &&
+            CreateReqData->mbs_session->mbs_session_id->ssm && !CreateReqData->mbs_session->mbs_session_id->tmgi &&
+            !CreateReqData->mbs_session->tmgi) {
+        CreateReqData->mbs_session->is_tmgi_alloc_req = true;
+        CreateReqData->mbs_session->tmgi_alloc_req = true;
+    }
+
     // Perform the TMGI allocate operation
     if (CreateReqData->mbs_session->is_tmgi_alloc_req && CreateReqData->mbs_session->tmgi_alloc_req != 0) {
         if (CreateReqData->mbs_session->mbs_session_id) {

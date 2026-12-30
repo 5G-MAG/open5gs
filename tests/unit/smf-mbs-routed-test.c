@@ -651,6 +651,23 @@ static void test_27b61eab25b2_a_post_of_the_create_req_data_on_the_mbs_sessions_
 }
 
 /*
+ * - TS 23.247 V19.3.0 clause 7.1.1.2: "If requested to do so, or if a source specific multicast is provided as MBS Session ID in step 11, the MB-SMF allocates a TMGI."
+ * - TS 29.532 V19.3.0 clause 5.3.2.2.1: "- MBS Session ID (source specific IP multicast address or TMGI) and/or TMGI allocation request indication;"
+ * A Create of a multicast MBS session whose MBS Session ID is a source specific IP multicast address creates the session and has a TMGI allocated for it,
+ * without a TMGI allocation request in the CreateReqData, and the CreateRspData has that TMGI.
+ */
+static void test_27b61eab25b2_a_multicast_create_with_an_ssm_as_the_mbs_session_id_has_a_tmgi_allocated(void)
+{
+    smf_mbs_sess_t *mc = create_waiting_as("MULTICAST", MBS_SESSION_ID_SSM("232.9.8.7", "10.9.8.7"));
+
+    CHECK(mc != NULL);
+    if (!mc) return;
+    CHECK(mc->mbs_session_id.is_ssm && mc->mbs_session_id.ssm != NULL);
+    CHECK(mc->tmgi != NULL && mc->tmgi->mbs_service_id != NULL && mc->tmgi_allocated);
+    done_with(mc);
+}
+
+/*
  * - TS 29.532 V19.3.0 clause 5.3.2.2.1: “2a. On success, the MB-SMF shall reserve ingress resources for the MBS session and shall return a "201 Created" response. The "Location" header shall be present and shall contain the URI of the created resource. The content of the POST response (CreateRspData structure) shall contain a representation of the created MBS session, including the following parameters:”
  * - TS 29.532 V19.3.0 clause 5.3.2.2.1: "- the TMGI allocated to the MBS session and its expiration time, if the request included a TMGI allocation request;"
  * - TS 29.532 V19.3.0 clause 5.3.2.2.1: "- MB-UPF tunnel information used between MB-UPF and MBSTF over Nmb9, or between MB-UPF and AF/AS if unicast transport is used over N6mb;"
@@ -973,6 +990,7 @@ int main(void)
     fake_server->actions = &fake_actions;
 
     test_27b61eab25b2_a_post_of_the_create_req_data_on_the_mbs_sessions_collection_creates_the_mbs_session();
+    test_27b61eab25b2_a_multicast_create_with_an_ssm_as_the_mbs_session_id_has_a_tmgi_allocated();
     test_ffe2c5b37c43_the_create_reserves_the_ingress_resources_and_is_answered_201_with_the_create_rsp_data();
     test_21e070d25492_the_post_response_of_the_create_may_contain_a_list_of_event_reports();
     test_8fb69f1669f8_a_subscription_may_be_made_during_the_create_or_separately();
