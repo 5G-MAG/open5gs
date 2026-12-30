@@ -2690,6 +2690,84 @@ static void test_dc4465d40523_the_nr_red_cap_ue_information_of_the_create_goes_i
 }
 
 
+/* ---- the discovery of an MB-SMF by MBS session (TS 29.510 clause 6.2.3.2.3.1) ---- */
+
+/*
+ * - TS 29.510 V19.8.0 Table 6.2.3.2.3.1-1: “mbs-session-id-list | array(MbsSessionId) | O | 1..N | This IE may be present if the target NF type is "MB-SMF". When present, it shall contain the list of MBS Session ID(s) for which MB-SMF(s) are to be discovered. When present, for each mbs-session-id in the list, the NRF shall determine whether an MB-SMF supporting the mbs-session-id and complying with the other query parameters (if any) exists. An MB-SMF shall be considered to support the mbs-session-id if: - the mbs-session-id contains a TMGI that is part of a TMGI range (see tmgiRangeList attribute in clause 6.1.6.2.85) registered by the MB-SMF and, if the tai query parameter is present: - if the TAI indicated in the tai query parameter can be served by the MB-SMF (see taiList and taiRangeList attributes in clause 6.1.6.2.85); or - the mbs-session-id contains a TMGI or an SSM address, that is part of the list of MBS sessions currently served by the MB-SMF (see mbsSessionList attribute in clause 6.1.6.2.85) and, if the tai query parameter is present and the MBS session is registered with an MBS Service Area (see mbsServiceArea specified in TS 29.571 [7]): - if the TAI indicated in the tai query parameter is supported by the MBS Service Area of the MBS session. If so, the NRF shall return the profile of this MB-SMF. If no MB-SMF supporting the mbs-session-id and complying with the other query parameters exists, the NRF shall return an empty response. See clause 7.1.2 of TS 23.247 [43]. | Query-MBS”
+ * The discovery query of an NF service consumer names the MBS sessions to discover an MB-SMF for by the mbs-session-id-list, a JSON
+ * array of MbsSessionId that is built into the query of the request to the NRF and read from it again; the NRF finds the MB-SMF
+ * profile that supports one of the sessions of the list (here, one whose TMGI is in a TMGI range that the MB-SMF registered), and
+ * not the one that supports none; a list that is not an array of MbsSessionId is refused.
+ */
+static void test_1c4b98f12197_the_mbs_session_id_list_of_the_discovery_finds_the_mb_smf_that_supports_a_session(void)
+{
+    static const char *const in_range =
+        "[{\"tmgi\":{\"mbsServiceId\":\"000123\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]";
+    static const char *const out_of_range =
+        "[{\"tmgi\":{\"mbsServiceId\":\"000223\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]";
+    ogs_sbi_nf_instance_t *mbsmf = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_info_t *nf_info;
+    ogs_sbi_discovery_option_t *option;
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t parsed;
+
+    CHECK(mbsmf != NULL);
+    if (!mbsmf)
+        return;
+    ogs_sbi_nf_instance_set_id(mbsmf, (char *)"3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c1c4");
+    ogs_sbi_nf_instance_set_type(mbsmf, OpenAPI_nf_type_MB_SMF);
+    ogs_sbi_nf_instance_set_status(mbsmf, OpenAPI_nf_status_REGISTERED);
+    nf_info = ogs_sbi_nf_info_add(&mbsmf->nf_info_list, OpenAPI_nf_type_MB_SMF);
+    CHECK(nf_info != NULL);
+    if (!nf_info) {
+        ogs_sbi_nf_instance_remove(mbsmf);
+        return;
+    }
+    nf_info->mb_smf.num_of_tmgi_range = 1;
+    nf_info->mb_smf.tmgi_range[0].start.v = 0x000100;
+    nf_info->mb_smf.tmgi_range[0].end.v = 0x0001ff;
+    ogs_plmn_id_build(&nf_info->mb_smf.tmgi_range[0].plmn_id, 1, 1, 2);
+
+    /* the list is an array of MbsSessionId, each with a TMGI or an SSM address */
+    option = ogs_sbi_discovery_option_new();
+    CHECK(!ogs_sbi_discovery_option_set_mbs_session_id_list(option, "not json"));
+    CHECK(!ogs_sbi_discovery_option_set_mbs_session_id_list(option, "{\"tmgi\":{}}"));
+    CHECK(!ogs_sbi_discovery_option_set_mbs_session_id_list(option, "[]"));
+    CHECK(!ogs_sbi_discovery_option_set_mbs_session_id_list(option, "[{}]"));
+    CHECK(option->mbs_session_id_list == NULL);
+    CHECK(ogs_sbi_discovery_option_set_mbs_session_id_list(option, in_range));
+
+    /* the query of the request has it, and the NRF reads it again from there */
+    request = ogs_nnrf_disc_build_discover(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_SMF, option);
+    CHECK(request != NULL);
+    if (request) {
+        const char *value = ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_MBS_SESSION_ID_LIST);
+
+        CHECK(value != NULL && strstr(value, "000123") != NULL);
+        if (!request->h.uri)
+            request->h.uri = ogs_strdup("/nnrf-disc/v1/nf-instances");
+        memset(&parsed, 0, sizeof(parsed));
+        CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+        CHECK(parsed.param.discovery_option != NULL);
+        if (parsed.param.discovery_option) {
+            CHECK_STR(option->mbs_session_id_list, parsed.param.discovery_option->mbs_session_id_list);
+            /* what was read finds the MB-SMF whose TMGI range has the session */
+            CHECK(ogs_sbi_discovery_option_is_matched(mbsmf, OpenAPI_nf_type_SMF, parsed.param.discovery_option));
+        }
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_request_free(request);
+    }
+    ogs_sbi_discovery_option_free(option);
+
+    /* a session that no TMGI range of the MB-SMF has is not the MB-SMF's */
+    option = ogs_sbi_discovery_option_new();
+    CHECK(ogs_sbi_discovery_option_set_mbs_session_id_list(option, out_of_range));
+    CHECK(!ogs_sbi_discovery_option_is_matched(mbsmf, OpenAPI_nf_type_SMF, option));
+    ogs_sbi_discovery_option_free(option);
+    ogs_sbi_nf_instance_remove(mbsmf);
+}
+
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -2752,6 +2830,7 @@ int main(void)
     test_06edd0c2b44f_the_modification_for_a_new_ng_ran_connection_sets_the_qaurr_flag_for_a_charged_session();
     test_5cadd0c984db_the_qos_flows_and_the_qers_are_those_of_each_mbs_session();
     test_dc4465d40523_the_nr_red_cap_ue_information_of_the_create_goes_into_the_n2_sm_information();
+    test_1c4b98f12197_the_mbs_session_id_list_of_the_discovery_finds_the_mb_smf_that_supports_a_session();
 
     answer_clear();
     printf("smf-mbs-nmbsmf-rows2: %d checks, %d failures\n", checks, failures);
