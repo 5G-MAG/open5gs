@@ -4736,6 +4736,7 @@ char *smf_tmgi_pick_mbs_service_id_in_range(ogs_list_t *tmgi_list, const ogs_plm
                 first + (start - first + tried) % count);
 
         ogs_assert(mbs_service_id);
+        in_use = smf_mbs_nrf_tmgi_is_shared(plmn_id, mbs_service_id);
 
         ogs_list_for_each(tmgi_list, tmgi) {
             if (tmgi->mbs_service_id &&

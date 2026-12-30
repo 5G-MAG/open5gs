@@ -44,6 +44,10 @@ bool smf_mbs_nrf_tmgi_is_of_own_range(const ogs_tmgi_t *tmgi);
 /* Whether \p tmgi is of the PLMN of this MB-SMF and of the range */
 bool smf_mbs_nrf_tmgi_is_of_range(const ogs_tmgi_t *tmgi, uint32_t first, uint32_t last);
 
+/* Whether the MBS Service ID of the PLMN is one of the `sharedTmgis` of this MB-SMF: TMGIs that the operators of a shared
+ * NG-RAN associate in it, which no MB-SMF allocates (TS 23.247 V19.3.0 clause 6.18) */
+bool smf_mbs_nrf_tmgi_is_shared(const ogs_plmn_id_t *plmn_id, const char *mbs_service_id);
+
 /* The first slice of `smf.mbsInfo`, NULL when it has none */
 const ogs_s_nssai_t *smf_mbs_nrf_first_s_nssai(void);
 

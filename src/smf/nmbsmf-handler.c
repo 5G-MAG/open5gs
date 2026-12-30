@@ -730,7 +730,9 @@ void smf_nmbsmf_take_associated_session_id(smf_mbs_sess_t *mbs_sess, const OpenA
 }
 
 /* Whether the Create request names a TMGI that this MB-SMF did not allocate and is to accept (adding it to its TMGIs,
- * *tmgi): a location dependent broadcast MBS session, and the operator's policy (smf.mbsAcceptForeignTmgi) says so.
+ * *tmgi): a location dependent broadcast MBS session, and the operator's policy (smf.mbsAcceptForeignTmgi) says so. Or, for any
+ * broadcast MBS session, one that is associated in a shared NG-RAN (smf.mbsInfo.sharedTmgis), TS 23.247 V19.3.0 clause 6.18:
+ * “The MB-SMF should be able to accept MBS session creation with TMGIs without prior allocation of those TMGIs.”
  * [Implementation-defined] Jaime (UPV): one of the tmgiRange of this MB-SMF is not of another: it was deallocated or it
  * expired. */
 smf_nmbsmf_foreign_tmgi_e smf_nmbsmf_accept_foreign_tmgi(const OpenAPI_ext_mbs_session_t *session,
@@ -742,8 +744,11 @@ smf_nmbsmf_foreign_tmgi_e smf_nmbsmf_accept_foreign_tmgi(const OpenAPI_ext_mbs_s
     ogs_assert(received);
     ogs_assert(tmgi);
 
-    if (is_multicast || !(session->is_location_dependent && session->location_dependent) ||
-            !smf_mbs_accepts_foreign_tmgi() || smf_mbs_nrf_tmgi_is_of_own_range(received))
+    if (is_multicast)
+        return SMF_NMBSMF_FOREIGN_TMGI_NOT_ACCEPTED;
+    if (!smf_mbs_nrf_tmgi_is_shared(&received->plmn_id, received->mbs_service_id) &&
+            (!(session->is_location_dependent && session->location_dependent) ||
+             !smf_mbs_accepts_foreign_tmgi() || smf_mbs_nrf_tmgi_is_of_own_range(received)))
         return SMF_NMBSMF_FOREIGN_TMGI_NOT_ACCEPTED;
 
     *tmgi = smf_tmgi_add_foreign(received, &invalid);

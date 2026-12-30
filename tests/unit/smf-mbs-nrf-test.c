@@ -38,7 +38,9 @@ static const char *test_config =
     "  mbsServiceArea:\n    taiList:\n"
     "      - plmn_id:\n          mcc: 001\n          mnc: 01\n        tac: \"000001\"\n"
     "      - plmn_id:\n          mcc: 001\n          mnc: 01\n        tac: \"000002\"\n"
-    "  mbsInfo:\n    tmgiRange:\n      start: \"000100\"\n      end: \"000101\"\n"
+    "  mbsInfo:\n    tmgiRange:\n      start: \"000100\"\n      end: \"000104\"\n"
+    "    sharedTmgis:\n      - start: \"000102\"\n        end: \"000103\"\n      - start: \"000104\"\n        end: \"000104\"\n"
+    "      - start: \"0a0000\"\n        end: \"0a00ff\"\n        plmn_id:\n          mcc: 002\n          mnc: 02\n"
     "    s_nssai:\n      - sst: 1\n        sd: \"000001\"\n        dnn:\n          - mbs\n"
     "  info:\n    - s_nssai:\n        - sst: 1\n          dnn:\n            - internet\n"
     "      tai:\n        - plmn_id:\n            mcc: 001\n            mnc: 01\n          tac: 1\n";
@@ -138,7 +140,13 @@ static void test_mb_smf_is_registered_as_an_nf_of_its_own(void)
     CHECK(num_of_services_with_features(jpath(json, "nfServiceList"), "nmbsmf-mbssession", "3") == 1);
     CHECK(num_of_services_with_features(jpath(json, "nfServiceList"), "nmbsmf-tmgi", NULL) == 1);
     CHECK(jstr_is(json, "mbSmfInfoList.1.tmgiRangeList.1.mbsServiceIdStart", "000100"));
-    CHECK(jstr_is(json, "mbSmfInfoList.1.tmgiRangeList.1.mbsServiceIdEnd", "000101"));
+    CHECK(jstr_is(json, "mbSmfInfoList.1.tmgiRangeList.1.mbsServiceIdEnd", "000104"));
+    /* TS 23.247 V19.3.0 clause 6.18: “the MB-SMF includes those TMGIs in the NF profile it registers at the NRF” */
+    CHECK(jstr_is(json, "mbSmfInfoList.1.tmgiRangeList.2.mbsServiceIdStart", "000102"));
+    CHECK(jstr_is(json, "mbSmfInfoList.1.tmgiRangeList.2.mbsServiceIdEnd", "000103"));
+    CHECK(jstr_is(json, "mbSmfInfoList.1.tmgiRangeList.2.plmnId.mcc", "001"));
+    CHECK(jstr_is(json, "mbSmfInfoList.1.tmgiRangeList.4.mbsServiceIdStart", "0A0000"));
+    CHECK(jstr_is(json, "mbSmfInfoList.1.tmgiRangeList.4.plmnId.mnc", "02"));
     CHECK(jnum_is(json, "mbSmfInfoList.1.sNssaiInfoList.1.sNssai.sst", 1));
     CHECK(jstr_is(json, "mbSmfInfoList.1.sNssaiInfoList.1.dnnInfoList.0.dnn", "mbs"));
     CHECK(jstr_is(json, "mbSmfInfoList.1.taiList.0.tac", "000001"));
@@ -212,7 +220,7 @@ static void test_sessions_served_are_registered(void)
     cJSON *json = NULL;
     char path[64];
 
-    /* allocated in the TMGI range, which has no more */
+    /* allocated in the TMGI range, which has no more but the shared ones */
     CHECK(a && b && smf_tmgi_allocate(expiration) == NULL);
     CHECK(strcmp(a->mbs_service_id, "000100") == 0 || strcmp(a->mbs_service_id, "000101") == 0);
 
@@ -268,6 +276,66 @@ static void test_sessions_served_are_registered(void)
     ogs_free(expiration);
 }
 
+static int create_with(const char *service_id, const char *mnc, const char *type_and_area)
+{
+    char body[512];
+
+    ogs_snprintf(body, sizeof(body), "{\"mbsSession\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":"
+            "\"0%s\",\"mnc\":\"%s\"}}},%s,\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":"
+            "{\"5qi\":9}}}}}}", service_id, mnc, mnc, type_and_area);
+    receive_request("POST", "/nmbsmf-mbssession/v1/mbs-sessions", body, NULL);
+    mb_upf_accept_all();
+    return answer.status;
+}
+
+#define BROADCAST "\"serviceType\":\"BROADCAST\""
+#define PART(tac) BROADCAST ",\"locationDependent\":true,\"mbsServiceArea\":{\"taiList\":[{\"plmnId\":" \
+    "{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"" tac "\"}]}"
+
+/* TS 23.247 V19.3.0 clause 6.18: “The MB-SMF should be able to accept MBS session creation with TMGIs without prior allocation of those TMGIs.” */
+static void test_tmgis_associated_in_a_shared_ng_ran(void)
+{
+    static const struct {
+        const char *service_id, *mnc, *type_and_area;
+        int status;
+    } sessions[] = {
+        { "000102", "01", BROADCAST, OGS_SBI_HTTP_STATUS_CREATED },
+        { "000102", "01", BROADCAST, OGS_SBI_HTTP_STATUS_FORBIDDEN },
+        { "000104", "01", PART("000001"), OGS_SBI_HTTP_STATUS_CREATED },
+        { "000104", "01", PART("000002"), OGS_SBI_HTTP_STATUS_CREATED },
+        { "0A0001", "02", BROADCAST, OGS_SBI_HTTP_STATUS_CREATED },
+        { "000103", "01", "\"serviceType\":\"MULTICAST\"", OGS_SBI_HTTP_STATUS_NOT_FOUND },
+        { "000103", "02", BROADCAST, OGS_SBI_HTTP_STATUS_NOT_FOUND },
+        { "0A0001", "01", BROADCAST, OGS_SBI_HTTP_STATUS_NOT_FOUND },
+        { "000105", "01", BROADCAST, OGS_SBI_HTTP_STATUS_NOT_FOUND },
+    };
+    char uri[OGS_ARRAY_SIZE(sessions)][128];
+    int count = smf_tmgi_count();
+    unsigned int i;
+
+    memset(uri, 0, sizeof(uri));
+    for (i = 0; i < OGS_ARRAY_SIZE(sessions); i++) {
+        CHECK(create_with(sessions[i].service_id, sessions[i].mnc, sessions[i].type_and_area) == sessions[i].status);
+        if (answer.location)
+            ogs_cpystrn(uri[i], strstr(answer.location, "/nmbsmf-mbssession"), sizeof(uri[i]));
+    }
+    CHECK(smf_tmgi_count() == count + 3);
+
+    /* one goes with its last MBS session, and is used again */
+    for (i = 0; i < OGS_ARRAY_SIZE(sessions); i++) {
+        if (!uri[i][0])
+            continue;
+        receive_request("DELETE", uri[i], NULL, NULL);
+        mb_upf_accept_all();
+    }
+    CHECK(smf_tmgi_count() == count);
+    CHECK(create_with("000102", "01", BROADCAST) == OGS_SBI_HTTP_STATUS_CREATED);
+    if (answer.location)
+        receive_request("DELETE", strstr(answer.location, "/nmbsmf-mbssession"), NULL, NULL);
+    mb_upf_accept_all();
+    forget_sent();
+}
+
 static void test_mb_smf_is_deregistered_with_the_smf(void)
 {
     ogs_sbi_nf_fsm_fini(ogs_sbi_self()->nrf_instance);
@@ -304,6 +372,7 @@ int main(void)
     test_mb_smf_is_registered_as_an_nf_of_its_own();
     test_mb_smf_heartbeat();
     test_sessions_served_are_registered();
+    test_tmgis_associated_in_a_shared_ng_ran();
     test_mb_smf_is_deregistered_with_the_smf();
     test_timers_end_with_the_smf();
 

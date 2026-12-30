@@ -25,9 +25,19 @@
 #define MB_SMF_INFO_KEY "1"
 #define SESSION_LIST_PATH "/mbSmfInfoList/" MB_SMF_INFO_KEY "/mbsSessionList"
 
+#define MAX_SHARED_TMGIS 32
+
+typedef struct shared_tmgis_s {
+    uint32_t first, last;
+    bool has_plmn_id;           /* that of this MB-SMF without one */
+    ogs_plmn_id_t plmn_id;
+} shared_tmgis_t;
+
 static struct {
     bool has_tmgi_range;
     uint32_t tmgi_first, tmgi_last;
+    shared_tmgis_t shared[MAX_SHARED_TMGIS];
+    int num_of_shared;
     cJSON *snssai_info_list;    /* sNssaiInfoList of the MbSmfInfo */
     bool has_first_s_nssai;
     ogs_s_nssai_t first_s_nssai;
@@ -35,6 +45,7 @@ static struct {
 
 /* === Configuration ================================================================================================ */
 
+static bool parse_shared_tmgis(ogs_yaml_iter_t *iter);
 static bool parse_s_nssai_list(ogs_yaml_iter_t *iter);
 
 bool smf_mbs_nrf_parse_config(ogs_yaml_iter_t *iter)
@@ -51,6 +62,9 @@ bool smf_mbs_nrf_parse_config(ogs_yaml_iter_t *iter)
             if (!smf_mbs_nrf_parse_tmgi_range(&value, "smf.mbsInfo.tmgiRange", &config.tmgi_first, &config.tmgi_last))
                 return false;
             config.has_tmgi_range = true;
+        } else if (!strcmp(key, "sharedTmgis")) {
+            if (!parse_shared_tmgis(&value))
+                return false;
         } else if (!strcmp(key, "s_nssai")) {
             if (!parse_s_nssai_list(&value))
                 return false;
@@ -91,6 +105,60 @@ bool smf_mbs_nrf_parse_tmgi_range(ogs_yaml_iter_t *iter, const char *name, uint3
         ogs_error("`%s` [%s, %s] is not a range of MBS Service IDs of 6 hexadecimal digits", name,
                 start ? start : "", end ? end : "");
         return false;
+    }
+    return true;
+}
+
+static bool parse_shared_tmgis(ogs_yaml_iter_t *iter)
+{
+    if (ogs_yaml_iter_type(iter) != YAML_SEQUENCE_NODE) {
+        ogs_error("`smf.mbsInfo.sharedTmgis` is not a list");
+        return false;
+    }
+    while (ogs_yaml_iter_next(iter)) {
+        const char *start = NULL, *end = NULL, *mcc = NULL, *mnc = NULL;
+        ogs_yaml_iter_t item, plmn;
+        shared_tmgis_t *shared = NULL;
+
+        if (config.num_of_shared == MAX_SHARED_TMGIS) {
+            ogs_error("`smf.mbsInfo.sharedTmgis` has more than %d ranges", MAX_SHARED_TMGIS);
+            return false;
+        }
+        shared = &config.shared[config.num_of_shared];
+        ogs_yaml_iter_recurse(iter, &item);
+        while (ogs_yaml_iter_type(&item) == YAML_MAPPING_NODE && ogs_yaml_iter_next(&item)) {
+            const char *key = ogs_yaml_iter_key(&item);
+
+            ogs_assert(key);
+            if (!strcmp(key, "start")) {
+                start = ogs_yaml_iter_value(&item);
+            } else if (!strcmp(key, "end")) {
+                end = ogs_yaml_iter_value(&item);
+            } else if (!strcmp(key, "plmn_id")) {
+                shared->has_plmn_id = true;
+                ogs_yaml_iter_recurse(&item, &plmn);
+                while (ogs_yaml_iter_type(&plmn) == YAML_MAPPING_NODE && ogs_yaml_iter_next(&plmn)) {
+                    const char *plmn_key = ogs_yaml_iter_key(&plmn);
+
+                    ogs_assert(plmn_key);
+                    if (!strcmp(plmn_key, "mcc"))
+                        mcc = ogs_yaml_iter_value(&plmn);
+                    else if (!strcmp(plmn_key, "mnc"))
+                        mnc = ogs_yaml_iter_value(&plmn);
+                }
+            } else {
+                ogs_warn("unknown key `smf.mbsInfo.sharedTmgis.%s`", key);
+            }
+        }
+        if (!parse_mbs_service_id(start, &shared->first) || !parse_mbs_service_id(end, &shared->last) ||
+                shared->first > shared->last || (shared->has_plmn_id && (!mcc || !mnc))) {
+            ogs_error("`smf.mbsInfo.sharedTmgis` [%s, %s] is not a range of MBS Service IDs of 6 hexadecimal digits, or its "
+                    "plmn_id has no mcc and mnc", start ? start : "", end ? end : "");
+            return false;
+        }
+        if (shared->has_plmn_id)
+            ogs_plmn_id_build(&shared->plmn_id, atoi(mcc), atoi(mnc), strlen(mnc));
+        config.num_of_shared++;
     }
     return true;
 }
@@ -187,6 +255,27 @@ bool smf_mbs_nrf_tmgi_is_of_own_range(const ogs_tmgi_t *tmgi)
     return config.has_tmgi_range && smf_mbs_nrf_tmgi_is_of_range(tmgi, config.tmgi_first, config.tmgi_last);
 }
 
+bool smf_mbs_nrf_tmgi_is_shared(const ogs_plmn_id_t *plmn_id, const char *mbs_service_id)
+{
+    ogs_plmn_id_t own;
+    bool has_own = smf_tmgi_own_plmn(&own);
+    uint32_t id = 0;
+    int i;
+
+    ogs_assert(plmn_id);
+
+    if (!parse_mbs_service_id(mbs_service_id, &id))
+        return false;
+    for (i = 0; i < config.num_of_shared; i++) {
+        const shared_tmgis_t *shared = &config.shared[i];
+        const ogs_plmn_id_t *of_shared = shared->has_plmn_id ? &shared->plmn_id : has_own ? &own : NULL;
+
+        if (of_shared && id >= shared->first && id <= shared->last && !memcmp(of_shared, plmn_id, OGS_PLMN_ID_LEN))
+            return true;
+    }
+    return false;
+}
+
 bool smf_mbs_nrf_tmgi_is_of_range(const ogs_tmgi_t *tmgi, uint32_t first, uint32_t last)
 {
     ogs_plmn_id_t plmn_id;
@@ -267,25 +356,19 @@ static void add_service(ogs_sbi_nf_instance_t *nf_instance, OpenAPI_service_name
 /* TS 23.247 V19.3.0 clause 7.1.2: "The MB-SMF registers its capability related to Multicast/Broadcast Service session
  * management (e.g. S-NSSAI(s) and the associated NSI ID(s) (if available), DNN(s), TMGI range, service area) as part of
  * its profile to the NRF" */
+static cJSON *build_tmgi_range_list(void);
+
 static OpenAPI_mb_smf_info_t *build_mb_smf_info(void)
 {
     cJSON *json = cJSON_CreateObject();
     OpenAPI_mb_smf_info_t *info = NULL;
     ogs_mbs_service_area_t *area = smf_mbs_own_service_area();
-    ogs_plmn_id_t plmn_id;
 
     ogs_assert(json);
     if (config.snssai_info_list)
         cJSON_AddItemToObject(json, "sNssaiInfoList", cJSON_Duplicate(config.snssai_info_list, true));
-    if (config.has_tmgi_range && smf_tmgi_own_plmn(&plmn_id)) {
-        OpenAPI_tmgi_range_t *range = OpenAPI_tmgi_range_create(ogs_msprintf("%06X", config.tmgi_first),
-                ogs_msprintf("%06X", config.tmgi_last), ogs_sbi_build_plmn_id(&plmn_id),
-                smf_own_nid() ? ogs_strdup(smf_own_nid()) : NULL);
-
-        cJSON_AddItemToObject(cJSON_AddObjectToObject(json, "tmgiRangeList"), "1",
-                OpenAPI_tmgi_range_convertToJSON(range));
-        OpenAPI_tmgi_range_free(range);
-    }
+    if (config.has_tmgi_range || config.num_of_shared)
+        cJSON_AddItemToObject(json, "tmgiRangeList", build_tmgi_range_list());
     info = OpenAPI_mb_smf_info_parseFromJSON(json);
     ogs_assert(info);
     cJSON_Delete(json);
@@ -299,6 +382,39 @@ static OpenAPI_mb_smf_info_t *build_mb_smf_info(void)
         ogs_mbs_service_area_free(area);
     }
     return info;
+}
+
+static void add_tmgi_range(cJSON *list, uint32_t first, uint32_t last, const ogs_plmn_id_t *plmn_id);
+
+/* The TMGIs that this MB-SMF allocates, all those of its PLMN without a range, and the shared ones */
+static cJSON *build_tmgi_range_list(void)
+{
+    cJSON *list = cJSON_CreateObject();
+    ogs_plmn_id_t own;
+    bool has_own = smf_tmgi_own_plmn(&own);
+    uint32_t first, last;
+    int i;
+
+    ogs_assert(list);
+    smf_mbs_nrf_tmgi_range(&first, &last);
+    if (has_own)
+        add_tmgi_range(list, first, last, &own);
+    for (i = 0; i < config.num_of_shared; i++)
+        if (config.shared[i].has_plmn_id || has_own)
+            add_tmgi_range(list, config.shared[i].first, config.shared[i].last,
+                    config.shared[i].has_plmn_id ? &config.shared[i].plmn_id : &own);
+    return list;
+}
+
+static void add_tmgi_range(cJSON *list, uint32_t first, uint32_t last, const ogs_plmn_id_t *plmn_id)
+{
+    OpenAPI_tmgi_range_t *range = OpenAPI_tmgi_range_create(ogs_msprintf("%06X", first), ogs_msprintf("%06X", last),
+            ogs_sbi_build_plmn_id((ogs_plmn_id_t *)plmn_id), smf_own_nid() ? ogs_strdup(smf_own_nid()) : NULL);
+    char key[12];
+
+    ogs_snprintf(key, sizeof(key), "%d", cJSON_GetArraySize(list) + 1);
+    cJSON_AddItemToObject(list, key, OpenAPI_tmgi_range_convertToJSON(range));
+    OpenAPI_tmgi_range_free(range);
 }
 
 /* === MBS sessions served ========================================================================================== */

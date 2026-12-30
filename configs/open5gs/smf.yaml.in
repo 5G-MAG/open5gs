@@ -62,10 +62,16 @@ smf:
 #  # (mbsServiceArea) and the multicast MBS sessions it serves. tmgiRange: the MBS Service IDs that it allocates, for
 #  # several MB-SMFs of a PLMN to allocate different ones and to be found by the TMGI; any when absent, and then no range
 #  # is registered. s_nssai: the S-NSSAIs and DNNs it supports, for its discovery; any when absent.
+#  # sharedTmgis: MBS Service IDs whose TMGIs a shared NG-RAN associates with those of the other operators for the same
+#  # broadcast content (TS 23.247 clause 6.18). A broadcast MBS session is created with one of them without its allocation, they
+#  # are registered in the NRF, and none is allocated. Their PLMN is that of this MB-SMF without a plmn_id. None when absent.
 #  mbsInfo:
 #    tmgiRange:
 #      start: "000000"
 #      end: "0fffff"
+#    sharedTmgis:
+#      - start: "0f0000"
+#        end: "0f00ff"
 #    s_nssai:
 #      - sst: 1
 #        dnn:
