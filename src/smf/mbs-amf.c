@@ -401,3 +401,15 @@ void smf_mbs_release_context_without_session(const ogs_sbi_message_t *message)
     if (!smf_mbs_sbi_send(ogs_sbi_client_from_uri(message->http.location), request, false, NULL, 0))
         ogs_error("Failed to send MBS Broadcast ContextRelease [%s]", message->http.location);
 }
+
+void smf_mbs_sess_amf_left(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(amf);
+
+    smf_mbs_sess_amf_remove(mbs_sess, amf);
+    if (mbs_sess->release_triggered || smf_mbs_sess_area_has_amfs(mbs_sess))
+        return;
+    mbs_sess->broadcast_context_pending = true;
+    smf_mbs_create_pending_contexts();
+}

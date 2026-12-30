@@ -19,6 +19,7 @@
 
 #include "smf-mbs-harness.h"
 #include "mbs-upf.h"
+#include "mbs-restore.h"
 
 #define CONFIG_TAI(tac) "        - plmn_id:\n            mcc: 001\n            mnc: 01\n          tac: \"" tac "\"\n"
 #define TAI_1 CONFIG_TAI("000001")
@@ -53,8 +54,9 @@ static const char *test_config =
 #define AREA(tais) "{\"taiList\":[" tais "]}"
 
 #define AMF_ID(n) "00000000-aaaa-41ed-8000-00000000000" n
-#define AMF(n, tais) "{\"nfInstanceId\":\"" AMF_ID(n) "\",\"nfType\":\"AMF\",\"nfStatus\":\"REGISTERED\"," \
-    "\"ipv4Addresses\":[\"127.0.1." n "\"],\"amfInfo\":{\"amfRegionId\":\"02\",\"amfSetId\":\"00" n "\",\"guamiList\":[{" \
+#define AMF(n, tais) AMF_OF_SET(n, "00" n, tais)
+#define AMF_OF_SET(n, set, tais) "{\"nfInstanceId\":\"" AMF_ID(n) "\",\"nfType\":\"AMF\",\"nfStatus\":\"REGISTERED\"," \
+    "\"ipv4Addresses\":[\"127.0.1." n "\"],\"amfInfo\":{\"amfRegionId\":\"02\",\"amfSetId\":\"" set "\",\"guamiList\":[{" \
     PLMN ",\"amfId\":\"02004" n "\"}],\"taiList\":[" tais "]},\"nfServiceList\":{\"b\":{\"serviceInstanceId\":\"b\"," \
     "\"serviceName\":\"namf-mbs-bc\",\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}]," \
     "\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\",\"ipEndPoints\":[{\"ipv4Address\":\"127.0.1." n "\"," \
@@ -270,6 +272,62 @@ static void test_amf_that_answers_late(void)
     }
 }
 
+/* TS 23.247 V19.3.0 clause 7.3.3 step 2: the area leaves the TAI of an AMF and has it again before the AMF answers its
+ * ContextRelease, or fails, or does not answer: it gets a context again */
+static void test_amf_that_is_needed_again(void)
+{
+    static const char all[] = SEARCH_RESULT(AMF("1", TAI("000001")) "," AMF("2", TAI("000002") "," TAI("000003")));
+    sent_request_t *request = NULL;
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        forget_sent();
+        create_session("BROADCAST", BROADCAST_AREA(TAI("000001") "," TAI("000002")));
+        amfs_found(all);
+        amf_accepts("1", "16");
+        amf_accepts("2", "26");
+        patch_area(AREA(TAI("000002")));
+        request = find_sent("DELETE", AMF_CONTEXTS("1") "/16");
+        patch_area(AREA(TAI("000001") "," TAI("000002")));
+        while (find_sent("GET", DISCOVERY))
+            amfs_found(all);
+        CHECK(request && !create_goes_to("1"));
+        if (!request)
+            continue;
+        if (i == 1)
+            time_out_sent(request);
+        else if (i == 2)
+            smf_mbs_amf_instance_lost(AMF_ID("1"));
+        else
+            answer_sent(request, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+        amfs_found(all);
+        CHECK(create_goes_to("1"));
+        amf_accepts("1", "17");
+        release_session();
+    }
+}
+
+/* A context that is being released does not go to another AMF of the AMF set when its AMF fails */
+static void test_leaving_amf_that_fails(void)
+{
+    static const char all[] = SEARCH_RESULT(AMF("1", TAI("000001")) "," AMF("2", TAI("000002") "," TAI("000003")) ","
+            AMF_OF_SET("5", "001", TAI("000001")));
+    const char *amf = NULL;
+
+    forget_sent();
+    create_session("BROADCAST", BROADCAST_AREA(TAI("000001") "," TAI("000002")));
+    amfs_found(all);
+    amf = create_goes_to("1") ? "1" : "5";
+    amf_accepts(amf, "18");
+    amf_accepts("2", "28");
+    patch_area(AREA(TAI("000002")));
+    CHECK(find_sent("DELETE", CONTEXTS "/18") != NULL);
+    forget_sent();
+    smf_mbs_amf_instance_lost(strcmp(amf, "1") ? AMF_ID("5") : AMF_ID("1"));
+    CHECK(num_of_sent == 0);
+    release_session();
+}
+
 /* A TAI that no AMF serves waits for one to register */
 static void test_amf_that_registers_later(void)
 {
@@ -298,7 +356,9 @@ int main(void)
     test_mb_upf_selection();
     test_amf_selection();
     test_amf_that_answers_late();
+    test_amf_that_is_needed_again();
     test_amf_that_registers_later();
+    test_leaving_amf_that_fails();
 
     printf("smf-mbs-select: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

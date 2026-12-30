@@ -1745,7 +1745,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 CASE(OGS_SBI_HTTP_METHOD_DELETE)
                     smf_namf_handle_mbs_broadcast_context_delete_response(
                             mbs_sess, mbs_amf, &sbi_message);
-                    smf_mbs_sess_amf_remove(mbs_sess, mbs_amf);
+                    smf_mbs_sess_amf_left(mbs_sess, mbs_amf);
                     break;
 
                 DEFAULT

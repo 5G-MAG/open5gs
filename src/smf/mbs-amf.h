@@ -54,6 +54,10 @@ bool smf_mbs_sess_keeps_context(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
  * gone */
 void smf_mbs_release_context_without_session(const ogs_sbi_message_t *message);
 
+/* The ContextRelease of an AMF was answered, or nobody will: \p amf is freed. If its TAIs are in the MBS service area again, an AMF is
+ * asked for a context for them. */
+void smf_mbs_sess_amf_left(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
+
 /* An AMF registered in the NRF: the sessions with a TAI that no AMF served ask again */
 void smf_mbs_amf_registered(void);
 

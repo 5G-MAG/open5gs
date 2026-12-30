@@ -370,6 +370,13 @@ static int give_contexts_of(const char *nf_instance_id, bool waits)
 
             if (!amf->nf_instance_id || strcmp(amf->nf_instance_id, nf_instance_id) != 0)
                 continue;
+            if (amf->leaving) {
+                /* no other AMF takes a context that is being released */
+                smf_mbs_sess_amf_remove(mbs_sess, amf);
+                if (!smf_mbs_sess_area_has_amfs(mbs_sess))
+                    held = dropped = true;
+                continue;
+            }
             held = true;
             if (waits && waits_for_amf_change(amf)) {
                 wait_for_amf_change(nf_instance_id);
@@ -466,6 +473,11 @@ void smf_mbs_amf_takeover_answered(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf,
 void smf_mbs_namf_request_timed_out(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
 {
     ogs_assert(mbs_sess);
+
+    if (amf && amf->leaving) {
+        smf_mbs_sess_amf_left(mbs_sess, amf);
+        return;
+    }
 
     if (amf && smf_mbs_amf_takeover_is_overtaken(amf))
         return;
