@@ -13126,7 +13126,7 @@ static smf_ue_t *reachability_area_test_ue(void)
  * TS 29.518 V19.8.0 clause 6.3.6.2.7: "MBS Service Area for a local MBS session"
  * Two parts of a location dependent session give the list with both areas and their Area Session IDs and no mbsServiceArea; a local
  * session gives its mbsServiceArea and no list; a session with no area gives neither. */
-static void test_the_reachability_request_gives_the_mbs_service_area(void)
+static void test_9291d67a1b94_ab6cd3bfadf4_the_reachability_request_gives_the_mbs_service_area(void)
 {
     ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
     smf_mbs_sess_create_result_e result;
@@ -14853,7 +14853,7 @@ int main(void)
     test_activation_reaches_only_the_deactivated_user_planes();
     test_join_with_qos_operations_is_answered_with_them();
     test_reachability_goes_to_the_amf_of_each_ue();
-    test_the_reachability_request_gives_the_mbs_service_area();
+    test_9291d67a1b94_ab6cd3bfadf4_the_reachability_request_gives_the_mbs_service_area();
     test_location_dependent_join_takes_the_part_of_the_ue();
     test_bcef8dcd9ec0_a_ue_outside_the_area_of_a_local_session_is_refused_the_join();
     test_6179cbcf8a36_the_join_of_a_location_dependent_session_subscribes_all_its_areas();
