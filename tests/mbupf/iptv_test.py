@@ -2,7 +2,7 @@
 which keeps the IP multicast groups the PFCP session has joined and replicates the downlink IP multicast traffic to the sessions
 that have joined.
 
-Cases of board 84: 311b5621f1d3 (card 533: the UPF replicates the downlink IP multicast traffic to each PDU session that has joined the
+Cases of board 84: d4f7ba6069ca (card 857: the downlink PDRs of different PFCP sessions that have the same IP multicast address overlap, and the UPF looks up the PDRs of the other sessions too, so that each session that joined gets a copy), 311b5621f1d3 (card 533: the UPF replicates the downlink IP multicast traffic to each PDU session that has joined the
 group and has a DL PDR for it), a2a3801342e1 (card 533: the UPF adds the PDU session to, and removes it from, the DL replication tree of
 an IP multicast flow) and 8098b1dcfaac (card 778: the report of the UPF has the multicast IP address and the source addresses of the flow).
 
@@ -289,7 +289,7 @@ def t_ipmc_the_association_response_has_the_iptv_feature():
 # TS 29.244 V19.6.0 clause 5.25: “an associated FAR containing the Apply Action IE with the IPMA (IP Multicast Accept) or the IPMD (IP Multicast Deny) flag set in order to request the UPF to accept or deny the UE requests to join the corresponding IP multicast group(s);”
 # TS 29.244 V19.6.0 clause 5.25: “The UPF shall add or remove the PDU session to/from the DL replication tree associated with an IP Multicast flow, when the UE request to join the IP Multicast flow is accepted or when the UE requests to leave the IP Multicast flow.”
 @test
-def t_ipmc_a_join_that_ipma_accepts_adds_the_session_to_the_tree_and_a_leave_removes_it():
+def t_d4f7ba6069ca_ipmc_a_join_that_ipma_accepts_adds_the_session_to_the_tree_and_a_leave_removes_it():
     a = Ue(0xb001, '127.0.0.41', 0x4101)
     b = Ue(0xb002, '127.0.0.42', 0x4201)
     try:
