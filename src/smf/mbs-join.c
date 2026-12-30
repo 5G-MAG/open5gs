@@ -158,8 +158,8 @@ ogs_time_t smf_mbs_join_start_time(const smf_mbs_sess_t *mbs_sess)
 }
 
 /* [Implementation-defined] Jaime (UPV): a join before the start time is accepted, with the start time, unless the operator limits
- * how long before: then one that comes earlier is rejected with the back-off timer that ends when it is accepted. TS 23.247
- * V19.3.0 clause 7.2.1.3 leaves the choice to the SMF. */
+ * how long before: then one that comes earlier is rejected with the back-off timer that ends when it is accepted, or
+ * with the longest one, after which the UE is rejected again. TS 23.247 V19.3.0 clause 7.2.1.3 leaves the choice to the SMF. */
 uint32_t smf_mbs_join_back_off(const smf_mbs_sess_t *mbs_sess)
 {
     ogs_time_t start = smf_mbs_join_start_time(mbs_sess), wait = 0;

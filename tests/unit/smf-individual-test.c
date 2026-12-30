@@ -2809,13 +2809,13 @@ static void test_join_before_the_start_time(void)
     /* MBS decision 010 with the MBS start time (MTI 01), 2099-12-31 21:59:58 UTC, each octet with its first digit in bits 1 to 4 */
     static const uint8_t with_start_time[] = {
         0x02, 0x02, 0x06, 0x00, 0xab, 0xcd, 0x00, 0xf1, 0x10, 0x99, 0x21, 0x13, 0x12, 0x95, 0x85 };
-    /* MBS decision 011 with the cause 011 and the MBS back-off timer (MTI 10): 6 times 10 minutes, 31 times 1 minute and 8 times
-     * 320 hours of TS 24.008 V19.5.0 clause 10.5.7.4a */
+    /* MBS decision 011 with the cause 011 and the MBS back-off timer (MTI 10): 6 times 10 minutes, 31 times 1 minute and 31 times
+     * 10 hours, the most for this timer, of TS 24.008 V19.5.0 clause 10.5.7.4a */
     static const uint8_t with_back_off[] = { 0x63, 0x04, 0x06, 0x00, 0xab, 0xcd, 0x00, 0xf1, 0x10 };
     static const struct {
         int seconds;
         uint8_t timer;
-    } back_offs[] = { { 3600, 0x06 }, { 1860, 0xbf }, { 8 * 320 * 3600 - 100, 0xc8 }, { 900, 0x9e }, { 60, 0x7e } };
+    } back_offs[] = { { 3600, 0x06 }, { 1860, 0xbf }, { 8 * 320 * 3600 - 100, 0x5f }, { 900, 0x9e }, { 60, 0x7e } };
     smf_sess_t *sess = pdu_session(1);
     smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
     n1_content_t n1;

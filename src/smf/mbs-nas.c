@@ -575,7 +575,8 @@ static uint8_t *put_timer(uint8_t *p, uint8_t *octet_5, const smf_mbs_nas_sessio
 }
 
 /* TS 24.501 V19.8.0 clause 9.11.4.31: “The MBS back-off timer is coded as octet 3 described in clause 10.5.7.4a in 3GPP TS 24.008 [12].”
- * The least value that is not under seconds; the greatest one when it does not fit. */
+ * The least value that is not under seconds; the greatest one, 310 hours, when it does not fit. The multiples of 320 hours are not for
+ * this timer: TS 24.008 V19.5.0 clause 10.5.7.4: “This timer value unit is only applicable to the T3312 extended value IE, the T3412 extended value IE (see 3GPP TS 24.301 [120]) and the T3512 value IE (see 3GPP TS 24.501 [167]).” */
 static uint8_t gprs_timer_3_of(uint32_t seconds)
 {
     static const struct {
@@ -588,14 +589,13 @@ static uint8_t gprs_timer_3_of(uint32_t seconds)
         { OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_10_MM, 10 * 60 },
         { OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_1_HH, 3600 },
         { OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_10_HH, 10 * 3600 },
-        { OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_320_HH, 320 * 3600 },
     };
     int i;
 
     for (i = 0; i < OGS_ARRAY_SIZE(units); i++)
         if (seconds <= 31 * units[i].seconds)
             return (uint8_t)(units[i].unit << 5 | (seconds + units[i].seconds - 1) / units[i].seconds);
-    return OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_320_HH << 5 | 31;
+    return OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_10_HH << 5 | 31;
 }
 
 static bool put_key_octets(uint8_t *p, const char *base64, int len)
