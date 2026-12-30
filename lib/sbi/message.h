@@ -160,6 +160,7 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_AM_POLICY_NOTIFY      "am-policy-notify"
 #define OGS_SBI_RESOURCE_NAME_DEREG_NOTIFY          "dereg-notify"
 #define OGS_SBI_RESOURCE_NAME_N1_MESSAGE_NOTIFY     "n1-message-notify"
+#define OGS_SBI_RESOURCE_NAME_DETERMINE_LOCATION    "determine-location"
 #define OGS_SBI_RESOURCE_NAME_SDMSUBSCRIPTION_NOTIFY \
                                             "sdmsubscription-notify"
 
@@ -913,6 +914,7 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_n1_n2_msg_txfr_failure_notification_t
         *N1N2MsgTxfrFailureNotification;
     OpenAPI_n1_message_notification_t *N1MessageNotification;
+    OpenAPI_input_data_t *InputData;    /* Nlmf_Location DetermineLocation request (subset, see model/input_data.h) */
     OpenAPI_sm_context_status_notification_t *SmContextStatusNotification;
     OpenAPI_policy_association_request_t *PolicyAssociationRequest;
     OpenAPI_policy_association_t *PolicyAssociation;

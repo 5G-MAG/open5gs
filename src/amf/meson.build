@@ -40,6 +40,8 @@ libamf_sources = files('''
     nnssf-build.c
     nnssf-handler.c
 
+    nlmf-build.c
+
     nnrf-build.c
     nnrf-handler.c
 

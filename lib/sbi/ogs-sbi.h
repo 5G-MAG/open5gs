@@ -77,6 +77,7 @@
 #include "model/n1_n2_message_transfer_rsp_data.h"
 #include "model/n1_n2_msg_txfr_failure_notification.h"
 #include "model/n1_message_notification.h"
+#include "model/input_data.h"
 #include "model/slice_info_for_registration.h"
 #include "model/default_notification_subscription.h"
 #include "model/sm_context_status_notification.h"

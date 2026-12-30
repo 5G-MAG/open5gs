@@ -199,6 +199,8 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
                 message->N1N2MsgTxfrFailureNotification);
     if (message->N1MessageNotification)
         OpenAPI_n1_message_notification_free(message->N1MessageNotification);
+    if (message->InputData)
+        OpenAPI_input_data_free(message->InputData);
     if (message->SmContextStatusNotification)
         OpenAPI_sm_context_status_notification_free(
                 message->SmContextStatusNotification);
@@ -2674,6 +2676,9 @@ static char *build_json(ogs_sbi_message_t *message)
     } else if (message->N1MessageNotification) {
         item = OpenAPI_n1_message_notification_convertToJSON(
                 message->N1MessageNotification);
+        ogs_assert(item);
+    } else if (message->InputData) {
+        item = OpenAPI_input_data_convertToJSON(message->InputData);
         ogs_assert(item);
     } else if (message->N1N2MsgTxfrFailureNotification) {
         item = OpenAPI_n1_n2_msg_txfr_failure_notification_convertToJSON(

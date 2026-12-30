@@ -22,6 +22,7 @@ libsbi_openapi_sources = files('''
     external/cJSON.c
 
     model/_application_data_influence_data_subs_to_notify_post_request_inner.c
+    model/additional_ue_info.c
     model/charging_data_request.c
     model/charging_data_response.c
     model/charging_notification_type.c
@@ -32,9 +33,11 @@ libsbi_openapi_sources = files('''
     model/failure_handling.c
     model/final_unit_indication.c
     model/granted_unit.c
+    model/input_data.c
     model/invocation_result.c
     model/mbs_container_information.c
     model/mbs_session_charging_information.c
+    model/mbsr_info.c
     model/multiple_unit_information.c
     model/multiple_unit_usage.c
     model/nf_identification.c
