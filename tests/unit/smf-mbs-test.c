@@ -3532,7 +3532,7 @@ static void check_n2_transfer_request(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap
     ogs_sbi_request_free(request);
 }
 
-static void test_multicast_n2_message_transfer(void)
+static void test_multicast_n2_message_transfer_2003611b52ba(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
     smf_namf_n2_transfer_param_t param;
@@ -9478,7 +9478,7 @@ static void check_update_fars(smf_mbs_sess_t *mbs_sess, uint16_t apply_action, b
 }
 
 /* TS 29.244 V19.6.0 clause 5.34.2.4: the MB-UPF triggers the deactivation and the activation of a multicast MBS session */
-static void test_e0c55ae6718d_b4ff5c354855_d70427c7b098_mb_upf_triggers_activity(void)
+static void test_e0c55ae6718d_b4ff5c354855_d70427c7b098_977a3f3a5188_mb_upf_triggers_activity(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     ogs_pfcp_message_t *msg;
@@ -12874,7 +12874,7 @@ static void test_887a8e12778a_9483760113d7_n19mb_dl_tunnel_info(void)
  * be returned in the response”
  * TS 29.532 V19.3.0 clause 6.2.6.2.5: “This IE shall be set by an SMF.”
  * TS 29.532 V19.3.0 clause 6.2.3.2.4.2.2: “UNKNOWN_MBS_SESSION, if the indicated MBS session is not found in the MB-SMF.” */
-static void test_context_update_of_an_smf(void)
+static void test_context_update_of_an_smf_c797e13a9a41_af2ac8ce83cb(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
     smf_mbs_sess_t *broadcast = make_session(NULL, area_1_text);
@@ -15795,7 +15795,7 @@ static void test_68f01e07cedf_join_of_ten_multicast_qos_flows_gives_ten_qos_flow
  * QFI of their multicast flow, each with a QER that is new in the request and has the QFI of the associated flow, and not the QER of the default
  * QoS flow; the dissociation removes the QERs with the PDRs, and no QER is left. A multicast flow that has no associated flow of the PDU session
  * (one that is to be deleted) keeps the QER of the default QoS flow. */
-static void test_68f01e07cedf_individual_delivery_goes_over_the_associated_qos_flows(void)
+static void test_68f01e07cedf_1c75a2cc7faf_individual_delivery_goes_over_the_associated_qos_flows(void)
 {
     indiv_fixture_t f;
     ogs_pfcp_message_t *msg;
@@ -16149,7 +16149,7 @@ static void cons_standin_gone(smf_mbs_sess_t *mbs_sess, smf_mbs_ctx_cons_t *cons
  * TS 29.532 V19.3.0 clause 5.3.2.9.2: “Immediate Report Indication, to request to receive an immediate report in the response with the current event status;”
  * TS 29.532 V19.3.0 clause 5.3.2.9.2: “NOTE: No immediate report is generated for the MULT_TRANS_ADD_CHANGE event type.”
  */
-static void test_63102ad191b8_4725268ba168_e43612bbc0a6_context_status_consumer_request(void)
+static void test_63102ad191b8_4725268ba168_e43612bbc0a6_e503984974e4_context_status_consumer_request(void)
 {
     static const char *const names[6] = { "QOS_INFO", "STATUS_INFO", "SERVICE_AREA_INFO", "SESSION_RELEASE", "SECURITY_INFO",
         "MULT_TRANS_ADD_CHANGE" };
@@ -18848,6 +18848,57 @@ static void test_activity_status_is_taken_with_the_update(void)
     OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation__remove, "/activityStatus", NULL, NULL));
     CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
     CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE && n2_transfer_sent.count == 0);
+
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* TS 23.247 V19.3.0 clause 4.3: "NOTE 5: The AF could not be aware, and the NEF will not be aware, whether a session is in created or established state. An AF may therefore update the session state to request the activation of a session prior to the establishment of the session, and this will determine that the session is subsequently established in Active state when the first UE joins, but will not trigger the Multicast Session Activation state transition."
+ * A multicast MBS session that the AF made inactive, and that no NG-RAN node holds yet (no UE has joined: no shared delivery is
+ * established), is activated by the AF's Update: the MB-SMF takes the status and the MB-UPF is to forward, but no AMF holds a shared
+ * delivery of the session, so the N2 message transfer of the activation (the one that goes to the AMF of each NG-RAN node that has a
+ * shared tunnel) has no AMF to go to; the shared delivery that the first join establishes then tells the NG-RAN that the MBS session
+ * status is activated. */
+static void test_b6952ea293b7_an_activation_before_the_establishment_is_taken_and_starts_no_activation(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    OpenAPI_list_t *items;
+    NGAP_MBS_DistributionSetupResponseTransfer_t transfer;
+    ogs_pkbuf_t *pkbuf;
+    const char *ids[4];
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(smf_mbs_sess_forwarding_stopped(mbs_sess));
+    memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
+
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"ACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE);
+    CHECK(!smf_mbs_sess_forwarding_stopped(mbs_sess));
+    CHECK(smf_mbs_sess_shared_amf_instances(mbs_sess, ids, 4) == 0);
+
+    /* the establishment that the first join makes: the NG-RAN is told that the session is activated */
+    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->ll_ssm.dest_ip_addr.addr = htonl(0xe8010203);
+    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->ll_ssm.src_ip_addr.addr = htonl(0x0a000001);
+    mbs_sess->c_teid = 0x01020304;
+    pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess, false);
+    CHECK(pkbuf != NULL);
+    if (pkbuf) {
+        memset(&transfer, 0, sizeof(transfer));
+        CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer, sizeof(transfer), pkbuf) == OGS_OK);
+        CHECK(transfer.mBSSessionStatus == NGAP_MBSSessionStatus_activated);
+        ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer);
+        ogs_pkbuf_free(pkbuf);
+    }
 
     mbs_sess->pfcp_node = NULL;
     smf_mbs_sess_release(mbs_sess);
@@ -23507,10 +23558,11 @@ int main(void)
     test_a0bc91b02cfd_the_distribution_setup_response_gives_the_areas_of_the_session();
     test_8709cf60f862_the_tai_mbs_support_list_names_the_areas_that_concern_the_node();
     test_context_update_answer_keeps_a_c_teid_of_32_bits();
-    test_multicast_n2_message_transfer();
+    test_multicast_n2_message_transfer_2003611b52ba();
     test_multicast_qos_update_transfer();
     test_multicast_area_update_goes_to_the_amfs();
     test_activity_status_is_taken_with_the_update();
+    test_b6952ea293b7_an_activation_before_the_establishment_is_taken_and_starts_no_activation();
     test_multicast_session_created_without_activity_status_is_active();
     test_refused_apply_action_is_sent_once_more();
     test_56602d05ecdf_multicast_area_update_goes_to_the_joined_ues();
@@ -23563,7 +23615,7 @@ int main(void)
     test_multicast_transport_information_answer();
     test_node_report_several_peers();
     test_session_report_request();
-    test_e0c55ae6718d_b4ff5c354855_d70427c7b098_mb_upf_triggers_activity();
+    test_e0c55ae6718d_b4ff5c354855_d70427c7b098_977a3f3a5188_mb_upf_triggers_activity();
     test_80ca162fb2a4_deactivation_deletes_the_dl_fteids_and_activation_provisions_them();
     test_1ffc61b9c88a_release_of_an_active_multicast_session_deactivates_at_the_ng_ran();
     test_mbs_charging_urr();
@@ -23617,7 +23669,7 @@ int main(void)
     test_df27c6473dce_ssm_in_the_establishment_accept();
     test_9d8f23fb427f_dcc56021706f_shared_ngu_tunnel_of_a_multicast_session();
     test_887a8e12778a_9483760113d7_n19mb_dl_tunnel_info();
-    test_context_update_of_an_smf();
+    test_context_update_of_an_smf_c797e13a9a41_af2ac8ce83cb();
     test_5b33422679a1_84b291b0a884_6e1445252a30_mbs_support_indicator_of_the_ng_ran_node();
     test_68fc22bc7fa2_1617617a6933_individual_delivery_is_wanted();
     test_255793ecbbc2_120d176645b5_43cca8cd2b03_5946d30eb2be_f0278233e0ab_4228e301d6ec_8b2af9c280ed_7df39193af36_64473f3123d4_association_request_of_the_pdu_session();
@@ -23647,7 +23699,7 @@ int main(void)
     test_bbbfa311fd5b_removal_deletes_the_qos_flows_dedicated_for_multicast();
     test_e182193d3f4c_removal_without_flows_tells_the_ng_ran();
     test_68f01e07cedf_join_of_ten_multicast_qos_flows_gives_ten_qos_flows();
-    test_68f01e07cedf_individual_delivery_goes_over_the_associated_qos_flows();
+    test_68f01e07cedf_1c75a2cc7faf_individual_delivery_goes_over_the_associated_qos_flows();
     test_68f01e07cedf_rejected_qos_flow_is_released();
     test_519b09994dbd_qos_update_modifies_adds_and_deletes_the_flows_dedicated_for_multicast();
     test_f07d66fffa68_service_request_leaves_out_the_flows_of_an_inactive_session();
@@ -23661,7 +23713,7 @@ int main(void)
     test_68f01e07cedf_request_with_mbs_container_and_qos_flow_descriptions_gets_flows();
     test_2b8bb8e78116_9f46c7937fa8_mbs_security_nas_container();
     test_2db829da5396_mbs_start_time();
-    test_63102ad191b8_4725268ba168_e43612bbc0a6_context_status_consumer_request();
+    test_63102ad191b8_4725268ba168_e43612bbc0a6_e503984974e4_context_status_consumer_request();
     test_2c022db50f66_context_status_consumer_stand_in();
     test_536a3e39e1aa_the_last_unsubscribing_smf_stops_the_forwarding();
     test_6bb0b66db309_context_status_consumer_join();

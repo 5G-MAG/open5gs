@@ -653,7 +653,7 @@ static void test_f87e51c7b376_the_patch_of_an_individual_subscription_has_no_que
  * subscription (the notification URI, the correlation id and the expiry time here) and the 200 returns the updated one; a body that
  * is not an array, an item without path and op, and a change of the MBS session id (which the subscription is about) are refused.
  */
-static void test_fa728761c90c_the_patch_body_is_the_array_of_patch_items_for_the_context_status_subscription(void)
+static void test_fa728761c90c_28df517a528b_the_patch_body_is_the_array_of_patch_items_for_the_context_status_subscription(void)
 {
     smf_mbs_sess_t *mbs_sess = new_multicast_session();
     smf_mbs_ctx_subsc_t *subsc;
@@ -947,7 +947,7 @@ static void test_0b655c07d09b_the_reporting_mode_says_whether_the_event_is_repor
  * The immediate report indication of an event, when true, has the MB-SMF return the current status of the event in the response
  * to the subscription (the reportList); with false, or with none, the response has no report.
  */
-static void test_ca1e800a1d4e_the_immediate_report_indication_asks_for_the_current_status_in_the_response(void)
+static void test_ca1e800a1d4e_a0778141bf86_the_immediate_report_indication_asks_for_the_current_status_in_the_response(void)
 {
     smf_mbs_sess_t *mbs_sess = new_multicast_session();
     cJSON *json, *report;
@@ -1167,7 +1167,7 @@ static bool only_conditional_member(cJSON *report, const char *only)
  * ContextStatusNotifyReqData with the report of the event (and the correlation id of the subscription): one POST for the event, to
  * the URI that the subscription gave and not to another one.
  */
-static void test_08c7177705c8_the_context_status_notify_is_a_post_to_the_notification_uri_of_the_subscription(void)
+static void test_08c7177705c8_cc9bf5e1c498_the_context_status_notify_is_a_post_to_the_notification_uri_of_the_subscription(void)
 {
     smf_mbs_sess_t *mbs_sess = new_multicast_session();
     smf_mbs_ctx_subsc_t *subsc;
@@ -1611,19 +1611,19 @@ int main(void)
     test_d4296bad0039_the_post_needs_the_context_status_subscribe_req_data_with_its_subscription();
     test_ed9321938869_the_post_creates_an_individual_subscription_for_the_context_of_a_multicast_session();
     test_f87e51c7b376_the_patch_of_an_individual_subscription_has_no_query_parameter();
-    test_fa728761c90c_the_patch_body_is_the_array_of_patch_items_for_the_context_status_subscription();
+    test_fa728761c90c_28df517a528b_the_patch_body_is_the_array_of_patch_items_for_the_context_status_subscription();
     test_97864c910c69_1a9e66bf8b62_c921d119766f_2c2800c289c7_the_mandatory_members_of_the_subscription();
     test_b890c759de98_the_notify_correlation_id_is_in_the_subscription_and_in_the_notifications();
     test_f8bf852d22f8_the_expiry_time_ends_the_notifications_of_the_subscription();
     test_1df4f676d7c2_the_event_type_of_a_context_status_event_is_mandatory();
     test_0b655c07d09b_the_reporting_mode_says_whether_the_event_is_reported_continuously_or_one_time_only();
-    test_ca1e800a1d4e_the_immediate_report_indication_asks_for_the_current_status_in_the_response();
+    test_ca1e800a1d4e_a0778141bf86_the_immediate_report_indication_asks_for_the_current_status_in_the_response();
     test_1d8ea0f22967_e86753e594cd_9d5e04bdd158_the_subscribe_response_has_the_subscription_the_reports_and_the_context();
     test_3f0eba81abc4_the_any_ue_indication_is_that_of_the_session();
     test_c044e084ef9f_the_start_time_is_that_of_the_multicast_session();
     test_26ae3332b627_the_mbs_service_area_is_present_for_a_local_mbs_session();
     test_91e045ce7a52_the_service_area_info_list_has_an_entry_for_each_area_of_a_location_dependent_session();
-    test_08c7177705c8_the_context_status_notify_is_a_post_to_the_notification_uri_of_the_subscription();
+    test_08c7177705c8_cc9bf5e1c498_the_context_status_notify_is_a_post_to_the_notification_uri_of_the_subscription();
     test_77fc2a01d076_d9d0741ff5fd_each_report_has_its_event_type_and_the_time_in_utc_of_the_event();
     test_7901a6a17957_b7f064e3aeb5_8e772d35eb1a_53d5695b44de_f63608cf0d44_the_qos_info_lists_the_flows_to_add_modify_and_release();
     test_cb47efd53734_the_report_of_a_status_info_event_has_the_status_info();

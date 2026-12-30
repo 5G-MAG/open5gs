@@ -416,7 +416,7 @@ static void test_2eace716cebd_661113dd9a63_the_subscribe_refusals_and_the_collec
  * that event, while a continuous subscription of it is notified; the response also holds the C-TEID and the multicast source of
  * the MB-UPF when the session has them, and the expiry time that is returned is the one of the request or an earlier one.
  */
-static void test_252ca921d000_f35a9b4b3bd1_a15c946635dc_a_one_time_subscription_with_an_immediate_report_is_not_notified_again(void)
+static void test_252ca921d000_f35a9b4b3bd1_a15c946635dc_584179b2c3d0_f6ddbf8950a6_a_one_time_subscription_with_an_immediate_report_is_not_notified_again(void)
 {
     smf_mbs_sess_t *mbs_sess = new_multicast_session();
     smf_mbs_ctx_subsc_t *once, *always;
@@ -468,7 +468,7 @@ static void test_252ca921d000_f35a9b4b3bd1_a15c946635dc_a_one_time_subscription_
  * The PATCH of an individual subscription modifies it: 200 OK with the updated ContextStatusSubscription; the MBS session ID
  * is not modifiable.
  */
-static void test_5dd1b2a32923_1635abaae8b0_7de797d30c62_bb93fcbba261_a_patch_of_the_subscription_answers_200_with_the_updated_subscription(void)
+static void test_5dd1b2a32923_1635abaae8b0_7de797d30c62_bb93fcbba261_28df517a528b_a_patch_of_the_subscription_answers_200_with_the_updated_subscription(void)
 {
     smf_mbs_sess_t *mbs_sess = new_multicast_session();
     smf_mbs_ctx_subsc_t *subsc;
@@ -579,8 +579,8 @@ int main(void)
 
     test_19ed7e78d24f_2534804cf62e_1f7b5c672ae2_574980276ffe_post_creates_a_subscription_and_answers_201_with_its_location_and_representation();
     test_2eace716cebd_661113dd9a63_the_subscribe_refusals_and_the_collection_have_the_documented_form();
-    test_252ca921d000_f35a9b4b3bd1_a15c946635dc_a_one_time_subscription_with_an_immediate_report_is_not_notified_again();
-    test_5dd1b2a32923_1635abaae8b0_7de797d30c62_bb93fcbba261_a_patch_of_the_subscription_answers_200_with_the_updated_subscription();
+    test_252ca921d000_f35a9b4b3bd1_a15c946635dc_584179b2c3d0_f6ddbf8950a6_a_one_time_subscription_with_an_immediate_report_is_not_notified_again();
+    test_5dd1b2a32923_1635abaae8b0_7de797d30c62_bb93fcbba261_28df517a528b_a_patch_of_the_subscription_answers_200_with_the_updated_subscription();
     test_761b4ac5f0b6_a_delete_of_the_subscription_answers_204_and_ends_it();
     test_51bc6c2cf70b_the_resource_uri_structure_has_the_context_subscriptions_besides_the_others();
 

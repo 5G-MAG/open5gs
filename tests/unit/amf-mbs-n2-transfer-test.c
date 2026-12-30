@@ -346,7 +346,7 @@ static void test_fbd4116fba2f_3bf53004b2f1_n2_message_transfer_of_an_unknown_ses
  * TS 29.518 V19.8.0 clause 5.7.2.2: “MBS Session ID (i.e. TMGI, or TMGI and NID for an MBS session in an SNPN);”
  * TS 29.571 V19.8.0 clause 5.9.4.1: “Network Identity used together with the TMGI to identify an MBS session in an SNPN”
  */
-static void test_0489ebda6ff7_the_n2_message_transfer_goes_to_the_nodes_of_the_session_of_its_nid(void)
+static void test_0489ebda6ff7_2003611b52ba_the_n2_message_transfer_goes_to_the_nodes_of_the_session_of_its_nid(void)
 {
     ogs_tmgi_t t1 = make_tmgi("000001");
     amf_gnb_t *a = make_gnb(0x100), *b = make_gnb(0x200);
@@ -437,7 +437,7 @@ int main(void)
     }
 
     test_fbd4116fba2f_3bf53004b2f1_n2_message_transfer_of_an_unknown_session();
-    test_0489ebda6ff7_the_n2_message_transfer_goes_to_the_nodes_of_the_session_of_its_nid();
+    test_0489ebda6ff7_2003611b52ba_the_n2_message_transfer_goes_to_the_nodes_of_the_session_of_its_nid();
 
     amf_context_final();
     ogs_sbi_context_final();
