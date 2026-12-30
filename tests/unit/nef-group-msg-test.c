@@ -328,7 +328,7 @@ static void test_area_without_mbs(void)
     answer_from(next_request(), MBSF_ID, 201, "{}", MBSF_SERVICE);
     r = next_request();
     CHECK(has(r, "/mbsDisSessInfos/1/tgtServAreas",
-            "{'taiList':[" TAI("000003") "],'intendedServAreaList':['gxwTHX/hDQAAgA==']}"));
+            "{'taiList':[" TAI("000003") "],'intendedServAreaList':['gxwTHT/hDQAAgA==']}"));
     answer(r, 403, NULL, NULL);
     expect_deletion(MBSF_SERVICE);
     CHECK(status_of(s) == 403);

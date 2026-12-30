@@ -265,7 +265,7 @@ static void test_place(void)
 /*
  * TS 23.247 V19.3.0 clause 6.21: “The NR NTN Intended Service Area is used in NG-RAN to further restrict the MBS service area denoted by TAIs and/or cell IDs as defined in TS 38.300 [9].”
  *
- * The expected values are the areaCoordinates of TS 38.331 clause 6.3.1 in the unaligned PER.
+ * The expected values are the areaCoordinates of TS 38.331 clause 6.3.1 in the unaligned PER, with the points that another encoder of the LPP gives.
  */
 static void test_intended_service_area(void)
 {
@@ -276,19 +276,19 @@ static void test_intended_service_area(void)
     } cases[] = {
         { "'serviceType':'BROADCAST'", "{'shape':'POLYGON','pointList':[" POINT("39.47", "-0.35") ","
             POINT("39.47", "-0.33") "," POINT("39.49", "-0.34") "," POINT("39.485", "-0.345") "]}",
-            "[" TAI("000003") "]", "['DInBFLf+AkHBFLf+H2HBTvf+ENHBQGf+CYgA']" },
+            "[" TAI("000003") "]", "['DInBFLP+AkHBFLP+H2HBTvP+ENHBQGP+CYgA']" },
         { "'serviceType':'BROADCAST'", SHAPE("POINT", POINT("39.48", "-0.34")),
-            "[" TAI("000003") "]", "['gxwTHX/hDQAAgA==']" },
+            "[" TAI("000003") "]", "['gxwTHT/hDQAAgA==']" },
         /* 120 m: 3 steps of 50 m */
         { "'serviceType':'BROADCAST'", SHAPE("POINT_UNCERTAINTY_CIRCLE", POINT("39.48", "-0.34") ",'uncertainty':120"),
-            "[" TAI("000003") "]", "['gxwTHX/hDQABgA==']" },
+            "[" TAI("000003") "]", "['gxwTHT/hDQABgA==']" },
         { "'serviceType':'BROADCAST'", SHAPE("ELLIPSOID_ARC", POINT("39.48", "-0.34") ",'innerRadius':300,"
                 "'uncertaintyRadius':100,'offsetAngle':0,'includedAngle':90,'confidence':90"),
-            "[" TAI("000003") "]", "['gxwTHX/hDQAEAA==']" },
+            "[" TAI("000003") "]", "['gxwTHT/hDQAEAA==']" },
         /* the south and the east, and two areas */
         { "'serviceType':'BROADCAST'", SHAPE("POINT_UNCERTAINTY_CIRCLE", POINT("-33.9", "18.4") ",'uncertainty':200") ","
             SHAPE("POINT", POINT("39.48", "-0.34")),
-            "[" TAI("000003") "," TAI("000004") "]", "['g1gbToaKzwACAA==','gxwTHX/hDQAAgA==']" },
+            "[" TAI("000003") "," TAI("000004") "]", "['g1gbTsaKzwACAA==','gxwTHT/hDQAAgA==']" },
         /* only a broadcast session that does not depend on the location is over NR NTN */
         { "'serviceType':'MULTICAST'", SHAPE("POINT", POINT("39.48", "-0.34")), "[" TAI("000003") "]", NULL },
         { "'serviceType':'BROADCAST','locationDependent':true", SHAPE("POINT", POINT("39.48", "-0.34")),
@@ -325,7 +325,7 @@ static void test_intended_service_area(void)
             SHAPE("POINT_UNCERTAINTY_CIRCLE", POINT("39.48", "-0.34") ",'uncertainty':120") "]}}]");
     r = next_request();
     CHECK(has(r, "", "[{'op':'replace','path':'/mbsServiceArea','value':{'taiList':[" TAI("000003") "],"
-            "'intendedServAreaList':['gxwTHX/hDQABgA==']}}]"));
+            "'intendedServAreaList':['gxwTHT/hDQABgA==']}}]"));
     answer(r, 204, NULL, NULL);
     CHECK(status_of(s) == 204);
 }

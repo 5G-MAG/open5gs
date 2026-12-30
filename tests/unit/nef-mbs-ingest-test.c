@@ -354,7 +354,7 @@ static void test_ingest_session_with_errors(void)
             "{'lat':39.48,'lon':-0.34}}]}}}}", id_of(service)));
     r = next_request();
     CHECK(has(r, "/mbsDisSessInfos/a/tgtServAreas",
-            "{'taiList':[" TAI("000003") "],'intendedServAreaList':['gxwTHX/hDQAAgA==']}"));
+            "{'taiList':[" TAI("000003") "],'intendedServAreaList':['gxwTHT/hDQAAgA==']}"));
     CHECK(has(r, "/mbsDisSessInfos/b/tgtServAreas", "{'taiList':[" TAI("000004") "]}"));
     CHECK(has(r, "/mbsDisSessInfos/c/tgtServAreas", "{'taiList':[" TAI("000003") "]}"));
     answer(r, 403, NULL, NULL);

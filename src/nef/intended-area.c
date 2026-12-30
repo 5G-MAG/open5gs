@@ -111,7 +111,9 @@ static void put_octet_string(bit_string_t *s, const bit_string_t *content)
 }
 
 /*
- * TS 23.032 V19.0.0 clause 6.1: “The latitude is coded with 24 bits: 1 bit of sign and a number between 0 and 223-1 coded in binary on 23 bits.” (2^23-1), and the longitude is in 2's complement: 90 and 180 degrees are 2^23.
+ * TS 23.032 V19.0.0 clause 6.1: “The latitude is coded with 24 bits: 1 bit of sign and a number between 0 and 223-1 coded in binary on 23 bits.” (2^23-1). 90 degrees, and the 180 of the longitude, are 2^23.
+ * TS 37.355 V19.3.0 clause 6.4.1: “degreesLongitude INTEGER (-8388608..8388607) -- 24 bit field”
+ * The PER writes the difference with the lower bound of an INTEGER, that is, not in 2's complement.
  */
 static void put_ellipsoid_point(bit_string_t *s, const cJSON *point)
 {
@@ -122,7 +124,7 @@ static void put_ellipsoid_point(bit_string_t *s, const cJSON *point)
 
     put_bits(s, lat < 0, 1);
     put_bits(s, n, 23);
-    put_bits(s, (uint32_t)(int32_t)e & 0xffffff, 24);
+    put_bits(s, (int32_t)e + SCALE, 24);
 }
 
 static double number(const cJSON *json, const char *name)
