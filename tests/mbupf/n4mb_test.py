@@ -464,6 +464,15 @@ def t_U02_6_nid_is_stored():
     assert r and cause(r) == CAUSE_MANDATORY_INCORRECT, 'short NID: cause %s' % (cause(r) if r else None)
 
 
+# TS 29.244 V19.6.0 clause 5.2.1: “Each PDR shall contain a PDI, i.e. one or more match fields against which incoming packets are matched, and may be associated to the following rules providing the set of instructions to apply to packets matching the PDI:”
+@test
+def t_91e69ff106ee_pdr_without_pdi():
+    r = U.establish(replace_ie(good(cp_seid=0x4011), T_CREATE_PDR, pdr(drop=(T_PDI,))))
+    assert r and cause(r) == CAUSE_MANDATORY_MISSING, 'cause %s' % (cause(r) if r else None)
+    assert offending(r) == T_PDI, 'offending IE %s' % offending(r)
+    accepted_and_deleted(U.establish(good(cp_seid=0x4012)), 'after the rejection')
+
+
 @test
 def t_U03_2_pdr_without_precedence():
     r = U.establish(replace_ie(good(cp_seid=0x4001), T_CREATE_PDR, pdr(drop=(T_PRECEDENCE,))))
@@ -714,7 +723,7 @@ def t_U09_5_created_pdr_only_for_a_local_f_teid_the_upf_was_asked_to_allocate():
 
 
 @test
-def t_3851ef7132f9_4752309b4759_U10_8_ingress_tunnel_in_the_pdr():
+def t_3851ef7132f9_4752309b4759_9703dbb7b969_U10_8_ingress_tunnel_in_the_pdr():
     r = U.establish(pdr_request(0x8001, pdr(pdr_id=1, pdi_extra=(lit_choose(),))))
     s = accepted(r, 'Local Ingress Tunnel in the PDI')
     created = all_ies(r, T_CREATED_PDR)
@@ -3664,7 +3673,7 @@ PKT = 36        # the IP packet that ip_packet() sends: 20 octets of IP header, 
 
 
 @test
-def t_fb7182c86100_4cd1f2cb3b25_mbsch_is_advertised_and_the_volume_of_mbs_data_is_reported():
+def t_fb7182c86100_4cd1f2cb3b25_ade0c806470b_mbsch_is_advertised_and_the_volume_of_mbs_data_is_reported():
     """TS 29.244 cl. 5.34.2.5: "The MB-UPF shall set the MBSCH feature flag in the UP Function Features IE ... if it supports MBS charging"; "Only volume-based
     measurement shall be used"; "The measured volume corresponds to the volume of MBS data received from the AF or MBSTF that is transmitted downstreams towards
     at least one NG-RAN or UPF"; cl. 5.2.2.3.1: UR-SEQN "set to "0" for the first Usage Report and incremented"; "At the PFCP session termination, the UP function

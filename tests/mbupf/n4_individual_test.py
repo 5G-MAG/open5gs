@@ -617,7 +617,7 @@ def t_0791f538ab9b_1a50608a5ece_N19mb_multicast_group_is_joined_and_the_data_rep
 # TS 29.244 V19.6.0 clause 5.34.3.2: “upon receipt of such a request, the UPF shall send an IGMP JOIN request to join the multicast tree to receive the MBS session data from the new MB-UPF and it shall leave delivery from the previous multicast address that was in use for the MBS session.”
 # TS 29.244 V19.6.0 clause 5.34.3.2: “The UPF shall set the indication "JMTI"(Joined N19mb Multicast Tree Indication) in the MBSN4Resp-Flags IE in the PFCP Session Modification Response to indicate that the UPF has joined the multicast tree from MB-UPF.”
 @test
-def t_N19mb_multicast_address_changes_after_an_mb_upf_failure():
+def t_26f994ef16b7_N19mb_multicast_address_changes_after_an_mb_upf_failure():
     m = mbs(21)
     old, new = '239.77.0.2', '239.77.0.3'
     p1, = peers('127.0.0.41')
