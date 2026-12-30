@@ -173,7 +173,7 @@ def drain(peer):
 # TS 29.244 V19.6.0 clause 5.34.3.2: “an NN19DT (New N19mb Downlink Tunnel) indication in the MBSN4Resp-Flags IE indicating if the N19mb DL F-TEID has been newly allocated by the UPF”
 # TS 29.244 V19.6.0 table 7.5.3.1-5: “The UPF need not include Created PDR or Created Traffic Endpoint to return the newly allocated N19mb DL TEID.”
 @test
-def t_N19mb_tunnel_allocated_for_the_first_pfcp_session_and_reported():
+def t_482e06ba898d_8dc75bcb4f43_N19mb_tunnel_allocated_for_the_first_pfcp_session_and_reported():
     m = mbs(1)
     r = H.U.establish(smf_request(0xa001, dl_pdr(1, m), fwd_far(1, '127.0.0.41', 0x1111), ctrl(m)))
     s = H.accepted(r, 'the PFCP session associated with the MBS session')
@@ -195,7 +195,7 @@ def t_N19mb_tunnel_allocated_for_the_first_pfcp_session_and_reported():
 # TS 29.244 V19.6.0 clause 5.34.3.2: “the UPF shall allocate the same N19mb DL Tunnel ID when the SMF requests the UPF to allocate a DL F-TEID for N19mb and multiple UE/PDU sessions are already associated with the MBS session”
 # TS 29.244 V19.6.0 clause 5.34.3.2: “if the MBSN4Resp-Flags IE is present and the NN19DT indication is not set, or if the MBSN4Resp-Flags IE is absent), the SMF shall assume that the UPF had already allocated the N19mb DL TEID”
 @test
-def t_N19mb_one_tunnel_for_all_the_pfcp_sessions_of_an_mbs_session():
+def t_8212484682fe_N19mb_one_tunnel_for_all_the_pfcp_sessions_of_an_mbs_session():
     m = mbs(2)
     r1 = H.U.establish(smf_request(0xa011, dl_pdr(1, m), fwd_far(1, '127.0.0.41', 0x1111), ctrl(m)))
     s1 = H.accepted(r1, 'first session')
@@ -217,7 +217,7 @@ def t_N19mb_one_tunnel_for_all_the_pfcp_sessions_of_an_mbs_session():
 
 # TS 29.244 V19.6.0 clause 5.34.3.1: “for a given multicast MBS session and MBS Service Area for a location dependent MBS service, only a single copy of MBS Session data is delivered from the MB-UPF to the UPF.”
 @test
-def t_N19mb_other_mbs_sessions_and_service_areas_have_their_own_tunnel():
+def t_d621ff9520d4_044238258876_186db8aca6dc_N19mb_other_mbs_sessions_and_service_areas_have_their_own_tunnel():
     a, b = mbs(3), mbs(4)
     r = H.U.establish(smf_request(0xa021, dl_pdr(1, a), dl_pdr(2, b), dl_pdr(3, a, area=7), dl_pdr(4, a, area=8),
                                   fwd_far(1, '127.0.0.41', 0x1111), fwd_far(2, '127.0.0.41', 0x1112),
@@ -240,7 +240,7 @@ def t_N19mb_other_mbs_sessions_and_service_areas_have_their_own_tunnel():
 # TS 29.244 V19.6.0 clause 5.34.3.2: “The UPF shall forward the MBS DL QFI Sequence Number in the PDU Session Container (see TS 38.415 [34]) of MBS data packets received from the MB-UPF unmodified.”
 # TS 29.244 V19.6.0 clause 5.34.3.2: “the SMF may instruct the UPF to modify the QFI of downlink packets of the multicast QoS flow (received from the MB-UPF) to the QFI assigned by the SMF for the Associated (unicast) QoS flow”
 @test
-def t_N19mb_data_is_replicated_to_all_associated_pfcp_sessions():
+def t_05ff793c3650_1a50608a5ece_c1b72e761385_N19mb_data_is_replicated_to_all_associated_pfcp_sessions():
     m, other = mbs(5), mbs(6)
     p1, p2, p3 = peers('127.0.0.41', '127.0.0.42', '127.0.0.43')
     try:
@@ -287,7 +287,7 @@ def t_N19mb_data_is_replicated_to_all_associated_pfcp_sessions():
 # A packet that the UPF forwards from one data forwarding tunnel to the next (the PDR has the Access as source and the FAR the Access
 # as destination) has the DL MBS QFI Sequence Number of the packet it received, as the packet of the individual delivery has it.
 @test
-def t_a_data_forwarding_tunnel_keeps_the_dl_mbs_qfi_sequence_number():
+def t_8ace1c90c4a7_a_data_forwarding_tunnel_keeps_the_dl_mbs_qfi_sequence_number():
     peer, = peers('127.0.0.44')
     try:
         r = H.U.establish(smf_request(0xa0f1, dl_pdr(1, None, src_if=0), fwd_far(1, '127.0.0.44', 0x4444)))
@@ -383,7 +383,7 @@ def t_N19mb_drop_keeps_the_reception_and_stops_the_delivery():
 # TS 29.244 V19.6.0 clause 5.34.3.2: “In the PFCP Session Modification Response message, the UPF shall include the indication "N19DTR" (N19mb Downlink Tunnel Removal) in the MBSN4Resp-Flags IE indicating the N19mb DL Tunnel is to be removed if the UPF was requested to remove the DL PDRs of the MBS session for the PFCP session and this was the last PFCP session associated with the N19mb DL Tunnel in the UPF.”
 # TS 29.244 V19.6.0 clause 5.34.3.2: “In the former case, when all the DL PDR(s) that were created to receive the MBS session data have been removed, the UPF shall consider that the PFCP session (PDU session) is no longer associated with the MBS session”
 @test
-def t_N19mb_tunnel_removal_is_reported_with_the_last_pfcp_session():
+def t_8ca2716462b3_c6b91b3766a6_N19mb_tunnel_removal_is_reported_with_the_last_pfcp_session():
     m = mbs(8)
     p1, p2 = peers('127.0.0.41', '127.0.0.42')
     try:
@@ -429,7 +429,7 @@ def t_N19mb_tunnel_removal_is_reported_with_the_last_pfcp_session():
 
 # TS 29.244 V19.6.0 clause 5.34.3.2: “The UPF shall also set the indication "N19DTR" (N19mb Downlink Tunnel Removal) in the MBSN4Resp-Flags IE indicating the N19mb DL Tunnel is to be removed in the PFCP Session Deletion Response message when the SMF deleted the last PFCP session who was associated with the N19mb DL Tunnel in the UPF.”
 @test
-def t_N19mb_deletion_of_the_last_pfcp_session_reports_the_removal():
+def t_f3b45b0b6ae2_N19mb_deletion_of_the_last_pfcp_session_reports_the_removal():
     m = mbs(9)
     r1 = H.U.establish(smf_request(0xa061, dl_pdr(1, m), fwd_far(1, '127.0.0.41', 0x1111), ctrl(m)))
     s1 = H.accepted(r1, 'first')
@@ -495,9 +495,39 @@ def t_N19mb_modification_associates_a_session_that_exists():
 
 # TS 29.244 V19.6.0 clause 8.2.25: “UPF supports sending MBS multicast session data to associated PDU sessions using 5GC individual delivery.”
 @test
-def t_MBSN4_is_advertised_by_the_upf():
+def t_a179b97f24d8_MBSN4_is_advertised_by_the_upf():
     feat = dict(H.parse_ies(H.U.assoc_rsp[8:]))[43]
     assert len(feat) >= 7 and feat[11 - 5] & 0x02, 'MBSN4 (octet 11 bit 2) is not set in the UP Function Features: %s' % feat.hex()
+
+
+# TS 29.244 V19.6.0 Table 7.5.3.1-5: “MBSN4Resp-Flags | C | This IE shall be included if at least one of the flags is set to "1". NOTE 2. - NN19DT (New N19mb Downlink Tunnel): the UPF shall set this flag if it has allocated a new N19mb DL TEID for the MBS session; - JMTI (Joined N19mb Multicast Tree Indication): the UPF shall set this flag if it has joined the multicast tree from the MB-UPF; - N19DTR (N19mb Downlink Tunnel Removal): the UPF shall set this flag if it is about to remove the N19mb DL Tunnel for receiving the MBS session data. | - | - | - | X | - | MBSN4Resp-Flags”
+# Each flag is set for what the UPF did and for nothing else: NN19DT when it allocated the TEID (not for the second session, which finds it),
+# JMTI when it joined the group (and then no tunnel is allocated), N19DTR when it removes the tunnel.
+@test
+def t_79bdd841b251_the_upf_sets_nn19dt_jmti_and_n19dtr_for_what_it_did():
+    m, mc = mbs(30), mbs(31)
+    group = '239.77.0.40'
+    r1 = H.U.establish(smf_request(0xa201, dl_pdr(1, m), fwd_far(1, '127.0.0.41', 0x1111), ctrl(m)))
+    s1 = H.accepted(r1, 'allocation of the tunnel')
+    r2 = H.U.establish(smf_request(0xa202, dl_pdr(1, m), fwd_far(1, '127.0.0.42', 0x2222), ctrl(m)))
+    s2 = H.accepted(r2, 'the tunnel exists')
+    r3 = H.U.establish(smf_request(0xa203, dl_pdr(1, mc, f_teid=None), fwd_far(1, '127.0.0.43', 0x3333), ctrl(mc, extra=[group_ie(group, 0x00cafe01)])))
+    s3 = H.accepted(r3, 'the group is joined')
+    try:
+        assert n4_infos(r1)[0]['flags'] == NN19DT, 'new tunnel: flags %s' % n4_infos(r1)[0]['flags']
+        i2 = info_for(r2, m)
+        assert i2 is not None and not (i2['flags'] or 0) & (NN19DT | JMTI | N19DTR), 'the tunnel existed: flags %s' % i2['flags']
+        i3 = info_for(r3, mc)
+        assert i3 is not None and i3['flags'] == JMTI and i3['tunnel'] is None, 'group joined: %s' % i3
+        # the sessions leave one after the other: only the last one's removal sets N19DTR
+        u = H.modify(s1, *remove_flow(1))
+        assert u and H.cause(u) == CAUSE_ACCEPTED and not n4_infos(u), 'first removal: %s' % n4_infos(u)
+        u = H.modify(s2, *remove_flow(1))
+        assert u and H.cause(u) == CAUSE_ACCEPTED, 'second removal'
+        assert [i['flags'] for i in n4_infos(u)] == [N19DTR], 'last removal: %s' % n4_infos(u)
+    finally:
+        for s in (s1, s2, s3):
+            H.U.delete(s)
 
 
 # ---- multicast transport over N19mb -------------------------------------------------------------------------------------
@@ -542,7 +572,7 @@ def send_to_group(group, c_teid, qfi=5, sn=None, source='127.0.0.1'):
 # TS 29.244 V19.6.0 clause 5.34.3.2: “an indication "JMTI"(Joined N19mb Multicast Tree Indication) in the MBSN4Resp-Flags IE indicating if the UPF has joined the multicast tree from MB-UPF, if the Multicast Transport Information was included in the request message.”
 # TS 29.244 V19.6.0 clause 5.34.3.2: “from the low layer Multicast transport address (where the packets shall be identified by the low layer Multicast transport address) when multicast transport is used”
 @test
-def t_N19mb_multicast_group_is_joined_and_the_data_replicated():
+def t_0791f538ab9b_1a50608a5ece_N19mb_multicast_group_is_joined_and_the_data_replicated():
     m = mbs(20)
     group, c_teid = '239.77.0.1', 0x00abcdef
     p1, p2 = peers('127.0.0.41', '127.0.0.42')

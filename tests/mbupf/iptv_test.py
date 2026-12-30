@@ -480,7 +480,7 @@ def next_usage_report(ue, timeout=3):
 
 # TS 29.244 V19.6.0 clause 5.25: “Additionally, the SMF may provision a URR, associated with the UL PDR controlling the IGMP or MLD traffic, with a Reporting trigger set to "IP multicast join/leave" to request the UPF to report to the SMF when it adds or remove the PDU session to/from the DL replication tree associated with an IP Multicast flow. Corresponding reports shall contain the Multicast IP address of the DL multicast flow and, if available, the Source specific IP address(es) of the DL IP multicast flow.”
 @test
-def t_ipmc_a_urr_with_the_ipmjl_trigger_reports_the_flows_joined_and_left():
+def t_49d57d11f8eb_ipmc_a_urr_with_the_ipmjl_trigger_reports_the_flows_joined_and_left():
     a = Ue(0xb081, '127.0.0.41', 0x4101, urr=1)
     plain = Ue(0xb082, '127.0.0.42', 0x4201)
     s1, s2 = [('source', N6_SOURCE_1), ('source', N6_SOURCE_2)]
@@ -509,6 +509,28 @@ def t_ipmc_a_urr_with_the_ipmjl_trigger_reports_the_flows_joined_and_left():
     finally:
         a.close()
         plain.close()
+
+
+# TS 29.244 V19.6.0 clause 8.2.19: “- Bit 7 – IPMJL (IP Multicast Join/Leave): when set to "1", this indicates a request for reporting when the UPF adds or removes the PDU session to/from the DL replication tree associated with an IP multicast flow.”
+# Octet 6 of the Reporting Triggers: with bit 7 set the join is reported; with every other bit of the octet set and bit 7 clear it is not.
+@test
+def t_1e5beeb6a5c5_ipmc_the_reporting_trigger_is_bit_7_of_octet_6():
+    original = ipmjl_urr
+    globals()['ipmjl_urr'] = lambda n, triggers=0xbf: original(n, 0xbf)
+    try:
+        other = Ue(0xb091, '127.0.0.43', 0x4301, urr=1)
+    finally:
+        globals()['ipmjl_urr'] = original
+    ue = Ue(0xb092, '127.0.0.44', 0x4401, urr=1)
+    try:
+        from_ue(other.teid, igmp_v2_report(GROUP))
+        assert next_usage_report(other, 1) is None, 'a URR without bit 7 of octet 6 reports a join'
+        from_ue(ue.teid, igmp_v2_report(GROUP))
+        got = next_usage_report(ue)
+        assert got is not None and got[1] == [[('group', GROUP)]], 'a URR with bit 7 of octet 6 does not report the join: %s' % (got,)
+    finally:
+        other.close()
+        ue.close()
 
 
 # ---- the pre-defined PDRs (clause 5.19) that the IGMP and MLD PDRs of clause 5.25 use ------------------------------------------------

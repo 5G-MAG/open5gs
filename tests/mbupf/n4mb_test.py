@@ -545,7 +545,7 @@ def t_U10_6_choose_still_works_and_family_is_checked():
 
 
 @test
-def t_U10_10_traffic_endpoint_id_in_created_te():
+def t_3851ef7132f9_U10_10_traffic_endpoint_id_in_created_te():
     r = U.establish(with_te(good(cp_seid=0x5041), ie(T_TE_ID, b'\x2a'), lit_choose()))
     s = accepted(r, 'with a Traffic Endpoint ID')
     te = created_te(r)
@@ -714,7 +714,7 @@ def t_U09_5_created_pdr_only_for_a_local_f_teid_the_upf_was_asked_to_allocate():
 
 
 @test
-def t_U10_8_ingress_tunnel_in_the_pdr():
+def t_3851ef7132f9_4752309b4759_U10_8_ingress_tunnel_in_the_pdr():
     r = U.establish(pdr_request(0x8001, pdr(pdr_id=1, pdi_extra=(lit_choose(),))))
     s = accepted(r, 'Local Ingress Tunnel in the PDI')
     created = all_ies(r, T_CREATED_PDR)
@@ -879,7 +879,7 @@ def t_U03_14_range_and_any_flags():
 
 
 @test
-def t_U02_7_area_session_id():
+def t_186db8aca6dc_U02_7_area_session_id():
     area = ie(314, b'\x01\x2c')
     s = accepted(U.establish(replace_ie(good(cp_seid=0xa001), T_N4MB_CTRL, n4mb_ctrl(extra=(area,)))), 'with an Area Session ID')
     assert 'Area Session ID [300]' in U.log_text(), 'Area Session ID not read'
@@ -952,7 +952,7 @@ def mld_sources():
 
 
 @test
-def t_U04_2_U04_3_U04_6_join_leave_ipv4():
+def t_de2889bce2f4_8beddedc8b0b_408c60f40c4d_U04_2_U04_3_U04_6_join_leave_ipv4():
     U.restart('0', ROUTER)
     try:
         # JMBSSM clear: the router is active, nothing is joined
@@ -1038,7 +1038,7 @@ def routed_sender(src='10.99.0.2', dst='232.1.1.1', payload=b'mbs-data'):
 
 
 @test
-def t_U04_data_from_the_joined_channel_reaches_n3mb():
+def t_4752309b4759_U04_data_from_the_joined_channel_reaches_n3mb():
     U.restart('0', ROUTER)
     try:
         subprocess.run(['ip', 'route', 'add', '232.0.0.0/8', 'dev', 'v1'], stderr=subprocess.DEVNULL)
@@ -1246,7 +1246,7 @@ def c_teid_of(r):
 
 
 @test
-def t_U12_6_U12_8_gpdu_header_and_pdu_session_container():
+def t_704382553e9c_2dc2535d7a22_U12_6_U12_8_gpdu_header_and_pdu_session_container():
     r = U.establish(mc_request(0xe001, b'\x02' + V4G, None))
     s = accepted(r, 'session')
     lst = N3mbListener(mc_group_of(r))
@@ -1285,7 +1285,7 @@ def t_U12_10_destination_port_is_2152():
 
 
 @test
-def t_U13_2_U12_9_U13_3_dl_mbs_qfi_sequence_number():
+def t_62c66607928a_U13_2_U12_9_U13_3_dl_mbs_qfi_sequence_number():
     ies = replace_ie(mc_request(0xe021, b'\x02' + V4G, None), T_CREATE_QER, qer(indications=0x01))
     r = U.establish(ies)
     s = accepted(r, 'IQFISN')
@@ -1376,7 +1376,7 @@ def forwards(r, cp_seid_unused=None):
 
 
 @test
-def t_U08_1_modification_of_an_mbs_session_is_processed():
+def t_dc9aef359d4f_U08_1_modification_of_an_mbs_session_is_processed():
     r, s = drop_session(0xe101)
     try:
         m = modify(s, update_far(apply=APPLY_DROP))
@@ -1391,7 +1391,7 @@ def t_U08_1_modification_of_an_mbs_session_is_processed():
 
 
 @test
-def t_U08_2_U06_13_update_far_changes_the_apply_action():
+def t_5c79932cf5a6_U08_2_U06_13_update_far_changes_the_apply_action():
     r, s = drop_session(0xe111)
     try:
         assert not forwards(r), 'DROP forwarded'
@@ -1582,7 +1582,7 @@ def sent_to(r, *peers):
 
 
 @test
-def t_U08_4_U08_5_U12_5_mbsu_forwards_to_every_peer():
+def t_c2509804face_U08_4_U08_5_U12_5_mbsu_forwards_to_every_peer():
     r, s = drop_session(0xe301)
     peers = [GtpuPeer('127.0.0.41'), GtpuPeer('127.0.0.42'), GtpuPeer('127.0.0.43')]
     try:
@@ -1653,7 +1653,7 @@ def t_U06_12_fssm_and_mbsu_together():
 
 
 @test
-def t_U12_5_unicast_only_session():
+def t_c2509804face_U12_5_unicast_only_session():
     # TS 29.244 cl. 5.34.2.2: no multicast transport over N3mb: no PLLSSM, a FAR that drops until the F-TEIDs are known
     r, s = drop_session(0xe321, flags=0x00, params=False)
     peer = GtpuPeer('127.0.0.41')
@@ -1899,7 +1899,7 @@ UPF_ADDR = socket.inet_aton('127.0.0.31')
 
 
 @test
-def t_U02_9_restoration_with_the_requested_llssm_and_c_teid():
+def t_2d6592dec698_U02_9_restoration_with_the_requested_llssm_and_c_teid():
     group = socket.inet_aton('239.77.0.1')
     r = U.establish(resti_request(0xe601, mti(0x00abcdef, group, UPF_ADDR)))
     s = accepted(r, 'restoration')
@@ -1934,7 +1934,7 @@ def t_U02_9_restoration_with_the_requested_llssm_and_c_teid():
 
 
 @test
-def t_U02_9_restoration_that_cannot_be_served():
+def t_09e0c7f7958e_U02_9_restoration_that_cannot_be_served():
     ok_group = socket.inet_aton('239.77.0.2')
     # a source that is not an address of the MB-UPF
     r = U.establish(resti_request(0xe631, mti(7, ok_group, socket.inet_aton('10.9.9.9'))))
@@ -2030,7 +2030,7 @@ def qfi_of_tunnel_packet(r):
 
 
 @test
-def t_flow_added_and_removed_by_a_modification():
+def t_dc9aef359d4f_flow_added_and_removed_by_a_modification():
     r = U.establish(smf_session(0xe701))
     s = accepted(r, 'session of the MB-SMF')
     try:
@@ -2891,7 +2891,7 @@ def t_U02_9_restoration_with_an_ipv6_low_layer_ssm():
 
 
 @test
-def t_U02_9_restoration_with_pllssm_and_jmbssm_flags():
+def t_72bf4fc6ae6e_U02_9_restoration_with_pllssm_and_jmbssm_flags():
     """MBSN4mbReq-Flags (Table 7.5.2.1-4): PLLSSM, JMBSSM and MBS RESTI are separate bits. A restoration that also asks
     to join the N6mb group (JMBSSM) joins it; the requested low layer SSM is used."""
     U.restart('0', ROUTER)
@@ -3664,7 +3664,7 @@ PKT = 36        # the IP packet that ip_packet() sends: 20 octets of IP header, 
 
 
 @test
-def t_mbsch_is_advertised_and_the_volume_of_mbs_data_is_reported():
+def t_fb7182c86100_4cd1f2cb3b25_mbsch_is_advertised_and_the_volume_of_mbs_data_is_reported():
     """TS 29.244 cl. 5.34.2.5: "The MB-UPF shall set the MBSCH feature flag in the UP Function Features IE ... if it supports MBS charging"; "Only volume-based
     measurement shall be used"; "The measured volume corresponds to the volume of MBS data received from the AF or MBSTF that is transmitted downstreams towards
     at least one NG-RAN or UPF"; cl. 5.2.2.3.1: UR-SEQN "set to "0" for the first Usage Report and incremented"; "At the PFCP session termination, the UP function
@@ -3849,7 +3849,7 @@ def n3mb_sources(group, send):
 
 
 @test
-def t_U12_2_packets_carry_the_announced_source_address():
+def t_704382553e9c_2dc2535d7a22_U12_2_packets_carry_the_announced_source_address():
     """TS 29.244 cl. 3.1, Low Layer Source Specific Multicast address: "The MB-UPF sets the outer header of the DL UP packets with the respective
     source IP address and destination multicast IP address." With two GTP-U addresses the packets leave from the one the session announces: the
     source the MB-SMF gives when it restores a session, the one the MB-UPF allocates otherwise."""
@@ -4017,6 +4017,32 @@ def t_N3mb_ttl():
         upfd_refuses('      ttl: 0\n')
     finally:
         U.restart()
+
+
+# TS 29.244 V19.6.0 clause 5.34.2.1A: “- PLLSSM (Provide Low Layer Source Specific Multicast address) flag in the MBS Session N4mb Control Information IE in the PFCP Session Establishment Request. If set, the MB-UPF shall provide a LLSSM address and a GTP-U Common Tunnel EndPoint Identifier (C-TEID) to the MB-SMF.”
+# TS 29.244 V19.6.0 clause 8.2.208: “- Bit 1 – PLLSSM (Provide Lower Layer SSM): if this bit is set to "1", it indicates that the MB-UPF shall allocate a lower layer SSM (i.e. multicast destination address and related source IP address) and a GTP-U Common Tunnel EndPoint Identifier (C-TEID) in the Multicast Transport Address IE. See clause 5.34.2.2.”
+# With bit 1 of the MBSN4mbReq-Flags set the response has the Multicast Transport Information (C-TEID, a multicast destination address of 232/8 and
+# the source address, one of the GTP-U addresses of the MB-UPF); without it the response has none.
+@test
+def t_376ab0432e53_4d9957743738_906914f55cfc_421daf9485d9_pllssm_gives_the_low_layer_ssm_and_the_c_teid():
+    r = U.establish(mc_request(0xe801, b'\x02' + V4G, None, flags=0x01))
+    s = accepted(r, 'PLLSSM set')
+    try:
+        info = find(r, T_N4MB_INFO)
+        assert info is not None, 'no MBS Session N4mb Information in the response'
+        mti = dict(parse_ies(info)).get(T_MC_TRANSPORT)
+        assert mti is not None, 'no Multicast Transport Information although PLLSSM was set'
+        assert len(mti) == 15 and mti[5] == 0x04 and mti[10] == 0x04, 'Multicast Transport Information %s' % mti.hex()
+        assert struct.unpack('>I', mti[1:5])[0] != 0, 'C-TEID 0'
+        assert mti[6] == 232, 'low layer SSM destination %s is not in 232/8' % socket.inet_ntoa(mti[6:10])
+        assert socket.inet_ntoa(mti[11:15]) == '127.0.0.31', 'source address %s' % socket.inet_ntoa(mti[11:15])
+    finally:
+        U.delete(s)
+    r, s = drop_session(0xe802, flags=0x00, params=False)
+    try:
+        assert find(r, T_N4MB_INFO) is None, 'a low layer SSM was returned although PLLSSM was clear'
+    finally:
+        U.delete(s)
 
 
 def main():
