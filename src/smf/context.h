@@ -1844,6 +1844,8 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const o
 /* Whether the TAI or the NR cell lies in the MBS service area (its TAIs and its cells) */
 bool smf_mbs_service_area_covers(const ogs_mbs_service_area_t *area, const ogs_5gs_tai_t *tai, const ogs_nr_cgi_t *cgi);
 /* The MBS session of \p tmgi (the part, for a location dependent one) that the PDU session \p sess_id joined */
+/* Whether \p area overlaps the MBS service area of another part of the location dependent MBS session of \p mbs_sess */
+bool smf_mbs_sess_area_overlaps_another_part(smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area);
 smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id);
 /* Returns false when no MB-UPF is configured */
 /* Whether a PFCP peer is associated, the MB-UPFs of the MB-SMF being its PFCP peers */

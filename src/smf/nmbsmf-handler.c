@@ -1858,6 +1858,12 @@ static bool patch_update_refused(ogs_sbi_stream_t *stream, ogs_sbi_message_t *me
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, message, "Forbidden",
                 update_detail, NMBSMF_MBSSESSION_MBS_POLICY_CONTEXT_DENIED);
         return true;
+    /* [Implementation-defined] Jaime (UPV): TS 29.532 V19.3.0 table 6.2.3.3.3.1-3 has no application error for it: it gets the one of the
+     * creation */
+    case SMF_MBS_UPDATE_OVERLAPPING_MBS_SERVICE_AREA:
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, message, "Overlapping MBS service area",
+                update_detail, NMBSMF_MBSSESSION_OVERLAPPING_MBS_SERVICE_AREA);
+        return true;
     case SMF_MBS_UPDATE_FILTER_RESTRICTIONS_NOT_RESPECTED:
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
                 "Filter restrictions not respected", update_detail,

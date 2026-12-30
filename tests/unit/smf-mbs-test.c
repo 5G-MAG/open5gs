@@ -3090,6 +3090,60 @@ static void test_update_reduced_area(void)
     ogs_mbs_service_area_free(coverage);
 }
 
+/* An Update that gives a part of a location dependent MBS session an MBS service area that overlaps that of another part is refused,
+ * as the creation of a part is, and the part keeps the area it had; its own area does not count, and nor does that of a session of
+ * another MBS session identifier.
+ * TS 23.247 V19.3.0 clause 6.2.3: “MB-SMF needs to further ensure there is no MBS service area overlapping with other MBS service areas that share the same MBS Session ID.” */
+static void test_update_area_that_overlaps_another_part(void)
+{
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    ogs_tmgi_t *other = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *a, *b, *c;
+    smf_mbs_update_t update;
+    const char *detail = NULL;
+
+    CHECK(tmgi != NULL && other != NULL);
+    if (!tmgi || !other) return;
+    a = create_session(tmgi, true, true, "1", "2", &result);
+    b = create_session(tmgi, false, true, "3", NULL, &result);
+    c = create_session(other, true, true, "5", NULL, &result);
+    CHECK(a && b && c);
+    if (a && b && c) {
+        smf_mbs_sess_t *parts[3] = { a, b, c };
+        int i;
+
+        for (i = 0; i < 3; i++) {
+            ogs_list_init(&parts[i]->mbs_qos_flow_list);
+            ogs_list_init(&parts[i]->mbs_fsa_id_list);
+        }
+#define AREA(tac) "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"" tac "\"}]}"
+        CHECK(update_with(b, &update, &detail, OpenAPI_patch_operation_add, "/mbsServiceArea", AREA("2")) ==
+                SMF_MBS_UPDATE_OVERLAPPING_MBS_SERVICE_AREA);
+        CHECK(update_with(b, &update, &detail, OpenAPI_patch_operation_add, "/mbsServiceArea", AREA("1")) ==
+                SMF_MBS_UPDATE_OVERLAPPING_MBS_SERVICE_AREA);
+        CHECK(count_tais(b) == 1 && b->mbs_service_area_json == NULL);
+        /* the answer: 403 with the cause of the creation (implementation-defined: table 6.2.3.3.3.1-3 of TS 29.532 V19.3.0 has none for the Update) */
+        {
+            OpenAPI_list_t *items = OpenAPI_list_create();
+
+            OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_add, "/mbsServiceArea", NULL, AREA("2")));
+            CHECK(patch_answer_status(b, items) == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+            CHECK(strstr(tmgi_answer_body, "OVERLAPPING_MBS_SERVICE_AREA") != NULL);
+        }
+        /* an area of its own, one that another MBS session identifier has, and the area it has */
+        CHECK(update_with(b, &update, &detail, OpenAPI_patch_operation_add, "/mbsServiceArea", AREA("7")) == SMF_MBS_UPDATE_OK);
+        CHECK(update_with(b, &update, &detail, OpenAPI_patch_operation_add, "/mbsServiceArea", AREA("5")) == SMF_MBS_UPDATE_OK);
+        CHECK(update_with(a, &update, &detail, OpenAPI_patch_operation_add, "/mbsServiceArea", AREA("2")) == SMF_MBS_UPDATE_OK);
+        CHECK(update_with(a, &update, &detail, OpenAPI_patch_operation_add, "/mbsServiceArea", AREA("5")) ==
+                SMF_MBS_UPDATE_OVERLAPPING_MBS_SERVICE_AREA);
+#undef AREA
+    }
+    if (a) smf_mbs_sess_release(a);
+    if (b) smf_mbs_sess_release(b);
+    if (c) smf_mbs_sess_release(c);
+}
+
 /* An Update does not leave a session with an area the MB-SMF cannot serve, and changes nothing when it is refused: an area
  * without TAI nor cell (TS 29.571 V19.8.0 clause 5.9.4.4 NOTE 1) or outside the MB-SMF service area, a location dependent
  * session without area, a broadcast session without area and none configured. */
@@ -25859,6 +25913,7 @@ int main(void)
     test_tmgi_validity();
     test_tmgi_list_without_a_tmgi_is_refused();
     test_create_outcomes();
+    test_update_area_that_overlaps_another_part();
     test_area_session_id_range();
     test_ee006c1217ed_location_dependent_parts_use_different_ssm();
     test_own_service_area();

@@ -7943,20 +7943,17 @@ static bool smf_mbs_sess_list_service_areas_overlap(ogs_list_t *mbs_sess_list, s
     return false;
 }
 
-static bool smf_mbs_sess_service_areas_overlap(smf_mbs_sess_t *a, smf_mbs_sess_t *b)
+/* Whether two MBS service areas have a TAI, or a cell, in common */
+static bool mbs_service_areas_share_a_cell_or_tai(const ogs_mbs_service_area_t *a_area, const ogs_mbs_service_area_t *b_area)
 {
-    // If either MBS Session is for the global Service Area, then there's an overlap.
-    if (!a->mbs_service_area && !a->ext_mbs_service_area) return true;
-    // if (!b->mbs_service_area && !b->ext_mbs_service_area) return true; // Already tested
-
-    if (a->mbs_service_area && b->mbs_service_area) {
+    if (a_area && b_area) {
         // check MBS Service Areas overlap
-        if (a->mbs_service_area->ncgi_tai_list) {
+        if (a_area->ncgi_tai_list) {
             ogs_ncgi_tai_t *a_ncgi_tai;
-            ogs_list_for_each(a->mbs_service_area->ncgi_tai_list, a_ncgi_tai) {
-                if (b->mbs_service_area->ncgi_tai_list) {
+            ogs_list_for_each(a_area->ncgi_tai_list, a_ncgi_tai) {
+                if (b_area->ncgi_tai_list) {
                     ogs_ncgi_tai_t *b_ncgi_tai;
-                    ogs_list_for_each(b->mbs_service_area->ncgi_tai_list, b_ncgi_tai) {
+                    ogs_list_for_each(b_area->ncgi_tai_list, b_ncgi_tai) {
                         if (smf_tai_equal(&a_ncgi_tai->tai, &b_ncgi_tai->tai)) {
                             ogs_ncgi_t *a_ncgi;
                             ogs_list_for_each(&a_ncgi_tai->cell_list, a_ncgi) {
@@ -7968,26 +7965,26 @@ static bool smf_mbs_sess_service_areas_overlap(smf_mbs_sess_t *a, smf_mbs_sess_t
                         }
                     }
                 }
-                if (b->mbs_service_area->tai_list) {
+                if (b_area->tai_list) {
                     ogs_tai_t *b_tai;
-                    ogs_list_for_each(b->mbs_service_area->tai_list, b_tai) {
+                    ogs_list_for_each(b_area->tai_list, b_tai) {
                         if (smf_tai_equal(&a_ncgi_tai->tai, b_tai)) return true;
                     }
                 }
             }
         }
-        if (a->mbs_service_area->tai_list) {
+        if (a_area->tai_list) {
             ogs_tai_t *a_tai;
-            ogs_list_for_each(a->mbs_service_area->tai_list, a_tai) {
-                if (b->mbs_service_area->ncgi_tai_list) {
+            ogs_list_for_each(a_area->tai_list, a_tai) {
+                if (b_area->ncgi_tai_list) {
                     ogs_ncgi_tai_t *b_ncgi_tai;
-                    ogs_list_for_each(b->mbs_service_area->ncgi_tai_list, b_ncgi_tai) {
+                    ogs_list_for_each(b_area->ncgi_tai_list, b_ncgi_tai) {
                         if (smf_tai_equal(a_tai, &b_ncgi_tai->tai)) return true;
                     }
                 }
-                if (b->mbs_service_area->tai_list) {
+                if (b_area->tai_list) {
                     ogs_tai_t *b_tai;
-                    ogs_list_for_each(b->mbs_service_area->tai_list, b_tai) {
+                    ogs_list_for_each(b_area->tai_list, b_tai) {
                         if (smf_tai_equal(a_tai, b_tai)) return true;
                     }
                 }
@@ -7995,11 +7992,71 @@ static bool smf_mbs_sess_service_areas_overlap(smf_mbs_sess_t *a, smf_mbs_sess_t
         }
     }
 
+    return false;
+}
+
+static bool smf_mbs_sess_service_areas_overlap(smf_mbs_sess_t *a, smf_mbs_sess_t *b)
+{
+    // If either MBS Session is for the global Service Area, then there's an overlap.
+    if (!a->mbs_service_area && !a->ext_mbs_service_area) return true;
+    // if (!b->mbs_service_area && !b->ext_mbs_service_area) return true; // Already tested
+
+    if (mbs_service_areas_share_a_cell_or_tai(a->mbs_service_area, b->mbs_service_area))
+        return true;
+
     if (a->ext_mbs_service_area && b->ext_mbs_service_area) {
         // TODO: check External MBS Service Areas overlap
         ogs_warn("smf_mbs_sess_service_areas_overlap: External MBS Service Area comparison not implemented yet!");
     }
 
+    return false;
+}
+
+/*
+ * An MBS Session Update that gives a part of a location dependent MBS session another MBS service area: it must not overlap that of
+ * another part, as the creation of a part sees to it.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 6.2.3.
+ */
+bool smf_mbs_sess_area_overlaps_another_part(smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area)
+{
+    ogs_list_t *lists[2] = { NULL, NULL };
+    uint8_t tmgi_key[SMF_MBS_TMGI_KEY_LEN];
+    int i;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(area);
+
+    if (!mbs_sess->location_dependent)
+        return false;
+    if (mbs_sess->mbs_session_id.is_tmgi) {
+        smf_mbs_tmgi_key(mbs_sess->mbs_session_id.tmgi, tmgi_key);
+        lists[0] = (ogs_list_t*)ogs_hash_get(self.smf_mbs_sessions_by_tmgi, tmgi_key, sizeof(tmgi_key));
+    }
+    if (mbs_sess->mbs_session_id.is_ssm) {
+        void *key;
+        int klen;
+        key = smf_mbs_sessions_by_ssm_key(mbs_sess->mbs_session_id.ssm, &klen);
+        if (key)
+            lists[1] = (ogs_list_t*)ogs_hash_get(self.smf_mbs_sessions_by_ssm, key, klen);
+    }
+
+    for (i = 0; i < 2; i++) {
+        smf_mbs_sess_lnode_t *node;
+
+        if (!lists[i])
+            continue;
+        ogs_list_for_each(lists[i], node) {
+            smf_mbs_sess_t *other = node->mbs_session;
+
+            if (other == mbs_sess || !other->location_dependent)
+                continue;
+            /* a part for the global service area overlaps every other one */
+            if (!other->mbs_service_area && !other->ext_mbs_service_area)
+                return true;
+            if (mbs_service_areas_share_a_cell_or_tai(other->mbs_service_area, area))
+                return true;
+        }
+    }
     return false;
 }
 
