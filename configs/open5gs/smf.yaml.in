@@ -19,6 +19,11 @@ smf:
 #  # clause 7.3.4, TS 29.532 clause 5.3.2.2.1, an operator's policy): true or false; true when absent. With mbsInfo.tmgiRange,
 #  # a TMGI of this range is not of another MB-SMF.
 #  mbsAcceptForeignTmgi: true
+#  # The Area Session IDs that this MB-SMF gives to the parts of location dependent MBS sessions (TS 23.247 clause 6.2.3). When
+#  # several MB-SMFs serve parts of the same broadcast MBS session, their ranges have none in common. 1 to 65535 when absent.
+#  mbsAreaSessionIdRange:
+#    start: 1
+#    end: 9999
 #  # Seconds without MBS data after which a multicast MBS session is deactivated; the MB-UPF then buffers the data that comes,
 #  # which activates it again (TS 23.247 clause 7.2.5). When absent, only the AF activates and deactivates it.
 #  mbsInactivityTime: 60

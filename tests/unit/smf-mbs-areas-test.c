@@ -462,6 +462,45 @@ static void test_the_same_area_in_other_letters(void)
     }
 }
 
+/* TS 23.247 V19.3.0 clause 6.2.3: “MB-SMF allocates Area Session ID for each MBS services area which is unique within the MBS session.”
+ * They are of the range of this MB-SMF, and there may be none left. */
+static void test_range_of_area_session_ids(void)
+{
+    static const char *not_a_range[][2] = {
+        { NULL, NULL }, { "1", NULL }, { NULL, "2" }, { "2", "1" }, { "0", "65536" }, { "-1", "2" }, { "1", "2x" }, { "", "2" },
+        { "1", "99999999999999999999" }
+    };
+    part_t one, two, three;
+    char body[512];
+    unsigned int i;
+    cJSON *problem = NULL;
+
+    CHECK(smf_mbs_area_session_id_range_configure("500", "501"));
+    for (i = 0; i < OGS_ARRAY_SIZE(not_a_range); i++)
+        CHECK(!smf_mbs_area_session_id_range_configure(not_a_range[i][0], not_a_range[i][1]));
+
+    create_part(&one, "BROADCAST", AREA(TAI("1")), true);
+    create_part(&two, "BROADCAST", AREA(TAI("2")), false);
+    CHECK(one.area_session_id == 500 && two.area_session_id == 501);
+
+    ogs_snprintf(body, sizeof(body), "{\"mbsSession\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":"
+            "{\"mcc\":\"999\",\"mnc\":\"70\"}}},\"serviceType\":\"BROADCAST\",\"locationDependent\":true,"
+            "\"mbsServiceArea\":" AREA(TAI("3")) "}}", service_id);
+    CHECK(receive_request("POST", MBS_SESSIONS, body, NULL) == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    problem = answer_json();
+    CHECK(jstr_is(problem, "cause", "INSUFFICIENT_RESOURCES"));
+    cJSON_Delete(problem);
+
+    /* the one that is released is free again */
+    release_part(&one);
+    create_part(&three, "BROADCAST", AREA(TAI("3")), false);
+    CHECK(three.area_session_id == 500);
+
+    release_part(&two);
+    release_part(&three);
+    CHECK(smf_mbs_area_session_id_range_configure("1", "65535"));
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -473,6 +512,7 @@ int main(void)
     test_broadcast_in_two_areas();
     test_update_to_the_area_of_another_part();
     test_the_same_area_in_other_letters();
+    test_range_of_area_session_ids();
 
     printf("smf-mbs-areas: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

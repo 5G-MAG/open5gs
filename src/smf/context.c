@@ -146,6 +146,8 @@ void smf_context_init(void)
     memset(&self, 0, sizeof(smf_context_t));
     smf_ctf_config_init(&self.ctf_config);
     self.mbs_accept_foreign_tmgi = true;
+    self.mbs_area_session_id_first = 1;
+    self.mbs_area_session_id_last = UINT16_MAX;
     self.mbs_tmgi_validity = OGS_DEFAULT_EXPIRATION_TIME_VALIDITY;
     self.diam_config = &g_diam_conf;
     ogs_cpystrn(self.iptv.mld_rule, "mld", sizeof(self.iptv.mld_rule));
@@ -1265,6 +1267,29 @@ int smf_context_parse_config(void)
 
                     if (!smf_mbs_foreign_tmgi_configure(value)) {
                         ogs_error("`smf.mbsAcceptForeignTmgi` [%s] is not true or false", value ? value : "");
+                        return OGS_ERROR;
+                    }
+                } else if (!strcmp(smf_key, "mbsAreaSessionIdRange")) {
+                    /* [Implementation-defined] Jaime (UPV): when several MB-SMFs serve the parts of a location dependent
+                     * broadcast MBS session, no clause says how their Area Session IDs are different: each one has its
+                     * own range. */
+                    ogs_yaml_iter_t range_iter;
+                    const char *start = NULL, *end = NULL;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &range_iter);
+                    while (ogs_yaml_iter_type(&range_iter) == YAML_MAPPING_NODE && ogs_yaml_iter_next(&range_iter)) {
+                        const char *range_key = ogs_yaml_iter_key(&range_iter);
+
+                        ogs_assert(range_key);
+                        if (!strcmp(range_key, "start"))
+                            start = ogs_yaml_iter_value(&range_iter);
+                        else if (!strcmp(range_key, "end"))
+                            end = ogs_yaml_iter_value(&range_iter);
+                        else
+                            ogs_warn("unknown key `%s`", range_key);
+                    }
+                    if (!smf_mbs_area_session_id_range_configure(start, end)) {
+                        ogs_error("`smf.mbsAreaSessionIdRange` has a start and an end, from 0 to %d and in order", UINT16_MAX);
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "mbsDeactivateOnRelease")) {
@@ -4767,6 +4792,29 @@ bool smf_mbs_foreign_tmgi_configure(const char *value)
     return smf_mbs_config_bool(value, &self.mbs_accept_foreign_tmgi);
 }
 
+static bool area_session_id_of(const char *value, uint32_t *id);
+
+bool smf_mbs_area_session_id_range_configure(const char *start, const char *end)
+{
+    uint32_t first = 0, last = 0;
+
+    if (!area_session_id_of(start, &first) || !area_session_id_of(end, &last) || first > last)
+        return false;
+    self.mbs_area_session_id_first = first;
+    self.mbs_area_session_id_last = last;
+    return true;
+}
+
+static bool area_session_id_of(const char *value, uint32_t *id)
+{
+    char *end = NULL;
+
+    if (!value || !isdigit((unsigned char)*value))
+        return false;
+    *id = strtoul(value, &end, 10);
+    return !*end && strlen(value) <= 5 && *id <= UINT16_MAX;
+}
+
 bool smf_mbs_deactivate_on_release_configure(const char *value)
 {
     return smf_mbs_config_bool(value, &self.mbs_deactivate_on_release);
@@ -5892,13 +5940,13 @@ static smf_mbs_sess_create_result_e smf_mbs_sess_create_collision(smf_mbs_sess_t
 
 /* TS 29.532 V18.6.0 cl. 5.3.2.2.1: "For a location dependent MBS service, the MB-SMF shall allocate a unique Area
  * Session ID within the MBS session for the MBS Service Area."; TS 23.003 V18.8.0 cl. 30.3: "An Area Session
- * Identity shall be a decimal number between 0 and 65535 (inclusive)." The lowest value from 1 that no other
- * location dependent session of the same TMGI holds. */
-static uint16_t smf_mbs_sess_alloc_area_session_id(const smf_mbs_sess_t *mbs_session)
+ * Identity shall be a decimal number between 0 and 65535 (inclusive)." The lowest value of the range of this MB-SMF that no
+ * other location dependent session of the same TMGI holds; false when there is none. */
+static bool smf_mbs_sess_alloc_area_session_id(smf_mbs_sess_t *mbs_session)
 {
     uint32_t candidate;
 
-    for (candidate = 1; candidate <= 0xFFFF; candidate++) {
+    for (candidate = self.mbs_area_session_id_first; candidate <= self.mbs_area_session_id_last; candidate++) {
         smf_mbs_sess_t *other = NULL;
         bool in_use = false;
 
@@ -5910,11 +5958,12 @@ static uint16_t smf_mbs_sess_alloc_area_session_id(const smf_mbs_sess_t *mbs_ses
                 break;
             }
         }
-        if (!in_use)
-            return (uint16_t)candidate;
+        if (!in_use) {
+            mbs_session->area_session_id = candidate;
+            return true;
+        }
     }
-    ogs_assert_if_reached();
-    return 0;
+    return false;
 }
 
 smf_mbs_sess_t *smf_mbs_sess_create(ogs_tmgi_t *tmgi, bool tmgi_allocated, ogs_ssm_t *ssm, const char *service_type,
@@ -5997,8 +6046,10 @@ smf_mbs_sess_t *smf_mbs_sess_create(ogs_tmgi_t *tmgi, bool tmgi_allocated, ogs_s
     }
 
     collision = smf_mbs_sess_create_collision(smf_mbs_sess);
+    if (collision == SMF_MBS_SESS_CREATE_OK && location_dependent && !smf_mbs_sess_alloc_area_session_id(smf_mbs_sess))
+        collision = SMF_MBS_SESS_CREATE_NO_AREA_SESSION_ID;
     if (collision != SMF_MBS_SESS_CREATE_OK) {
-        ogs_debug("New MBS Session collides with an existing MBS Session, aborting create");
+        ogs_debug("New MBS Session collides with an existing MBS Session or gets no Area Session ID, aborting create");
         /* smf_mbs_sess_add() listed the session: take it out before freeing it */
         ogs_list_remove(&self.smf_mbs_sess_list, smf_mbs_sess);
         smf_mbs_sess_free(smf_mbs_sess);
@@ -6010,8 +6061,6 @@ smf_mbs_sess_t *smf_mbs_sess_create(ogs_tmgi_t *tmgi, bool tmgi_allocated, ogs_s
             smf_mbs_sessions_by_tmgi_add_mbs_sess(smf_mbs_sess);
         if (smf_mbs_sess->mbs_session_id.is_ssm)
             smf_mbs_sessions_by_ssm_add_mbs_sess(smf_mbs_sess);
-        if (location_dependent)
-            smf_mbs_sess->area_session_id = smf_mbs_sess_alloc_area_session_id(smf_mbs_sess);
     }
 
     return smf_mbs_sess;

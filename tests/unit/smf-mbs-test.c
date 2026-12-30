@@ -172,6 +172,9 @@ static const char *test_config =
     "    - 8.8.8.8\n"
     "  mbsAcceptForeignTmgi: true\n"
     "  mbsTmgiValidity: 600\n"
+    "  mbsAreaSessionIdRange:\n"
+    "    start: 1\n"
+    "    end: 60000\n"
     "  mbsFsaIds:\n"
     "    - 00A001\n"
     "    - 00a002\n"
@@ -580,6 +583,7 @@ static void test_tmgi_validity(void)
     size_t i;
 
     CHECK(smf_mbs_tmgi_validity() == 600);
+    CHECK(smf_self()->mbs_area_session_id_first == 1 && smf_self()->mbs_area_session_id_last == 60000);
 
     memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
     tmgi_server_actions.send_response = tmgi_send_response;
