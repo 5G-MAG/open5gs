@@ -39,7 +39,7 @@ static void tmgi_reset(void)
  * MB-SMF allocated (the TmgiAllocated of TS29532_Nmbsmf_TMGI.yaml: tmgiList, expirationTime), and whose suppFeat is the features of
  * the AF and the NEF in common when the AF listed its own. TS29522_MBSTMGI.yaml: TmgiAllocResponse requires tmgiInfo, suppFeat is optional.
  */
-static void test_20402385a680_the_allocation_answer_of_the_mb_smf_goes_to_the_af_as_tmgi_alloc_response(void)
+static void test_20402385a680_25a359e63a63_0ca517fb73a2_48df2636cbdb_the_allocation_answer_of_the_mb_smf_goes_to_the_af_as_tmgi_alloc_response(void)
 {
     cJSON *doc = NULL, *info = NULL;
 
@@ -84,7 +84,7 @@ static void test_20402385a680_the_allocation_answer_of_the_mb_smf_goes_to_the_af
  * TS 29.522 V19.7.0 clause 4.4.29.2.3: “Upon reception of a successful response from the MB-SMF confirming the deallocation of the TMGI(s), the NEF shall forward this confirmation to the AF in a Nnef_MBSTMGI_Deallocation response message with an HTTP "204 No Content" status code.”
  * The MB-SMF confirms the deallocation with 204: the NEF stops watching the TMGIs and answers the AF 204, with no body.
  */
-static void test_89ef23670574_the_confirmation_of_the_mb_smf_is_forwarded_to_the_af_as_204(void)
+static void test_89ef23670574_1245bce081df_ccf29ea83c69_5231d315da6d_the_confirmation_of_the_mb_smf_is_forwarded_to_the_af_as_204(void)
 {
     tmgi_reset();
     tmgi_request("allocate", "{\"afId\":\"af-1\",\"tmgiParams\":{\"tmgiNumber\":1},\"notificationUri\":\"" NOTIF_URI "\"}");
@@ -171,7 +171,7 @@ static void test_62d77546ebc8_a_request_for_a_test_notification_is_refused_with_
  * attribute, of the form of the attribute (mbsServiceArea internal, extMbsServiceArea external), and goes to the choice of the MB-SMF
  * that serves all of it. TS29522_MBSTMGI.yaml: TmgiAllocRequest is not both mbsServiceArea and extMbsServiceArea.
  */
-static void test_c687938a6803_the_websocket_and_the_service_area_of_an_allocation_request_are_checked(void)
+static void test_c687938a6803_2e9d0e13f93e_the_websocket_and_the_service_area_of_an_allocation_request_are_checked(void)
 {
     tmgi_reset();
 
@@ -243,7 +243,7 @@ static OpenAPI_search_result_t *two_mb_smfs(void)
  * MBS_SERVICE_AREA_TOO_LARGE in the ProblemDetailsTmgiAlloc (ProblemDetails with the reduced area, TS29522_MBSTMGI.yaml), and an
  * area that some MB-SMF cannot be found for with MBS_SERVICE_AREA_NOT_SUPPORTED.
  */
-static void test_2b1b5cb0f06b_the_nef_discovers_the_mb_smf_and_refuses_an_area_no_single_mb_smf_covers(void)
+static void test_2b1b5cb0f06b_074d582821f2_6fed6b158391_the_nef_discovers_the_mb_smf_and_refuses_an_area_no_single_mb_smf_covers(void)
 {
     nef_res_t *res = NULL;
     ogs_sbi_xact_t *xact = NULL;
@@ -389,12 +389,12 @@ int main(void)
         return 2;
     }
 
-    test_20402385a680_the_allocation_answer_of_the_mb_smf_goes_to_the_af_as_tmgi_alloc_response();
-    test_89ef23670574_the_confirmation_of_the_mb_smf_is_forwarded_to_the_af_as_204();
+    test_20402385a680_25a359e63a63_0ca517fb73a2_48df2636cbdb_the_allocation_answer_of_the_mb_smf_goes_to_the_af_as_tmgi_alloc_response();
+    test_89ef23670574_1245bce081df_ccf29ea83c69_5231d315da6d_the_confirmation_of_the_mb_smf_is_forwarded_to_the_af_as_204();
     test_a8f0621f44ee_the_nef_checks_the_af_before_it_asks_the_mb_smf();
     test_62d77546ebc8_a_request_for_a_test_notification_is_refused_with_501();
-    test_c687938a6803_the_websocket_and_the_service_area_of_an_allocation_request_are_checked();
-    test_2b1b5cb0f06b_the_nef_discovers_the_mb_smf_and_refuses_an_area_no_single_mb_smf_covers();
+    test_c687938a6803_2e9d0e13f93e_the_websocket_and_the_service_area_of_an_allocation_request_are_checked();
+    test_2b1b5cb0f06b_074d582821f2_6fed6b158391_the_nef_discovers_the_mb_smf_and_refuses_an_area_no_single_mb_smf_covers();
     test_bcaed03e2165_an_error_of_the_mb_smf_is_the_error_the_af_gets();
     test_8fb02d104c46_the_expiry_is_notified_by_http_and_not_by_websocket();
 

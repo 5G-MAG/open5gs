@@ -473,7 +473,7 @@ static char *feat_of(cJSON *doc)
  * TS 29.522 V19.7.0 clause 5.27.6: “This feature indicates the support of the enhancements to the PATCH method on the "Individual MBS User Data Ingest Session" resource to support individual map elements removal.”
  * TS 29.580 V19.6.0 clause 6.2.8: “This feature indicates the support of the enhancements to the PATCH method on the "Individual MBS User Data Ingest Session" resource to support individual map elements removal.”
  */
-static void test_ingest_features(void)
+static void test_cd3bcebbdd17_ingest_features(void)
 {
     const nef_api_t *api = &nef_api_mbs_ingest_session;
     unsigned bits = 99, effective = 99;
@@ -858,7 +858,7 @@ static void test_tmgi_response_wrap(void)
  * the attributes the NEF does not serve yet are refused 501 and not ignored.
  * TS 29.522 V19.7.0 clause 4.4.29.2.2: “within the "afId" attribute, the identifier of the AF that is sending the request;”
  */
-static void test_tmgi_checks(void)
+static void test_3498352d7264_4bcec909c402_fb96e0b06585_tmgi_checks(void)
 {
     const char *detail = NULL, *cause = NULL;
     cJSON *doc;
@@ -1073,7 +1073,7 @@ static void test_tmgi_area_selection_ad61cc41925d(void)
  * TS 29.522 V19.7.0 clause 5.19.5.2.6: “Represents the additional reduced MBS Service Areas.”
  * TS 29.522 V19.7.0 clause 5.19.5.2.6: “If the "reducedMbsServArea" attribute is present, then the "reducedExtMbsServAreas" attribute shall not be present.”
  */
-static void test_tmgi_area_too_large_920ac39a9078(void)
+static void test_6b00a42d6640_tmgi_area_too_large_920ac39a9078(void)
 {
     static const unsigned a_tacs[] = { 1, 2 }, b_tacs[] = { 3 };
     ogs_sbi_nf_instance_t *a = test_mb_smf(a_tacs, 2, 0, 0), *b = test_mb_smf(b_tacs, 1, 0, 0), *both[] = { a, b };
@@ -1469,7 +1469,7 @@ static void test_session_checks(void)
  * The features the NEF offers in the MBSSession API are negotiated with those of the AF.
  * TS 29.522 V19.7.0 clause 5.20.6: “This feature indicates the support of the MBS Service Area reduction functionality.”
  */
-static void test_session_features(void)
+static void test_f3e1eccdf2f7_session_features(void)
 {
     CHECK(nef_session_negotiate(NULL) == 0);
     CHECK(nef_session_negotiate("0") == 0);
@@ -3062,7 +3062,7 @@ static void test_session_area_patch_734f808d726f(void)
  * TS 29.532 V19.3.0 Table 6.2.7.3-1: “UNKNOWN_MBS_SESSION | 404 Not Found | This error indicates an unsuccessful MBS session update or release, if the MBS session to be updated or deleted is not found in the MB-SMF.”
  * TS 29.537 V19.4.0 Table 6.2.7.3-1: “MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND | 404 Not Found | The HTTP request is rejected because the targeted Individual MBS Application Session Context does not exist at the PCF.”
  */
-static void test_session_error_causes_362a9952a498(void)
+static void test_c6544a12872c_session_error_causes_362a9952a498(void)
 {
     /* the MB-SMF does not find the session, and neither does the PCF find its context */
     CHECK(json_is(nef_session_af_problem("{\"status\":404,\"cause\":\"UNKNOWN_MBS_SESSION\",\"title\":\"Not Found\"}"),
@@ -3919,7 +3919,7 @@ int main(void)
     test_ingest_session_lookup();
     test_ingest_session_required();
     test_reference_mapping();
-    test_ingest_features();
+    test_cd3bcebbdd17_ingest_features();
     test_ingest_gated_attributes();
     test_ingest_request_mapping();
     test_status_subscription_api();
@@ -3927,15 +3927,15 @@ int main(void)
     test_notification_request();
     test_tmgi_requests();
     test_tmgi_response_wrap();
-    test_tmgi_checks();
+    test_3498352d7264_4bcec909c402_fb96e0b06585_tmgi_checks();
     test_tmgi_area_checks_ad61cc41925d();
     test_tmgi_area_selection_ad61cc41925d();
-    test_tmgi_area_too_large_920ac39a9078();
+    test_6b00a42d6640_tmgi_area_too_large_920ac39a9078();
     test_tmgi_expiry_tracking();
     test_tmgi_expiry_timer();
     test_session_route();
     test_session_checks();
-    test_session_features();
+    test_f3e1eccdf2f7_session_features();
     test_session_5mbs2();
     test_0c8ad09053d6_session_translation();
     test_23d3c7b4fe01_the_part_of_an_element_in_the_tiles_that_the_reduced_area_holds_is_told();
@@ -3946,7 +3946,7 @@ int main(void)
     test_session_pcf_routing_binding_d957f8104333();
     test_966ec8456d24_session_area_910069203cdd();
     test_session_area_patch_734f808d726f();
-    test_session_error_causes_362a9952a498();
+    test_c6544a12872c_session_error_causes_362a9952a498();
     test_session_subsc_of_creation_4e18911085f7();
     test_session_pcf_patch_inside_a07bc3fb1cd3();
     test_error_names_the_invalid_ie_06fc8968b79c();
