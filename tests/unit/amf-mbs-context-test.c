@@ -3752,6 +3752,16 @@ static void test_gnb_id_finds_the_last_association(void)
     amf_gnb_remove(c);
     amf_gnb_remove(b);
     CHECK(!amf_gnb_find_by_gnb_id(0x100) && !amf_gnb_find_by_gnb_id(0x200));
+
+    /* the first one with an ID changes its own */
+    a = add_gnb(0x100, 1001);
+    b = add_gnb(0x100, 1002);
+    CHECK(amf_gnb_set_gnb_id(a, 0x100, 22) == OGS_OK && amf_gnb_set_gnb_id(b, 0x100, 22) == OGS_OK);
+    CHECK(amf_gnb_set_gnb_id(a, 0x200, 22) == OGS_OK);
+    CHECK(amf_gnb_find_by_gnb_id(0x100) == b && amf_gnb_find_by_gnb_id(0x200) == a);
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+    CHECK(!amf_gnb_find_by_gnb_id(0x100) && !amf_gnb_find_by_gnb_id(0x200));
 }
 
 /* TS 38.413 V19.4.0 clause 8.7.1.1: "This procedure erases any existing application level configuration data in the two
