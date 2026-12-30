@@ -27,6 +27,7 @@
 #include "ngap-path.h"
 #include "fd-path.h"
 #include "gsm-handler.h"
+#include "gsm-command.h"
 #include "mbs-nas.h"
 #include "namf-handler.h"
 #include "mbs-individual.h"
@@ -1087,7 +1088,7 @@ void smf_5gc_n4_handle_session_modification_response(
                         NULL);
             ogs_assert(param.n2smbuf);
 
-            smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+            smf_gsm_command_send(sess, NULL, &param);
 
             ogs_list_for_each_entry_safe(&sess->qos_flow_to_modify_list,
                     next, qos_flow, to_modify_node) {
@@ -1180,7 +1181,7 @@ void smf_5gc_n4_handle_session_modification_response(
                         sess, true, NULL);
             ogs_assert(param.n2smbuf);
 
-            smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+            smf_gsm_command_send(sess, NULL, &param);
 
         } else {
             ogs_fatal("Unknown flags [0x%llx]", (long long)flags);
@@ -1227,7 +1228,7 @@ void smf_5gc_n4_handle_session_modification_response(
                     NULL);
             ogs_assert(param.n2smbuf);
 
-            smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+            smf_gsm_command_send(sess, NULL, &param);
 
         } else if (flags & OGS_PFCP_MODIFY_UE_REQUESTED) {
             ogs_pkbuf_t *n1smbuf = NULL, *n2smbuf = NULL;

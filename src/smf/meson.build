@@ -103,6 +103,7 @@ libsmf_sources = files('''
     mbs-join.h
     mbs-assoc.h
     mbs-individual.h
+    gsm-command.h
     iptv.h
     mbs-location.h
     mbs-n19mb.h
@@ -184,6 +185,7 @@ libsmf_sources = files('''
     mbs-join.c
     mbs-assoc.c
     mbs-individual.c
+    gsm-command.c
     iptv.c
     mbs-location.c
     mbs-n19mb.c

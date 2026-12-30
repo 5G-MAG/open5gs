@@ -20,6 +20,7 @@
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "gsm-build.h"
+#include "gsm-command.h"
 #include "ngap-build.h"
 #include "n4mb-build.h"
 #include "mbs-join.h"
@@ -190,7 +191,7 @@ static void send_modification(smf_sess_t *sess)
         ogs_assert(param.n2smbuf);
     }
     ogs_info("[%d] QoS flows of the MBS sessions: PDU Session Modification sent [UE:%d NG-RAN:%d]", sess->psi, ue, ran);
-    smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+    smf_gsm_command_send(sess, NULL, &param);
 
     smf_mbs_individual_signalled(sess, &list, ue, ran);
     smf_mbs_nas_session_info_list_free(&list);

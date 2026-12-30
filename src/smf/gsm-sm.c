@@ -30,6 +30,7 @@
 #include "npcf-handler.h"
 #include "namf-handler.h"
 #include "gsm-handler.h"
+#include "gsm-command.h"
 #include "ngap-handler.h"
 #include "gtp-path.h"
 #include "pfcp-path.h"
@@ -1978,6 +1979,11 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
         switch (nas_message->gsm.h.message_type) {
         case OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST:
+            if (smf_gsm_command_collides(sess)) {
+                ogs_warn("[%s:%d] PDU SESSION MODIFICATION REQUEST ignored: the UE is to answer a command", smf_ue->supi, sess->psi);
+                ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
+                break;
+            }
             if (HOME_ROUTED_ROAMING_IN_VSMF(sess)) {
                 sess->nsmf_param.request_indication =
                     OpenAPI_request_indication_UE_REQ_PDU_SES_MOD;
@@ -1999,7 +2005,19 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
             }
             break;
 
+        /* TS 24.501 V19.8.0 clause 6.3.2.4: “Upon receipt of a PDU SESSION MODIFICATION COMMAND REJECT message with 5GSM cause value in state PDU SESSION MODIFICATION PENDING, the SMF shall stop timer T3591, enter the state PDU SESSION ACTIVE and abort the PDU session modification procedure.”
+         * [Implementation-defined] Jaime (UPV): what the NG-RAN and the UPF have of the modification stays. */
+        case OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_REJECT:
+            /* [Not implemented] Jaime (UPV): in home routed roaming the V-SMF does not tell the H-SMF: the modifications of the
+             * MBS sessions are of the SMF that serves the UE. */
+            ogs_warn("[%s:%d] PDU SESSION MODIFICATION COMMAND REJECT [cause:%d]", smf_ue->supi, sess->psi,
+                    nas_message->gsm.pdu_session_modification_command_reject.gsm_cause);
+            smf_gsm_command_answered(sess, nas_message->gsm.h.procedure_transaction_identity);
+            ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
+            break;
+
         case OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMPLETE:
+            smf_gsm_command_answered(sess, nas_message->gsm.h.procedure_transaction_identity);
             ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
             if (HOME_ROUTED_ROAMING_IN_VSMF(sess)) {
     /*
@@ -2044,6 +2062,7 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
             break;
 
         case OGS_NAS_5GS_PDU_SESSION_RELEASE_REQUEST:
+            smf_gsm_command_abort_all(sess);
             memset(&sess->nsmf_param, 0, sizeof(sess->nsmf_param));
 
             sess->nsmf_param.gsm_cause =

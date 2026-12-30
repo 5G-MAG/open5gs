@@ -21,6 +21,7 @@
 #include "mbs-join.h"
 #include "mbs-assoc.h"
 #include "mbs-individual.h"
+#include "gsm-command.h"
 #include "mbs-location.h"
 #include "mbs-security.h"
 #include "pdu-charging.h"
@@ -3655,6 +3656,174 @@ static void test_join_with_a_pending_removal(void)
     }
 }
 
+/* === T3591 ============================================================ */
+
+static void ue_sends(smf_sess_t *sess, uint8_t pti, uint8_t type, const uint8_t *rest, int length)
+{
+    static ogs_fsm_t fsm;
+    const uint8_t header[] = { 0x2e, PSI, pti, type };
+    smf_event_t e;
+
+    memset(&e, 0, sizeof(e));
+    e.h.id = SMF_EVT_5GSM_MESSAGE;
+    e.h.sbi.data = OGS_UINT_TO_POINTER(stream.common.id);
+    e.sess_id = sess->id;
+    e.pkbuf = ogs_pkbuf_alloc(NULL, OGS_MAX_SDU_LEN);
+    ogs_pkbuf_put_data(e.pkbuf, header, sizeof(header));
+    if (length)
+        ogs_pkbuf_put_data(e.pkbuf, rest, length);
+    sess->pti = pti;
+    forget_messages();
+    smf_state_operational(&fsm, &e);
+}
+
+static void ue_completes(smf_sess_t *sess, uint8_t pti)
+{
+    ue_sends(sess, pti, OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMPLETE, NULL, 0);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+}
+
+static void ue_asks_to_join(smf_sess_t *sess, uint8_t pti, const char *service_id)
+{
+    uint8_t container[3 + TMGI_ENTRY_LEN] = { OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_TYPE,
+        0, TMGI_ENTRY_LEN };
+
+    put_tmgi_entry(container + 3, JOIN, service_id);
+    ue_sends(sess, pti, OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST, container, sizeof(container));
+}
+
+/* T3591 of the oldest command: it runs for \p seconds, and expires now */
+static void t3591_expires(smf_sess_t *sess, int seconds)
+{
+    smf_gsm_command_t *command = ogs_list_first(&sess->gsm_command_list);
+    ogs_time_t left;
+
+    CHECK(command && command->t3591->running);
+    if (!command)
+        return;
+    left = command->t3591->timeout - ogs_get_monotonic_time();
+    CHECK(left > ogs_time_from_sec(seconds - 1) && left <= ogs_time_from_sec(seconds));
+    ogs_timer_start(command->t3591, 1);
+    ogs_usleep(100);
+    forget_messages();
+    ogs_timer_mgr_expire(ogs_app()->timer_mgr);
+}
+
+/* A PDU session that joined, whose UE is told of the end of the MBS session */
+static smf_sess_t *told_of_a_removal(smf_mbs_sess_t *mbs_sess, uint8_t *command, int *length)
+{
+    smf_sess_t *sess = pdu_session(1);
+
+    sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_operational;
+    requested(sess, JOIN, SERVICE_ID);
+    CHECK(ogs_list_count(&sess->gsm_command_list) == 1);
+    ue_completes(sess, PTI);
+    CHECK(ogs_list_empty(&sess->gsm_command_list));
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+    forget_messages();
+    smf_nmbsmf_mbs_session_release_start(mbs_sess, NULL);
+    CHECK(n1n2.count == 1 && n1n2.n1 && n1n2.n2);
+    ogs_assert(n1n2.n1 && n1n2.n1->len <= 64);
+    *length = n1n2.n1->len;
+    memcpy(command, n1n2.n1->data, n1n2.n1->len);
+    return sess;
+}
+
+/* TS 24.501 V19.8.0 clause 6.3.2.5: “On the first expiry of the timer T3591, the SMF shall resend the PDU SESSION MODIFICATION COMMAND message and shall reset and restart timer T3591. This retransmission is repeated four times, i.e. on the fifth expiry of timer T3591, the SMF shall abort the procedure and enter the state PDU SESSION ACTIVE.” */
+static void test_command_without_an_answer(void)
+{
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    uint8_t command[64];
+    int length, i;
+    smf_sess_t *sess = told_of_a_removal(mbs_sess, command, &length);
+
+    for (i = 0; i < 4; i++) {
+        t3591_expires(sess, 16);
+        CHECK(n1n2.count == 1 && n1n2.n1 && !n1n2.n2);
+        CHECK(n1n2.n1 && n1n2.n1->len == length && !memcmp(n1n2.n1->data, command, length));
+    }
+    /* what a UE of a satellite NG-RAN cell has */
+    sess->sbi_rat_type = OpenAPI_rat_type_NR_LEO;
+    smf_gsm_command_user_plane_activated(sess);
+    for (i = 0; i < 4; i++) {
+        t3591_expires(sess, 22);
+        CHECK(n1n2.count == 1);
+    }
+    t3591_expires(sess, 22);
+    CHECK(n1n2.count == 0 && ogs_list_empty(&sess->gsm_command_list));
+    CHECK(OGS_FSM_CHECK(&sess->sm, smf_gsm_state_operational));
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* COMPLETE, COMMAND REJECT, and a PDU session that is no longer there to be modified, end the procedure */
+static void test_command_that_ends(void)
+{
+    static const uint8_t cause = OGS_5GSM_CAUSE_REQUEST_REJECTED_UNSPECIFIED;
+    uint8_t command[64];
+    int length, i;
+
+    for (i = 0; i < 5; i++) {
+        smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+        smf_sess_t *sess = told_of_a_removal(mbs_sess, command, &length);
+
+        switch (i) {
+        case 0:
+            ue_completes(sess, 0);
+            break;
+        case 1:
+            ue_sends(sess, 0, OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_REJECT, &cause, 1);
+            CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+            break;
+        case 2:
+            /* TS 24.501 V19.8.0 clause 6.3.2.5: the NG-RAN did not forward it. The removal goes again, with another command */
+            forget_messages();
+            ran_refuses_modification(sess);
+            CHECK(n1n2.count == 1 && n1n2.n1 && n1n2.n2);
+            break;
+        case 3:
+            sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_wait_5gc_n1_n2_release;
+            t3591_expires(sess, 16);
+            CHECK(n1n2.count == 0);
+            break;
+        default:
+            /* with T3591 running */
+            break;
+        }
+        CHECK(ogs_list_count(&sess->gsm_command_list) == (i == 2 || i == 4 ? 1 : 0));
+        remove_pdu_session(sess);
+        end();
+    }
+}
+
+/* TS 24.501 V19.8.0 clause 6.3.2.5: “ignore the PDU SESSION MODIFICATION REQUEST message received in the state PDU SESSION MODIFICATION PENDING and proceed with the network-requested PDU session modification procedure as if no PDU SESSION MODIFICATION REQUEST message was received from the UE.” */
+static void test_join_that_collides_with_a_command(void)
+{
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID), *other = NULL;
+    uint8_t command[64];
+    int length;
+    smf_sess_t *sess = told_of_a_removal(mbs_sess, command, &length);
+
+    other = mbs_session(OTHER_SERVICE_ID);
+    ue_asks_to_join(sess, PTI + 1, OTHER_SERVICE_ID);
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT && !answer.n1);
+    CHECK(!smf_mbs_sess_has_joined_ue(other, sess->id) && ogs_list_count(&sess->gsm_command_list) == 1);
+
+    ue_completes(sess, 0);
+    ue_asks_to_join(sess, PTI + 2, OTHER_SERVICE_ID);
+    CHECK(answer.count == 1 && answer.n1 && smf_mbs_sess_has_joined_ue(other, sess->id));
+
+    /* the UE lacks the command that answers it, and asks again */
+    ue_asks_to_join(sess, PTI + 2, OTHER_SERVICE_ID);
+    CHECK(answer.count == 1 && answer.n1 && ogs_list_count(&sess->gsm_command_list) == 1);
+    ue_completes(sess, PTI + 2);
+    CHECK(ogs_list_empty(&sess->gsm_command_list));
+
+    remove_pdu_session(sess);
+    end();
+}
+
 /* TS 23.247 V19.3.0 clause 7.4.1, without N26: the PDU session that the attach names leaves, and not another one */
 static void test_move_to_eps_without_n26(void)
 {
@@ -4349,6 +4518,9 @@ int main(void)
     test_move_to_eps_with_n26();
     test_pending_removal_of_a_ue_that_moves_to_eps();
     test_join_with_a_pending_removal();
+    test_command_without_an_answer();
+    test_command_that_ends();
+    test_join_that_collides_with_a_command();
     test_move_to_eps_without_n26();
     test_without_the_policy_nothing_is_prepared();
     test_activation_tells_the_amf_where_to_page();

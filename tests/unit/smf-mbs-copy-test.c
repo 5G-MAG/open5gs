@@ -23,6 +23,7 @@
 #include "mbs-assoc.h"
 #include "mbs-n19mb.h"
 #include "nas-path.h"
+#include "gsm-command.h"
 
 static const char *test_config =
     "logger:\n  level: fatal\n"
@@ -117,6 +118,23 @@ static int nas_request(smf_sess_t *sess, uint8_t operation, uint32_t service_id,
     nas_5gs_send_to_gsm(sess, ogs_sbi_stream_find_by_id(new_stream()), pkbuf);
     run_queue();
     return answer.count == count ? 0 : answer.status;
+}
+
+/* The UE answers the PDU SESSION MODIFICATION COMMANDs of the network */
+static void ue_completes(smf_sess_t *sess)
+{
+    static const uint8_t message[] = { 0x2e, 1, OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED, 0xcc };
+    int i;
+
+    for (i = 0; smf_gsm_command_collides(sess) && i < 8; i++) {
+        ogs_pkbuf_t *pkbuf = ogs_pkbuf_alloc(NULL, OGS_NAS_HEADROOM + sizeof(message));
+
+        ogs_pkbuf_reserve(pkbuf, OGS_NAS_HEADROOM);
+        ogs_pkbuf_put_data(pkbuf, message, sizeof(message));
+        nas_5gs_send_to_gsm(sess, ogs_sbi_stream_find_by_id(new_stream()), pkbuf);
+        run_queue();
+    }
+    CHECK(ogs_list_empty(&sess->gsm_command_list));
 }
 
 /* What the UE gets: a COMMAND with the decision of the join, or 0 for another message */
@@ -262,6 +280,8 @@ static void test_join_of_a_session_of_another_mb_smf(void)
     CHECK(receive_request("GET", "/nmbsmf-mbssession/v1/mbs-sessions/1", NULL, NULL) != OGS_SBI_HTTP_STATUS_OK);
 
     /* the subscription ends with the last UE, not before */
+    ue_completes(sess);
+    ue_completes(other);
     forget_sent();
     CHECK(nas_request(other, LEAVE, 0xabcd01, false) == OGS_SBI_HTTP_STATUS_OK);
     CHECK(smf_mbs_sess_num_joined_ues(copy) == 1);

@@ -28,6 +28,7 @@
 #include "mbs-join.h"
 #include "mbs-nas.h"
 #include "ngap-build.h"
+#include "gsm-command.h"
 #include "mbs-assoc.h"
 #include "mbs-individual.h"
 #include "mbs-location.h"
@@ -1020,7 +1021,7 @@ void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
             param.n2smbuf = joined_mbs_session_modify_transfer(sess, mbs_sess);
 
         ogs_info("[%d] MBS service area update: PDU Session Modification sent", sess->psi);
-        smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+        smf_gsm_command_send(sess, NULL, &param);
     }
 }
 
@@ -1048,7 +1049,7 @@ void smf_mbs_send_security_context_update(smf_mbs_sess_t *mbs_sess)
             return;
         }
         ogs_info("[%d] MBS security information update: PDU Session Modification sent", sess->psi);
-        smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+        smf_gsm_command_send(sess, NULL, &param);
     }
 }
 
@@ -1172,7 +1173,7 @@ void smf_mbs_send_removals(smf_sess_t *sess)
     }
 
     ogs_info("[%d] Removal from MBS sessions: PDU Session Modification sent", sess->psi);
-    smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+    smf_gsm_command_send(sess, NULL, &param);
 
     smf_mbs_removals_sent_to_ran(sess, &sess->mbs_removal_list, false);
     smf_mbs_individual_signalled(sess, &sess->mbs_removal_list, ue_informed, ran_informed);

@@ -36,6 +36,7 @@
 #include "mbs-n19mb.h"
 #include "mbs-nas.h"
 #include "mbs-individual.h"
+#include "gsm-command.h"
 #include "mbs-nrf.h"
 #include "mbs-config.h"
 #include "mbs-qos.h"
@@ -2746,6 +2747,7 @@ void smf_sess_remove(smf_sess_t *sess)
     /* TS 24.501 V19.8.0 clause 6.3.3.2: "the SMF shall consider the UE as removed from the associated multicast MBS sessions" */
     smf_mbs_leave_all(sess->id);
     smf_pdu_charging_release(sess);
+    smf_gsm_command_abort_all(sess);
     smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
     smf_mbs_nas_session_info_list_free(&sess->mbs_removal_list);
     smf_mbs_nas_session_info_list_free(&sess->mbs_removal_sent_list);

@@ -24,6 +24,7 @@
 #include "pfcp-path.h"
 #include "local-path.h"
 #include "gsm-handler.h"
+#include "gsm-command.h"
 #include "mbs-individual.h"
 #include "namf-handler.h"
 #include "nudm-handler.h"
@@ -903,6 +904,8 @@ bool smf_nsmf_handle_update_sm_context(
 
                 return false;
             }
+
+            smf_gsm_command_user_plane_activated(sess);
 
             if (HOME_ROUTED_ROAMING_IN_VSMF(sess)) {
     /*
@@ -2639,7 +2642,7 @@ bool smf_nsmf_handle_update_data_in_vsmf(
         if (sess->nsmf_param.request_indication ==
                 OpenAPI_request_indication_NW_REQ_PDU_SES_MOD) {
             if (sess->establishment_accept_sent == true) {
-                smf_namf_comm_send_n1_n2_message_transfer(sess, stream, &param);
+                smf_gsm_command_send(sess, stream, &param);
             } else {
                 if (sess->pending_modification_xact)
                     ogs_sbi_xact_remove(sess->pending_modification_xact);

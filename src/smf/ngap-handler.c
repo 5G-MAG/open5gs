@@ -24,6 +24,7 @@
 #include "pfcp-path.h"
 #include "ngap-path.h"
 #include "mbs-individual.h"
+#include "gsm-command.h"
 
 /*
  * TS 38.413 V19.1.0 clause 9.3.1.267: the NG-RAN node tells per QoS flow whether the ECN marking or congestion information reporting
@@ -895,6 +896,7 @@ int ngap_handle_pdu_session_resource_modify_unsuccessful_transfer(
          message.cause->choice.radioNetwork == NGAP_CauseRadioNetwork_ng_inter_system_handover_triggered ||
          message.cause->choice.radioNetwork == NGAP_CauseRadioNetwork_xn_handover_triggered);
 
+    smf_gsm_command_refused_by_ran(sess);
     smf_mbs_joins_answered_by_ran(sess->id, false);
     smf_mbs_individual_ran_refused(sess);
 
