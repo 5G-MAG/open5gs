@@ -168,6 +168,12 @@ int nef_context_parse_config(void)
                                 return OGS_ERROR;
                             }
                             self.group_message.max_bit_rate = v;
+                        } else if (!strcmp(group_key, "ingest")) {
+                            if (!v || (strcmp(v, "pull") && strcmp(v, "push"))) {
+                                ogs_error("Invalid `ingest` [%s]", v ? v : "");
+                                return OGS_ERROR;
+                            }
+                            self.group_message.is_push = !strcmp(v, "push");
                         } else
                             ogs_warn("unknown key `%s`", group_key);
                     }

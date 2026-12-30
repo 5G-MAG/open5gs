@@ -21,6 +21,7 @@
 #include "area.h"
 #include "mbsf.h"
 #include "notify.h"
+#include "sbi-path.h"
 
 /* From where the MBSTF pulls the files */
 #define FILE_API_NAME "nef-mbs-object"
@@ -120,7 +121,7 @@ static cJSON *ingest_session(
         const nef_resource_t *resource, const cJSON *body)
 {
     cJSON *json = cJSON_CreateObject(), *area = service_area(body);
-    cJSON *session = NULL, *item = NULL;
+    cJSON *session = NULL, *item = NULL, *ids = NULL;
 
     ogs_assert(json && area);
     cJSON_AddStringToObject(json, "mbsUserServId",
@@ -135,11 +136,18 @@ static cJSON *ingest_session(
     item = cJSON_AddObjectToObject(session, "objDistrInfo");
     ogs_assert(item);
     cJSON_AddStringToObject(item, "operatingMode", "SINGLE");
-    cJSON_AddStringToObject(item, "objAcqMethod", "PULL");
-    cJSON_AddItemToArray(cJSON_AddArrayToObject(item, "objAcqIds"),
-            cJSON_CreateString(resource->ref));
-    cJSON_AddStringToObject(item, "objIngUri",
-            nef_resource_upstream(resource, "filesUri"));
+    ids = cJSON_AddArrayToObject(item, "objAcqIds");
+    /*
+     * TS 26.502 V19.6.0 clause 6.1: “When the push-based object acquisition method is provisioned, the set of Object acquisition identifiers shall be empty.”
+     */
+    if (nef_self()->group_message.is_push) {
+        cJSON_AddStringToObject(item, "objAcqMethod", "PUSH");
+    } else {
+        cJSON_AddStringToObject(item, "objAcqMethod", "PULL");
+        cJSON_AddItemToArray(ids, cJSON_CreateString(resource->ref));
+        cJSON_AddStringToObject(item, "objIngUri",
+                nef_resource_upstream(resource, "filesUri"));
+    }
     cJSON_AddItemToObject(session, "tgtServAreas", area);
     if (get(body, "nrRedCapUeInfo"))
         cJSON_AddItemToObject(session, "nrRedCapUeInfo",
@@ -156,6 +164,7 @@ static cJSON *ingest_session(
     return json;
 }
 
+static void push_file(nef_resource_t *resource);
 static void delivery_expired(ogs_pool_id_t id);
 
 static void set_end(nef_resource_t *resource)
@@ -272,17 +281,24 @@ static void service_created(nef_txn_t *txn, nef_answer_t *answer)
 }
 
 /*
- * The announcement that the MBSF has for the AF, if the answer brings it, and the area that the MB-SMF retains if it is
- * smaller than the one asked for
+ * The announcement that the MBSF has for the AF, if the answer brings it, the area that the MB-SMF retains if it is
+ * smaller than the one asked for, and where the MBSTF expects the files that are pushed.
+ * TS 29.580 V19.6.0 table 6.2.6.2.5-1: “When the "objAcqMethod" attribute is set to "PUSH", this attribute may be provided by the MBSF in the response to the creation and/or update/modification request of the corresponding MBS User Data Ingest Session.”
  */
 static bool take_announcement(nef_txn_t *txn, const nef_answer_t *answer)
 {
+    const char *ingest_uri = nef_json_string(
+            get(get(get(answer->json, "mbsDisSessInfos"),
+                    DISTRIBUTION_SESSION), "objDistrInfo"), "objIngUri");
     const cJSON *item = get(answer->json, "mbsUserServiceAnmt");
     const cJSON *retained = get(get(get(answer->json, "redMbsServAreaInfo"),
                 DISTRIBUTION_SESSION), "reducedMbsServArea");
 
     if (cJSON_IsObject(retained))
         nef_json_set(txn->state, "retained", cJSON_Duplicate(retained, true));
+    if (nef_self()->group_message.is_push && ingest_uri)
+        nef_json_set_string(
+                txn->resource->upstream, "ingestUri", ingest_uri);
     if (!cJSON_IsObject(item)) return false;
 
     nef_json_set(txn->state, "announcement", cJSON_Duplicate(item, true));
@@ -293,8 +309,12 @@ static void session_created(nef_txn_t *txn, nef_answer_t *answer)
 {
     static const char *const events[] = {
         "USER_DATA_ING_SESS_TERMINATED", "DIST_SESS_SERV_MNGT_FAILURE",
-        "DIST_SESS_POL_CRTL_FAILURE", "DATA_INGEST_FAILURE"
+        "DIST_SESS_POL_CRTL_FAILURE", "DATA_INGEST_FAILURE",
+        /* only to push the file */
+        "DIST_SESS_STARTING", "DIST_SESS_STARTED"
     };
+    const int num_of_event = nef_self()->group_message.is_push ?
+        OGS_ARRAY_SIZE(events) : OGS_ARRAY_SIZE(events) - 2;
     nef_resource_t *resource = txn->resource;
     const cJSON *failures = NULL;
     cJSON *json = NULL, *list = NULL, *item = NULL;
@@ -321,7 +341,7 @@ static void session_created(nef_txn_t *txn, nef_answer_t *answer)
     cJSON_AddStringToObject(json, "mbsIngSessionId",
             id ? id + 1 : answer->location);
     list = cJSON_AddArrayToObject(json, "eventSubscs");
-    for (i = 0; i < OGS_ARRAY_SIZE(events); i++) {
+    for (i = 0; i < num_of_event; i++) {
         item = cJSON_CreateObject();
         ogs_assert(item);
         cJSON_AddStringToObject(item, "statusEvent", events[i]);
@@ -334,6 +354,12 @@ static void session_created(nef_txn_t *txn, nef_answer_t *answer)
     send_to_mbsf(txn, OGS_SBI_HTTP_METHOD_POST,
             OpenAPI_service_name_nmbsf_mbs_ud_ingest, "status-subscriptions",
             json, subscribed);
+}
+
+static bool is_ingest_known(const nef_resource_t *resource)
+{
+    return !nef_self()->group_message.is_push ||
+        nef_resource_upstream(resource, "ingestUri");
 }
 
 /*
@@ -352,7 +378,7 @@ static void subscribed(nef_txn_t *txn, nef_answer_t *answer)
     cJSON_AddStringToObject(
             txn->resource->upstream, "subscription", answer->location);
 
-    if (get(txn->state, "announcement")) {
+    if (get(txn->state, "announcement") && is_ingest_known(txn->resource)) {
         complete(txn);
         return;
     }
@@ -371,8 +397,17 @@ static void subscribed(nef_txn_t *txn, nef_answer_t *answer)
 static void announcement_asked(nef_txn_t *txn, nef_answer_t *answer)
 {
     if (!NEF_IS_SUCCESS(answer->status) || !take_announcement(txn, answer))
-        ogs_warn("The MBSF has no announcement for the group message");
+        if (!get(txn->state, "announcement"))
+            ogs_warn("The MBSF has no announcement for the group message");
 
+    if (!is_ingest_known(txn->resource)) {
+        ogs_error("The MBSF does not tell where to push the group message");
+        undo_creation(txn->resource);
+        nef_resource_remove(txn->resource);
+        nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+                NULL, "The message cannot be pushed to the MBSTF");
+        return;
+    }
     complete(txn);
 }
 
@@ -455,6 +490,7 @@ static void complete(nef_txn_t *txn)
     if (nef_txn_respond(txn, OGS_SBI_HTTP_STATUS_CREATED,
                 response(txn), location)) {
         set_end(resource);
+        push_file(resource);
     } else {
         ogs_warn("The AF left before its group message was accepted");
         undo_creation(resource);
@@ -519,10 +555,19 @@ static void updated(nef_txn_t *txn, nef_answer_t *answer)
     take_announcement(txn, answer);
     set_body(resource, get(txn->state, "body"));
     set_end(resource);
+    nef_json_set_string(resource->upstream, "payload",
+            nef_json_string(resource->body, "payload"));
+    if (strcmp(nef_json_string(txn->state, "payload"),
+                nef_resource_upstream(resource, "payload"))) {
+        cJSON_DeleteItemFromObjectCaseSensitive(
+                resource->upstream, "isPushed");
+        push_file(resource);
+    }
     nef_txn_finish(txn, OGS_SBI_HTTP_STATUS_OK, response(txn));
 }
 
 /*
+ * TS 23.247 V19.3.0 clause 7.5.2: “If the NEF pushes the updated file to the MBSTF, step 4 to step 5 can be skipped.”
  * TS 23.247 V19.3.0 clause 7.5.2: “If the MBSTF pulls the updated file from the NEF, the NEF updates MBS User Data Ingest Session on the MBSF as specified in TS 26.502 [18]. The update service operation needs to indicate an update of the file containing the updated group message.”
  */
 static void handle_modify(nef_txn_t *txn)
@@ -562,7 +607,7 @@ static void handle_modify(nef_txn_t *txn)
     from = ingest_session(resource, resource->body);
     has_new_file = strcmp(nef_json_string(body, "payload"),
             nef_resource_upstream(resource, "payload")) != 0;
-    if (has_new_file)
+    if (has_new_file && !nef_self()->group_message.is_push)
         cJSON_DeleteItemFromObjectCaseSensitive(
                 cJSON_GetObjectItemCaseSensitive(
                     cJSON_GetObjectItemCaseSensitive(from, "mbsDisSessInfos"),
@@ -573,8 +618,10 @@ static void handle_modify(nef_txn_t *txn)
 
     cJSON_AddStringToObject(txn->state, "payload",
             nef_resource_upstream(resource, "payload"));
-    nef_json_set_string(resource->upstream, "payload",
-            nef_json_string(body, "payload"));
+    /* the MBSTF may pull it before the MBSF answers */
+    if (!nef_self()->group_message.is_push)
+        nef_json_set_string(resource->upstream, "payload",
+                nef_json_string(body, "payload"));
 
     if (!patch->child) {
         nef_answer_t done = { .status = OGS_SBI_HTTP_STATUS_NO_CONTENT };
@@ -588,10 +635,14 @@ static void handle_modify(nef_txn_t *txn)
             patch, updated);
 }
 
+static void delete_pushed_file(nef_resource_t *resource);
 static void session_deleted(nef_txn_t *txn, nef_answer_t *answer);
 
 static void handle_delete(nef_txn_t *txn)
 {
+    /* the AF cancels the delivery */
+    if (txn->api)
+        delete_pushed_file(txn->resource);
     send_to_resource(txn, OGS_SBI_HTTP_METHOD_DELETE,
             OpenAPI_service_name_nmbsf_mbs_ud_ingest, "session",
             NULL, session_deleted);
@@ -643,7 +694,7 @@ void nef_handle_group_msg_status(nef_txn_t *txn)
     nef_resource_t *resource = txn->resource;
     const cJSON *item = NULL;
     ogs_pool_id_t id = resource->id;
-    bool is_failed = false, is_over = false;
+    bool is_failed = false, is_over = false, is_starting = false;
 
     cJSON_ArrayForEach(item, get(txn->body, "eventNotifs")) {
         const char *event = nef_json_string(item, "statusEvent");
@@ -654,7 +705,16 @@ void nef_handle_group_msg_status(nef_txn_t *txn)
         else if (!strcmp(event, "USER_DATA_ING_SESS_TERMINATED") ||
                 !strcmp(event, "SESSION_TERMINATED"))
             is_over = true;
+        else if (!strcmp(event, "DIST_SESS_STARTING") ||
+                !strcmp(event, "DIST_SESS_STARTED"))
+            is_starting = true;
     }
+    if (is_starting && !is_over)
+        push_file(resource);
+    /* the MBSTF never had the message */
+    if (nef_self()->group_message.is_push &&
+        !nef_json_is_true(resource->upstream, "isPushed") && is_over)
+        is_failed = true;
 
     nef_txn_respond(txn, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
     if (is_failed || is_over)
@@ -685,6 +745,22 @@ static void delivery_expired(ogs_pool_id_t id)
 
 /* === File ================================================================= */
 
+static uint8_t *file_of(const nef_resource_t *resource, int *size)
+{
+    const char *payload = nef_resource_upstream(resource, "payload");
+    uint8_t *content = NULL;
+
+    *size = ogs_base64_decoded_size(payload);
+    ogs_assert(*size > 0);
+    /* the library may print it */
+    content = ogs_malloc(*size + 1);
+    ogs_assert(content);
+    content[*size] = 0;
+    ogs_assert(*size == ogs_base64_decode_to_buffer(content, *size, payload));
+
+    return content;
+}
+
 /*
  * Without waiting for the transaction that uses the delivery: the MBSTF may read the file before the MBSF answers.
  */
@@ -692,23 +768,151 @@ static void handle_file(nef_txn_t *txn)
 {
     const nef_resource_t *resource =
         nef_resource_find(NEF_RESOURCE_GROUP_MESSAGE, txn->variable);
-    const char *payload = resource ?
-        nef_resource_upstream(resource, "payload") : NULL;
     uint8_t *content = NULL;
     int size;
 
-    if (!payload) {
+    if (!resource || !nef_resource_upstream(resource, "payload")) {
         nef_resource_not_found(txn, NEF_RESOURCE_GROUP_MESSAGE);
         return;
     }
 
-    size = ogs_base64_decoded_size(payload);
-    ogs_assert(size > 0);
-    content = ogs_malloc(size);
-    ogs_assert(content);
-    ogs_assert(size == ogs_base64_decode_to_buffer(content, size, payload));
+    content = file_of(resource, &size);
     nef_txn_respond_content(txn, content, size, FILE_CONTENT_TYPE);
     nef_txn_remove(txn);
+}
+
+typedef struct push_s {
+    ogs_pool_id_t resource_id;
+    char *payload;              /* that is pushed */
+} push_t;
+
+static bool send_to_mbstf(const nef_resource_t *resource, const char *method,
+        ogs_sbi_client_cb_f cb, void *data);
+static int file_pushed(int status, ogs_sbi_response_t *response, void *data);
+static int file_deleted(int status, ogs_sbi_response_t *response, void *data);
+
+/*
+ * TS 26.502 V19.6.0 clause B.2.2: “Figure B.2.2-1 illustrates a setup in which the MBS Application Provider (AF/AS) pushes objects directly into the MBSTF at Nmb8 using HTTP PUT.”
+ *
+ * [Implementation-defined] Jaime (UPV): the file is pushed when the delivery is accepted, and after each change of the
+ * message. If the MBSTF does not take it, it is pushed again when the MBSF tells that the distribution session starts.
+ */
+static void push_file(nef_resource_t *resource)
+{
+    push_t *push = NULL;
+
+    /* one at a time: the last message is the one that stays */
+    if (!nef_self()->group_message.is_push ||
+        nef_json_is_true(resource->upstream, "isPushed") ||
+        nef_json_is_true(resource->upstream, "isPushing"))
+        return;
+
+    push = ogs_calloc(1, sizeof(*push));
+    ogs_assert(push);
+    push->resource_id = resource->id;
+    push->payload = ogs_strdup(nef_resource_upstream(resource, "payload"));
+    ogs_assert(push->payload);
+
+    if (!send_to_mbstf(
+                resource, OGS_SBI_HTTP_METHOD_PUT, file_pushed, push)) {
+        ogs_free(push->payload);
+        ogs_free(push);
+        return;
+    }
+    nef_json_set(resource->upstream, "isPushing", cJSON_CreateTrue());
+}
+
+static int file_pushed(int status, ogs_sbi_response_t *response, void *data)
+{
+    push_t *push = data;
+    nef_resource_t *resource = nef_resource_find_by_id(push->resource_id);
+    bool is_taken = status == OGS_OK && response &&
+        NEF_IS_SUCCESS(response->status);
+
+    if (!is_taken)
+        ogs_warn("The MBSTF does not take the group message [%d]",
+                response ? response->status : 0);
+    if (response)
+        ogs_sbi_response_free(response);
+
+    if (resource) {
+        bool is_current = !strcmp(push->payload,
+                nef_resource_upstream(resource, "payload"));
+
+        cJSON_DeleteItemFromObjectCaseSensitive(
+                resource->upstream, "isPushing");
+        if (!is_current)
+            push_file(resource);
+        else if (is_taken)
+            nef_json_set(resource->upstream, "isPushed", cJSON_CreateTrue());
+    }
+    ogs_free(push->payload);
+    ogs_free(push);
+
+    return OGS_OK;
+}
+
+/*
+ * TS 23.247 V19.3.0 clause 7.5.3: “If the NEF pushed the file previously to the MBSTF, the NEF may send HTTP DELETE to the MBSTF to cancel the file delivery.”
+ */
+static void delete_pushed_file(nef_resource_t *resource)
+{
+    if (!nef_json_is_true(resource->upstream, "isPushed"))
+        return;
+    if (send_to_mbstf(
+                resource, OGS_SBI_HTTP_METHOD_DELETE, file_deleted, NULL))
+        cJSON_DeleteItemFromObjectCaseSensitive(
+                resource->upstream, "isPushed");
+}
+
+static int file_deleted(int status, ogs_sbi_response_t *response, void *data)
+{
+    /* the end of the session stops the delivery anyway */
+    if (!response || !NEF_IS_SUCCESS(response->status))
+        ogs_warn("The MBSTF does not delete the group message [%d]",
+                response ? response->status : 0);
+    if (response)
+        ogs_sbi_response_free(response);
+
+    return OGS_OK;
+}
+
+/*
+ * The ingest server is not a service of the SBI: the NEF sends to it directly.
+ * TS 26.517 V19.3.0 clause 8.2.1.1: “Content interfaces at reference points specified in the present document shall expose an HTTP/1.1 [21] endpoint to API clients.”
+ */
+static bool send_to_mbstf(const nef_resource_t *resource, const char *method,
+        ogs_sbi_client_cb_f cb, void *data)
+{
+    const char *base = nef_resource_upstream(resource, "ingestUri");
+    ogs_sbi_client_t *client = nef_af_client(base);
+    ogs_sbi_request_t *request = NULL;
+    int size = 0;
+    bool rc;
+
+    if (!client) return false;
+
+    request = ogs_sbi_request_new();
+    ogs_assert(request);
+    request->h.method = ogs_strdup(method);
+    request->h.uri = ogs_msprintf("%s%s%s", base,
+            base[strlen(base) - 1] == '/' ? "" : "/", resource->ref);
+    ogs_assert(request->h.uri);
+    if (!strcmp(method, OGS_SBI_HTTP_METHOD_PUT)) {
+        request->http.content = (char *)file_of(resource, &size);
+        request->http.content_length = size;
+        ogs_sbi_header_set(request->http.headers,
+                OGS_SBI_CONTENT_TYPE, FILE_CONTENT_TYPE);
+    }
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_USER_AGENT,
+            OpenAPI_nf_type_ToString(OpenAPI_nf_type_NEF));
+
+    rc = ogs_sbi_client_send_request(client, cb, request, data);
+    ogs_sbi_request_free(request);
+    if (!rc)
+        ogs_error("Cannot send %s to the ingest server [%s]", method, base);
+
+    return rc;
 }
 
 /* === APIs ================================================================= */

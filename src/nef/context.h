@@ -51,6 +51,7 @@ typedef struct nef_context_s {
     struct {
         const char *service_class;
         const char *max_bit_rate;
+        bool is_push;       /* the NEF pushes the file to the MBSTF */
     } group_message;
 } nef_context_t;
 

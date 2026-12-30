@@ -442,6 +442,166 @@ static void test_requests_with_errors(void)
     CHECK(!next_request());
 }
 
+/* === The NEF pushes the file ============================================== */
+
+#define INGEST "http://127.0.0.41:8080/ingest/7"
+#define WITH_INGEST_URI "{'mbsDisSessInfos':{'1':{'objDistrInfo':{'objIngUri':'" INGEST "'}}}," \
+    "'mbsUserServiceAnmt':{'class':'x'}}"
+
+/* A PUT of this message to the MBSTF, that answers with status, or not at all if it is 0 */
+static void expect_push(const char *content, int status)
+{
+    nef_resource_t *resource = nef_resource_first(NEF_RESOURCE_GROUP_MESSAGE);
+    sent_t *n = next_notification();
+
+    CHECK(n && !strcmp(n->method, "PUT") && !strcmp(n->uri, fmt(INGEST "/%s", resource->ref)));
+    CHECK(n && !strcmp(n->content_type, "application/octet-stream") && n->content_length == strlen(content) &&
+            !memcmp(n->content, content, strlen(content)));
+    af_answers(n, status, NULL);
+}
+
+static char *have_pushed_delivery(char **uri, int status)
+{
+    ogs_pool_id_t s = create(USUAL);
+    sent_t *r;
+
+    answer_from(next_request(), MBSF_ID, 201, "{}", MBSF_SERVICE);
+    r = next_request();
+    CHECK(has(r, "/mbsDisSessInfos/1/objDistrInfo", "{'operatingMode':'SINGLE','objAcqMethod':'PUSH','objAcqIds':[]}"));
+    answer(r, 201, WITH_INGEST_URI, MBSF_SESSION);
+    r = next_request();
+    *uri = strdup(string_at(r, "/notifUri"));
+    CHECK(has(r, "/eventSubscs/4", "{'statusEvent':'DIST_SESS_STARTING'}"));
+    CHECK(!next_notification());
+    answer(r, 201, "{}", MBSF_SUBSCRIPTION);
+    CHECK(status_of(s) == 201);
+    expect_push("message one", status);
+    return strdup(response_of(s)->location + strlen(NORTHBOUND));
+}
+
+static void test_push_and_cancellation(void)
+{
+    char *uri, *path = have_pushed_delivery(&uri, 201);
+    ogs_pool_id_t s;
+    sent_t *n;
+
+    /* the MBSTF has it already */
+    CHECK(notify(uri, "DIST_SESS_STARTED") == 204);
+    CHECK(!next_notification());
+
+    s = af_sends("DELETE", path, NULL);
+    n = next_notification();
+    CHECK(n && !strcmp(n->method, "DELETE") && !strncmp(n->uri, INGEST "/", strlen(INGEST "/")) && !n->content);
+    af_answers(n, 204, NULL);
+    expect_deletion(MBSF_SESSION);
+    CHECK(status_of(s) == 204);
+    expect_deletion(MBSF_SUBSCRIPTION);
+    expect_deletion(MBSF_SERVICE);
+    free(uri);
+    free(path);
+}
+
+static void test_push_of_another_message(void)
+{
+    char *uri, *path = have_pushed_delivery(&uri, 201);
+    ogs_pool_id_t s = af_sends("PATCH", path, "{'payload':'" TWO "'}");
+    nef_resource_t *resource = nef_resource_first(NEF_RESOURCE_GROUP_MESSAGE);
+    sent_t *first, *r;
+
+    /* the MBSF does not need to know it */
+    CHECK(status_of(s) == 200 && !next_request());
+
+    /* the messages that come while the MBSTF does not answer: only the last one is pushed */
+    first = next_notification();
+    CHECK(first && !strcmp(first->content, "message two"));
+    CHECK(status_of(af_sends("PATCH", path, "{'payload':'" ONE "'}")) == 200);
+    CHECK(!next_notification());
+    af_answers(first, 204, NULL);
+    CHECK(!nef_json_is_true(resource->upstream, "isPushed"));
+    expect_push("message one", 204);
+    CHECK(nef_json_is_true(resource->upstream, "isPushed"));
+
+    /* a change that the MBSF refuses */
+    s = af_sends("PATCH", path, "{'payload':'" TWO "','endTime':'2099-01-01T02:00:00Z'}");
+    r = next_request();
+    CHECK(has(r, "/mbsDisSessInfos", NULL));
+    answer(r, 403, NULL, NULL);
+    CHECK(status_of(s) == 403 && !next_notification());
+
+    s = af_sends("DELETE", path, NULL);
+    CHECK((r = next_notification()) && !strcmp(r->method, "DELETE"));
+    af_answers(r, 204, NULL);
+    expect_deletion(MBSF_SESSION);
+    CHECK(status_of(s) == 204);
+    expect_deletion(MBSF_SUBSCRIPTION);
+    expect_deletion(MBSF_SERVICE);
+    free(uri);
+    free(path);
+}
+
+/* It is pushed again at the start; without it in the MBSTF the delivery is not successful. */
+static void test_push_that_the_mbstf_does_not_take(void)
+{
+    static const int second[] = { 201, 503 };
+    char *uri, *path;
+    sent_t *n;
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(second); i++) {
+        path = have_pushed_delivery(&uri, i ? 0 : 404);
+        CHECK(notify(uri, "DIST_SESS_STARTING") == 204);
+        expect_push("message one", second[i]);
+        CHECK(notify(uri, "USER_DATA_ING_SESS_TERMINATED") == 204);
+        n = next_notification();
+        CHECK(has(n, "", i ? "{'delStatus':false}" : "{'delStatus':true}"));
+        af_answers(n, 204, NULL);
+        /* it is over, there is nothing to cancel */
+        CHECK(!next_notification());
+        expect_deletion(MBSF_SESSION);
+        expect_deletion(MBSF_SUBSCRIPTION);
+        expect_deletion(MBSF_SERVICE);
+        free(uri);
+        free(path);
+    }
+}
+
+/* The MBSF may give the ingest URI only in the answer to the update; without it nothing can be pushed. */
+static void test_ingest_uri_that_comes_later(void)
+{
+    static const struct {
+        const char *answer;
+        int status;
+    } cases[] = {
+        { WITH_INGEST_URI, 201 },
+        { "{'mbsUserServiceAnmt':{'class':'x'}}", 500 },
+    };
+    ogs_pool_id_t s;
+    sent_t *n;
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        s = create(USUAL);
+        answer_from(next_request(), MBSF_ID, 201, "{}", MBSF_SERVICE);
+        answer(next_request(), 201, "{'mbsUserServiceAnmt':{'class':'x'}}", MBSF_SESSION);
+        answer(next_request(), 201, "{}", MBSF_SUBSCRIPTION);
+        answer(next_request_to(MBSF_SESSION), 200, cases[i].answer, NULL);
+        CHECK(status_of(s) == cases[i].status);
+        if (cases[i].status == 201) {
+            expect_push("message one", 201);
+            af_sends("DELETE", response_of(s)->location + strlen(NORTHBOUND), NULL);
+            CHECK((n = next_notification()) && !strcmp(n->method, "DELETE"));
+            af_answers(n, 0, NULL);
+            expect_deletion(MBSF_SESSION);
+            expect_deletion(MBSF_SUBSCRIPTION);
+        } else {
+            CHECK(!next_notification());
+            expect_deletion(MBSF_SUBSCRIPTION);
+            expect_deletion(MBSF_SESSION);
+        }
+        expect_deletion(MBSF_SERVICE);
+    }
+}
+
 int main(void)
 {
     fixture_setup(config);
@@ -453,6 +613,12 @@ int main(void)
     test_status();
     test_end_that_the_mbsf_does_not_notify();
     test_requests_with_errors();
+
+    nef_self()->group_message.is_push = true;
+    test_push_and_cancellation();
+    test_push_of_another_message();
+    test_push_that_the_mbstf_does_not_take();
+    test_ingest_uri_that_comes_later();
     CHECK(num_of_unseen() == 0);
 
     fixture_teardown();

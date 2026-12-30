@@ -311,6 +311,10 @@ nef:
 #
 #  o MBS User Services that the NEF creates in the MBSF for the group messages:
 #    their class, and the maximum bit rate of the delivery (default: these ones)
+#    and who moves the file with the message: the MBSTF, that pulls it from the
+#    NEF, or the NEF, that pushes it with HTTP PUT to the ingest URI that the
+#    MBSF gives. The MBSF and the MBSTF must support the push (default: pull)
 #  group_message:
 #    service_class: urn:oma:bcast:oma_bsc:st:1.0
 #    max_bit_rate: 1 Mbps
+#    ingest: push
