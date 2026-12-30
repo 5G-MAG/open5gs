@@ -1667,6 +1667,30 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
         }
     }
 
+    /* TS 29.244 V19.6.0 table 7.5.4.2-1: “When present, this IE shall contain the list of all the QER IDs to be associated to the PDR.”
+     * The Create QER of a new one is read after the Update PDRs. */
+    if (message->qer_id[0].presence) {
+        pdr->qer = NULL;
+        ogs_pfcp_pdr_clear_more_qers(pdr);
+        for (i = 0; i < OGS_ARRAY_SIZE(message->qer_id) && message->qer_id[i].presence; i++) {
+            ogs_pfcp_qer_t *qer = ogs_pfcp_qer_find_or_add(sess, message->qer_id[i].u32);
+
+            if (!qer) {
+                ogs_error("ogs_pfcp_qer_find_or_add() failed");
+                *cause_value = OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE;
+                *offending_ie_value = OGS_PFCP_QER_ID_TYPE;
+                return NULL;
+            }
+            if (!pdr->qer)
+                ogs_pfcp_pdr_associate_qer(pdr, qer);
+            else
+                ogs_pfcp_pdr_associate_more_qer(pdr, qer);
+        }
+    }
+
+    if (message->precedence.presence)
+        ogs_pfcp_pdr_reorder_by_precedence(pdr, message->precedence.u32);
+
     return pdr;
 }
 

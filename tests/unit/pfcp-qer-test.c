@@ -711,6 +711,61 @@ static void pfcp_update_pdr_far_id(abts_case *tc, void *data)
 }
 
 /*
+ * TS 29.244 V19.6.0 table 7.5.4.2-1: “When present, this IE shall contain the list of all the QER IDs to be associated to the PDR.”
+ * The Precedence puts the PDR in its place among the others.
+ */
+static void pfcp_update_pdr_qers_and_precedence(abts_case *tc, void *data)
+{
+    ogs_pfcp_pdr_t *first = NULL, *second = NULL;
+    ogs_pfcp_qer_t *old = NULL, *kept = NULL;
+    ogs_pfcp_tlv_update_pdr_t update;
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+
+    qer_indications_setup();
+    first = ogs_pfcp_pdr_add(&sess);
+    second = ogs_pfcp_pdr_add(&sess);
+    ogs_pfcp_pdr_reorder_by_precedence(first, 100);
+    ogs_pfcp_pdr_reorder_by_precedence(second, 200);
+    old = ogs_pfcp_qer_add(&sess);
+    kept = ogs_pfcp_qer_add(&sess);
+    ABTS_PTR_NOTNULL(tc, first);
+    ABTS_PTR_NOTNULL(tc, second);
+    ABTS_PTR_NOTNULL(tc, old);
+    ABTS_PTR_NOTNULL(tc, kept);
+    if (!first || !second || !old || !kept)
+        return;
+    ogs_pfcp_pdr_associate_qer(second, old);
+
+    /* neither of them: nothing changes */
+    memset(&update, 0, sizeof(update));
+    update.presence = 1;
+    update.pdr_id.presence = 1;
+    update.pdr_id.u16 = second->id;
+    ABTS_PTR_EQUAL(tc, second, ogs_pfcp_handle_update_pdr(&sess, &update, &cause, &offending));
+    ABTS_PTR_EQUAL(tc, old, second->qer);
+    ABTS_INT_EQUAL(tc, 0, second->num_of_qer_more);
+    ABTS_INT_EQUAL(tc, 200, second->precedence);
+    ABTS_PTR_EQUAL(tc, first, ogs_list_first(&sess.pdr_list));
+
+    /* one that the session has, and one whose Create QER is in the same request: the list is the new one */
+    update.precedence.presence = 1;
+    update.precedence.u32 = 50;
+    update.qer_id[0].presence = update.qer_id[1].presence = 1;
+    update.qer_id[0].u32 = kept->id;
+    update.qer_id[1].u32 = 77;
+    ABTS_PTR_EQUAL(tc, second, ogs_pfcp_handle_update_pdr(&sess, &update, &cause, &offending));
+    ABTS_PTR_EQUAL(tc, kept, second->qer);
+    ABTS_INT_EQUAL(tc, 1, second->num_of_qer_more);
+    ABTS_TRUE(tc, second->num_of_qer_more == 1 && second->qer_more[0] == ogs_pfcp_qer_find(&sess, 77));
+    ABTS_PTR_NOTNULL(tc, ogs_pfcp_qer_find(&sess, 77));
+    ABTS_INT_EQUAL(tc, 50, second->precedence);
+    ABTS_PTR_EQUAL(tc, second, ogs_list_first(&sess.pdr_list));
+
+    qer_indications_teardown();
+}
+
+/*
  * A PDR is associated with a list of QERs: the QER of its own, the one that it shares with the PDRs of the other non-GBR QoS flows for the
  * Session-AMBR, and any others. The clauses set no number to the list; the session holds the QERs that the PDR can name.
  * TS 29.244 V19.6.0 clause 7.5.2.2: “When present, this IE shall contain the QER IDs to be associated to the PDR. Several IEs within the same IE type may be present to represent a list of QERs to be associated to the PDR.”
@@ -887,6 +942,7 @@ abts_suite *test_pfcp_qer(abts_suite *suite)
     abts_run_test(suite, pfcp_qer_rate_allow, NULL);
     abts_run_test(suite, pfcp_pdr_several_qer_ids, NULL);
     abts_run_test(suite, pfcp_update_pdr_far_id, NULL);
+    abts_run_test(suite, pfcp_update_pdr_qers_and_precedence, NULL);
 
     return suite;
 }
