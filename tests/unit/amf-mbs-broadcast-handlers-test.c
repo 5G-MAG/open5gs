@@ -2575,7 +2575,7 @@ static void test_5be7b63e487c_1231969c09d6_e59913a5cc57_d20eb31f39da_507ba391f5a
  * names does not exist in the specification (the table of the update operation is Table 6.5.3.3.4.2.2-2). The AMF has no 403 for
  * a ContextUpdate.
  */
-static void test_df856a56e1ab_59df242d7b3f_failures_of_a_context_update_have_their_status_and_problem_details(void)
+static void test_df856a56e1ab_59df242d7b3f_4410dea4a658_failures_of_a_context_update_have_their_status_and_problem_details(void)
 {
     const uint32_t tac_a = TAC_A;
     amf_gnb_t *a;
@@ -3234,7 +3234,7 @@ static void mbs_smf_answers(int index, int status, const char *json, const uint8
  * another notifyUri moves the notifications there, whether it carries more than the URI or not, and one that gives none leaves
  * them where they were.
  */
-static void test_90d01c8ba4dc_908d19bd0acd_2df4eb563962_af840d532ae2_status_is_notified_by_post_to_the_notify_uri_of_the_context(void)
+static void test_90d01c8ba4dc_908d19bd0acd_2df4eb563962_af840d532ae2_fc5f44f16f07_status_is_notified_by_post_to_the_notify_uri_of_the_context(void)
 {
     const uint32_t tac_a = TAC_A;
     amf_gnb_t *a1;
@@ -3672,7 +3672,7 @@ static void test_67ef32ef70d7_4e2b3077245d_435a396ec8de_the_container_of_an_upda
  * mbsServiceAreaInfoList, each move the session: the node of the new area is sent a Setup Request, the node of the old area a
  * Release Request.
  */
-static void test_d0e30cc265a5_aa7a3ce658d3_986583788dfc_an_update_of_the_service_area_moves_the_session_between_the_nodes(void)
+static void test_d0e30cc265a5_aa7a3ce658d3_986583788dfc_4410dea4a658_an_update_of_the_service_area_moves_the_session_between_the_nodes(void)
 {
     const uint32_t tac_a = TAC_A, tac_b = TAC_B;
     const int area_1 = 1;
@@ -3788,7 +3788,7 @@ static void gnb_sends_setup_failure(amf_gnb_t *gnb, const char *service_id, cons
  * (an NG_RAN_REQUIRED_RELEASE event, when it is set to report it), and the release of the context (releasedInd true, with the
  * event of the last node).
  */
-static void test_39ed5d44456e_each_status_change_of_the_context_is_notified(void)
+static void test_39ed5d44456e_d952953b9c99_each_status_change_of_the_context_is_notified(void)
 {
     const uint32_t tac_a = TAC_A;
     amf_gnb_t *a1, *a2, *a3;
@@ -4788,6 +4788,77 @@ static void test_the_digits_of_the_mbs_service_id_of_a_request_are_of_either_cas
     amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, a);
 }
 
+/*
+ * - TS 29.518 V19.8.0 clause 5.6.2.5: "During a Broadcast MBS Session Release Require procedure (see clause 7.3.6 of TS 23.247 [55]), one or more NG-RANs may request the AMF to release the Broadcast MBS session. In this case, based on operator's policy, the AMF may:"
+ * - TS 29.518 V19.8.0 clause 5.6.2.5: "- attempt to re-establish the MBS session after some operator configurable time in these NG-RANs by performing the Broadcast MBS session restoration by AMF procedure specified in clause 8.3.2.2 of TS 23.527 [33]."
+ * Of the two ways that the operator may have the AMF treat the release that an NG-RAN node requires, the first (report it to the
+ * MB-SMF with the NG_RAN_REQUIRED_RELEASE event) is that of test_39ed5d44456e_d952953b9c99_each_status_change_of_the_context_is_notified.
+ * In the second the AMF reports nothing, and sets the session up again in that node, as after its restart, when the time that the
+ * operator has configured has elapsed: not before it, not in a node that did not require the release, and the session is
+ * set up as the context has it (a BROADCAST SESSION SETUP REQUEST for the MBS session).
+ */
+static void test_d952953b9c99_the_amf_sets_the_session_up_again_after_the_operator_time_in_the_node_that_required_its_release(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a1, *a2;
+    fake_stream_t *created;
+    amf_mbs_context_t *ctx;
+    amf_mbs_gnb_t *involved;
+    sent_t sent[NUM_SENT];
+
+    reset();
+    amf_self()->mbs_reestablish = true;
+    amf_self()->mbs_reestablish_after = 30;
+    a1 = add_gnb(&tac_a, 1);
+    a2 = add_gnb(&tac_a, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a1, "000001", NULL);
+    gnb_sends_setup_response(a2, "000001", NULL);
+    CHECK(created->status == 201);
+    ctx = amf_mbs_context_find_by_ref(ref_of(created));
+    CHECK(ctx != NULL);
+    if (!ctx) {
+        amf_self()->mbs_reestablish = false;
+        amf_self()->mbs_reestablish_after = 0;
+        return;
+    }
+    take_sent(a1, sent);
+    take_sent(a2, sent);
+    forget_notified();
+
+    /* the node requires the release and is released: the context stays, nobody is told of the release, the time of the operator runs */
+    gnb_sends_release_required(a1, "000001", NULL);
+    CHECK(take_sent(a1, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    gnb_sends_release_response(a1, "000001", NULL);
+    CHECK(amf_mbs_context_find_by_ref(ref_of(created)) == ctx);
+    CHECK(num_notified == 0);
+    involved = amf_mbs_context_find_involved_gnb(ctx, a1);
+    CHECK(involved != NULL);
+    if (!involved) {
+        amf_self()->mbs_reestablish = false;
+        amf_self()->mbs_reestablish_after = 0;
+        return;
+    }
+    CHECK(involved->reestablish_at > ogs_get_monotonic_time() + ogs_time_from_sec(20));
+    CHECK(amf_mbs_context_find_involved_gnb(ctx, a2)->reestablish_at == 0);
+    CHECK(take_sent(a1, sent) == 0);
+
+    /* the time has not elapsed: the session is not set up again */
+    amf_namf_handle_mbs_broadcast_reestablish_timeout(ctx->index);
+    CHECK(take_sent(a1, sent) == 0 && take_sent(a2, sent) == 0);
+
+    /* it has: the node that required the release gets the session, the other does not */
+    involved->reestablish_at = 1;
+    amf_namf_handle_mbs_broadcast_reestablish_timeout(ctx->index);
+    CHECK(take_sent(a1, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "000001") == 0);
+    CHECK(take_sent(a2, sent) == 0);
+    CHECK(involved->reestablish_at == 0);
+
+    amf_self()->mbs_reestablish = false;
+    amf_self()->mbs_reestablish_after = 0;
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -4829,7 +4900,7 @@ int main(void)
     test_83c326329a5b_58c81a10ff09_context_update_and_its_200_are_multipart_with_an_ngap_part();
     test_5c6726d50002_bd8dc7ae044d_39508bc5dc77_context_update_answers_204_when_nothing_is_to_be_returned();
     test_5be7b63e487c_1231969c09d6_e59913a5cc57_d20eb31f39da_507ba391f5ac_max_response_time_of_a_context_update_is_honoured();
-    test_df856a56e1ab_59df242d7b3f_failures_of_a_context_update_have_their_status_and_problem_details();
+    test_df856a56e1ab_59df242d7b3f_4410dea4a658_failures_of_a_context_update_have_their_status_and_problem_details();
     test_9a68ee627fe0_35143b00f6cb_3ff4b416be5d_context_release_releases_the_session_in_the_nodes_that_hold_it();
     test_50170199bfc9_context_release_answers_204_after_the_first_release_response();
     test_4774f994e101_failures_of_a_context_release_have_their_status_and_problem_details();
@@ -4838,14 +4909,15 @@ int main(void)
     test_aa7e821f6c50_1cdfa9ba723b_cc9094e3ec9f_a_release_required_by_every_ng_ran_releases_the_context_and_says_so();
     test_a83a6b522de9_6540ac8f096b_64c1a056cc6c_600d4fc4139c_release_response_transfer_goes_to_the_mb_smf_with_the_ran_id();
     test_0d24a5fde9d4_e2bb0a0505d8_f754cea21a8f_9fa78a373e93_aa2bfa8e968a_a_node_that_is_not_reached_is_an_ng_ran_event();
-    test_90d01c8ba4dc_908d19bd0acd_2df4eb563962_af840d532ae2_status_is_notified_by_post_to_the_notify_uri_of_the_context();
+    test_90d01c8ba4dc_908d19bd0acd_2df4eb563962_af840d532ae2_fc5f44f16f07_status_is_notified_by_post_to_the_notify_uri_of_the_context();
     test_5538cb358b4c_2715831355fb_be76ec5c5647_a_transport_request_is_notified_and_answered_with_the_transport_response();
     test_0c138cc5cd7a_a_transport_request_that_cannot_be_set_up_is_answered_with_the_transport_failure();
     test_154ed3b2c242_94bbc7446689_af8958dc7152_34f961a03860_de414f8e8000_1e43c3cf2b65_73a172caa6d8_d65081e4479d_context_create_reads_its_request_data();
     test_2b7244ded6c4_f35ce9b55a6e_a_ran_id_list_and_no_ngap_signalling_ind_decide_where_the_update_goes();
     test_67ef32ef70d7_4e2b3077245d_435a396ec8de_the_container_of_an_update_reaches_the_nodes_that_the_change_affects();
-    test_d0e30cc265a5_aa7a3ce658d3_986583788dfc_an_update_of_the_service_area_moves_the_session_between_the_nodes();
-    test_39ed5d44456e_each_status_change_of_the_context_is_notified();
+    test_d0e30cc265a5_aa7a3ce658d3_986583788dfc_4410dea4a658_an_update_of_the_service_area_moves_the_session_between_the_nodes();
+    test_39ed5d44456e_d952953b9c99_each_status_change_of_the_context_is_notified();
+    test_d952953b9c99_the_amf_sets_the_session_up_again_after_the_operator_time_in_the_node_that_required_its_release();
     test_d9bf0dd093af_5879208eff0a_24b0647498b8_f07469be389a_6d481d19a5f5_the_resources_serve_the_requests_of_their_tables();
     test_5abfcc056c14_6e5702567f7c_e1d541db4402_an_update_response_names_the_ng_ran_of_its_container();
     test_c6721aa16887_64c1a056cc6c_the_first_success_answers_the_create_and_all_failures_fail_it();
