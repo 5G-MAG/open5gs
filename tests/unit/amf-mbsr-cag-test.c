@@ -1052,7 +1052,10 @@ static void test_93b28d4a5e21_the_initial_context_setup_request_carries_the_allo
     data = cag_data_for_the_ran(false);
     amf_ue_set_cag_data(amf_ue, data);
     OpenAPI_cag_data_free(data);
+    /* the AMF evaluates the time validity again when it changes, from the time that the NG-RAN node is given the list */
+    ogs_timer_stop(amf_ue->cag_validity.timer);
     pkbuf = ngap_ue_build_initial_context_setup_request(amf_ue, NULL);
+    CHECK(amf_ue->cag_validity.timer->running);
     CHECK(pkbuf != NULL);
     if (pkbuf) {
         memset(&decoded, 0, sizeof(decoded));
@@ -1362,6 +1365,19 @@ static void ue_configuration_update_complete(amf_ue_t *amf_ue)
     ogs_event_free(e);
 }
 
+/* The expiry of the timer of the time validity of the CAG information, handled by the state \p state of the 5GMM state machine */
+static void expire_cag_validity_timer(amf_ue_t *amf_ue, void (*state)(ogs_fsm_t *, amf_event_t *))
+{
+    amf_event_t *e = amf_event_new(AMF_EVENT_5GMM_TIMER);
+
+    ogs_assert(e);
+    e->h.timer_id = AMF_TIMER_CAG_VALIDITY;
+    e->amf_ue_id = amf_ue->id;
+    amf_ue->sm.state = (ogs_fsm_handler_t)state;
+    state(&amf_ue->sm, e);
+    ogs_event_free(e);
+}
+
 static void set_cag_data(amf_ue_t *amf_ue, const char *json)
 {
     OpenAPI_cag_data_t *data = cag_data(json);
@@ -1661,6 +1677,170 @@ static void test_93b28d4a5e21_a_ue_in_cm_idle_or_without_cag_support_is_not_sent
     drain(gnb);
 }
 
+/*
+ * TS 23.501 V19.9.0 clause 5.30.3.4: “The AMF shall update the Allowed CAG list in the Mobility Restrictions towards NG-RAN if the evaluation of the time validity information of an entry in the Allowed CAG list changes between true and false, unless the AMF releases the NAS signalling connection to the UE based on operator's policy if the evaluation of the validity condition changes from true to false.”
+ */
+static void test_93b28d4a5e21_the_amf_knows_when_the_time_validity_of_a_cag_identifier_changes(void)
+{
+    static const char *data =
+        "{\"cagInfos\": {\"" PLMN_999_70 "\": {\"allowedCagList\": [\"0000000a\"]},"
+        " \"001-01\": {\"allowedCagList\": [\"00000001\"]}},"
+        "\"conditionalCagInfos\": {\"" PLMN_999_70 "\": {\"allowedCagList\": [\"0000000b\", \"0000000c\"],"
+        " \"cagSpecificValidTimePeriodList\": {"
+        "\"0000000b\": [{\"startTime\": \"2026-06-01T00:00:00Z\", \"endTime\": \"2026-06-30T23:59:59Z\"}],"
+        "\"0000000c\": [{\"startTime\": \"2026-07-01T00:00:00Z\"}]}},"
+        " \"001-01\": {\"allowedCagList\": [\"00000002\"], \"validTimePeriod\": {\"startTime\": \"2026-06-10T00:00:00Z\"}}},"
+        "\"provisioningTime\": \"2026-06-15T12:00:00Z\"}";
+    amf_gnb_t *gnb = add_gnb(0x00cc18, 41018);
+    amf_ue_t *amf_ue = ue_with_cag_data(gnb, 29, "imsi-999700000000048", data);
+
+    if (!amf_ue)
+        return;
+
+    /* the next time at which an entry of the serving PLMN starts or ends to hold (a period holds up to and including its end) */
+    CHECK(amf_ue_cag_next_validity_change(amf_ue, at("2026-05-01T00:00:00Z")) == at("2026-06-01T00:00:00Z"));
+    CHECK(amf_ue_cag_next_validity_change(amf_ue, at("2026-06-15T12:00:00Z")) == at("2026-06-30T23:59:59Z") + 1);
+    CHECK(amf_ue_cag_next_validity_change(amf_ue, at("2026-06-30T23:59:59Z") + 1) == at("2026-07-01T00:00:00Z"));
+    /* nothing changes after the last one (the other PLMN is not the serving one) */
+    CHECK(amf_ue_cag_next_validity_change(amf_ue, at("2026-07-01T00:00:00Z")) == 0);
+
+    /* the timer runs to it when the AMF gets the CAG information; there is none to wait for in a subscription without any */
+    set_cag_data(amf_ue, "{\"cagInfos\": {\"" PLMN_999_70 "\": {\"allowedCagList\": [\"0000000a\"]}}}");
+    CHECK(!amf_ue->cag_validity.timer->running);
+    set_cag_data(amf_ue, CAG_A_B_C_DATA_JSON);
+    CHECK(amf_ue->cag_validity.timer->running);
+    amf_ue_set_cag_data(amf_ue, NULL);
+    CHECK(!amf_ue->cag_validity.timer->running);
+
+    forget_the_request_to_the_udm();
+    remove_ue(amf_ue);
+    drain(gnb);
+}
+
+/* The Allowed CAG list that the AMF gave to the NG-RAN node: the CAG Identifiers 0a, 0b and 0c, which was true before the end of
+ * the validity of 0c (CAG_A_B_C_DATA_JSON) */
+static void ng_ran_node_holds_a_b_c(amf_ue_t *amf_ue)
+{
+    amf_ue->cag.ran_known = true;
+    amf_ue->cag.ran_only = false;
+    amf_ue->cag.num_of_ran_id = 3;
+    amf_ue->cag.ran_id[0] = 0x0000000a;
+    amf_ue->cag.ran_id[1] = 0x0000000b;
+    amf_ue->cag.ran_id[2] = 0x0000000c;
+}
+
+/*
+ * TS 23.502 V19.10.0 clause 4.2.4.2: “If the AMF need to update Allowed CAG list to the NG-RAN due to change of validity condition as described in TS 23.501 [2], the AMF may either update NG-RAN and keep the NAS signalling connection or release the NAS signalling connection by triggering the AN Release procedure, without updating Allowed CAG list to the NG-RAN, for the UEs that are not receiving Emergency Services as defined in TS 23.501 [2].”
+ *
+ * TS 23.501 V19.9.0 clause 5.30.3.4: “The AMF shall update the Allowed CAG list in the Mobility Restrictions towards NG-RAN if the evaluation of the time validity information of an entry in the Allowed CAG list changes between true and false, unless the AMF releases the NAS signalling connection to the UE based on operator's policy if the evaluation of the validity condition changes from true to false.”
+ */
+static void test_93b28d4a5e21_the_end_of_the_time_validity_of_a_cag_identifier_updates_the_ng_ran_node_and_the_ue(void)
+{
+    static const uint32_t allowed_now[] = { 0x0000000a, 0x0000000b };
+    static const uint8_t expected[] = { 0x0c, 0x99, 0xf9, 0x07, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x0b };
+    amf_gnb_t *gnb = add_gnb(0x00cc19, 41019);
+    amf_ue_t *amf_ue = ue_with_cag_data(gnb, 30, "imsi-999700000000049", CAG_A_B_C_DATA_JSON);
+    ogs_ngap_message_t ngap;
+    ogs_nas_5gs_message_t command;
+
+    if (!amf_ue)
+        return;
+
+    /* nothing changed since the NG-RAN node was given the list: nothing is sent */
+    amf_ue->cag.ran_known = true;
+    amf_ue->cag.ran_only = false;
+    amf_ue->cag.num_of_ran_id = 2;
+    amf_ue->cag.ran_id[0] = 0x0000000a;
+    amf_ue->cag.ran_id[1] = 0x0000000b;
+    expire_cag_validity_timer(amf_ue, gmm_state_registered);
+    CHECK(ogs_list_first(&gnb->sctp.write_queue) == NULL);
+    CHECK(amf_ue->cag_validity.timer->running);
+
+    /* 0c ended: the Allowed CAG list that the NG-RAN node holds has it still. The NG-RAN node gets the new list with the UE
+     * Configuration Update, and the UE stays connected as the others are allowed. */
+    ng_ran_node_holds_a_b_c(amf_ue);
+    expire_cag_validity_timer(amf_ue, gmm_state_registered);
+    if (take_configuration_update_command(gnb, &ngap, &command)) {
+        ogs_nas_5gs_configuration_update_command_t *ucu = &command.gmm.configuration_update_command;
+
+        CHECK(allowed_cag_list_is(mobility_restriction_list_of(&ngap, NGAP_ProcedureCode_id_DownlinkNASTransport),
+                    NGAP_Allowed_PNI_NPN_Item__pNI_NPN_restricted_not_restricted, allowed_now, 2));
+        CHECK(ucu->presencemask & OGS_NAS_5GS_CONFIGURATION_UPDATE_COMMAND_CAG_INFORMATION_LIST_PRESENT);
+        CHECK(ucu->cag_information_list.length == sizeof(expected));
+        CHECK(ucu->cag_information_list.length == sizeof(expected) &&
+                !memcmp(ucu->cag_information_list.buffer, expected, sizeof(expected)));
+        ogs_ngap_free(&ngap);
+    }
+    CHECK(!amf_ue->cag.release_after_update);
+    CHECK(amf_ue->cag.num_of_ran_id == 2);
+    ue_configuration_update_complete(amf_ue);
+    CHECK(take_ue_context_release_nas_cause(gnb) == -1);
+    CHECK(amf_ue->cag_validity.timer->running);
+
+    /* no CAG Identifier is left for the NG-RAN node (its list has at least one): the access ends with the release */
+    set_cag_data(amf_ue, "{\"cagInfos\": {\"001-01\": {\"allowedCagList\": [\"00000001\"]}},"
+            "\"conditionalCagInfos\": {\"" PLMN_999_70 "\": {\"allowedCagList\": [\"0000000c\"],"
+            " \"validTimePeriod\": {\"startTime\": \"2000-01-01T00:00:00Z\", \"endTime\": \"2001-01-01T00:00:00Z\"}}},"
+            "\"provisioningTime\": \"2026-06-15T12:00:00Z\"}");
+    amf_ue->cag.ran_known = true;
+    amf_ue->cag.ran_only = false;
+    amf_ue->cag.num_of_ran_id = 1;
+    amf_ue->cag.ran_id[0] = 0x0000000c;
+    expire_cag_validity_timer(amf_ue, gmm_state_registered);
+    CHECK(amf_ue->cag.release_after_update);
+    if (take_configuration_update_command(gnb, &ngap, &command))
+        ogs_ngap_free(&ngap);
+    CHECK(take_ue_context_release_nas_cause(gnb) == -1);
+    ue_configuration_update_complete(amf_ue);
+    CHECK(take_ue_context_release_nas_cause(gnb) == NGAP_CauseNas_normal_release);
+
+    /* the AMF has no CAG information to give the UE (the UDM did not indicate a change): the connection is released at once */
+    set_cag_data(amf_ue, "{\"cagInfos\": {\"001-01\": {\"allowedCagList\": [\"00000001\"]}},"
+            "\"conditionalCagInfos\": {\"" PLMN_999_70 "\": {\"allowedCagList\": [\"0000000c\"],"
+            " \"validTimePeriod\": {\"startTime\": \"2000-01-01T00:00:00Z\", \"endTime\": \"2001-01-01T00:00:00Z\"}}}}");
+    amf_ue->cag.ran_known = true;
+    amf_ue->cag.ran_only = false;
+    amf_ue->cag.num_of_ran_id = 1;
+    amf_ue->cag.ran_id[0] = 0x0000000c;
+    expire_cag_validity_timer(amf_ue, gmm_state_registered);
+    CHECK(ogs_list_first(&gnb->sctp.write_queue) != NULL);
+    CHECK(take_ue_context_release_nas_cause(gnb) == NGAP_CauseNas_normal_release);
+
+    /* a UE that has an emergency PDU session keeps its connection, and one that does not support CAG is not updated */
+    set_cag_data(amf_ue, CAG_A_B_C_DATA_JSON);
+    ng_ran_node_holds_a_b_c(amf_ue);
+    amf_ue->gmm_capability.closed_access_group = false;
+    expire_cag_validity_timer(amf_ue, gmm_state_registered);
+    CHECK(ogs_list_first(&gnb->sctp.write_queue) == NULL);
+    amf_ue->gmm_capability.closed_access_group = true;
+    {
+        amf_sess_t *sess = amf_sess_add(amf_ue, 1);
+
+        CHECK(sess != NULL);
+        if (sess) {
+            sess->request_type = OGS_NAS_5GS_REQUEST_TYPE_EXISTING_EMERGENCY_PDU_SESSION;
+            expire_cag_validity_timer(amf_ue, gmm_state_registered);
+            CHECK(ogs_list_first(&gnb->sctp.write_queue) == NULL);
+        }
+    }
+
+    /* the UE is not registered yet: the Registration Accept gives what holds then, the timer is only started again */
+    ogs_timer_stop(amf_ue->cag_validity.timer);
+    expire_cag_validity_timer(amf_ue, gmm_state_authentication);
+    CHECK(amf_ue->cag_validity.timer->running);
+    ogs_timer_stop(amf_ue->cag_validity.timer);
+    expire_cag_validity_timer(amf_ue, gmm_state_security_mode);
+    CHECK(amf_ue->cag_validity.timer->running);
+    ogs_timer_stop(amf_ue->cag_validity.timer);
+    expire_cag_validity_timer(amf_ue, gmm_state_initial_context_setup);
+    CHECK(amf_ue->cag_validity.timer->running);
+    CHECK(ogs_list_first(&gnb->sctp.write_queue) == NULL);
+
+    amf_ue->sm.state = (ogs_fsm_handler_t)gmm_state_registered;
+    forget_the_request_to_the_udm();
+    remove_ue(amf_ue);
+    drain(gnb);
+}
 
 int main(void)
 {
@@ -1684,6 +1864,8 @@ int main(void)
     test_93b28d4a5e21_the_registration_complete_after_the_cag_information_of_the_registration_accept_is_told_to_the_udm();
     test_93b28d4a5e21_a_cag_identifier_that_is_removed_ends_the_access_when_the_ue_has_acknowledged_the_update();
     test_93b28d4a5e21_a_ue_in_cm_idle_or_without_cag_support_is_not_sent_a_ue_configuration_update();
+    test_93b28d4a5e21_the_amf_knows_when_the_time_validity_of_a_cag_identifier_changes();
+    test_93b28d4a5e21_the_end_of_the_time_validity_of_a_cag_identifier_updates_the_ng_ran_node_and_the_ue();
 
     amf_context_final();
     ogs_sbi_context_final();

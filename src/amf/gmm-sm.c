@@ -258,6 +258,11 @@ void gmm_state_de_registered(ogs_fsm_t *s, amf_event_t *e)
             }
             break;
 
+        case AMF_TIMER_CAG_VALIDITY:
+            /* the UE is not registered yet: the next Registration Accept gives what holds then, the timer runs on */
+            amf_cag_schedule_validity(amf_ue);
+            break;
+
         default:
             ogs_error("Unknown timer[%s:%d]",
                     amf_timer_get_name(e->h.timer_id), e->h.timer_id);
@@ -1050,6 +1055,12 @@ void gmm_state_registered(ogs_fsm_t *s, amf_event_t *e)
             r = gmm_mbsr_deregister(amf_ue);
             if (r != OGS_OK)
                 ogs_warn("[%s] MBSR: the UE is not connected, not deregistered", amf_ue->supi);
+            break;
+
+        case AMF_TIMER_CAG_VALIDITY:
+            /* A CAG Identifier of the UE reached the end or the start of its time validity, the AMF evaluates it again.
+             * Basis: 3GPP TS 23.501 V19.9.0, clause 5.30.3.4. */
+            amf_cag_validity_expired(amf_ue);
             break;
 
         case AMF_TIMER_IMPLICIT_DEREGISTRATION:
@@ -2313,6 +2324,11 @@ void gmm_state_authentication(ogs_fsm_t *s, amf_event_t *e)
             }
             break;
 
+        case AMF_TIMER_CAG_VALIDITY:
+            /* the UE is not registered yet: the next Registration Accept gives what holds then, the timer runs on */
+            amf_cag_schedule_validity(amf_ue);
+            break;
+
         default:
             ogs_error("[%s] Unknown timer[%s:%d]", amf_ue->suci,
                     amf_timer_get_name(e->h.timer_id), e->h.timer_id);
@@ -2906,6 +2922,11 @@ void gmm_state_security_mode(ogs_fsm_t *s, amf_event_t *e)
             }
             break;
 
+        case AMF_TIMER_CAG_VALIDITY:
+            /* the UE is not registered yet: the next Registration Accept gives what holds then, the timer runs on */
+            amf_cag_schedule_validity(amf_ue);
+            break;
+
         default:
             ogs_error("Unknown timer[%s:%d]",
                     amf_timer_get_name(e->h.timer_id), e->h.timer_id);
@@ -3367,6 +3388,11 @@ void gmm_state_initial_context_setup(ogs_fsm_t *s, amf_event_t *e)
                 ogs_expect(r == OGS_OK);
                 ogs_assert(r != OGS_ERROR);
             }
+            break;
+
+        case AMF_TIMER_CAG_VALIDITY:
+            /* the UE is not registered yet: the next Registration Accept gives what holds then, the timer runs on */
+            amf_cag_schedule_validity(amf_ue);
             break;
 
         default:

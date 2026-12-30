@@ -815,6 +815,7 @@ struct amf_ue_s {
         CLEAR_AMF_UE_TIMER((__aMF)->mobile_reachable); \
         CLEAR_AMF_UE_TIMER((__aMF)->implicit_deregistration); \
         CLEAR_AMF_UE_TIMER((__aMF)->mbsr_deregistration); \
+        CLEAR_AMF_UE_TIMER((__aMF)->cag_validity); \
     } while(0);
 #define CLEAR_AMF_UE_TIMER(__aMF_UE_TIMER) \
     do { \
@@ -829,7 +830,7 @@ struct amf_ue_s {
         ogs_pkbuf_t     *pkbuf;
         ogs_timer_t     *timer;
         uint32_t        retry_count;;
-    } t3513, t3522, t3550, t3555, t3560, t3570, mobile_reachable, implicit_deregistration, mbsr_deregistration;
+    } t3513, t3522, t3550, t3555, t3560, t3570, mobile_reachable, implicit_deregistration, mbsr_deregistration, cag_validity;
 
     /* UE Radio Capability */
     OCTET_STRING_t  ueRadioCapability;

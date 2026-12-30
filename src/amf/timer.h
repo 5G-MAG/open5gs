@@ -42,6 +42,7 @@ typedef enum {
     AMF_TIMER_MOBILE_REACHABLE,
     AMF_TIMER_IMPLICIT_DEREGISTRATION,
     AMF_TIMER_MBSR_DEREGISTRATION,
+    AMF_TIMER_CAG_VALIDITY,
 
     AMF_TIMER_MBS_RESPONSE,
     AMF_TIMER_MBS_REESTABLISH,
@@ -74,6 +75,7 @@ void amf_timer_ng_holding_timer_expire(void *data);
 void amf_timer_mobile_reachable_expire(void *data);
 void amf_timer_implicit_deregistration_expire(void *data);
 void amf_timer_mbsr_deregistration_expire(void *data);
+void amf_timer_cag_validity_expire(void *data);
 
 void amf_timer_mbs_response_expire(void *data);
 void amf_timer_mbs_reestablish_expire(void *data);

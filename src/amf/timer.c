@@ -102,6 +102,8 @@ const char *amf_timer_get_name(int timer_id)
         return "AMF_TIMER_IMPLICIT_DEREGISTRATION";
     case AMF_TIMER_MBSR_DEREGISTRATION:
         return "AMF_TIMER_MBSR_DEREGISTRATION";
+    case AMF_TIMER_CAG_VALIDITY:
+        return "AMF_TIMER_CAG_VALIDITY";
     default: 
         break;
     }
@@ -205,6 +207,11 @@ void amf_timer_implicit_deregistration_expire(void *data)
 void amf_timer_mbsr_deregistration_expire(void *data)
 {
     gmm_timer_event_send(AMF_TIMER_MBSR_DEREGISTRATION, data);
+}
+
+void amf_timer_cag_validity_expire(void *data)
+{
+    gmm_timer_event_send(AMF_TIMER_CAG_VALIDITY, data);
 }
 
 /*

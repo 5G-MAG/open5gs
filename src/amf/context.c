@@ -2312,6 +2312,15 @@ amf_ue_t *amf_ue_add(ran_ue_t *ran_ue)
         return NULL;
     }
     amf_ue->mbsr_deregistration.pkbuf = NULL;
+    amf_ue->cag_validity.timer = ogs_timer_add(
+            ogs_app()->timer_mgr, amf_timer_cag_validity_expire,
+            OGS_UINT_TO_POINTER(amf_ue->id));
+    if (!amf_ue->cag_validity.timer) {
+        ogs_error("ogs_timer_add() failed");
+        ogs_pool_id_free(&amf_ue_pool, amf_ue);
+        return NULL;
+    }
+    amf_ue->cag_validity.pkbuf = NULL;
 
     /* SBI Type */
     amf_ue->sbi.type = OGS_SBI_OBJ_UE_TYPE;
@@ -2450,6 +2459,7 @@ void amf_ue_remove(amf_ue_t *amf_ue)
     ogs_timer_delete(amf_ue->mobile_reachable.timer);
     ogs_timer_delete(amf_ue->implicit_deregistration.timer);
     ogs_timer_delete(amf_ue->mbsr_deregistration.timer);
+    ogs_timer_delete(amf_ue->cag_validity.timer);
 
     /* Free SBI object memory */
     if (ogs_list_count(&amf_ue->sbi.xact_list))

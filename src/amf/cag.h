@@ -64,6 +64,17 @@ NGAP_MobilityRestrictionList_t *amf_ue_build_mobility_restriction_list(amf_ue_t 
  */
 bool amf_ue_cag_access_removed(amf_ue_t *amf_ue, OpenAPI_cag_data_t *new_data, ogs_time_t now);
 
+/* The earliest time after \p now at which the evaluation of a time validity of the Allowed CAG list of the serving PLMN changes;
+ * 0 if none does. */
+ogs_time_t amf_ue_cag_next_validity_change(amf_ue_t *amf_ue, ogs_time_t now);
+
+/* Runs the timer of the AMF to the next time at which the time validity of the Allowed CAG list of the UE changes. */
+void amf_cag_schedule_validity(amf_ue_t *amf_ue);
+
+/* The timer has run out: the UE and the NG-RAN node are updated (or the NAS signalling connection released) as the change of the
+ * time validity requires, and the timer runs to the next change. */
+void amf_cag_validity_expired(amf_ue_t *amf_ue);
+
 /* The UDM has indicated that the CAG information of the UE changed (\p access_removed: an access of the UE ended): the UE is
  * updated with the UE Configuration Update procedure. */
 int amf_cag_update_ue(amf_ue_t *amf_ue, bool access_removed);

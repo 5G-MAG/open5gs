@@ -146,6 +146,7 @@ void amf_ue_set_cag_data(amf_ue_t *amf_ue, OpenAPI_cag_data_t *cag_data)
             ogs_error("[%s] Cannot keep the CAG information of the subscription",
                     amf_ue->supi ? amf_ue->supi : "unknown");
     }
+    amf_cag_schedule_validity(amf_ue);
 }
 
 bool amf_ue_cag_id_is_allowed(amf_ue_t *amf_ue, const ogs_plmn_id_t *plmn_id, uint32_t cag_id, ogs_time_t now)
@@ -433,6 +434,8 @@ NGAP_MobilityRestrictionList_t *amf_ue_build_mobility_restriction_list(amf_ue_t 
     amf_ue->cag.ran_only = cag_only;
     amf_ue->cag.num_of_ran_id = num_id;
     memcpy(amf_ue->cag.ran_id, ids, sizeof(uint32_t) * num_id);
+    /* and the time at which the AMF has to evaluate it again */
+    amf_cag_schedule_validity(amf_ue);
 
     /* an Allowed CAG List per PLMN has at least one CAG-ID: with none allowed there is no Allowed PNI-NPN List to give */
     if (num_id == 0)
@@ -535,6 +538,68 @@ bool amf_ue_cag_access_removed(amf_ue_t *amf_ue, OpenAPI_cag_data_t *new_data, o
     return new_only && !old_only;
 }
 
+/* The earliest time after \p now at which the time validity of an entry of \p periods changes; \p *next is set if it is earlier */
+static void earliest_change_of_period(OpenAPI_valid_time_period_t *period, ogs_time_t now, ogs_time_t *next)
+{
+    ogs_time_t time;
+
+    if (!period)
+        return;
+    if (period->start_time && ogs_sbi_time_from_string(&time, period->start_time) && time > now && (!*next || time < *next))
+        *next = time;
+    /* a period holds up to and including its end time */
+    if (period->end_time && ogs_sbi_time_from_string(&time, period->end_time) && time + 1 > now && (!*next || time + 1 < *next))
+        *next = time + 1;
+}
+
+ogs_time_t amf_ue_cag_next_validity_change(amf_ue_t *amf_ue, ogs_time_t now)
+{
+    OpenAPI_lnode_t *node = NULL, *periods = NULL, *period = NULL;
+    ogs_time_t next = 0;
+    char key[OGS_PLMNIDSTRLEN + 2];
+
+    ogs_assert(amf_ue);
+
+    if (!amf_ue->cag_data || !serving_plmn(amf_ue, key, sizeof(key)))
+        return 0;
+
+    OpenAPI_list_for_each(amf_ue->cag_data->conditional_cag_infos, node) {
+        OpenAPI_map_t *map = node->data;
+        OpenAPI_conditional_cag_info_t *info = map ? map->value : NULL;
+
+        if (!info || !map->key || strcmp(map->key, key) != 0)
+            continue;
+        earliest_change_of_period(info->valid_time_period, now, &next);
+        OpenAPI_list_for_each(info->cag_specific_valid_time_period_list, periods) {
+            OpenAPI_map_t *specific = periods->data;
+
+            if (!specific || !specific->value)
+                continue;
+            OpenAPI_list_for_each((OpenAPI_list_t *)specific->value, period)
+                earliest_change_of_period(period->data, now, &next);
+        }
+    }
+    return next;
+}
+
+/*
+ * The AMF acts when the evaluation of the time validity of an entry of the Allowed CAG list changes, so the timer runs to the next
+ * time at which it does (the UE is in CM-CONNECTED or not: the timer is evaluated when it expires).
+ * Basis: 3GPP TS 23.501 V19.9.0, clause 5.30.3.4.
+ */
+void amf_cag_schedule_validity(amf_ue_t *amf_ue)
+{
+    ogs_time_t now = ogs_time_now(), next;
+
+    ogs_assert(amf_ue);
+    ogs_assert(amf_ue->cag_validity.timer);
+
+    ogs_timer_stop(amf_ue->cag_validity.timer);
+    next = amf_ue_cag_next_validity_change(amf_ue, now);
+    if (next)
+        ogs_timer_start(amf_ue->cag_validity.timer, next - now);
+}
+
 /* The UE Configuration Update Command with the CAG information list, the acknowledgement requested; the Mobility Restriction List of
  * the NG-RAN node goes in the same N2 message.
  * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.4.2. */
@@ -635,6 +700,50 @@ bool amf_cag_is_ack_response(const ogs_sbi_message_t *message)
     return message && message->h.method && strcmp(message->h.method, OGS_SBI_HTTP_METHOD_PUT) == 0 &&
         message->h.resource.component[1] && strcmp(message->h.resource.component[1], OGS_SBI_RESOURCE_NAME_AM_DATA) == 0 &&
         message->h.resource.component[2] && strcmp(message->h.resource.component[2], "cag-ack") == 0;
+}
+
+/*
+ * The time validity of an entry of the Allowed CAG list changed. The AMF updates the NG-RAN node with the Allowed CAG list (and the UE
+ * with the CAG information list): the CAG Identifier whose validity ended is revoked. When the NG-RAN node cannot be updated (the
+ * Allowed CAG List per PLMN has at least one entry, and there is none left) or the UE cannot be (the AMF has no CAG information to
+ * give it) the AMF releases the NAS signalling connection when an access ended.
+ * Basis: 3GPP TS 23.501 V19.9.0, clause 5.30.3.4, and 3GPP TS 23.502 V19.10.0, clause 4.2.4.2.
+ */
+void amf_cag_validity_expired(amf_ue_t *amf_ue)
+{
+    uint32_t ids[CAG_MAX_NUM_OF_ID];
+    bool only, removed = false, changed = false;
+    int num_id, i, r;
+
+    ogs_assert(amf_ue);
+
+    /* a UE that does not support CAG has no CAG access, and no NAS message to carry the Allowed CAG list to the NG-RAN node */
+    if (ran_ue_find_by_id(amf_ue->ran_ue_id) && amf_ue->gmm_capability.closed_access_group && amf_ue->cag.ran_known &&
+            !has_emergency_pdu_session(amf_ue)) {
+        num_id = serving_plmn_allowed(amf_ue, amf_ue->cag_data, ogs_time_now(), ids, &only);
+
+        for (i = 0; i < amf_ue->cag.num_of_ran_id; i++) {
+            if (!id_in(ids, num_id, amf_ue->cag.ran_id[i]))
+                removed = true;
+        }
+        changed = removed || num_id != amf_ue->cag.num_of_ran_id || only != amf_ue->cag.ran_only;
+        removed = removed || (only && !amf_ue->cag.ran_only);
+
+        if (changed) {
+            if (has_cag_information_to_give(amf_ue)) {
+                /* the UE acknowledges what the AMF gave it; nothing is pending at the UDM */
+                amf_ue->cag.release_after_update = removed && num_id == 0;
+                r = send_configuration_update(amf_ue);
+                ogs_expect(r == OGS_OK);
+            } else if (removed) {
+                ogs_info("[%s] The time validity of a CAG Identifier ended: the NAS signalling connection is released",
+                        amf_ue->supi ? amf_ue->supi : "unknown");
+                r = release_nas_signalling_connection(amf_ue);
+                ogs_expect(r == OGS_OK);
+            }
+        }
+    }
+    amf_cag_schedule_validity(amf_ue);
 }
 
 int amf_cag_reject_service_request(ran_ue_t *ran_ue, amf_ue_t *amf_ue, ogs_nas_5gmm_cause_t gmm_cause)
