@@ -166,6 +166,15 @@ int __wrap_ogs_pfcp_xact_commit(ogs_pfcp_xact_t *xact)
     return OGS_OK;
 }
 
+void __wrap_ogs_pfcp_send_error_message(
+        ogs_pfcp_xact_t *xact, uint64_t seid, uint8_t type, uint8_t cause_value, uint16_t offending_ie_value);
+void __wrap_ogs_pfcp_send_error_message(
+        ogs_pfcp_xact_t *xact, uint64_t seid, uint8_t type, uint8_t cause_value, uint16_t offending_ie_value)
+{
+    clear_response();
+    error_cause = cause_value;
+}
+
 void __wrap_ogs_pfcp_send_error_message_failed_pdr(
         ogs_pfcp_xact_t *xact, uint64_t seid, uint8_t type, uint8_t cause_value, uint16_t failed_pdr_id);
 void __wrap_ogs_pfcp_send_error_message_failed_pdr(
@@ -213,6 +222,7 @@ static void add_flows(const char *sign, const ogs_pfcp_ip_multicast_flow_t *flow
 }
 
 static uint32_t last_seqn;
+static int timed_reports;       /* Usage Reports of a time threshold */
 
 int __wrap_upf_pfcp_send_session_report_request(upf_sess_t *sess, ogs_pfcp_user_plane_report_t *report);
 int __wrap_upf_pfcp_send_session_report_request(upf_sess_t *sess, ogs_pfcp_user_plane_report_t *report)
@@ -221,6 +231,10 @@ int __wrap_upf_pfcp_send_session_report_request(upf_sess_t *sess, ogs_pfcp_user_
         paging++;
     if (report->type.usage_report) {
         CHECK(report->num_of_usage_report == 1);
+        if (report->usage_report[0].rep_trigger.time_threshold) {
+            timed_reports++;
+            return OGS_OK;
+        }
         CHECK(report->usage_report[0].rep_trigger.ip_multicast_join_leave == 1);
         CHECK(!report->usage_report[0].vol_measurement.tovol);
         last_seqn = report->usage_report[0].seqn;
@@ -243,6 +257,7 @@ int __wrap_upf_pfcp_send_session_report_request(upf_sess_t *sess, ogs_pfcp_user_
 
 #define DEFAULT_QFI 1
 #define CHANNEL_QFI 7
+#define TIMED_URR 3
 
 enum { DL_FAR = 1, UL_FAR, ACCEPT_FAR, DENY_FAR, DROP_FAR };
 enum { DL_PDR = 1, UL_PDR, IGMP_PDR, IGMP_DENY_PDR, MLD_PDR, MLD_DENY_PDR, CHANNEL_PDR, MLD_CHANNEL_PDR };
@@ -1024,6 +1039,67 @@ static void test_without_user_plane(void)
     delete(sess);
 }
 
+/* A URR that measures at once and reports each second */
+static void create_timed_urr(upf_sess_t *sess)
+{
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message));
+    ogs_pfcp_tlv_create_urr_t *urr = &message->pfcp_session_modification_request.create_urr[0];
+    ogs_pfcp_reporting_triggers_t triggers;
+    ogs_pfcp_measurement_information_t information;
+
+    used = 0;
+    memset(&triggers, 0, sizeof(triggers));
+    triggers.time_threshold = 1;
+    memset(&information, 0, sizeof(information));
+    information.istm = 1;
+    urr->presence = 1;
+    urr->urr_id.presence = 1;
+    urr->urr_id.u32 = TIMED_URR;
+    urr->measurement_method.presence = 1;
+    urr->measurement_method.u8 = OGS_PFCP_MEASUREMENT_METHOD_DURATION;
+    urr->reporting_triggers.presence = 1;
+    urr->reporting_triggers.u24 = triggers.reptri_5 << 16 | triggers.reptri_6 << 8 | triggers.reptri_7;
+    urr->time_threshold.presence = 1;
+    urr->time_threshold.u32 = 1;
+    set_octets(&urr->measurement_information, &information, 1);
+    send_to_upf(sess, message, OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE);
+}
+
+/* TS 29.244 V19.6.0 clause 5.2.2.3.1: “When being instructed to remove a URR or the last PDR associated to a URR, the UP function shall stop its ongoing measurements for the URR”.
+ * So it is when the rules of the PDU session go with a request that is refused. */
+static void test_removed_urr(void)
+{
+    upf_sess_t *sess = establish(1, "127.0.0.2", NULL, NULL);
+    ogs_pfcp_message_t *message = NULL;
+
+    timed_reports = 0;
+    create_timed_urr(sess);
+    CHECK(!error_cause);
+    wait_ms(1100);
+    CHECK(timed_reports == 1);
+
+    message = ogs_calloc(1, sizeof(*message));
+    message->pfcp_session_modification_request.remove_urr[0].presence = 1;
+    message->pfcp_session_modification_request.remove_urr[0].urr_id.presence = 1;
+    message->pfcp_session_modification_request.remove_urr[0].urr_id.u32 = TIMED_URR;
+    send_to_upf(sess, message, OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE);
+    CHECK(!error_cause);
+    timed_reports = 0;
+    wait_ms(1100);
+    CHECK(timed_reports == 0);
+
+    create_timed_urr(sess);
+    message = ogs_calloc(1, sizeof(*message));
+    message->pfcp_session_modification_request.update_qer[0].presence = 1;
+    message->pfcp_session_modification_request.update_qer[0].qer_id.presence = 1;
+    message->pfcp_session_modification_request.update_qer[0].qer_id.u32 = 99;
+    send_to_upf(sess, message, OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE);
+    CHECK(error_cause);
+    wait_ms(1100);
+    CHECK(timed_reports == 0);
+    delete(sess);
+}
+
 /* Without upf.iptv.enabled the same rules do nothing */
 static void test_disabled(void)
 {
@@ -1055,6 +1131,7 @@ int main(void)
     test_mld();
     test_hostile_ue();
     test_without_user_plane();
+    test_removed_urr();
     test_disabled();
 
     clear_response();
