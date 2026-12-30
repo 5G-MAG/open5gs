@@ -151,6 +151,9 @@ void upf_pfcp_state_will_associate(ogs_fsm_t *s, upf_event_t *e)
         case OGS_PFCP_ASSOCIATION_RELEASE_REQUEST_TYPE:
             /* TS 29.244 V19.6.0 clause 6.2.8.3: “The UP function always accepts a PFCP Association Release Request.” */
             ogs_expect(OGS_OK == upf_smf_set_send_association_release_response(xact));
+            /* those that waited for the SMF after a failure */
+            if (upf_smf_set_association_released(node))
+                delete_sessions(node, NULL);
             break;
         default:
             ogs_warn("cannot handle PFCP message type[%d]",

@@ -514,6 +514,26 @@ static bool has_downlink_data(int n)
 
 /* === Tests ============================================================ */
 
+static void two_sessions(int n, uint64_t seid)
+{
+    CHECK(establish(n, seid) != NULL);
+    mbs_session(n, seid + 1);
+}
+
+/* The PFCP sessions of the SMF 1, of both kinds */
+static int num_of_sessions(void)
+{
+    upf_mbs_sess_t *mbs_sess = NULL;
+    upf_sess_t *sess = NULL;
+    int num = 0;
+
+    ogs_list_for_each(&upf_self()->sess_list, sess)
+        num += sess->pfcp_node == node_of(1);
+    ogs_list_for_each(&upf_self()->upf_mbs_sess_list, mbs_sess)
+        num += mbs_sess->pfcp_node == node_of(1);
+    return num;
+}
+
 /* TS 29.244 V19.6.0 clause 6.2.7.2.2: the UP function “shall send a PFCP Association Update Response with an appropriate error
  * cause if the Node ID is not known by the UP Function”
  *
@@ -540,6 +560,13 @@ static void test_update_and_release_of_an_association(void)
     CHECK(release(1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && smf[1].num == 1 && smf[2].num == 0);
     CHECK(ogs_list_count(&upf_self()->sess_list) == 1 && ogs_list_count(&upf_self()->upf_mbs_sess_list) == 0);
     CHECK(update(1, NULL) == OGS_PFCP_CAUSE_NO_ESTABLISHED_PFCP_ASSOCIATION);
+
+    /* also when the SMF failed before it */
+    associate(1, NULL, 0);
+    two_sessions(1, 11);
+    fails(1);
+    CHECK(num_of_sessions() == 2);
+    CHECK(release(1) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED && num_of_sessions() == 0);
 
     /* without an SMF set, the PFCP sessions wait for the SMF that does not answer */
     fails(2);
@@ -588,26 +615,6 @@ static int associate_retaining(int n, int first, int second)
     if (rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
         return -1;
     return rsp->pfcpasrsp_flags.presence && rsp->pfcpasrsp_flags.len == 1 && (*(uint8_t *)rsp->pfcpasrsp_flags.data & 0x01);
-}
-
-static void two_sessions(int n, uint64_t seid)
-{
-    CHECK(establish(n, seid) != NULL);
-    mbs_session(n, seid + 1);
-}
-
-/* The PFCP sessions of the SMF 1, of both kinds */
-static int num_of_sessions(void)
-{
-    upf_mbs_sess_t *mbs_sess = NULL;
-    upf_sess_t *sess = NULL;
-    int num = 0;
-
-    ogs_list_for_each(&upf_self()->sess_list, sess)
-        num += sess->pfcp_node == node_of(1);
-    ogs_list_for_each(&upf_self()->upf_mbs_sess_list, mbs_sess)
-        num += mbs_sess->pfcp_node == node_of(1);
-    return num;
 }
 
 /* TS 29.244 V19.6.0 clause 6.2.6.2.2: “retain the PFCP sessions that were established with the existing PFCP association and that are
