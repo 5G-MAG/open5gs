@@ -1767,7 +1767,7 @@ static char *context_path(const fake_stream_t *created, const char *suffix)
  * A POST on /mbs-contexts, as the SBI server hands it over, is a ContextCreate: the AMF makes the context, sets the session up
  * in the NG-RAN node of the service area and answers 201 Created when the node has answered.
  */
-static void test_21cdfddc45d2_09eb6835ac97_a_post_on_mbs_contexts_is_a_context_create(void)
+static void test_21cdfddc45d2_09eb6835ac97_5d9862630975_a_post_on_mbs_contexts_is_a_context_create(void)
 {
     const uint32_t tac_a = TAC_A;
     amf_gnb_t *a;
@@ -1793,7 +1793,7 @@ static void test_21cdfddc45d2_09eb6835ac97_a_post_on_mbs_contexts_is_a_context_c
  * NG-RAN node, and its response is the 200 OK of the ContextUpdate. The same POST with only a new notification URI is the
  * ContextUpdate too, answered with 204 No Content.
  */
-static void test_82a76cb68cb4_cb1eaccc9979_a_post_on_update_of_a_context_is_a_context_update(void)
+static void test_82a76cb68cb4_cb1eaccc9979_b1f7e02a7468_a_post_on_update_of_a_context_is_a_context_update(void)
 {
     const uint32_t tac_a = TAC_A;
     amf_gnb_t *a;
@@ -1830,7 +1830,7 @@ static void test_82a76cb68cb4_cb1eaccc9979_a_post_on_update_of_a_context_is_a_co
  * A DELETE on /mbs-contexts/{mbsContextRef} is a ContextRelease of that context: the Release Request goes to the NG-RAN node,
  * and when it has answered the context is gone and the consumer has its 204 No Content.
  */
-static void test_3f30b1ad807e_a_delete_on_a_context_is_a_context_release(void)
+static void test_3f30b1ad807e_b1f7e02a7468_a_delete_on_a_context_is_a_context_release(void)
 {
     const uint32_t tac_a = TAC_A;
     amf_gnb_t *a;
@@ -2725,7 +2725,7 @@ static void test_50170199bfc9_context_release_answers_204_after_the_first_releas
  * that does not exist, 400 for a DELETE that names none, 500 for a context whose release is already in progress; the context of
  * the failed request is as it was.
  */
-static void test_4774f994e101_failures_of_a_context_release_have_their_status_and_problem_details(void)
+static void test_4774f994e101_d976f84ecafc_failures_of_a_context_release_have_their_status_and_problem_details(void)
 {
     const uint32_t tac_a = TAC_A;
     amf_gnb_t *a;
@@ -3234,7 +3234,7 @@ static void mbs_smf_answers(int index, int status, const char *json, const uint8
  * another notifyUri moves the notifications there, whether it carries more than the URI or not, and one that gives none leaves
  * them where they were.
  */
-static void test_90d01c8ba4dc_908d19bd0acd_2df4eb563962_af840d532ae2_fc5f44f16f07_status_is_notified_by_post_to_the_notify_uri_of_the_context(void)
+static void test_90d01c8ba4dc_908d19bd0acd_2df4eb563962_af840d532ae2_fc5f44f16f07_c8dbcdfaffe9_status_is_notified_by_post_to_the_notify_uri_of_the_context(void)
 {
     const uint32_t tac_a = TAC_A;
     amf_gnb_t *a1;
@@ -3478,7 +3478,7 @@ static const char *const context_create_req_required[] = { "mbsSessionId", "n2Mb
  * context for its Area Session IDs, whose nodes are each sent one. A request with the optional members of the type (mbsmfId,
  * mbsmfServiceInstId, maxResponseTime, associatedSessionId) is accepted.
  */
-static void test_154ed3b2c242_94bbc7446689_af8958dc7152_34f961a03860_de414f8e8000_1e43c3cf2b65_73a172caa6d8_d65081e4479d_context_create_reads_its_request_data(void)
+static void test_154ed3b2c242_94bbc7446689_af8958dc7152_34f961a03860_de414f8e8000_1e43c3cf2b65_73a172caa6d8_d65081e4479d_636cca92654b_context_create_reads_its_request_data(void)
 {
     const uint32_t tac_a = TAC_A, tac_b = TAC_B;
     const int areas[] = { 1, 2 };
@@ -4884,9 +4884,9 @@ int main(void)
     test_52b548041781_transport_request_names_the_nid();
     test_221644ed6b04_created_response_names_the_nid_of_the_session();
     test_221644ed6b04_status_notification_names_the_nid_of_the_session();
-    test_21cdfddc45d2_09eb6835ac97_a_post_on_mbs_contexts_is_a_context_create();
-    test_82a76cb68cb4_cb1eaccc9979_a_post_on_update_of_a_context_is_a_context_update();
-    test_3f30b1ad807e_a_delete_on_a_context_is_a_context_release();
+    test_21cdfddc45d2_09eb6835ac97_5d9862630975_a_post_on_mbs_contexts_is_a_context_create();
+    test_82a76cb68cb4_cb1eaccc9979_b1f7e02a7468_a_post_on_update_of_a_context_is_a_context_update();
+    test_3f30b1ad807e_b1f7e02a7468_a_delete_on_a_context_is_a_context_release();
     test_ba5be0188a43_2a9bc01be1ba_93ebda509140_7c78b27ab149_35360f99612e_location_is_the_uri_of_the_context();
     test_75922fc33955_context_create_makes_the_broadcast_mbs_session_context();
     test_52782b27e489_a_context_create_without_snssai_is_refused();
@@ -4903,16 +4903,16 @@ int main(void)
     test_df856a56e1ab_59df242d7b3f_4410dea4a658_failures_of_a_context_update_have_their_status_and_problem_details();
     test_9a68ee627fe0_35143b00f6cb_3ff4b416be5d_context_release_releases_the_session_in_the_nodes_that_hold_it();
     test_50170199bfc9_context_release_answers_204_after_the_first_release_response();
-    test_4774f994e101_failures_of_a_context_release_have_their_status_and_problem_details();
+    test_4774f994e101_d976f84ecafc_failures_of_a_context_release_have_their_status_and_problem_details();
     test_f251fa23b9e0_2c6ab65ec030_2212665698ad_b46c1659ec3d_context_status_notify_is_multipart_when_it_carries_a_container();
     test_02e13196869e_0588fca88203_7282cdc159a6_507ba391f5ac_2a524c2c464b_later_answers_are_notified_with_their_ran_id_and_the_completion();
     test_aa7e821f6c50_1cdfa9ba723b_cc9094e3ec9f_a_release_required_by_every_ng_ran_releases_the_context_and_says_so();
     test_a83a6b522de9_6540ac8f096b_64c1a056cc6c_600d4fc4139c_release_response_transfer_goes_to_the_mb_smf_with_the_ran_id();
     test_0d24a5fde9d4_e2bb0a0505d8_f754cea21a8f_9fa78a373e93_aa2bfa8e968a_a_node_that_is_not_reached_is_an_ng_ran_event();
-    test_90d01c8ba4dc_908d19bd0acd_2df4eb563962_af840d532ae2_fc5f44f16f07_status_is_notified_by_post_to_the_notify_uri_of_the_context();
+    test_90d01c8ba4dc_908d19bd0acd_2df4eb563962_af840d532ae2_fc5f44f16f07_c8dbcdfaffe9_status_is_notified_by_post_to_the_notify_uri_of_the_context();
     test_5538cb358b4c_2715831355fb_be76ec5c5647_a_transport_request_is_notified_and_answered_with_the_transport_response();
     test_0c138cc5cd7a_a_transport_request_that_cannot_be_set_up_is_answered_with_the_transport_failure();
-    test_154ed3b2c242_94bbc7446689_af8958dc7152_34f961a03860_de414f8e8000_1e43c3cf2b65_73a172caa6d8_d65081e4479d_context_create_reads_its_request_data();
+    test_154ed3b2c242_94bbc7446689_af8958dc7152_34f961a03860_de414f8e8000_1e43c3cf2b65_73a172caa6d8_d65081e4479d_636cca92654b_context_create_reads_its_request_data();
     test_2b7244ded6c4_f35ce9b55a6e_a_ran_id_list_and_no_ngap_signalling_ind_decide_where_the_update_goes();
     test_67ef32ef70d7_4e2b3077245d_435a396ec8de_the_container_of_an_update_reaches_the_nodes_that_the_change_affects();
     test_d0e30cc265a5_aa7a3ce658d3_986583788dfc_4410dea4a658_an_update_of_the_service_area_moves_the_session_between_the_nodes();
