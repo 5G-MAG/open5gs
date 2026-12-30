@@ -30,6 +30,7 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
         ogs_sbi_discovery_option_t *discovery_option,
         bool service_map);
 void ogs_nnrf_nfm_free_nf_profile(OpenAPI_nf_profile_t *NFProfile);
+void ogs_nnrf_nfm_remove_authorization_attributes(OpenAPI_nf_profile_t *NFProfile);
 /* An NFService of a profile built here (the caller takes it out of the profile first) */
 void ogs_nnrf_nfm_free_nf_service(OpenAPI_nf_service_t *NFService);
 

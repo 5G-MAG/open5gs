@@ -1323,6 +1323,63 @@ static void test_88abee9def38_an_nf_that_leaves_undiscoverable_removes_its_shutd
     ogs_sbi_nf_instance_remove_all();
 }
 
+/*
+ * The notification of a registration or of a change of the profile does not carry the authorization attributes (the allowedXXX attributes
+ * of the NF profile and of its NF services) of the profile it monitors; the profile that the NRF returns to a discovery has them.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.17: “This IE, if present, shall not contain authorization attributes (such as the "allowedXXX" attributes of the NFProfile or NFService data types).”
+ * TS 29.510 V19.8.0 clause 5.2.2.6.2: “The notifications of new registrations, or updates of existing registrations, shall not include the content (or the changes) of the authorization attributes ("allowedXXX" atributes) of the target NF profile being monitored, unless the subscribing entity explicitly requested so, in the "completeProfileSubscription" attribute in the subscription request message, and the NRF authorized such a request.”
+ */
+static void test_88abee9def38_the_profile_of_a_notification_has_no_authorization_attributes(void)
+{
+    static const char *allowed = ",\"allowedNfTypes\":[\"AMF\"],\"allowedPlmns\":[{\"mcc\":\"001\",\"mnc\":\"01\"}],"
+            "\"allowedNfDomains\":[\"^a\\\\.example\\\\.net$\"],\"allowedNssais\":[{\"sst\":1}]";
+    ogs_sbi_nf_instance_t *a;
+    ogs_sbi_subscription_data_t *subscription_data;
+    ogs_sbi_discovery_option_t *option;
+    ogs_sbi_request_t *request;
+    OpenAPI_notification_event_type_e events[] = {
+        OpenAPI_notification_event_type_NF_REGISTERED, OpenAPI_notification_event_type_NF_PROFILE_CHANGED };
+    char *text, profile_text[1024];
+    int i;
+
+    snprintf(profile_text, sizeof(profile_text), "%s,\"nfServices\":[%s]", allowed,
+            SERVICE("s1", "nnef-eventexposure", ",\"allowedNfTypes\":[\"AMF\",\"SMF\"],\"allowedPlmns\":[{\"mcc\":\"001\",\"mnc\":\"01\"}],"
+                    "\"allowedNfDomains\":[\"^b\\\\.example\\\\.net$\"],\"allowedNssais\":[{\"sst\":2}]"));
+    a = register_json('a', OpenAPI_nf_type_NEF, profile_text);
+
+    /* the NRF has them (the discovery shows it) */
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("a", discover_with(OpenAPI_nf_type_NEF, option, "requester-nf-instance-fqdn", "b.example.net"));
+    ogs_sbi_discovery_option_free(option);
+    text = members_in_answer('a', "allowedNfTypes");
+    CHECK(text != NULL);
+    if (text)
+        cJSON_free(text);
+    CHECK(answer_body != NULL && strstr(answer_body, "\"allowedNssais\":[{\"sst\":2") != NULL);
+
+    /* the notification does not carry them: the profile of the notification has the NF service, without them */
+    subscription_data = ogs_sbi_subscription_data_add();
+    subscription_data->notification_uri = ogs_strdup("http://127.0.0.20:7777/nnrf-nfm/v1/nf-status-notify");
+    for (i = 0; i < 4; i++) {
+        /* the NF services are an array, or a map when the subscriber supports the Service-Map feature */
+        subscription_data->requester_features = i / 2 ? 1 : 0;
+        request = nrf_nnrf_nfm_build_nf_status_notify(subscription_data, events[i % 2], a);
+        CHECK(request != NULL && request->http.content != NULL);
+        if (request && request->http.content) {
+            CHECK(strstr(request->http.content, "\"nfProfile\"") != NULL);
+            CHECK(strstr(request->http.content, "\"nnef-eventexposure\"") != NULL);
+            CHECK((strstr(request->http.content, "\"nfServiceList\"") != NULL) == (i / 2 != 0));
+            CHECK(strstr(request->http.content, "\"allowed") == NULL);
+        }
+        if (request)
+            ogs_sbi_request_free(request);
+    }
+    ogs_sbi_subscription_data_remove(subscription_data);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -1343,6 +1400,7 @@ int main(void)
     test_88abee9def38_an_nf_service_has_its_own_allowed_attributes_that_prevail_over_the_profile();
     test_bcd1f5dbe768_the_snssais_of_an_nf_service_prevail_over_those_of_the_nf();
     test_88abee9def38_an_nf_that_leaves_undiscoverable_removes_its_shutdown_time_with_a_put_or_a_patch();
+    test_88abee9def38_the_profile_of_a_notification_has_no_authorization_attributes();
 
     forget_answer();
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);

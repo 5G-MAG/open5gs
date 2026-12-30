@@ -610,6 +610,65 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
     return NFProfile;
 }
 
+/* the authorization attributes of an NF service of a profile: freed and absent */
+static void remove_service_authorization_attributes(OpenAPI_nf_service_t *NFService)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    OpenAPI_list_free(NFService->allowed_nf_types);
+    NFService->allowed_nf_types = NULL;
+    OpenAPI_list_for_each(NFService->allowed_plmns, node)
+        ogs_sbi_free_plmn_id(node->data);
+    OpenAPI_list_free(NFService->allowed_plmns);
+    NFService->allowed_plmns = NULL;
+    OpenAPI_list_for_each(NFService->allowed_nf_domains, node)
+        ogs_free(node->data);
+    OpenAPI_list_free(NFService->allowed_nf_domains);
+    NFService->allowed_nf_domains = NULL;
+    OpenAPI_list_for_each(NFService->allowed_nssais, node)
+        OpenAPI_ext_snssai_free(node->data);
+    OpenAPI_list_free(NFService->allowed_nssais);
+    NFService->allowed_nssais = NULL;
+}
+
+/*
+ * Why: the profile in a notification to a subscribed NF does not carry the authorization attributes (allowedNfTypes, allowedPlmns,
+ * allowedNfDomains, allowedNssais) of the profile and of its NF services, which tell who may access the NF and are not for the monitor.
+ * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.1.6.2.17 and 5.2.2.6.2.
+ */
+void ogs_nnrf_nfm_remove_authorization_attributes(OpenAPI_nf_profile_t *NFProfile)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    ogs_assert(NFProfile);
+
+    OpenAPI_list_free(NFProfile->allowed_nf_types);
+    NFProfile->allowed_nf_types = NULL;
+    OpenAPI_list_for_each(NFProfile->allowed_nssais, node)
+        OpenAPI_ext_snssai_free(node->data);
+    OpenAPI_list_free(NFProfile->allowed_nssais);
+    NFProfile->allowed_nssais = NULL;
+    OpenAPI_list_for_each(NFProfile->allowed_plmns, node)
+        ogs_sbi_free_plmn_id(node->data);
+    OpenAPI_list_free(NFProfile->allowed_plmns);
+    NFProfile->allowed_plmns = NULL;
+    OpenAPI_list_for_each(NFProfile->allowed_nf_domains, node)
+        ogs_free(node->data);
+    OpenAPI_list_free(NFProfile->allowed_nf_domains);
+    NFProfile->allowed_nf_domains = NULL;
+
+    OpenAPI_list_for_each(NFProfile->nf_services, node) {
+        if (node->data)
+            remove_service_authorization_attributes(node->data);
+    }
+    OpenAPI_list_for_each(NFProfile->nf_service_list, node) {
+        OpenAPI_map_t *NFServiceMap = node->data;
+
+        if (NFServiceMap && NFServiceMap->value)
+            remove_service_authorization_attributes(NFServiceMap->value);
+    }
+}
+
 void ogs_nnrf_nfm_free_nf_profile(OpenAPI_nf_profile_t *NFProfile)
 {
     OpenAPI_map_t *NFServiceMap = NULL;

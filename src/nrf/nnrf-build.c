@@ -82,6 +82,10 @@ ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify(
             ogs_error("No nf_profile");
             goto end;
         }
+
+        /* the monitor does not get the authorization attributes of the NF */
+        ogs_nnrf_nfm_remove_authorization_attributes(
+                NotificationData->nf_profile);
     }
 /*
  * Callback Header Configuration
