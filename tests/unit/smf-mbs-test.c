@@ -840,7 +840,7 @@ static smf_mbs_sess_t *create_part_with_ssm(ogs_tmgi_t *tmgi, bool allocated, co
  * “For a location dependent MBS service, TMGI shall be used to identify the MBS Session within 5GS. Different MBS Service Areas shall use different SSM (source specific IP multicast) addresses if multicast transport is used over N6mb.”
  * The parts of one location dependent MBS session (one TMGI) in different service areas are refused when they carry the same SSM
  * (case 764c3bc3e7e2); another TMGI, a part without an SSM and a part whose area is already served are judged as before. */
-static void test_location_dependent_parts_use_different_ssm(void)
+static void test_ee006c1217ed_location_dependent_parts_use_different_ssm(void)
 {
     ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
     ogs_tmgi_t *other = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
@@ -1088,7 +1088,7 @@ static void test_tac_spelling_is_not_significant(void)
 /* TS 29.571 V18.12.0, type MbsSession, attribute nrRedCapUeInfo (NrRedCapUeInfo, O, 0..1): "Indicates whether the
  * broadcast MBS session is intended only for NR (e)RedCap UEs, only for UEs that are neither NR RedCap UEs nor NR
  * eRedCap UEs, or for any kind of UEs." The model carries it as a string and writes it back unchanged. */
-static void test_nr_red_cap_ue_info_model(void)
+static void test_97fd51f847b3_nr_red_cap_ue_info_model(void)
 {
     cJSON *json = cJSON_Parse("{\"serviceType\":\"BROADCAST\",\"nrRedCapUeInfo\":\"NR_REDCAP_UE_ONLY\"}");
     OpenAPI_ext_mbs_session_t *session = OpenAPI_ext_mbs_session_parseFromJSON(json);
@@ -1220,7 +1220,7 @@ static void test_context_status_notification_response_model(void)
     cJSON_Delete(json);
 }
 
-static void test_fsa_id_list(void)
+static void test_cde3d39040c2_fsa_id_list(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     smf_mbs_fsa_id_t *a, *b;
@@ -1259,7 +1259,7 @@ static void test_fsa_id_list(void)
 
 /* TS 29.518 V18.14.0 cl. 5.6.2.2: the ContextCreate "may also include the maxResponseTime IE" and "the MB-SMF
  * instance ID and MB-SMF service instance ID". Both are those of the MB-SMF instance registered at the NRF. */
-static void test_context_create_optional_ids(void)
+static void test_99fee8bbaf22_context_create_optional_ids(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_sbi_nf_instance_t *self_nf = ogs_sbi_self()->nf_instance;
@@ -1647,7 +1647,7 @@ static void test_flow_description_restrictions(void)
 /* TS 29.244 V18.10.0 cl. 5.34.2.2: "for each MBS QoS flow: a Create PDR ... a Create QER ... (associated with the
  * PDR ...) ...; the IQFISN ... flag in the Create QER IE shall be set to "1" ... a Create FAR ... (associated with
  * the PDR ...)", and table 7.5.2.7-1: the Traffic Endpoint ID that the DL PDR and the endpoint share. */
-static void test_3aa7b98e1c79_per_flow_user_plane(void)
+static void test_3aa7b98e1c79_6628b9c675f6_per_flow_user_plane(void)
 {
     char *expiration = smf_tmgi_gen_expiration_time(60);
     ogs_tmgi_t *tmgi = smf_tmgi_allocate(expiration);
@@ -2390,7 +2390,7 @@ static void test_enforced_bit_rates(void)
     CHECK(detail && strstr(detail, "mbsSessionAmbr") != NULL);
 }
 
-static void test_1f974b9d142b_update(void)
+static void test_1f974b9d142b_c9f111c36592_update(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_mbs_update_t update;
@@ -4261,7 +4261,7 @@ static void test_amf_answer(void)
  * the DL GTP tunnel endpoint if the shared tunnel has not yet been established (as determined based on the stored DL GTP
  * Tunnel endpoint(s) for the MBS session)." and "If the related DL GTP tunnel is not in use by other NG-RAN nodes, the N3mb
  * unicast transport tunnel shall be removed." */
-static void test_shared_ngu_tunnel_of_a_broadcast_session(void)
+static void test_ca1bc2205360_shared_ngu_tunnel_of_a_broadcast_session(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
     smf_mbs_amf_t *amf1;
@@ -4481,7 +4481,7 @@ static int decode_transport_answer(smf_mbs_transport_answer_t *answer, ogs_tmgi_
  * Response containing one or more N2 MBS Session Management containers encapsulating a Broadcast Session Transport
  * Response Transfer IE or a Broadcast Session Transport Failure Transfer IE."; TS 38.413 V18.8.0 clause 8.17.5.2: "the
  * MB-SMF shall use the included information as the downlink termination point for the shared NG-U transport." */
-static void test_transport_requests(void)
+static void test_f5f0129401a1_d753311a0033_transport_requests(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
     smf_mbs_amf_t *amf_of_answer = NULL;
@@ -4534,6 +4534,8 @@ static void test_transport_requests(void)
         CHECK(!answers[0].failure && decode_transport_answer(&answers[0], mbs_sess->tmgi, &group, &value) == 1);
         /* the tunnel the request offers is the DL tunnel of the NG-RAN, and is told to the MB-UPF */
         CHECK(changes.count == 1 && changes.change[0].has_add && changes.change[0].add_teid == 0xabcd0002);
+        CHECK(changes.count == 1 && changes.change[0].add_addr.ipv4 &&
+                changes.change[0].add_addr.addr == inet_addr("10.20.30.41"));
         CHECK(answers[1].failure && decode_transport_answer(&answers[1], mbs_sess->tmgi, &group, &value) == 2 &&
                 group == NGAP_Cause_PR_radioNetwork && value == NGAP_CauseRadioNetwork_unknown_MBS_Session_ID);
         CHECK(answers[2].failure && decode_transport_answer(&answers[2], mbs_sess->tmgi, &group, &value) == 2 &&
@@ -4959,7 +4961,7 @@ static void test_release_response_transfer(void)
 
 /* TS 29.244 V18.10.0 clause 5.34.2.2: the Apply Action is "DROP", "if only unicast transport is used over N3mb or N19mb
  * and N3mb/N19mb DL F-TEIDs are not known yet". */
-static void test_drop_until_dl_tunnels(void)
+static void test_8632d3b0fc34_drop_until_dl_tunnels(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_n4mb_modification_t mod;
@@ -5083,7 +5085,7 @@ static void test_4fc67beaf008_5c79932cf5a6_56bb631d557b_e0c55ae6718d_deactivatio
     smf_mbs_sess_release(mbs_sess);
 }
 
-static void test_unicast_tunnel_modification(void)
+static void test_f0afd6b1ecc8_1c9a3c08412c_unicast_tunnel_modification(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_n4mb_modification_t mod;
@@ -6446,7 +6448,7 @@ static smf_mbs_amf_t *bound_entry(smf_mbs_sess_t *mbs_sess, const char *ref, con
  * old AMF or using the NF profile of the old AMF." Step 8: "The MB-SMF sends a Namf_MBSBroadcast_ContextUpdate Request
  * including a MBS Session ID, the corresponding MBS Service Area, a MBS Session Setup or Modification Request Transfer,
  * and sets the "noNgapSignallingInd" to "true"". */
-static void test_amf_takeover(void)
+static void test_88cc8b830cfd_amf_takeover(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session(), *other_sess = new_broadcast_session();
     smf_mbs_amf_t *amf, *amf2;
@@ -7462,7 +7464,7 @@ static void test_9f3c124ab999_the_creates_to_the_chosen_amfs_are_requests_of_the
 /* TS 23.247 V18.8.0 cl. 7.1.1.2 step 11: "For broadcast communication, if no MBS FSA ID(s) have been received, the MB-SMF
  * selects MBS FSA ID(s) for the Broadcast MBS session based on local configuration." The configuration is smf.mbsFsaIds
  * (read from the test configuration: 00A001 and 00a002); TS 38.413 V18.8.0 cl. 9.3.5.3: at most 64 per MBS session. */
-static void test_fsa_ids_from_configuration(void)
+static void test_87a4403da91e_fsa_ids_from_configuration(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     smf_mbs_fsa_id_t *fsa_id, *own;
@@ -7817,7 +7819,7 @@ static void test_24e53bf210ef_a_configured_tmgi_is_accepted_without_allocation(v
 }
 
 /* TS 29.571 V18.12.0 MbsFsaId, pattern '^[A-Fa-f0-9]{6}$' (Create and Update check the entries alike) */
-static void test_fsa_id_pattern(void)
+static void test_33237fddcb41_fsa_id_pattern(void)
 {
     CHECK(smf_mbs_fsa_id_is_valid("000001") && smf_mbs_fsa_id_is_valid("aBcDeF") && smf_mbs_fsa_id_is_valid("0A1b2C"));
     CHECK(!smf_mbs_fsa_id_is_valid(NULL) && !smf_mbs_fsa_id_is_valid("") && !smf_mbs_fsa_id_is_valid("00001") &&
@@ -8074,7 +8076,7 @@ static void select_area_count(smf_mbs_sess_t *mbs_sess, ogs_pfcp_node_t *nodes, 
  * none, and the one that serves the DNN as well first of all; then a node that serves a part of the area (a TAC or NR cell of it, case
  * 50541ee9eb58); then any associated node as before.
  */
-static void test_7ba40fb27217_mb_upf_selection_by_service_area(void)
+static void test_7ba40fb27217_a89ff14a84fb_mb_upf_selection_by_service_area(void)
 {
     static const char *area_tac_1_2 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"},"
         "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]}";
@@ -8680,7 +8682,7 @@ static void test_area_session_policy_id(void)
  * is "encoded as an SSM" or "encoded as a string"; TS 29.518 V18.14.0 table 6.5.6.2.2-1: ContextCreateReqData
  * associatedSessionId (O, 0..1); TS 23.247 V18.8.0 cl. 7.3.1a: "The MB-SMF includes Associated Session ID in the N2 SM
  * information in Namf_MBSBroadcast_ContextCreate." */
-static void test_associated_session_id(void)
+static void test_3e51f0c4c4d3_a00ffb3c7884_e08cd0b9dbaf_associated_session_id(void)
 {
     cJSON *json = cJSON_Parse("{\"serviceType\":\"BROADCAST\",\"associatedSessionId\":\"mocn-7\"}");
     OpenAPI_ext_mbs_session_t *session = OpenAPI_ext_mbs_session_parseFromJSON(json);
@@ -9180,7 +9182,7 @@ static void test_session_report_request(void)
  * volume-based measurement"; the MB-UPF "shall set the MBSCH feature flag"; the URR is as src/upf/mbs-charging.c checks it
  * (Measurement Method volume 0x02, Reporting Triggers octet 5 PERIO 0x01 and VOLTH 0x02, Measurement Period, Volume
  * Threshold) */
-static void test_bc611374a04e_mbs_charging_urr(void)
+static void test_bc611374a04e_20ec79dbc58c_4438111d1461_ad4ec137c460_mbs_charging_urr(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_pfcp_node_t node;
@@ -9853,7 +9855,7 @@ static void test_sm_data_subscription_monitored_uri(void)
 
 /* The GET of the MBS subscription data has one query parameter, supported-features (TS 29.503 V19.7.0 table 6.1.3.31.3.1-1), and
  * the SMF claims no feature: the request has none. The GET of the session management data keeps single-nssai, plmn-id and dnn. */
-static void test_mbs_data_get_has_no_undefined_query_parameter(void)
+static void test_96295fd0155a_mbs_data_get_has_no_undefined_query_parameter(void)
 {
     smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
     smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
@@ -14777,20 +14779,20 @@ int main(void)
     test_tmgi_kept_after_release();
     test_tmgi_validity();
     test_create_outcomes();
-    test_location_dependent_parts_use_different_ssm();
+    test_ee006c1217ed_location_dependent_parts_use_different_ssm();
     test_own_service_area();
     test_reduced_area_is_used();
     test_tac_spelling_is_not_significant();
     test_reduced_area_cells();
-    test_nr_red_cap_ue_info_model();
+    test_97fd51f847b3_nr_red_cap_ue_info_model();
     test_nr_red_cap_ue_info_n2();
     test_context_status_notification_response_model();
-    test_fsa_id_list();
-    test_fsa_ids_from_configuration();
+    test_cde3d39040c2_fsa_id_list();
+    test_87a4403da91e_fsa_ids_from_configuration();
     test_7aa3b372431f_7ef87193ede2_foreign_tmgi();
     test_24e53bf210ef_a_configured_tmgi_is_accepted_without_allocation();
-    test_fsa_id_pattern();
-    test_context_create_optional_ids();
+    test_33237fddcb41_fsa_id_pattern();
+    test_99fee8bbaf22_context_create_optional_ids();
     test_08fd4dae9294_the_broadcast_context_is_created_by_a_post_to_the_contexts_collection();
     test_date_time();
     test_ssm_addresses_are_ip_addresses();
@@ -14803,14 +14805,14 @@ int main(void)
     test_mbs_session_found_by_its_ssm();
     test_service_info_validity();
     test_flow_description_restrictions();
-    test_3aa7b98e1c79_per_flow_user_plane();
+    test_3aa7b98e1c79_6628b9c675f6_per_flow_user_plane();
     test_requested_arp();
     test_966d79a8a4ae_the_reservation_priority_of_the_media_component_gives_the_arp();
     test_requested_flow_bit_rates();
     test_media_component_takes_its_qos_from_mbs_qos_req();
     test_enforced_bit_rates();
     test_json_patch();
-    test_1f974b9d142b_update();
+    test_1f974b9d142b_c9f111c36592_update();
     test_flow_sdf_filters();
     test_representation_leaves_out_write_only_attributes();
     test_update_reduced_area();
@@ -14819,12 +14821,12 @@ int main(void)
     test_status_subscription();
     test_tmgi_expiry_releases_its_sessions();
     test_amf_answer();
-    test_shared_ngu_tunnel_of_a_broadcast_session();
-    test_transport_requests();
+    test_ca1bc2205360_shared_ngu_tunnel_of_a_broadcast_session();
+    test_f5f0129401a1_d753311a0033_transport_requests();
     test_transport_request_bound();
     test_release_response_transfer();
-    test_unicast_tunnel_modification();
-    test_drop_until_dl_tunnels();
+    test_f0afd6b1ecc8_1c9a3c08412c_unicast_tunnel_modification();
+    test_8632d3b0fc34_drop_until_dl_tunnels();
     test_4fc67beaf008_5c79932cf5a6_56bb631d557b_e0c55ae6718d_deactivation_stops_forwarding();
     test_98d31e9d77ec_64d18c7eeda2_context_update_request();
     test_f41844233143_shared_delivery_of_a_multicast_session();
@@ -14874,14 +14876,14 @@ int main(void)
     test_multicast_transport_information_answer();
     test_node_report_several_peers();
     test_session_report_request();
-    test_bc611374a04e_mbs_charging_urr();
+    test_bc611374a04e_20ec79dbc58c_4438111d1461_ad4ec137c460_mbs_charging_urr();
     test_usage_reports();
     test_query_all_urrs();
     test_local_ingress_tunnel_answer();
     test_first_context_create_is_asked_again();
     test_amf_context_lost();
     test_no_ngap_signalling_ind_in_request();
-    test_amf_takeover();
+    test_88cc8b830cfd_amf_takeover();
     test_amf_alternative_from_nrf();
     test_amf_set_id_has_ten_bits();
     test_1dfc6f56ec12_the_amf_is_discovered_for_a_tai_of_the_service_area();
@@ -14895,14 +14897,14 @@ int main(void)
     test_9f3c124ab999_the_creates_to_the_chosen_amfs_are_requests_of_their_own_to_each_instance();
     test_mb_upf_selection();
     test_50541ee9eb58_mb_upf_is_selected_by_the_service_area();
-    test_7ba40fb27217_mb_upf_selection_by_service_area();
+    test_7ba40fb27217_a89ff14a84fb_mb_upf_selection_by_service_area();
     test_7ba40fb27217_the_mb_upfs_that_serve_the_whole_area();
     test_0ba1128ca3ca_mbs_policy_control_config();
     test_npcf_mbspolicycontrol_messages();
     test_17086d750472_208316a7279c_45627c03d488_mbs_pcf_classify();
     test_68a9af2222f6_a6b377930429_e8a02b7d782a_d7f3c9cfe0a0_24d45c685c3e_bf838b7df7d5_b40ceb2f58eb_0ca6996498ec_f530d3e1e1b3_af58fda20ab4_b4a198bb10d3_mbs_pcf_create_request();
     test_area_session_policy_id();
-    test_associated_session_id();
+    test_3e51f0c4c4d3_a00ffb3c7884_e08cd0b9dbaf_associated_session_id();
     test_intended_service_area();
     test_2349af78bb4a_291ed2f61516_7fadbae3253b_8aff7e79d1f8_ab344dec3a29_mbs_pcf_update();
     test_34b92d001c84_a_false_indication_means_that_the_pcf_is_not_contacted();
@@ -14917,7 +14919,7 @@ int main(void)
     test_mbs_data_answer_failed_or_late();
     test_mbs_data_subscription_request();
     test_sm_data_subscription_monitored_uri();
-    test_mbs_data_get_has_no_undefined_query_parameter();
+    test_96295fd0155a_mbs_data_get_has_no_undefined_query_parameter();
     test_mbs_data_subscribes_after_the_fetch();
     test_mbs_data_subscription_not_made();
     test_mbs_data_subscription_answer_after_the_session();

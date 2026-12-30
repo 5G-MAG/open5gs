@@ -92,7 +92,7 @@ static void test_64059b13f908_the_creation_is_answered_201_with_the_location_and
  * When the provisioning is successfully updated (PUT or PATCH) the NEF answers 200 with the representation of the updated
  * 'Individual MBS Parameters Provisioning' resource: what the UDM is asked for is what changed, and the AF gets the data it leads to.
  */
-static void test_602b5fe51a87_the_update_is_answered_200_with_the_updated_representation(void)
+static void test_602b5fe51a87_8d4e811dbff7_9f78eb7c4b49_the_update_is_answered_200_with_the_updated_representation(void)
 {
     nef_res_t *res = pp_create();
 
@@ -257,7 +257,7 @@ int main(void)
     }
 
     test_64059b13f908_the_creation_is_answered_201_with_the_location_and_the_representation();
-    test_602b5fe51a87_the_update_is_answered_200_with_the_updated_representation();
+    test_602b5fe51a87_8d4e811dbff7_9f78eb7c4b49_the_update_is_answered_200_with_the_updated_representation();
     test_462ececb7830_the_deletion_is_answered_204_when_the_udm_has_removed_the_data();
     test_4d267440d165_an_error_of_the_udm_on_the_creation_is_answered_to_the_af();
     test_8c49ad5acc09_an_error_of_the_udm_on_the_update_is_answered_to_the_af();

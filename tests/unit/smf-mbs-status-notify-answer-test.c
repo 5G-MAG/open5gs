@@ -164,7 +164,7 @@ static void smf_receives(const char *json)
  * A notification of a session that the MB-SMF holds, with an operationStatus and no container at all, is answered 204 with no
  * body; one of a session that it does not hold is not answered 204 but with an error.
  */
-static void test_965d38b04050_a_notification_without_a_transport_request_is_answered_204_without_content(void)
+static void test_965d38b04050_d0b2666c06f2_a_notification_without_a_transport_request_is_answered_204_without_content(void)
 {
     ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
     smf_mbs_sess_t *mbs_sess;
@@ -201,7 +201,7 @@ int main(void)
         return 2;
     }
 
-    test_965d38b04050_a_notification_without_a_transport_request_is_answered_204_without_content();
+    test_965d38b04050_d0b2666c06f2_a_notification_without_a_transport_request_is_answered_204_without_content();
 
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

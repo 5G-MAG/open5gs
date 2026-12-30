@@ -269,7 +269,7 @@ static void test_dc76067fa5e6_the_redcap_information_goes_to_the_mbsmf_only_with
  * The AF may ask for the creation of a subscription to the MBS session status events within the 'mbsSessionSubsc' attribute:
  * the events and the notification URI are required, and the notification URI that goes to the MB-SMF is the one of the NEF.
  */
-static void test_3b33d851cc1e_the_subscription_of_the_creation_request_needs_the_events_and_the_uri(void)
+static void test_3b33d851cc1e_1ab6e110522a_the_subscription_of_the_creation_request_needs_the_events_and_the_uri(void)
 {
     s_reset();
     s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsSessionSubsc\":{\"notifyUri\":\"" AF_URI "\"}"));
@@ -330,7 +330,7 @@ static void test_94e36f8e06f2_the_nef_interacts_with_the_pcf_only_when_it_decide
  * The NEF requests the creation of an MBS Application Session Context at the PCF, a POST on the contexts of the
  * Npcf_MBSPolicyAuthorization API, with the MBS session identifier, the MBS service information, the DNN and the S-NSSAI of the AF.
  */
-static void test_03d6824f136d_the_nef_creates_the_application_session_context_at_the_pcf(void)
+static void test_03d6824f136d_1ab6e110522a_the_nef_creates_the_application_session_context_at_the_pcf(void)
 {
     nef_res_t *res = NULL;
 
@@ -561,7 +561,7 @@ static void test_7394e3ee48ce_the_nef_creates_the_session_at_the_mbsmf(void)
  * After the MB-SMF has created the session the NEF answers 201 with the Location of the Individual MBS Session resource it created
  * and the MbsSessionCreateRsp with the mbsSession; the AF is not answered before.
  */
-static void test_2c216e0eecd9_the_creation_is_answered_201_with_the_location_and_the_session(void)
+static void test_2c216e0eecd9_ed8aea406f09_the_creation_is_answered_201_with_the_location_and_the_session(void)
 {
     nef_res_t *res = NULL;
     char *location = NULL;
@@ -1279,7 +1279,7 @@ static void test_0052e0874b08_the_nef_posts_the_status_notification_to_the_subsc
  * The MBS Session Status Notification reports the MBS session status information to the subscribed AF, whatever the event: a report
  * of another event type goes to the AF as well.
  */
-static void test_300b34c799ce_the_status_notification_reports_the_session_status_to_the_subscribed_af(void)
+static void test_300b34c799ce_556a0e8a9af9_the_status_notification_reports_the_session_status_to_the_subscribed_af(void)
 {
     nef_res_t *res = NULL;
 
@@ -1381,10 +1381,10 @@ int main(void)
     test_5c94a4a4e6f6_the_ingress_address_request_goes_to_the_mbsmf();
     test_c69b4d0496b6_the_activity_status_and_the_any_ue_indication_go_to_the_mbsmf();
     test_dc76067fa5e6_the_redcap_information_goes_to_the_mbsmf_only_with_the_5mbs2_feature();
-    test_3b33d851cc1e_the_subscription_of_the_creation_request_needs_the_events_and_the_uri();
+    test_3b33d851cc1e_1ab6e110522a_the_subscription_of_the_creation_request_needs_the_events_and_the_uri();
 
     test_94e36f8e06f2_the_nef_interacts_with_the_pcf_only_when_it_decides_to();
-    test_03d6824f136d_the_nef_creates_the_application_session_context_at_the_pcf();
+    test_03d6824f136d_1ab6e110522a_the_nef_creates_the_application_session_context_at_the_pcf();
     test_d4346ead842c_the_creation_of_the_context_is_a_post_on_the_contexts_of_the_pcf();
     test_47e57498435a_the_nef_allocates_the_tmgi_at_the_mbsmf_before_it_asks_the_pcf();
     test_f4c2e4fed128_the_created_session_has_the_tmgi_that_was_allocated();
@@ -1394,7 +1394,7 @@ int main(void)
     test_59f7c7c3bf64_the_pcf_instance_is_selected_among_those_of_the_nrf();
     test_7394e3ee48ce_the_nef_creates_the_session_at_the_mbsmf();
 
-    test_2c216e0eecd9_the_creation_is_answered_201_with_the_location_and_the_session();
+    test_2c216e0eecd9_ed8aea406f09_the_creation_is_answered_201_with_the_location_and_the_session();
     test_803b1102745b_the_area_session_id_of_the_mbsmf_is_in_the_created_session();
     test_f1cea8d69269_the_ingress_tunnel_address_of_the_mbsmf_is_in_the_created_session();
     test_822883ab03a0_the_event_list_of_the_mbsmf_is_in_the_creation_response();
@@ -1420,7 +1420,7 @@ int main(void)
     test_db0be086c147_the_deletion_of_the_subscription_is_answered_204();
     test_e5e578de90ec_an_error_of_the_mbsmf_on_the_subscription_is_answered_to_the_af();
     test_0052e0874b08_the_nef_posts_the_status_notification_to_the_subscribed_af();
-    test_300b34c799ce_the_status_notification_reports_the_session_status_to_the_subscribed_af();
+    test_300b34c799ce_556a0e8a9af9_the_status_notification_reports_the_session_status_to_the_subscribed_af();
     test_2f35d11b545a_the_notification_has_the_event_list_with_the_event_type_of_each_report();
     test_5f50ee9059e5_the_report_has_the_broadcast_delivery_status();
     test_7cc74584e10a_the_report_keeps_the_time_stamp_of_the_event();

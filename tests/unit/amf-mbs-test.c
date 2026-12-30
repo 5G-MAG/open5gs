@@ -634,7 +634,7 @@ static void test_multipart_names_the_type_of_its_root_part(void)
 /* TS 29.518 V18.14.0 Table 6.5.6.2.4-1: areaSessionId "shall be present if this is a Location dependent broadcast
  * MBS service", operationStatus "shall be present and indicate the completion of the MBS session start or update
  * operation ... a response has been received from all NG-RANs." */
-static void test_3a11dca8b688_status_notify(void)
+static void test_3a11dca8b688_7018a0c03b25_status_notify(void)
 {
     static const uint8_t t[] = { 0x0a, 0x0b };
     amf_gnb_t *gnb = make_gnb(0x100, 22);
@@ -1478,7 +1478,7 @@ static void test_earliest_reestablish(void)
  * restart, or NG-RAN failure without restart, or a (new) NG-RAN getting into service to serve a TAI that is part of the MBS
  * session service area."; TS 29.518 V18.14.0 cl. 6.5.6.3.6: "NG_RAN_RESTART_OR_START" "This value indicates that the AMF has
  * detected a (re)start of a NG-RAN." */
-static void test_status_notify_ngran_event(void)
+static void test_175f9cac3538_status_notify_ngran_event(void)
 {
     amf_gnb_t *gnb = make_gnb(0x100, 22);
     amf_mbs_context_t ctx = make_context();
@@ -1798,7 +1798,7 @@ static void area_add_intended(ogs_mbs_service_area_t *area, const char *base64)
     ogs_list_add(area->intended_area_list, isa);
 }
 
-static void test_intended_service_area(void)
+static void test_19f0485c30c4_f97dd98a357f_ca1351622984_intended_service_area(void)
 {
     amf_mbs_context_t ctx = make_context();
     ogs_pkbuf_t *container = ogs_pkbuf_alloc(NULL, 4), *request;
@@ -1986,7 +1986,7 @@ static OpenAPI_associated_session_id_t *associated_session_id_from_json(const ch
     return id;
 }
 
-static void test_setup_request_associated_session_id(void)
+static void test_73ff75ba6233_7eeb97f13286_setup_request_associated_session_id(void)
 {
     static const char *ssm_json =
         "{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}";
@@ -2125,7 +2125,7 @@ static void test_setup_request_associated_session_id(void)
 
 /* The attribute of the ContextCreate request (TS 29.518 V18.14.0 table 6.5.6.2.2-1, associatedSessionId) reaches the IE: the
  * JSON body of a request, parsed as the AMF parses it, kept as the ContextCreate handler keeps it, built into the message */
-static void test_context_create_req_data_associated_session_id(void)
+static void test_ac9f05fe3109_a00ffb3c7884_context_create_req_data_associated_session_id(void)
 {
     static const char *body_with =
         "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},"
@@ -2323,7 +2323,7 @@ static void test_area_info_list_is_valid(void)
 
 /* TS 38.413 cl. 9.3.1.208: the MBS Service Area of a location dependent session is a list of MBS Service Area Information
  * items, each with its MBS Area Session ID; every Area Session ID of the request is sent, with its own area. */
-static void test_ngap_arm_several_areas(void)
+static void test_19f0485c30c4_f97dd98a357f_ca1351622984_ngap_arm_several_areas(void)
 {
     static const uint32_t t1[] = { 1 }, t2[] = { 2, 3 }, t3[] = { 4 };
     amf_mbs_context_t ctx = make_context();
@@ -2571,10 +2571,10 @@ int main(int argc, const char *argv[])
     test_n2_info_split();
     test_transport_answers_up_to_ten();
     test_more_than_ten_containers_refused();
-    test_3a11dca8b688_status_notify();
+    test_3a11dca8b688_7018a0c03b25_status_notify();
     test_dc295f65e4f0_the_late_responses_of_the_ng_rans_go_in_one_status_notify_with_the_completion();
     test_multipart_names_the_type_of_its_root_part();
-    test_status_notify_ngran_event();
+    test_175f9cac3538_status_notify_ngran_event();
     test_transport_messages();
     test_transport_relay();
     test_store_n2_container();
@@ -2590,13 +2590,13 @@ int main(int argc, const char *argv[])
     test_gnb_owes();
     test_tmgi_is_valid();
     test_area_info_list_is_valid();
-    test_ngap_arm_several_areas();
+    test_19f0485c30c4_f97dd98a357f_ca1351622984_ngap_arm_several_areas();
     test_release_answered();
     test_encode_large_cell_list();
-    test_setup_request_associated_session_id();
-    test_context_create_req_data_associated_session_id();
+    test_73ff75ba6233_7eeb97f13286_setup_request_associated_session_id();
+    test_ac9f05fe3109_a00ffb3c7884_context_create_req_data_associated_session_id();
     test_other_requests_have_no_associated_session_id();
-    test_intended_service_area();
+    test_19f0485c30c4_f97dd98a357f_ca1351622984_intended_service_area();
     test_notify_response_any_uri();
     test_update_action_enters_area();
     test_ncgi_tai_selects_nodes();

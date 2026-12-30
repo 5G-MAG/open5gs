@@ -450,7 +450,7 @@ static void test_283906f6a4d0_ingest_session_of_a_push(void)
  * TS 26.502 V19.6.0 clause B.2.2: “Figure B.2.2-1 illustrates a setup in which the MBS Application Provider (AF/AS) pushes objects directly into the MBSTF at Nmb8 using HTTP PUT.”
  * TS 26.502 V19.6.0 clause B.2.2: “Object ingest base URL (assigned by the MBSF) contains the base URL at the MBSTF to which objects are published.”
  */
-static void test_283906f6a4d0_the_payload_is_put_at_the_ingest_base_uri(void)
+static void test_283906f6a4d0_9aa424005c3b_b35c0f92370d_the_payload_is_put_at_the_ingest_base_uri(void)
 {
     nef_res_t *res = create_to_ingest(BASE_URI);
     char *expected = NULL;
@@ -724,7 +724,7 @@ int main(void)
     }
 
     test_283906f6a4d0_ingest_session_of_a_push();
-    test_283906f6a4d0_the_payload_is_put_at_the_ingest_base_uri();
+    test_283906f6a4d0_9aa424005c3b_b35c0f92370d_the_payload_is_put_at_the_ingest_base_uri();
     test_283906f6a4d0_a_push_that_fails_fails_the_delivery();
     test_283906f6a4d0_the_deletion_cancels_the_pushed_object();
     test_283906f6a4d0_a_new_payload_is_pushed_to_the_same_url();

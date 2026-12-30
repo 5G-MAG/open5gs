@@ -326,7 +326,7 @@ static void test_d9ea4ad702cd_a_get_of_an_unknown_policy_is_redirected_temporari
  * TS 29.537 V19.3.0 Table 6.1.6.2.3-1: “mbsChargingData | map(MbsChargingData) | O | 1..N | Contains the MBS Charging Decision consisting of the MBS Charging Data instance(s) applicable for the MBS Session. The key of the map shall be set to the value of the "mbsChgId" attribute of the corresponding map value encoded using the MbsChargingData data structure. | 5MBS2” (case ee4761073b59)
  * The MBS Charging Decision is the mbsChargingData map of the policy decision, and the key of an instance is its mbsChgId.
  */
-static void test_ee4761073b59_the_charging_decision_is_a_map_by_the_charging_id(void)
+static void test_ee4761073b59_b118c386d477_fd5a58374e7b_the_charging_decision_is_a_map_by_the_charging_id(void)
 {
     pcf_mbs_answer_t answer;
     char *id;
@@ -354,7 +354,7 @@ static void test_ee4761073b59_the_charging_decision_is_a_map_by_the_charging_id(
  * TS 29.537 V19.3.0 Table 5.2.3.1.1-1: “Charging key | The MBS charging key is used to determine the tariff to apply to the MBS service data flow. | Optional” (case 827398ac649a)
  * The rating group of the operator is the charging key: the MBS Charging Data carries it as mbsRatingGrp.
  */
-static void test_827398ac649a_the_charging_data_carries_the_rating_group_of_the_operator(void)
+static void test_827398ac649a_c5d73c54dfb6_the_charging_data_carries_the_rating_group_of_the_operator(void)
 {
     pcf_mbs_answer_t answer;
     char *id;
@@ -376,7 +376,7 @@ static void test_827398ac649a_the_charging_data_carries_the_rating_group_of_the_
  * TS 29.537 V19.3.0 Table 5.2.3.1.1-1: “Measurement method | Indicates whether the MBS service data flow data volume, duration, combined volume/duration or event shall be measured. | Optional” (case 5507b9c8dd6a)
  * The metering method of the operator (volume, duration, combined volume and duration, or event) is that of the MBS Charging Data.
  */
-static void test_5507b9c8dd6a_the_charging_data_carries_the_metering_method_of_the_operator(void)
+static void test_5507b9c8dd6a_9773b3d64fbd_the_charging_data_carries_the_metering_method_of_the_operator(void)
 {
     static const OpenAPI_metering_method_e methods[] = { OpenAPI_metering_method_VOLUME, OpenAPI_metering_method_DURATION,
         OpenAPI_metering_method_DURATION_VOLUME, OpenAPI_metering_method_EVENT };
@@ -407,7 +407,7 @@ static void test_5507b9c8dd6a_the_charging_data_carries_the_metering_method_of_t
  * TS 29.537 V19.3.0 clause 5.2.3.1.1: “An MBS PCC rule is encoded via the MbsPccRule data structure defined in clause 6.1.6.2.7 and is composed of the following information:” (case 8ab4daaaf76c)
  * With the 5MBS2 feature negotiated every MBS PCC rule refers to the MBS Charging Data instance of the decision.
  */
-static void test_8ab4daaaf76c_every_rule_refers_to_the_charging_data_instance_of_the_decision(void)
+static void test_8ab4daaaf76c_9eec63620190_every_rule_refers_to_the_charging_data_instance_of_the_decision(void)
 {
     pcf_mbs_answer_t answer;
     char *id;
@@ -3657,10 +3657,10 @@ int main(void)
     test_9d1c34276144_the_redirect_has_the_location_of_the_resource_at_the_alternative_pcf();
     test_4c8cba647643_a_get_of_an_unknown_policy_is_redirected_permanently();
     test_d9ea4ad702cd_a_get_of_an_unknown_policy_is_redirected_temporarily();
-    test_ee4761073b59_the_charging_decision_is_a_map_by_the_charging_id();
-    test_827398ac649a_the_charging_data_carries_the_rating_group_of_the_operator();
-    test_5507b9c8dd6a_the_charging_data_carries_the_metering_method_of_the_operator();
-    test_8ab4daaaf76c_every_rule_refers_to_the_charging_data_instance_of_the_decision();
+    test_ee4761073b59_b118c386d477_fd5a58374e7b_the_charging_decision_is_a_map_by_the_charging_id();
+    test_827398ac649a_c5d73c54dfb6_the_charging_data_carries_the_rating_group_of_the_operator();
+    test_5507b9c8dd6a_9773b3d64fbd_the_charging_data_carries_the_metering_method_of_the_operator();
+    test_8ab4daaaf76c_9eec63620190_every_rule_refers_to_the_charging_data_instance_of_the_decision();
     test_b260fe7c891d_the_rule_has_the_charging_references_only_with_the_feature();
     test_bbe5162ff881_the_5mbs2_feature_is_offered_when_charging_is_configured();
     test_a21f03841e6d_the_charging_data_of_an_update_answer_is_consistent_with_its_rules();
