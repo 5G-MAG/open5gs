@@ -576,6 +576,12 @@ static uint8_t *put_received_info(uint8_t *p, uint8_t decision, uint8_t cause,
     return p;
 }
 
+void smf_mbs_nas_session_info_remember_nid(smf_mbs_nas_session_info_t *info, const char *nid)
+{
+    ogs_assert(info);
+    ogs_cpystrn(info->nid, nid ? nid : "", sizeof(info->nid));
+}
+
 void smf_mbs_nas_session_info_set_tmgi(smf_mbs_nas_session_info_t *info,
         const ogs_tmgi_t *tmgi)
 {

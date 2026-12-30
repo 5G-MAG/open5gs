@@ -826,6 +826,7 @@ void gsm_mbs_joins_and_leaves_refresh(ogs_list_t *mbs_list)
         if (mbs_sess && !mbs_sess->release_triggered) {
             if (info->service_area)
                 info->service_area = mbs_sess->mbs_service_area;
+            smf_mbs_nas_session_info_remember_nid(info, mbs_sess->mbs_session_id.nid);
             continue;
         }
         /* a session of another MB-SMF has no MBS session here: the SMF holds the context it subscribed to (mbs-ctxcons.h) */
@@ -890,6 +891,7 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
             }
             continue;
         }
+        smf_mbs_nas_session_info_remember_nid(info, mbs_sess->mbs_session_id.nid);
         if (info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
             /* the charging of the PDU session is told of the join by smf_mbs_sess_add_joined_ue() (mbs-join.c) */
             smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);

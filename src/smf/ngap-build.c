@@ -436,11 +436,19 @@ static void associated_mbs_qos_flows_setup_or_modify(
 
 static NGAP_MBS_SessionID_t *mbs_session_id_new(const ogs_tmgi_t *tmgi, const char *nid);
 
-/* The MBS Session ID of an entry of the Requested MBS container, with the NID of the MBS session */
+/* The MBS Session ID of an entry of the Requested MBS container, with the NID of the MBS session that the UE is in: the one that the entry
+ * remembers, which outlives the MBS session, or else that of the MBS session with the TMGI and the Area Session ID of the entry, and not the
+ * first one with the TMGI, which can be another part or another session.
+ * Basis: 3GPP TS 38.413 V19.4.0, clause 9.3.1.206. */
 static NGAP_MBS_SessionID_t *mbs_session_id_of(const smf_mbs_nas_session_info_t *info)
 {
-    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_tmgi((ogs_tmgi_t *)&info->tmgi);
+    smf_mbs_sess_t *mbs_sess = NULL;
 
+    if (info->nid[0])
+        return mbs_session_id_new(&info->tmgi, info->nid);
+    mbs_sess = smf_mbs_sess_find_by_tmgi_and_area((ogs_tmgi_t *)&info->tmgi, info->has_area_session_id, info->area_session_id);
+    if (!mbs_sess)
+        mbs_sess = smf_mbs_sess_find_by_tmgi((ogs_tmgi_t *)&info->tmgi);
     return mbs_session_id_new(&info->tmgi, mbs_sess ? mbs_sess->mbs_session_id.nid : NULL);
 }
 

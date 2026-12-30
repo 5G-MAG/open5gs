@@ -52,6 +52,10 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi(ogs_tmgi_t *tmgi_to_find)
 {
     return NULL;
 }
+smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_area(ogs_tmgi_t *tmgi_to_find, bool has_area_session_id, int area_session_id)
+{
+    return NULL;
+}
 /* ngap-build.c and mbs-assistance.c, linked whole too, look up the sessions that the SMF holds (by SSM) and the contexts of the sessions of
  * another MB-SMF that it consumes: none here */
 smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm)

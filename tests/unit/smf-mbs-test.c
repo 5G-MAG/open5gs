@@ -23932,6 +23932,66 @@ static void test_nid_in_the_mbs_session_id_of_the_join_and_leave_of_a_pdu_sessio
     ogs_free(sess);
 }
 
+/* The entry of a leave remembers the NID of its MBS session, so the MBS Session ID of the N2 SM information has it also when the MBS session
+ * has ended by then.
+ * TS 38.413 V19.4.0 clause 9.3.1.206: “This IE uniquely identifies an MBS session.” */
+static void test_nid_of_the_mbs_session_that_has_ended(void)
+{
+    static const uint8_t octets[] = { 0x01, 0x23, 0x45, 0x67, 0x89, 0xa0 };
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_sess_t *sess = ogs_calloc(1, sizeof(*sess));
+    smf_mbs_nas_session_info_t info;
+    ogs_list_t list;
+    ogs_pkbuf_t *transfer;
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    NGAP_MBS_SessionID_t *id = NULL;
+    int i;
+
+    CHECK(mbs_sess != NULL && sess != NULL);
+    if (!mbs_sess || !sess)
+        return;
+    ogs_list_init(&sess->qos_flow_to_modify_list);
+    ogs_free(mbs_sess->mbs_session_id.nid);
+    mbs_sess->mbs_session_id.nid = ogs_strdup("0123456789A");
+
+    memset(&info, 0, sizeof(info));
+    info.recognized = true;
+    info.operation = SMF_MBS_NAS_OPERATION_LEAVE;
+    info.mbs_sess_found = true;
+    info.accepted = true;
+    info.tmgi.plmn_id = mbs_sess->tmgi->plmn_id;
+    info.tmgi.mbs_service_id = ogs_strdup(mbs_sess->tmgi->mbs_service_id);
+    ogs_list_init(&list);
+    ogs_list_add(&list, &info.lnode);
+    gsm_mbs_joins_and_leaves_refresh(&list);
+    CHECK(strcmp(info.nid, "0123456789A") == 0);
+
+    smf_mbs_sess_release(mbs_sess);
+    CHECK(smf_mbs_sess_find_by_tmgi(&info.tmgi) == NULL);
+
+    transfer = ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &list);
+    CHECK(transfer != NULL);
+    if (transfer) {
+        memset(&message, 0, sizeof(message));
+        CHECK(ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message, sizeof(message),
+                    transfer) == OGS_OK);
+        for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+            NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionToReleaseList &&
+                    ie->value.choice.MBSSessionToReleaseList->list.count == 1)
+                id = ie->value.choice.MBSSessionToReleaseList->list.array[0]->mBS_SessionID;
+        }
+        CHECK(id != NULL);
+        if (id)
+            CHECK(id->nID && id->nID->size == 6 && id->nID->bits_unused == 4 && memcmp(id->nID->buf, octets, 6) == 0);
+        ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+        ogs_pkbuf_free(transfer);
+    }
+    ogs_free(info.tmgi.mbs_service_id);
+    ogs_free(sess);
+}
+
 /* TS 29.244 V19.6.0 clause 5.34.2.2: a flow that an Update adds is forwarded as those the session has: with the Apply Action of
  * their FARs and, with MBSU, to the DL tunnels known, which a Create FAR holds up to 8 of. The others follow, for the FAR of
  * the new flow alone. */
@@ -26032,6 +26092,7 @@ int main(void)
     test_8632d3b0fc34_drop_until_dl_tunnels();
     test_nid_in_the_n2_information();
     test_nid_in_the_mbs_session_id_of_the_join_and_leave_of_a_pdu_session();
+    test_nid_of_the_mbs_session_that_has_ended();
     test_requests_that_the_state_of_the_pdu_session_does_not_take_are_answered();
     test_4fc67beaf008_5c79932cf5a6_56bb631d557b_e0c55ae6718d_13df8cc1b82d_c0567f25b731_54c8f40b3bea_7fa58eb3d015_deactivation_stops_forwarding();
     test_98d31e9d77ec_64d18c7eeda2_context_update_request();

@@ -115,6 +115,10 @@ typedef struct smf_mbs_nas_session_info_s {
      * spec-incoherent content sent to a real gNB, not merely an internal
      * bookkeeping gap. */
     bool mbs_sess_found;
+    /* The NID of the MBS session, remembered while the MBS session is there (smf_mbs_nas_session_info_remember_nid()), because the
+     * N2 SM information that names the MBS session goes out after it may have ended: the MBS Session ID has the NID of the MBS session
+     * that the UE was in. Empty for none. */
+    char nid[12];
     /* Set by the caller: a join of a session found that the UE is authorized
      * for and that the caller takes, or a leave of a session found that the
      * PDU session joined. Applied only once the request is accepted, and the
@@ -149,6 +153,9 @@ int smf_mbs_nas_parse_requested_mbs_container(
  * makes it recognized. */
 void smf_mbs_nas_session_info_set_tmgi(smf_mbs_nas_session_info_t *info,
         const ogs_tmgi_t *tmgi);
+
+/* Remembers the NID of the MBS session of \p info (NULL: it has none) */
+void smf_mbs_nas_session_info_remember_nid(smf_mbs_nas_session_info_t *info, const char *nid);
 
 void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
 
