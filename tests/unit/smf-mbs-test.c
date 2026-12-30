@@ -9478,7 +9478,7 @@ static void check_update_fars(smf_mbs_sess_t *mbs_sess, uint16_t apply_action, b
 }
 
 /* TS 29.244 V19.6.0 clause 5.34.2.4: the MB-UPF triggers the deactivation and the activation of a multicast MBS session */
-static void test_e0c55ae6718d_b4ff5c354855_mb_upf_triggers_activity(void)
+static void test_e0c55ae6718d_b4ff5c354855_d70427c7b098_mb_upf_triggers_activity(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     ogs_pfcp_message_t *msg;
@@ -14206,7 +14206,7 @@ static void test_mbs_security_context_check(void)
 /* TS 29.532 V19.3.0 clause 5.3.2.2.1: “if security protection is applied, the multicast session security context containing MBS
  * Service Key (MSK), MBS Traffic Key (MTK) and the corresponding key IDs.”
  * TS 29.532 V19.3.0 clause 6.2.6.2.4: “This IE may be present if security protection is applied to the MBS Session.” */
-static void test_mbs_security_context_create(void)
+static void test_0f92a03a4b97_mbs_security_context_create(void)
 {
     char text[600];
     cJSON *json;
@@ -14251,7 +14251,7 @@ static void test_mbs_security_context_create(void)
 /* TS 29.532 V19.3.0 clause 5.3.2.3.1: “if security protection is applied, the multicast session security context containing MBS
  * Service Key (MSK), MBS Traffic Key (MTK) and the corresponding key IDs.”
  * TS 23.247 V19.3.0 clause 7.2.6: “NOTE: The procedure is not applicable if no MSK but only the MTK is to be updated.” */
-static void test_mbs_security_context_update(void)
+static void test_0f92a03a4b97_mbs_security_context_update(void)
 {
     char text[600];
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
@@ -14325,7 +14325,7 @@ static void test_mbs_security_context_update(void)
  * Service Key (MSK), MBS Traffic Key (MTK) and the corresponding key IDs.”
  * TS 29.532 V19.3.0 clause 5.3.2.11.1: “When reporting a SECURITY_INFO event:”
  * TS 29.532 V19.3.0 clause 6.2.6.2.17: “This IE shall be present in the eventType IE indicates "SECURITY_INFO".” */
-static void test_mbs_security_context_report(void)
+static void test_53c35cabfed8_mbs_security_context_report(void)
 {
     char text[600];
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
@@ -15226,7 +15226,7 @@ static bool qosflow_description_is(const ogs_nas_qos_flow_description_t *d, uint
  * of the multicast flow, no QoS rule; the NG-RAN node the QoS flows to add and the mapping; a join again of the same session gives nothing new,
  * the join of another session gives its own flows; a GBR multicast QoS flow, for which the SMF holds no GFBR and MFBR, gets none (one that
  * it holds them for does, see the next test). */
-static void test_53f6509a1ecc_68f01e07cedf_join_gives_the_qos_flows_dedicated_for_multicast(void)
+static void test_53f6509a1ecc_68f01e07cedf_8c460260ae81_join_gives_the_qos_flows_dedicated_for_multicast(void)
 {
     join_fixture_t f;
     ogs_nas_qos_flow_description_t desc[QOSFLOW_MAX];
@@ -23563,7 +23563,7 @@ int main(void)
     test_multicast_transport_information_answer();
     test_node_report_several_peers();
     test_session_report_request();
-    test_e0c55ae6718d_b4ff5c354855_mb_upf_triggers_activity();
+    test_e0c55ae6718d_b4ff5c354855_d70427c7b098_mb_upf_triggers_activity();
     test_80ca162fb2a4_deactivation_deletes_the_dl_fteids_and_activation_provisions_them();
     test_release_of_an_active_multicast_session_deactivates_at_the_ng_ran();
     test_mbs_charging_urr();
@@ -23633,14 +23633,14 @@ int main(void)
     test_the_end_of_a_suspended_delivery_removes_the_dl_pdrs_and_the_far_that_drops();
     test_a_pdu_session_that_joined_a_deactivated_session_is_not_associated_with_a_far_that_drops();
     test_mbs_security_context_check();
-    test_mbs_security_context_create();
-    test_mbs_security_context_update();
-    test_mbs_security_context_report();
+    test_0f92a03a4b97_mbs_security_context_create();
+    test_0f92a03a4b97_mbs_security_context_update();
+    test_53c35cabfed8_mbs_security_context_report();
     test_173789bed5d2_2b8bb8e78116_9f46c7937fa8_mbs_security_context_n1();
     test_5572e7922ee4_bb5853def2a3_cadaad03a2d6_7120bda82f5c_network_removal_of_the_joined_ues();
     test_435b075a836c_removal_of_a_ue_without_user_plane();
     test_74872ea9326b_the_request_gives_the_most_demanding_arp_and_5qi();
-    test_53f6509a1ecc_68f01e07cedf_join_gives_the_qos_flows_dedicated_for_multicast();
+    test_53f6509a1ecc_68f01e07cedf_8c460260ae81_join_gives_the_qos_flows_dedicated_for_multicast();
     test_bbbfa311fd5b_leave_deletes_the_qos_flows_dedicated_for_multicast();
     test_1569ab79a62e_establishment_gives_the_qos_flows_dedicated_for_multicast();
     test_68f01e07cedf_gbr_multicast_flow_gives_a_gbr_flow_dedicated_for_multicast();
