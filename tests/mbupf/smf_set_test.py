@@ -30,7 +30,7 @@ TESTS = []
 SET_A = H.SET_ID
 SET_B = 'otherset.example.org'
 # one set for each test: the associations of an earlier test stay in the UPF, and they would be taken for other (MB-)SMFs of a set that is shared
-SET_SOLO, SET_MOVE, SET_PREF, SET_LOST = ('solo.example.org', 'move.example.org', 'pref.example.org', 'lost.example.org')
+SET_SOLO, SET_MOVE, SET_PREF, SET_LOST, SET_LOSTREL = ('solo.example.org', 'move.example.org', 'pref.example.org', 'lost.example.org', 'lostrel.example.org')
 T_ALT_SMF = 178
 ASSOC_UPDATE_REQ, ASSOC_UPDATE_RSP, ASSOC_RELEASE_REQ, ASSOC_RELEASE_RSP = 7, 8, 9, 10
 SESSION_REPORT_REQ, SESSION_REPORT_RSP = 56, 57
@@ -230,6 +230,22 @@ def t_ss_an_smf_that_does_not_answer_its_heartbeats_has_its_sessions_moved():
     finally:
         a.cp.close()
         b.close()
+
+
+# TS 29.244 V19.6.0 clause 6.2.8.3: “The UP function always accepts a PFCP Association Release Request.”
+# TS 29.244 V19.6.0 clause 6.2.8.3: “shall delete all the PFCP sessions related to that PFCP association locally, unless the MPAS feature (clause 5.22.3) is used and there is at least another PFCP association remaining established between the UPF and any SMF of the SMF set;”
+@test
+def t_ss_an_association_release_of_an_smf_whose_heartbeats_failed_deletes_the_sessions():
+    a = Owner('127.0.0.89', 0xda01, SET_LOSTREL)       # the only (MB-)SMF of its set, from now on it does not answer
+    try:
+        time.sleep(40)                                  # the UPF has lost it by then: its sessions wait for it
+        r = association_release(a.cp)
+        assert r['type'] == ASSOC_RELEASE_RSP and H.cause({'ies': r['ies']}) == H.CAUSE_ACCEPTED, 'release: %s' % r
+        H.set_association(None)                         # the harness's own (MB-)SMF did not answer for 40 s either
+        m = H.U.delete(a.upf_seid)
+        assert m and H.cause(m) == 65, 'the session of the released association is still there: cause %s (65: session context not found)' % H.cause(m)
+    finally:
+        a.cp.close()
 
 
 def main():

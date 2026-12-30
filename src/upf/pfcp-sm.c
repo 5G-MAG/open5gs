@@ -145,6 +145,15 @@ void upf_pfcp_state_will_associate(ogs_fsm_t *s, upf_event_t *e)
                     &message->pfcp_association_setup_response);
             OGS_FSM_TRAN(s, upf_pfcp_state_associated);
             break;
+        case OGS_PFCP_ASSOCIATION_RELEASE_REQUEST_TYPE:
+            /* the UP function always accepts it, also from an (MB-)SMF whose heartbeats have failed: the PFCP sessions that have waited for that
+             * (MB-)SMF since then go to another one of its set or are deleted.
+             * Basis: 3GPP TS 29.244 V19.6.0, clause 6.2.8.3. */
+            ogs_pfcp_up_send_association_release_response(xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+            upf_smf_set_association_released(upf_smf_set_root(node));
+            if (upf_smf_set_root(node) != node)
+                upf_pfcp_sset_disassociate(upf_smf_set_root(node));
+            break;
         default:
             ogs_warn("cannot handle PFCP message type[%d]",
                     message->h.type);
