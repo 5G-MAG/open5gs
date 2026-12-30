@@ -55,3 +55,19 @@ amf_mbs_comm_rows_unit_exe = executable('amf-mbs-comm-rows',
     dependencies : libamf_dep)
 
 test('amf-mbs-comm-rows', amf_mbs_comm_rows_unit_exe, is_parallel : false, suite: 'unit')
+
+nef_extra_rows_unit_exe = executable('nef-extra-rows',
+    sources : files('nef-extra-rows-test.c', '../nef-rows-harness.c'),
+    include_directories : [include_directories('../../../src/nef'), include_directories('..')],
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : nef_rows_link_args,
+    dependencies : libnef_dep)
+
+test('nef-extra-rows', nef_extra_rows_unit_exe, is_parallel : false, suite: 'unit')
+
+openapi_enum_rows_unit_exe = executable('openapi-enum-rows',
+    sources : files('openapi-enum-rows-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsbi_dep)
+
+test('openapi-enum-rows', openapi_enum_rows_unit_exe, is_parallel : false, suite: 'unit')

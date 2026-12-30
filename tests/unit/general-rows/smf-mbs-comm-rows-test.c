@@ -20,6 +20,7 @@
 #include "smf-sm.h"
 #include "sbi-path.h"
 #include "namf-build.h"
+#include "n4mb-build.h"
 #include "namf-handler.h"
 #include "nmbsmf-handler.h"
 #include "mbs-tmgi.h"
@@ -393,14 +394,14 @@ static void test_4c9ecabc1651_the_notify_uri_of_the_request_is_the_callback_that
 }
 
 /* The notification of the AMF, handed to the state machine of the MB-SMF as the SBI server does */
-static void amf_posts_to_the_callback(const char *method, const char *json)
+static void amf_posts_to(const char *uri, const char *method, const char *json)
 {
     ogs_sbi_request_t *request = ogs_sbi_request_new();
     smf_event_t e;
     ogs_fsm_t fsm;
 
     request->h.method = ogs_strdup(method);
-    request->h.uri = ogs_strdup("/namf-mbs-comm/v1/mbs-comm-notify");
+    request->h.uri = ogs_strdup(uri);
     if (json) {
         request->http.content = ogs_strdup(json);
         request->http.content_length = strlen(json);
@@ -419,6 +420,11 @@ static void amf_posts_to_the_callback(const char *method, const char *json)
     ogs_sbi_request_free(request);
 }
 
+static void amf_posts_to_the_callback(const char *method, const char *json)
+{
+    amf_posts_to("/namf-mbs-comm/v1/mbs-comm-notify", method, json);
+}
+
 /*
  * The MB-SMF serves the Notify callback: a Notification of a session that it holds takes the NG-RAN node of the failure out of
  * its session and is answered "204 No Content" without a body; one without the mandatory attributes is a 400, and one of a
@@ -432,7 +438,7 @@ static void amf_posts_to_the_callback(const char *method, const char *json)
  * TS 29.500 V19.7.1 Table 5.2.7.1-1: “400 Bad Request | M | M | M | M | M | M”
  * TS 29.500 V19.7.1 Table 5.2.7.1-1: “404 Not Found | M | M | M | M | M | M”
  */
-static void test_d29ad1061f6b_the_notify_callback_answers_204_and_refuses_with_400_and_404(void)
+static void test_d29ad1061f6b_5ab17ffd8d1e_the_notify_callback_answers_204_and_refuses_with_400_and_404(void)
 {
     smf_mbs_sess_t *mbs_sess = new_multicast_session();
     char json[640];
@@ -488,7 +494,7 @@ static void test_d29ad1061f6b_the_notify_callback_answers_204_and_refuses_with_4
  * TS 29.518 V19.8.0 clause 5.7.2.2: “- MBS session activation procedure (see clause 7.2.5.2 of TS 23.247 [55]);”
  * TS 23.247 V19.3.0 clause 7.2.5.2: “11. If the MB-SMF finds out there are shared tunnel established, step11-15 are performed. The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM Information (Activation, TMGI)) to the AMF for those NG-RAN nodes, which have shared tunnel with MB-UPF. This step may be performed in parallel with step 2.”
  */
-static void test_801ef41c82c2_the_mb_smf_invokes_the_n2_message_transfer_at_the_activation(void)
+static void test_801ef41c82c2_b85029a7c0e8_the_mb_smf_invokes_the_n2_message_transfer_at_the_activation(void)
 {
     smf_mbs_sess_t *mbs_sess = new_multicast_session();
     ogs_sbi_message_t parsed;
@@ -541,6 +547,182 @@ static void test_801ef41c82c2_the_mb_smf_invokes_the_n2_message_transfer_at_the_
     }
 }
 
+/*
+ * The MB-SMF serves the notification of the status of a broadcast MBS session that the AMF posts: when it cannot take it, it answers
+ * with one of the HTTP status codes that the table of the response lists, the mandatory error status codes of the POST method of
+ * TS 29.500 among them, with the ProblemDetails of clause 5.2.7: a notification without the MBS session identifier is a 400, one of a
+ * session that the MB-SMF does not hold is a 404; one that it takes is answered 204 without a body.
+ *
+ * TS 29.518 V19.8.0 clause 5.6.2.5: “2b. On failure or redirection, one of the HTTP status code listed in Table 6.5.5.2.3.1-3 shall be returned. For a 4xx/5xx response, the message body may contain a ProblemDetails attribute with the "cause" attribute set to one of the application errors listed in Table 6.5.5.2.3.1-3.”
+ * TS 29.518 V19.8.0 Table 6.5.5.2.3.1-3: “NOTE 1: The mandatory HTTP error status code for the POST method listed in Table 5.2.7.1-1 of TS 29.500 [4] also apply, with response body containing an object of ProblemDetails data type (see clause 5.2.7 of TS 29.500 [4]). NOTE 2: RedirectResponse may be inserted by an SCP, see clause 6.10.9.1 of TS 29.500 [4].”
+ * TS 29.500 V19.7.1 Table 5.2.7.1-1: “400 Bad Request | M | M | M | M | M | M”
+ * TS 29.500 V19.7.1 Table 5.2.7.1-1: “404 Not Found | M | M | M | M | M | M”
+ */
+static void test_098bfd254b27_a_status_notification_that_the_mb_smf_cannot_take_is_refused_with_400_or_404(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_multicast_session();
+    char json[512];
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    snprintf(json, sizeof(json),
+            "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},"
+            "\"operationStatus\":\"MBS_SESSION_START_COMPLETE\"}", mbs_sess->tmgi->mbs_service_id);
+    amf_posts_to("/namf-mbs-bc/v1/mbs-context-status-notify/1", OGS_SBI_HTTP_METHOD_POST, json);
+    CHECK(answered_status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(!answered_with_body);
+
+    amf_posts_to("/namf-mbs-bc/v1/mbs-context-status-notify/1", OGS_SBI_HTTP_METHOD_POST,
+            "{\"operationStatus\":\"MBS_SESSION_START_COMPLETE\"}");
+    CHECK(answered_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+
+    amf_posts_to("/namf-mbs-bc/v1/mbs-context-status-notify/1", OGS_SBI_HTTP_METHOD_POST,
+            "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"FFFFFE\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},"
+            "\"operationStatus\":\"MBS_SESSION_START_COMPLETE\"}");
+    CHECK(answered_status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/*
+ * The MB-SMF asks the MB-UPF to forward the data of an MBS session with multicast transport by setting the FSSM flag of the Apply Action
+ * of the FAR together with the MBS Multicast Parameters, which name the destination interface and the Outer Header Creation that makes
+ * the MB-UPF create a GTP-U header with the Low Layer SSM and the C-TEID of the session. The Session Establishment Request that the
+ * MB-SMF builds for a session has such a FAR for each of its QoS flows.
+ *
+ * TS 29.244 V19.6.0 clause 5.2.3.1: “- using multicast transport, by setting the FSSM flag together with the MBS Multicast Parameters to forward the packets to a Low Layer source specific multicast address; and/or”
+ * TS 29.244 V19.6.0 Table 7.5.2.3-1: “MBS Multicast Parameters | C | This IE shall be present when the Apply Action is set to "FSSM". This requests the MB-UPF to forward the MBS session data to a Low Layer SSM. | - | - | - | - | X | MBS Multicast Parameters”
+ * TS 29.244 V19.6.0 Table 7.5.2.3-5: “Outer Header Creation | M | This IE shall instruct the MB-UPF to create a GTP-U header using the Low Layer SSM and the C-TEID allocated to the MBS session. | - | - | - | - | X | Outer Header Creation”
+ */
+static void test_1c9a3c08412c_the_create_far_has_the_fssm_flag_with_the_mbs_multicast_parameters(void)
+{
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    smf_mbs_sess_t *mbs_sess;
+    ogs_pfcp_message_t *message = NULL;
+    ogs_pkbuf_t *pkbuf;
+    ogs_pfcp_header_t h;
+
+    CHECK(tmgi != NULL);
+    if (!tmgi)
+        return;
+    mbs_sess = smf_mbs_sess_create(tmgi, true, NULL, "BROADCAST", NULL, NULL, false, NULL);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    ogs_list_init(&mbs_sess->mbs_qos_flow_list);
+    ogs_list_init(&mbs_sess->mbs_fsa_id_list);
+    CHECK(smf_mbs_sess_create_mbs_data_forwarding(mbs_sess));
+
+    pkbuf = smf_n4mb_build_session_establishment_request(mbs_sess, (ogs_pfcp_xact_t *)&message);
+    CHECK(pkbuf != NULL);
+    if (pkbuf) {
+        /* the transaction layer adds the header of the message; here it is added to parse the body */
+        memset(&h, 0, sizeof(h));
+        h.version = 1;
+        h.seid_presence = 1;
+        h.type = OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE;
+        h.length = htobe16(pkbuf->len + OGS_PFCP_HEADER_LEN - 4);
+        ogs_pkbuf_push(pkbuf, OGS_PFCP_HEADER_LEN);
+        memcpy(pkbuf->data, &h, OGS_PFCP_HEADER_LEN);
+        message = ogs_pfcp_parse_msg(pkbuf);
+        CHECK(message != NULL);
+    }
+    if (message) {
+        ogs_pfcp_tlv_create_far_t *far = &message->pfcp_session_establishment_request.create_far[0];
+
+        CHECK(far->presence && far->apply_action.presence);
+        CHECK((far->apply_action.u16 & OGS_PFCP_APPLY_ACTION_FSSM) != 0);
+        CHECK((far->apply_action.u16 & (OGS_PFCP_APPLY_ACTION_DROP | OGS_PFCP_APPLY_ACTION_FORW | OGS_PFCP_APPLY_ACTION_BUFF)) == 0);
+        CHECK(far->mbs_multicast_parameters.presence);
+        CHECK(far->mbs_multicast_parameters.destination_interface.presence);
+        CHECK(far->mbs_multicast_parameters.outer_header_creation.presence && far->mbs_multicast_parameters.outer_header_creation.len > 0);
+        ogs_pfcp_message_free(message);
+    }
+    if (pkbuf)
+        ogs_pkbuf_free(pkbuf);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* The area of one tracking area code, for the part of a location dependent MBS session */
+static ogs_mbs_service_area_t *area_of_tac(const char *tac)
+{
+    ogs_mbs_service_area_t *area = ogs_calloc(1, sizeof(*area));
+    ogs_tai_t *tai = ogs_calloc(1, sizeof(*tai));
+
+    area->tai_list = ogs_calloc(1, sizeof(*area->tai_list));
+    ogs_plmn_id_build(&tai->plmn_id, 1, 1, 2);
+    tai->tac = ogs_strdup(tac);
+    ogs_list_add(area->tai_list, tai);
+    return area;
+}
+
+/* The representation that the 201 of the Create holds, as JSON */
+static cJSON *representation_json(smf_mbs_sess_t *mbs_sess)
+{
+    OpenAPI_ext_mbs_session_t *rep = smf_mbs_sess_build_representation(mbs_sess, NULL, NULL);
+    cJSON *json = rep ? OpenAPI_ext_mbs_session_convertToJSON(rep) : NULL;
+
+    if (rep)
+        OpenAPI_ext_mbs_session_free(rep);
+    return json;
+}
+
+/*
+ * The 201 of the Create of a location dependent MBS session has the Area Session ID that the MB-SMF assigned to the part, and the
+ * locationDependent attribute set to true; the 201 of a session that is not location dependent has neither.
+ *
+ * TS 29.571 V19.8.0 Table 5.9.4.6-1: “areaSessionId | AreaSessionId | C | 0..1 | This IE shall be present in a successful response to a request to create an instance of a Location dependent MBS session i.e. when the "locationDependent" attribute is present and set to "true" in the MBS session creation request. When present, it shall contain the Area Session ID assigned by the MB-SMF to the location dependent MBS session instance in the MBS Service Area. Read-Only: true”
+ */
+static void test_57647b2abcce_the_201_of_a_location_dependent_session_has_the_area_session_id_of_the_part(void)
+{
+    ogs_tmgi_t *shared = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    smf_mbs_sess_t *part1 = NULL, *part2 = NULL, *plain = NULL;
+    cJSON *json, *item;
+
+    CHECK(shared != NULL);
+    if (!shared)
+        return;
+    part1 = smf_mbs_sess_create(shared, true, NULL, "MULTICAST", area_of_tac("1"), NULL, true, NULL);
+    part2 = part1 ? smf_mbs_sess_create(shared, false, NULL, "MULTICAST", area_of_tac("3"), NULL, true, NULL) : NULL;
+    CHECK(part1 != NULL && part2 != NULL);
+    if (!part1 || !part2)
+        return;
+    CHECK(part1->area_session_id != part2->area_session_id);
+
+    json = representation_json(part1);
+    CHECK(json != NULL);
+    if (json) {
+        item = cJSON_GetObjectItemCaseSensitive(json, "locationDependent");
+        CHECK(cJSON_IsTrue(item));
+        item = cJSON_GetObjectItemCaseSensitive(json, "areaSessionId");
+        CHECK(cJSON_IsNumber(item) && item->valueint == part1->area_session_id);
+        cJSON_Delete(json);
+    }
+    json = representation_json(part2);
+    CHECK(json != NULL);
+    if (json) {
+        item = cJSON_GetObjectItemCaseSensitive(json, "areaSessionId");
+        CHECK(cJSON_IsNumber(item) && item->valueint == part2->area_session_id);
+        cJSON_Delete(json);
+    }
+
+    plain = new_multicast_session();
+    CHECK(plain != NULL);
+    if (plain) {
+        json = representation_json(plain);
+        CHECK(json != NULL);
+        if (json) {
+            CHECK(cJSON_GetObjectItemCaseSensitive(json, "areaSessionId") == NULL);
+            CHECK(!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "locationDependent")));
+            cJSON_Delete(json);
+        }
+        smf_mbs_sess_release(plain);
+    }
+    smf_mbs_sess_release(part2);
+    smf_mbs_sess_release(part1);
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -552,8 +734,11 @@ int main(void)
     test_0668faeb9a7d_1032c5e953f4_07e52ed6c2e5_bf7032a4e072_416bc3c4865b_58150871d588_fe9853b24020_the_request_is_a_post_to_the_transfer_operation_of_namf_mbs_comm_v1();
     test_25ec0efc7931_495f0c3b4764_c1bd4b819fa3_c4dad947456c_045748f50a8b_the_request_is_multipart_related_with_a_json_part_and_a_vnd_3gpp_ngap_part();
     test_4c9ecabc1651_the_notify_uri_of_the_request_is_the_callback_that_the_mb_smf_serves();
-    test_d29ad1061f6b_the_notify_callback_answers_204_and_refuses_with_400_and_404();
-    test_801ef41c82c2_the_mb_smf_invokes_the_n2_message_transfer_at_the_activation();
+    test_d29ad1061f6b_5ab17ffd8d1e_the_notify_callback_answers_204_and_refuses_with_400_and_404();
+    test_098bfd254b27_a_status_notification_that_the_mb_smf_cannot_take_is_refused_with_400_or_404();
+    test_801ef41c82c2_b85029a7c0e8_the_mb_smf_invokes_the_n2_message_transfer_at_the_activation();
+    test_1c9a3c08412c_the_create_far_has_the_fssm_flag_with_the_mbs_multicast_parameters();
+    test_57647b2abcce_the_201_of_a_location_dependent_session_has_the_area_session_id_of_the_part();
 
     printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

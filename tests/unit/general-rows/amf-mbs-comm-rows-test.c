@@ -422,7 +422,7 @@ static void reset(void)
  * TS 29.518 V19.8.0 clause 5.7.2.2: “2a. On success, the AMF shall respond with a "200 OK" status code with MbsN2MessageTransferRspData data structure. The AMF should respond success when it receives the first successful response from the NG-RAN(s).”
  * TS 29.518 V19.8.0 Table 6.6.3.1.4.2.2-2: “MbsN2MessageTransferRspData | M | 1 | 200 OK | Indicates that the AMF has successfully initiated the transfer of N2 Information to the AN.”
  */
-static void test_bf7032a4e072_07e52ed6c2e5_416bc3c4865b_58150871d588_fe9853b24020_the_amf_serves_the_transfer_operation_at_n2_messages_transfer(void)
+static void test_bf7032a4e072_07e52ed6c2e5_416bc3c4865b_58150871d588_fe9853b24020_1b16731eb856_the_amf_serves_the_transfer_operation_at_n2_messages_transfer(void)
 {
     ogs_tmgi_t tmgi = make_tmgi("00A101");
     amf_gnb_t *gnb;
@@ -627,7 +627,7 @@ int main(void)
     amf_namf_mbs_comm_set_ngap_sender(record_sender);
     amf_namf_mbs_comm_set_notify_sender(record_notify);
 
-    test_bf7032a4e072_07e52ed6c2e5_416bc3c4865b_58150871d588_fe9853b24020_the_amf_serves_the_transfer_operation_at_n2_messages_transfer();
+    test_bf7032a4e072_07e52ed6c2e5_416bc3c4865b_58150871d588_fe9853b24020_1b16731eb856_the_amf_serves_the_transfer_operation_at_n2_messages_transfer();
     test_82b62e32ce50_a_method_other_than_the_post_of_the_custom_operation_is_not_implemented();
     test_3d647ca34277_c2dc694837be_a_failed_transfer_is_answered_with_the_status_and_the_application_error_of_the_table();
     test_4c9ecabc1651_the_amf_posts_the_failure_of_a_node_to_the_notify_uri_of_the_request();
