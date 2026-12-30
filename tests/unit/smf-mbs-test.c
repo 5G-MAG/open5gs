@@ -357,7 +357,7 @@ static ogs_pfcp_message_t *build_and_parse_establishment(smf_mbs_sess_t *mbs_ses
 
 /* TS 23.003 V18.8.0 clause 12.7.1: "The NID shall consist of 11 hexadecimal digits"; TS 29.244 V18.10.0
  * clause 8.2.206: the NID field of the MBS Session Identifier. */
-static void test_nid(void)
+static void test_77677b1106fb_nid(void)
 {
     uint8_t octets[6];
     smf_mbs_sess_t *mbs_sess;
@@ -437,7 +437,7 @@ static void test_nid(void)
 
 /* TS 29.532 V18.6.0 cl. 5.3.2.2.1: DNN and S-NSSAI of the Create request; TS 29.518 V18.14.0 table 6.5.6.2.2-1
  * (snssai) and NOTE 2: the S-NSSAI received, else a pre-configured default. */
-static void test_dnn_snssai(void)
+static void test_a1a2a6ce3af6_dnn_snssai(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_pfcp_message_t *msg;
@@ -1576,7 +1576,7 @@ static void test_flow_description_restrictions(void)
 /* TS 29.244 V18.10.0 cl. 5.34.2.2: "for each MBS QoS flow: a Create PDR ... a Create QER ... (associated with the
  * PDR ...) ...; the IQFISN ... flag in the Create QER IE shall be set to "1" ... a Create FAR ... (associated with
  * the PDR ...)", and table 7.5.2.7-1: the Traffic Endpoint ID that the DL PDR and the endpoint share. */
-static void test_per_flow_user_plane(void)
+static void test_3aa7b98e1c79_per_flow_user_plane(void)
 {
     char *expiration = smf_tmgi_gen_expiration_time(60);
     ogs_tmgi_t *tmgi = smf_tmgi_allocate(expiration);
@@ -5658,7 +5658,7 @@ static void test_unicast_tunnel_modification(void)
  * octet 6 "MCC digit 2 | MCC digit 1", octet 7 "MNC digit 3 | MCC digit 3", octet 8 "MNC digit 2 | MNC digit 1"
  * (a two-digit MNC leaves digit 3 as F, as the identity form of the IE says: "If a network operator decides to use
  * only two digits in the MNC, bits 5 to 8 of octet 6b shall be coded as "1111"."). */
-static void test_tmgi_octets(void)
+static void test_77677b1106fb_tmgi_octets(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_pfcp_message_t *msg;
@@ -5692,6 +5692,60 @@ static void test_tmgi_octets(void)
     /* the PLMN is part of the key of the index of sessions: put it back before the release */
     ogs_plmn_id_build(&mbs_sess->tmgi->plmn_id, 1, 1, 2);
     smf_mbs_sess_release(mbs_sess);
+}
+
+/* The MBS Session Identifier of a session that has an SSM gives it, for the IPv4 and for the IPv6 addresses.
+ *
+ * TS 29.244 V19.6.0 clause 8.2.206: “- Bit 2 – SSMI: if this bit is set to "1", it indicates that the Source Specific IP Multicast Address field shall be present, otherwise it shall not be present;”
+ * TS 29.244 V19.6.0 clause 8.2.207: “Address Type 0 and Address Length 4 shall be used when Address is an IPv4 address.”
+ * TS 29.244 V19.6.0 clause 8.2.207: “Address Type 1 and Address Length 16 shall be used when Address is an IPv6 address.” */
+static void test_77677b1106fb_the_identifier_gives_the_ssm_of_the_session(void)
+{
+    struct {
+        const char *dest;
+        const char *src;
+        int family;
+        int length;
+    } cases[] = {
+        { "232.1.2.3", "10.0.0.9", AF_INET, OGS_IPV4_LEN },
+        { "ff3e::1234", "2001:db8::1", AF_INET6, OGS_IPV6_LEN },
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        smf_mbs_sess_t *mbs_sess = session_with_ssm(cases[i].dest, cases[i].src);
+        ogs_pfcp_mbs_session_identifier_t id;
+        ogs_tlv_octet_t octet;
+        uint8_t buffer[64], dest[16], src[16];
+        int length;
+
+        CHECK(mbs_sess != NULL);
+        if (!mbs_sess) return;
+
+        length = smf_n4mb_encode_mbs_session_identifier(mbs_sess, buffer, sizeof(buffer));
+        CHECK(length > 0);
+        memset(&octet, 0, sizeof(octet));
+        octet.data = buffer;
+        octet.len = length;
+        CHECK(ogs_pfcp_parse_mbs_session_identifier(&id, &octet) == length);
+        CHECK(id.tmgif == 1 && id.ssmif == 1 && id.nidif == 0);
+
+        CHECK(inet_pton(cases[i].family, cases[i].dest, dest) == 1 && inet_pton(cases[i].family, cases[i].src, src) == 1);
+        if (cases[i].family == AF_INET) {
+            CHECK(id.ssm.ip_multicast_distribution_address.address_type == 0 &&
+                    id.ssm.ip_multicast_distribution_address.address_length == cases[i].length &&
+                    memcmp(&id.ssm.ip_multicast_distribution_address.ipv4_addr, dest, cases[i].length) == 0);
+            CHECK(id.ssm.ip_source_address.address_type == 0 && id.ssm.ip_source_address.address_length == cases[i].length &&
+                    memcmp(&id.ssm.ip_source_address.ipv4_addr, src, cases[i].length) == 0);
+        } else {
+            CHECK(id.ssm.ip_multicast_distribution_address.address_type == 1 &&
+                    id.ssm.ip_multicast_distribution_address.address_length == cases[i].length &&
+                    memcmp(id.ssm.ip_multicast_distribution_address.ipv6_addr, dest, cases[i].length) == 0);
+            CHECK(id.ssm.ip_source_address.address_type == 1 && id.ssm.ip_source_address.address_length == cases[i].length &&
+                    memcmp(id.ssm.ip_source_address.ipv6_addr, src, cases[i].length) == 0);
+        }
+        smf_mbs_sess_release(mbs_sess);
+    }
 }
 
 /* The MBS Service ID is hexadecimal of either case (TS 29.571 Tmgi.mbsServiceId, pattern '^[A-Fa-f0-9]{6}$'): a TMGI
@@ -9213,7 +9267,7 @@ static void test_reduced_area_cells(void)
 
 /* TS 29.244 V18.10.0 clause 5.34.2.2: "the Area Session ID, for a location dependent MBS service", in the MBS Session
  * N4mb Control Information; clause 8.2.213: two octets */
-static void test_area_session_id_in_establishment(void)
+static void test_a48a76df9c63_area_session_id_in_establishment(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_pfcp_message_t *msg;
@@ -9424,7 +9478,7 @@ static void check_update_fars(smf_mbs_sess_t *mbs_sess, uint16_t apply_action, b
 }
 
 /* TS 29.244 V19.6.0 clause 5.34.2.4: the MB-UPF triggers the deactivation and the activation of a multicast MBS session */
-static void test_mb_upf_triggers_activity(void)
+static void test_e0c55ae6718d_b4ff5c354855_mb_upf_triggers_activity(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     ogs_pfcp_message_t *msg;
@@ -11799,7 +11853,7 @@ static void test_join_more_mbs_sessions_than_a_pdu_session_takes(void)
 
 /* The same PDU session is used after the refusal: a join of a TMGI that is allowed is accepted, the leave of it is answered, a join
  * of a TMGI the SMF holds no MBS Session for is rejected in the COMMAND (cause 5), as is a join that is refused (cause 2) */
-static void test_pdu_session_is_used_after_a_refused_join(void)
+static void test_7fe02c3008a6_pdu_session_is_used_after_a_refused_join(void)
 {
     join_fixture_t f;
     uint8_t octet4 = 0;
@@ -11833,6 +11887,31 @@ static void test_pdu_session_is_used_after_a_refused_join(void)
     CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
     join_check_session_kept(&f);
 
+    join_fixture_final(&f);
+}
+
+/* A multicast MBS session in the Inactive state is joined as one in the Active state: the join is accepted and the UE is joined, and one
+ * that the UE may not join is refused as before (subject to the authorization check).
+ *
+ * TS 23.247 V19.3.0 clause 4.3: “UEs are allowed to join the Multicast MBS session (subject to authorization check).” */
+static void test_1f5e83ae5430_a_join_of_an_inactive_session_is_accepted_when_the_ue_may_join_it(void)
+{
+    join_fixture_t f;
+    uint8_t octet4 = 0;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    f.mbs_a->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    f.mbs_b->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+
+    /* A is allowed, B is not: A is accepted and joined, B is rejected as the one that the UE is not authorized to use */
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_B) == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_ACCEPTED);
+    CHECK(join_command_decision(1, &octet4) && octet4 == JOIN_DECISION_REJECTED_NOT_AUTHORIZED);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_b, f.sess->id));
+    CHECK(f.mbs_a->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE);
+    join_check_session_kept(&f);
     join_fixture_final(&f);
 }
 
@@ -12119,7 +12198,7 @@ static void test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_no
  * TS 24.501 V19.8.0 clause 5.6.1.4.1:
  * “i) for all those MA PDU sessions without a PDN connection established as a user-plane resource, perform a local release of all those MA PDU sessions and request the SMF to perform a local release of all those MA PDU sessions. If the MA PDU session is associated with one or more multicast MBS sessions, the SMF shall consider the UE as removed from the associated multicast MBS sessions; and”
  * The PDU session of another UE stays joined. */
-static void test_release_of_the_pdu_session_removes_the_ue_from_its_mbs_sessions(void)
+static void test_d254153d6e8f_e6254e132201_c1594113e672_ffbf7491e0db_release_of_the_pdu_session_removes_the_ue_from_its_mbs_sessions(void)
 {
     join_fixture_t f;
     smf_ue_t *other_ue;
@@ -12223,7 +12302,7 @@ static int establishment_accept_received_container(smf_sess_t *sess, uint8_t *re
  * and, for a session that the UE may not join, TS 24.501 V19.9.0 clause 6.4.1.3:
  * “shall include the TMGI for multicast MBS session IDs that the UE is not allowed to join, if any, in the Received MBS container IE, shall set the MBS decision to "MBS join is rejected" for each of those Received MBS information, shall set the Rejection cause for each of those Received MBS information with the reason of rejection”
  * The UE is joined to the first kind only. */
-static void test_establishment_with_a_join(void)
+static void test_41e6e47cb047_49ec069daae4_establishment_with_a_join(void)
 {
     join_fixture_t f;
     uint8_t container[3 * MBS_JOIN_ENTRY_LEN], received[64];
@@ -12707,7 +12786,7 @@ static char *cu_f_teid(uint8_t type, int length_adjust, uint8_t flags, uint32_t 
  * 8.22 of 3GPP TS 29.274 [19].”
  * TS 29.274 V19.6.0 clause 8.22: “41: N19mb UPF GTP-U interface”
  * TS 29.274 V19.6.0 clause 8.22: “At least one of V4 and V6 shall be set to "1", and both may be set to "1".” */
-static void test_n19mb_dl_tunnel_info(void)
+static void test_887a8e12778a_9483760113d7_n19mb_dl_tunnel_info(void)
 {
     static const uint8_t v4_octets[] = { 87, 0, 9, 0, 0xa9, 0x12, 0x34, 0x56, 0x78, 10, 20, 30, 40 };
     ogs_ip_t addr, got, v6;
@@ -12982,7 +13061,7 @@ static void indiv_fixture_final(indiv_fixture_t *f)
  * multicast session.”
  * TS 29.244 V19.6.0 clause 5.34.3.1: “The following requirements shall apply if the SMF and UPF support the MBSN4 feature (see clause
  * 8.2.25).” */
-static void test_individual_delivery_is_wanted(void)
+static void test_68fc22bc7fa2_individual_delivery_is_wanted(void)
 {
     indiv_fixture_t f;
 
@@ -13075,7 +13154,7 @@ static ogs_pfcp_message_t *indiv_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_s
  * dependent MBS service); otherwise”
  * TS 29.244 V19.6.0 clause 5.34.3.2: “the Local F-TEID set to the "N19mb DL F-TEID" for the MBS Session (or for the MBS session and Area
  * Session ID for a location dependent MBS service) which is known by the SMF.” */
-static void test_association_request_of_the_pdu_session(void)
+static void test_255793ecbbc2_120d176645b5_43cca8cd2b03_5946d30eb2be_f0278233e0ab_4228e301d6ec_8b2af9c280ed_7df39193af36_association_request_of_the_pdu_session(void)
 {
     indiv_fixture_t f;
     ogs_pfcp_message_t *msg;
@@ -13380,7 +13459,7 @@ static void test_individual_delivery_usage_reports(void)
  * data towards this N19mb DL Tunnel.”
  * TS 29.244 V19.6.0 clause 5.34.3.2: “the SMF shall assume that the UPF had already allocated the N19mb DL TEID earlier than the PFCP
  * Session Establishment or Modification Request.” */
-static void test_n19mb_tunnel_of_the_upf(void)
+static void test_013c44b25f38_60654f4acd17_317b95514e88_e348cdb7b746_n19mb_tunnel_of_the_upf(void)
 {
     indiv_fixture_t f;
     ogs_pfcp_mbs_session_n4_info_t info;
@@ -13497,7 +13576,7 @@ static void test_refused_association_leaves_no_pdrs(void)
  * created to receive the MBS session data, unless the SMF decides to keep the UPF receiving MBS Session data from N19mb, in which case
  * the PDR shall be associated with a FAR set to drop packets.” The leave of the UE (smf_mbs_sess_remove_joined_ue()) is the first of the
  * cases; a PDU session that is itself removed has its PFCP session deleted instead. */
-static void test_leaving_takes_the_dl_pdrs_out(void)
+static void test_ec648b80b5e0_leaving_takes_the_dl_pdrs_out(void)
 {
     indiv_fixture_t f;
     smf_mbs_join_t *join;
@@ -13695,11 +13774,58 @@ static void test_the_dl_pdrs_are_removed_at_deactivation_unless_the_operator_kee
     keep_fixture_final(&k);
 }
 
+/* TS 29.244 V19.6.0 clause 5.34.3.2: “When the MBS session to which the PDU session is associated is being re-activated, the SMF shall send a PFCP Session Modification Request message to the UPF:”
+ * TS 29.244 V19.6.0 clause 5.34.3.2: “- including the MBS Session N4 Control Information IE and re-creating the DL PDR(s) of the MBS QoS flows, following the same requirements as described above for associating the PDU session with the MBS session, if the SMF removed the DL PDR(s) that were created to receive the MBS session data when the MBS session was deactivated; or”
+ * The operator does not keep the tunnel, so the deactivation removes the DL PDRs and the UPF drops the association; the activation
+ * that follows asks to associate the PDU session again: one request that carries the MBS Session N4 Control Information of the MBS
+ * session and a DL PDR for each of the MBS QoS flows, as many as the first association had. */
+static void test_8c4961112339_the_activation_re_creates_the_dl_pdrs_that_the_deactivation_removed(void)
+{
+    keep_fixture_t k;
+    indiv_fixture_t *f = &k.indiv;
+    ogs_pfcp_message_t *msg;
+    int pdrs_associated, requests;
+
+    keep_fixture_init(&k, false);
+    CHECK(k.join != NULL && k.join->n4_associated);
+    pdrs_associated = (int)ogs_list_count(&f->sess->pfcp.pdr_list) - k.n_pdrs_before;
+    CHECK(pdrs_associated >= 1);
+    requests = modify_xacts(f, OGS_PFCP_MODIFY_MBS_ASSOCIATE);     /* the request of the first association */
+    CHECK(requests == 1);
+
+    /* the deactivation removes the DL PDRs, and the UPF takes it */
+    activity_of(f, false);
+    CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_DISSOCIATE) == 1 && modify_xacts(f, OGS_PFCP_MODIFY_MBS_ASSOCIATE) == requests);
+    CHECK(k.join != NULL && !k.join->n4_associated);
+    CHECK((int)ogs_list_count(&f->sess->pfcp.pdr_list) == k.n_pdrs_before);
+    smf_mbs_indiv_handle_response(f->sess, f->mbs_sess->id, false, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(k.join != NULL && !k.join->n4_pending && !k.join->n4_associated);
+
+    /* the activation associates the PDU session again, with the control information and the DL PDRs */
+    activity_of(f, true);
+    CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_ASSOCIATE) == requests + 1);
+    CHECK(k.join != NULL && k.join->n4_associated);
+    CHECK((int)ogs_list_count(&f->sess->pfcp.pdr_list) == k.n_pdrs_before + pdrs_associated);
+    msg = xact_request(last_modify_xact(f, OGS_PFCP_MODIFY_MBS_ASSOCIATE));
+    CHECK(msg != NULL);
+    if (msg) {
+        ogs_pfcp_session_modification_request_t *req = &msg->pfcp_session_modification_request;
+        int created = 0;
+
+        CHECK(req->mbs_session_n4_control_information[0].presence);
+        while (created < (int)OGS_ARRAY_SIZE(req->create_pdr) && req->create_pdr[created].presence)
+            created++;
+        CHECK(created == pdrs_associated);
+        ogs_pfcp_message_free(msg);
+    }
+    keep_fixture_final(&k);
+}
+
 /* TS 29.244 V19.6.0 clause 5.34.3.2: “associating the DL PDR(s) of the MBS QoS flows with the FAR provisioned with the N3 DL F-TEID to
  * forward packets, if the SMF decided to keep the UPF receiving MBS Session data from N19mb by associating these DL PDR(s) with a FAR set
  * to drop packets when the MBS session was deactivated.” The deactivation sends the PDRs to a FAR that drops, and the activation sends
  * them back. */
-static void test_the_dl_pdrs_drop_while_the_mbs_session_is_inactive_and_forward_again_when_it_is_activated(void)
+static void test_744608ca9439_the_dl_pdrs_drop_while_the_mbs_session_is_inactive_and_forward_again_when_it_is_activated(void)
 {
     keep_fixture_t k;
     indiv_fixture_t *f = &k.indiv;
@@ -14283,7 +14409,7 @@ static smf_mbs_nas_session_info_t *join_info(ogs_list_t *list, const ogs_tmgi_t 
  * The decision of the update is 101, the MBS security information update (octet 4 = 05), which the clause says the MD indicates:
  * TS 24.501 V19.9.0 clause 9.11.4.31: “the network request to update the MBS service area or the security information of multicast
  * MBS session” */
-static void test_mbs_security_nas_container(void)
+static void test_2b8bb8e78116_9f46c7937fa8_mbs_security_nas_container(void)
 {
     static const uint8_t keys[] = {
         0x01, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
@@ -14365,7 +14491,7 @@ static void test_mbs_security_nas_container(void)
  * TS 24.008 V19.5.0 clause 10.5.3.9: “The purpose of the time part of this information element is to encode the universal time at which this information element may have been sent by the network.”
  * TS 23.040 V19.0.0 clause 9.2.3.11: “The TP-Service-Centre-Time-Stamp field is given in semi-octet representation, and represents the local time in the following way:”
  */
-static void test_mbs_start_time(void)
+static void test_2db829da5396_mbs_start_time(void)
 {
     static const uint8_t keys[] = {
         0x01, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
@@ -14456,7 +14582,7 @@ static void test_mbs_start_time(void)
     indiv_fixture_final(&f);
 }
 
-static void test_mbs_security_context_n1(void)
+static void test_173789bed5d2_2b8bb8e78116_9f46c7937fa8_mbs_security_context_n1(void)
 {
     static const uint8_t keys[] = {
         0x01, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
@@ -14604,7 +14730,7 @@ static bool removal_command_is(ogs_pkbuf_t *pkbuf, smf_sess_t *sess, const ogs_t
  * TS 23.247 V19.3.0 clause 7.2.2.3: “3. For the joined UEs with UP activated, the SMF invokes Namf_Communication_N1N2MessageTransfer to the
  * AMF. The N1 SM container indicates UE removed from MBS session with appropriate cause (e.g. MBS session release, out of MBS service area,
  * etc.).” */
-static void test_network_removal_of_the_joined_ues(void)
+static void test_5572e7922ee4_bb5853def2a3_cadaad03a2d6_7120bda82f5c_network_removal_of_the_joined_ues(void)
 {
     indiv_fixture_t f;
     ogs_list_t list;
@@ -14699,7 +14825,7 @@ static void test_network_removal_of_the_joined_ues(void)
  * TS 23.247 V19.3.0 clause 7.2.2.3: “Alternatively, for UEs without activated UP, the SMF does not trigger message to the AMF, instead the SMF marks that the UE is to be informed of the MBS Session release.”
  * TS 23.247 V19.3.0 clause 7.2.2.3: “In this case, the SMF initiates PDU Session Modification to inform the UE of the MBS Session release at next UP activation of the associated PDU Session, if needed.”
  */
-static void test_removal_of_a_ue_without_user_plane(void)
+static void test_435b075a836c_removal_of_a_ue_without_user_plane(void)
 {
     indiv_fixture_t f;
     smf_mbs_ctx_cons_t *cons;
@@ -15100,7 +15226,7 @@ static bool qosflow_description_is(const ogs_nas_qos_flow_description_t *d, uint
  * of the multicast flow, no QoS rule; the NG-RAN node the QoS flows to add and the mapping; a join again of the same session gives nothing new,
  * the join of another session gives its own flows; a GBR multicast QoS flow, for which the SMF holds no GFBR and MFBR, gets none (one that
  * it holds them for does, see the next test). */
-static void test_68f01e07cedf_join_gives_the_qos_flows_dedicated_for_multicast(void)
+static void test_53f6509a1ecc_68f01e07cedf_join_gives_the_qos_flows_dedicated_for_multicast(void)
 {
     join_fixture_t f;
     ogs_nas_qos_flow_description_t desc[QOSFLOW_MAX];
@@ -16023,7 +16149,7 @@ static void cons_standin_gone(smf_mbs_sess_t *mbs_sess, smf_mbs_ctx_cons_t *cons
  * TS 29.532 V19.3.0 clause 5.3.2.9.2: “Immediate Report Indication, to request to receive an immediate report in the response with the current event status;”
  * TS 29.532 V19.3.0 clause 5.3.2.9.2: “NOTE: No immediate report is generated for the MULT_TRANS_ADD_CHANGE event type.”
  */
-static void test_context_status_consumer_request(void)
+static void test_63102ad191b8_context_status_consumer_request(void)
 {
     static const char *const names[6] = { "QOS_INFO", "STATUS_INFO", "SERVICE_AREA_INFO", "SESSION_RELEASE", "SECURITY_INFO",
         "MULT_TRANS_ADD_CHANGE" };
@@ -16111,7 +16237,7 @@ static void test_context_status_consumer_request(void)
  * TS 29.532 V19.3.0 clause 5.3.2.11.1: “On success, a "204 No Content" response shall be returned.”
  * TS 29.532 V19.3.0 clause 5.3.2.10.1: “The NF Service Consumer (e.g. SMF) shall unsubscribe to notification of events about a multicast MBS session context by using the HTTP DELETE method as shown in Figure 5.3.2.10.1-1.”
  */
-static void test_context_status_consumer_stand_in(void)
+static void test_2c022db50f66_context_status_consumer_stand_in(void)
 {
     ogs_tmgi_t tmgi;
     smf_mbs_sess_t *mbs_sess;
@@ -16603,7 +16729,7 @@ static bool cons_context_update(smf_mbs_ctx_cons_t *cons, bool start, const ogs_
     return ok;
 }
 
-static void test_context_update_consumer_9227ba0db24f(void)
+static void test_afa832dc926a_context_update_consumer_9227ba0db24f(void)
 {
     ogs_tmgi_t tmgi;
     smf_mbs_sess_t *mbs_sess;
@@ -17031,7 +17157,7 @@ static smf_sess_t *cons_session(smf_ue_t *smf_ue, uint8_t psi)
  * TS 23.247 V19.3.0 clause 7.2.1.3: “The SMF considers the UE as authorized to the Multicast MBS session if the UE is authorized to use multicast MBS services, and if the MBS Session ID(s) in the PDU Session Modification Request is included in the MBS subscription data or Any UE indication is received.”
  * TS 23.247 V19.3.0 clause 7.2.1.3: “If a UE joins prior to the start time of the multicast MBS session, the SMF may accept the join request and indicate to the UE the start time, or it may reject the join request with an appropriate error cause and optionally a back-off timer.”
  */
-static void test_context_status_consumer_join(void)
+static void test_6bb0b66db309_context_status_consumer_join(void)
 {
     static const uint8_t keys[] = {
         0x01, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
@@ -17172,7 +17298,7 @@ static ogs_sbi_request_t *cons_build_for_xact(smf_mbs_ctx_cons_t *cons, void *da
     return smf_mbs_ctx_cons_build_subscribe(cons);
 }
 
-static void test_context_status_consumer_waits(void)
+static void test_6bb0b66db309_context_status_consumer_waits(void)
 {
     ogs_tmgi_t tmgi;
     smf_mbs_sess_t *mbs_sess;
@@ -19022,7 +19148,7 @@ static bool modify_transfer_names_mbs_session(ogs_pkbuf_t *pkbuf)
  * message, and shall set the MBS decision to "MBS service area update" in the Received MBS information." Each joined UE
  * gets a network-requested COMMAND (no PTI) with the new area and N2 SM information that names the session; an update
  * that leaves the area as it was sends none. */
-static void test_multicast_area_update_goes_to_the_joined_ues(void)
+static void test_56602d05ecdf_multicast_area_update_goes_to_the_joined_ues(void)
 {
     static const uint8_t area_octets[] = { 0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x02 };
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
@@ -22839,7 +22965,7 @@ static bool service_area_command_is(ogs_pkbuf_t *pkbuf, smf_sess_t *sess, const 
  * when that MB-SMF reports it changed: a PDU SESSION MODIFICATION COMMAND of its own (no UE request gave a PTI, no N2 SM information goes with
  * it) with the area as an MBS TAI list after the TMGI. The same area again tells nobody, and neither does an area that is gone (the command
  * of gsm_build_pdu_session_modification_command_mbs_area_update() has none to give). The UEs that joined a session of this MB-SMF are told by
- * test_multicast_area_update_goes_to_the_joined_ues. */
+ * test_56602d05ecdf_multicast_area_update_goes_to_the_joined_ues. */
 static void test_995b56208d4d_service_area_update_of_another_mb_smf_is_given_to_the_joined_ues(void)
 {
     static const uint8_t area_2_octets[] = { 0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x02 };
@@ -23311,8 +23437,8 @@ int main(void)
     test_pick_mbs_service_id();
     test_tmgi_pool_default_holds_a_maximal_request();
     test_tmgi_plmn();
-    test_nid();
-    test_dnn_snssai();
+    test_77677b1106fb_nid();
+    test_a1a2a6ce3af6_dnn_snssai();
     test_default_s_nssai();
     test_tmgi_index_after_refresh();
     test_tmgi_kept_after_release();
@@ -23339,7 +23465,7 @@ int main(void)
     test_mbs_session_found_by_its_ssm();
     test_service_info_validity();
     test_flow_description_restrictions();
-    test_per_flow_user_plane();
+    test_3aa7b98e1c79_per_flow_user_plane();
     test_requested_arp();
     test_966d79a8a4ae_the_reservation_priority_of_the_media_component_gives_the_arp();
     test_requested_flow_bit_rates();
@@ -23377,7 +23503,7 @@ int main(void)
     test_activity_status_is_taken_with_the_update();
     test_multicast_session_created_without_activity_status_is_active();
     test_refused_apply_action_is_sent_once_more();
-    test_multicast_area_update_goes_to_the_joined_ues();
+    test_56602d05ecdf_multicast_area_update_goes_to_the_joined_ues();
     test_activation_goes_once_to_each_joined_pdu_session();
     test_activation_sets_up_a_deactivated_user_plane();
     test_activation_reaches_only_the_deactivated_user_planes();
@@ -23408,7 +23534,8 @@ int main(void)
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();
     test_ip_multicast_addressing_info_layout();
-    test_tmgi_octets();
+    test_77677b1106fb_tmgi_octets();
+    test_77677b1106fb_the_identifier_gives_the_ssm_of_the_session();
     test_find_by_tmgi_ignores_the_case_of_the_service_id();
     test_notification_routing();
     test_ngu_failure_indication();
@@ -23419,14 +23546,14 @@ int main(void)
     test_establishment_without_answer();
     test_sbi_transactions_go_with_the_session();
     test_restoration_request();
-    test_area_session_id_in_establishment();
+    test_a48a76df9c63_area_session_id_in_establishment();
     test_changes_during_restoration();
     test_apply_action_drop();
     test_relocation();
     test_multicast_transport_information_answer();
     test_node_report_several_peers();
     test_session_report_request();
-    test_mb_upf_triggers_activity();
+    test_e0c55ae6718d_b4ff5c354855_mb_upf_triggers_activity();
     test_80ca162fb2a4_deactivation_deletes_the_dl_fteids_and_activation_provisions_them();
     test_release_of_an_active_multicast_session_deactivates_at_the_ng_ran();
     test_mbs_charging_urr();
@@ -23472,24 +23599,26 @@ int main(void)
     test_refused_join_keeps_the_pdu_session();
     test_refused_join_in_a_request_of_several_tmgis();
     test_67d57131fd52_refused_join_has_its_own_decision_in_the_command();
-    test_pdu_session_is_used_after_a_refused_join();
+    test_7fe02c3008a6_pdu_session_is_used_after_a_refused_join();
+    test_1f5e83ae5430_a_join_of_an_inactive_session_is_accepted_when_the_ue_may_join_it();
     test_setup_transfer_names_the_joined_mbs_sessions();
-    test_release_of_the_pdu_session_removes_the_ue_from_its_mbs_sessions();
-    test_establishment_with_a_join();
+    test_d254153d6e8f_e6254e132201_c1594113e672_ffbf7491e0db_release_of_the_pdu_session_removes_the_ue_from_its_mbs_sessions();
+    test_41e6e47cb047_49ec069daae4_establishment_with_a_join();
     test_df27c6473dce_ssm_in_the_establishment_accept();
     test_shared_ngu_tunnel_of_a_multicast_session();
-    test_n19mb_dl_tunnel_info();
+    test_887a8e12778a_9483760113d7_n19mb_dl_tunnel_info();
     test_context_update_of_an_smf();
     test_mbs_support_indicator_of_the_ng_ran_node();
-    test_individual_delivery_is_wanted();
-    test_association_request_of_the_pdu_session();
+    test_68fc22bc7fa2_individual_delivery_is_wanted();
+    test_255793ecbbc2_120d176645b5_43cca8cd2b03_5946d30eb2be_f0278233e0ab_4228e301d6ec_8b2af9c280ed_7df39193af36_association_request_of_the_pdu_session();
     test_individual_delivery_charging_urr();
     test_individual_delivery_usage_reports();
-    test_n19mb_tunnel_of_the_upf();
+    test_013c44b25f38_60654f4acd17_317b95514e88_e348cdb7b746_n19mb_tunnel_of_the_upf();
     test_refused_association_leaves_no_pdrs();
-    test_leaving_takes_the_dl_pdrs_out();
+    test_ec648b80b5e0_leaving_takes_the_dl_pdrs_out();
     test_the_dl_pdrs_are_removed_at_deactivation_unless_the_operator_keeps_the_tunnel();
-    test_the_dl_pdrs_drop_while_the_mbs_session_is_inactive_and_forward_again_when_it_is_activated();
+    test_8c4961112339_the_activation_re_creates_the_dl_pdrs_that_the_deactivation_removed();
+    test_744608ca9439_the_dl_pdrs_drop_while_the_mbs_session_is_inactive_and_forward_again_when_it_is_activated();
     test_a_suspension_that_the_upf_refuses_is_not_taken_over();
     test_the_end_of_a_suspended_delivery_removes_the_dl_pdrs_and_the_far_that_drops();
     test_a_pdu_session_that_joined_a_deactivated_session_is_not_associated_with_a_far_that_drops();
@@ -23497,11 +23626,11 @@ int main(void)
     test_mbs_security_context_create();
     test_mbs_security_context_update();
     test_mbs_security_context_report();
-    test_mbs_security_context_n1();
-    test_network_removal_of_the_joined_ues();
-    test_removal_of_a_ue_without_user_plane();
+    test_173789bed5d2_2b8bb8e78116_9f46c7937fa8_mbs_security_context_n1();
+    test_5572e7922ee4_bb5853def2a3_cadaad03a2d6_7120bda82f5c_network_removal_of_the_joined_ues();
+    test_435b075a836c_removal_of_a_ue_without_user_plane();
     test_74872ea9326b_the_request_gives_the_most_demanding_arp_and_5qi();
-    test_68f01e07cedf_join_gives_the_qos_flows_dedicated_for_multicast();
+    test_53f6509a1ecc_68f01e07cedf_join_gives_the_qos_flows_dedicated_for_multicast();
     test_bbbfa311fd5b_leave_deletes_the_qos_flows_dedicated_for_multicast();
     test_1569ab79a62e_establishment_gives_the_qos_flows_dedicated_for_multicast();
     test_68f01e07cedf_gbr_multicast_flow_gives_a_gbr_flow_dedicated_for_multicast();
@@ -23520,16 +23649,16 @@ int main(void)
     test_20bc7688f451_path_switch_to_a_node_without_mbs_releases_the_flows_of_inactive_sessions();
     test_92b9a79f250b_release_of_the_3gpp_access_removes_the_ue_from_multicast_sessions();
     test_68f01e07cedf_request_with_mbs_container_and_qos_flow_descriptions_gets_flows();
-    test_mbs_security_nas_container();
-    test_mbs_start_time();
-    test_context_status_consumer_request();
-    test_context_status_consumer_stand_in();
+    test_2b8bb8e78116_9f46c7937fa8_mbs_security_nas_container();
+    test_2db829da5396_mbs_start_time();
+    test_63102ad191b8_context_status_consumer_request();
+    test_2c022db50f66_context_status_consumer_stand_in();
     test_536a3e39e1aa_the_last_unsubscribing_smf_stops_the_forwarding();
-    test_context_status_consumer_join();
-    test_context_status_consumer_waits();
+    test_6bb0b66db309_context_status_consumer_join();
+    test_6bb0b66db309_context_status_consumer_waits();
     test_f3a091cd5919_the_discovery_of_the_mb_smf_has_the_tai_of_the_ue();
     test_context_status_consumer_renewal();
-    test_context_update_consumer_9227ba0db24f();
+    test_afa832dc926a_context_update_consumer_9227ba0db24f();
     test_join_gives_the_service_area();
     test_a569c3e5fe0e_8b85414d58e6_65c3b9109c10_nr_cgi_list_of_the_service_area_is_coded();
     test_67d57131fd52_join_before_start_is_refused_with_a_back_off_timer();

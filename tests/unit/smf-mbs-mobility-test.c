@@ -1370,7 +1370,7 @@ static void handover_target(smf_sess_t *sess, int value)
  * The target NG-RAN node says it with the Handover Request Acknowledge, and what it says applies when the handover has completed: the
  * individual delivery ends when the node supports MBS, and the level of the reception in RRC_INACTIVE state is the node's.
  */
-static void test_n2_handover_a570585c0609_completion_gives_the_level_of_the_target_node(void)
+static void test_1685c4b6e708_n2_handover_a570585c0609_completion_gives_the_level_of_the_target_node(void)
 {
     fixture_t f;
     ogs_pfcp_xact_t *xact = NULL;
@@ -1540,7 +1540,7 @@ int main(void)
     test_xn_handover_from_a_node_with_mbs_support_triggers_no_modification();
     test_xn_handover_d6abe61b8b77_modifies_the_pdu_session_when_the_tunnel_is_unchanged();
     test_mbs_support_indicator_a570585c0609_gives_the_reception_in_rrc_inactive();
-    test_n2_handover_a570585c0609_completion_gives_the_level_of_the_target_node();
+    test_1685c4b6e708_n2_handover_a570585c0609_completion_gives_the_level_of_the_target_node();
     test_join_a570585c0609_gives_the_mbs_assistance_information_of_the_ue();
     test_assistance_information_a570585c0609_names_the_session_by_its_ssm();
     test_setup_request_17f7ab63e387_names_a_session_of_another_mb_smf_that_has_no_qos_flow_yet();

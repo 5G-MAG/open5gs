@@ -261,7 +261,7 @@ static void mbs_join_test8_not_authorized_tmgi_not_in_list(
 /* (c) mbsAllowed + TMGI NOT in the allowed list + Any UE indication ->
  * authorized (the Any UE indication path, TS 23.247 cl.7.2.1.3 step 4's own
  * "... or Any UE indication is received"). */
-static void mbs_join_test9_authorized_any_ue_indication(
+static void mbs_join_test9_497bb2cb0a49_authorized_any_ue_indication(
         abts_case *tc, void *data)
 {
     smf_ue_t *smf_ue = make_smf_ue();
@@ -361,7 +361,7 @@ abts_suite *test_mbs_join(abts_suite *suite)
     abts_run_test(suite, mbs_join_test6_remove_then_readd, NULL);
     abts_run_test(suite, mbs_join_test7_authorized_tmgi_in_list, NULL);
     abts_run_test(suite, mbs_join_test8_not_authorized_tmgi_not_in_list, NULL);
-    abts_run_test(suite, mbs_join_test9_authorized_any_ue_indication, NULL);
+    abts_run_test(suite, mbs_join_test9_497bb2cb0a49_authorized_any_ue_indication, NULL);
     abts_run_test(suite, mbs_join_test10_not_authorized_mbs_not_allowed, NULL);
     abts_run_test(suite, mbs_join_test11_not_authorized_no_cached_data, NULL);
     abts_run_test(suite, mbs_join_test12_authorized_ssm_in_list, NULL);
