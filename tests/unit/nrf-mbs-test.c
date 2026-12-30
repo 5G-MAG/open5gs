@@ -599,6 +599,38 @@ static void test_preferences(void)
 #undef LIST
 }
 
+/* TS 29.510 V19.8.0 table 6.2.6.2.2-1: “NF instance profiles included in this IE shall not contain authorization attributes (such as the "allowedXXX" attributes of the NFProfile or NFService data types).” */
+static void test_discovery_does_not_tell_the_authorization(void)
+{
+    ogs_sbi_nf_instance_t *nef = register_nf("55555555-5555-4555-8555-555555555555", "NEF",
+            "\"allowedNfTypes\":[\"SMF\",\"AF\"],\"allowedNssais\":[{\"sst\":1}],"
+            "\"nfServiceList\":{\"1\":{\"serviceInstanceId\":\"1\",\"serviceName\":\"nnef-pfdmanagement\",\"scheme\":\"http\","
+            "\"nfServiceStatus\":\"REGISTERED\",\"allowedNfTypes\":[\"SMF\"],"
+            "\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}]}}");
+    static const char *service_map[] = { "{}", "{\"requester-features\":\"20\"}" };
+    unsigned int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(service_map); i++) {
+        OpenAPI_nf_profile_t *profile = NULL;
+        OpenAPI_nf_service_t *service = NULL;
+
+        CHECK(discover(OpenAPI_nf_type_NEF, service_map[i]) == 1);
+        if (!last_result || !last_result->nf_instances || !last_result->nf_instances->first)
+            continue;
+        profile = last_result->nf_instances->first->data;
+        CHECK(!profile->allowed_nf_types && !profile->allowed_nssais);
+        CHECK(!!profile->nf_services != !!profile->nf_service_list);
+        if (profile->nf_services)
+            service = profile->nf_services->first->data;
+        else if (profile->nf_service_list)
+            service = ((OpenAPI_map_t *)profile->nf_service_list->first->data)->value;
+        CHECK(service && !service->allowed_nf_types);
+    }
+    /* the NRF keeps them */
+    CHECK(nef->num_of_allowed_nf_type == 2 && nef->num_of_allowed_nssai == 1);
+    ogs_sbi_nf_instance_remove(nef);
+}
+
 int main(void)
 {
     if (nrf_context_setup() != OGS_OK) {
@@ -616,6 +648,7 @@ int main(void)
     test_amf_is_discovered_by_a_list_of_tais();
     test_parameters_are_sent_and_read();
     test_preferences();
+    test_discovery_does_not_tell_the_authorization();
 
     printf("nrf-mbs: %d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;

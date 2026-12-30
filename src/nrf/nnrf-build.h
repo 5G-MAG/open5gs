@@ -32,6 +32,7 @@ ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify(
         OpenAPI_notification_event_type_e event,
         OpenAPI_condition_event_type_e condition_event,
         ogs_sbi_nf_instance_t *nf_instance);
+void nrf_nnrf_remove_authorization(OpenAPI_nf_profile_t *NFProfile);
 
 #ifdef __cplusplus
 }

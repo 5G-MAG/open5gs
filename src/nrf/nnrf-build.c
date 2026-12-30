@@ -19,7 +19,6 @@
 
 #include "nnrf-build.h"
 
-static void remove_authorization(OpenAPI_nf_profile_t *NFProfile);
 static OpenAPI_nf_profile_t *complete_profile(
         const ogs_sbi_nf_instance_t *nf_instance, bool has_inter_plmn_fqdn);
 
@@ -126,7 +125,7 @@ ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify(
             ogs_error("No nf_profile");
             goto end;
         }
-        remove_authorization(NotificationData->nf_profile);
+        nrf_nnrf_remove_authorization(NotificationData->nf_profile);
     }
 /*
  * Callback Header Configuration
@@ -162,8 +161,9 @@ end:
 
 /*
  * TS 29.510 V19.8.0 table 6.1.6.2.17-1: “This IE, if present, shall not contain authorization attributes (such as the "allowedXXX" attributes of the NFProfile or NFService data types).”
+ * TS 29.510 V19.8.0 table 6.2.6.2.2-1: “NF instance profiles included in this IE shall not contain authorization attributes (such as the "allowedXXX" attributes of the NFProfile or NFService data types).”
  */
-static void remove_authorization(OpenAPI_nf_profile_t *NFProfile)
+void nrf_nnrf_remove_authorization(OpenAPI_nf_profile_t *NFProfile)
 {
     OpenAPI_lnode_t *node = NULL;
 

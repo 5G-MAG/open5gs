@@ -1350,6 +1350,7 @@ bool nrf_nnrf_handle_nf_discover(
             continue;
         }
 
+        nrf_nnrf_remove_authorization(NFProfile);
         OpenAPI_list_add(SearchResult->nf_instances, NFProfile);
     }
 
