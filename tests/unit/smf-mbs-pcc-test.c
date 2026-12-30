@@ -498,7 +498,7 @@ static const char *const rules_decision =
     "\"preemptVuln\":\"NOT_PREEMPTABLE\"}},"
     "\"qos-2\":{\"mbsQosId\":\"qos-2\",\"5qi\":5}}}";
 
-static void test_617fb3b6bdc9_f457b5b9e75d_85587a880cd0_998b8f693769_rules_are_bound_to_qos_flows(void)
+static void test_617fb3b6bdc9_f457b5b9e75d_85587a880cd0_998b8f693769_4de2ddcd5f7b_rules_are_bound_to_qos_flows(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_mbs_pcc_result_t result;
@@ -601,7 +601,7 @@ static void test_aa472398310e_d15bbecee33c_the_same_change_of_all_the_rules_of_a
  * evaluated again, and the rule is bound to another flow, a new one when no flow has its parameters; a rule that is alone
  * in its flow has the flow changed instead.
  * TS 29.513 V19.7.0 clause 6.5.3: "The re-evaluation may, for an MBS PCC rule, result in a new binding with another MBS QoS flow." */
-static void test_03368f7b5989_617fb3b6bdc9_a_rule_with_other_parameters_is_bound_again(void)
+static void test_03368f7b5989_617fb3b6bdc9_a4856cc444ff_a_rule_with_other_parameters_is_bound_again(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_mbs_pcc_result_t result;
@@ -1450,7 +1450,7 @@ static void test_0c7a829bf046_9363bf24a758_a_failure_of_the_decision_has_a_repor
 /* Case 9d2b69e5b349: the MB-SMF keeps the Policy Control Request Triggers that the PCF provides, and
  * reports the trigger when the PCF armed it (or when the PCF gave no list).
  * TS 29.537 V19.4.0 clause 5.2.2.3.2: “the MBS Policy Control Request Triggers that are met, within the "mbsPcrts" attribute” */
-static void test_9d2b69e5b349_the_triggers_of_the_pcf_are_kept(void)
+static void test_9d2b69e5b349_7350a8b8bac5_856907465d78_the_triggers_of_the_pcf_are_kept(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_mbs_pcc_result_t result;
@@ -2154,9 +2154,9 @@ int main(void)
         return 2;
     }
 
-    test_617fb3b6bdc9_f457b5b9e75d_85587a880cd0_998b8f693769_rules_are_bound_to_qos_flows();
+    test_617fb3b6bdc9_f457b5b9e75d_85587a880cd0_998b8f693769_4de2ddcd5f7b_rules_are_bound_to_qos_flows();
     test_aa472398310e_d15bbecee33c_the_same_change_of_all_the_rules_of_a_flow_modifies_it();
-    test_03368f7b5989_617fb3b6bdc9_a_rule_with_other_parameters_is_bound_again();
+    test_03368f7b5989_617fb3b6bdc9_a4856cc444ff_a_rule_with_other_parameters_is_bound_again();
     test_63af1fff6a0b_ea1e84d47a45_a_removed_rule_leaves_its_flow_and_the_last_one_deletes_it();
     test_2a95e7d7b1b6_dbf021e84362_the_gbr_of_a_flow_is_the_sum_of_that_of_its_rules();
     test_e2f40498578b_the_authorized_session_ambr_goes_to_the_mb_upf();
@@ -2168,7 +2168,7 @@ int main(void)
     test_df607e5111ab_a_change_that_does_not_fit_one_message_is_made_in_two();
     test_df607e5111ab_the_removal_of_all_the_rules_is_retained_when_the_service_information_does_not_fit();
     test_0c7a829bf046_9363bf24a758_a_failure_of_the_decision_has_a_report_without_rules();
-    test_9d2b69e5b349_the_triggers_of_the_pcf_are_kept();
+    test_9d2b69e5b349_7350a8b8bac5_856907465d78_the_triggers_of_the_pcf_are_kept();
     test_749facc3dbd3_5f87373b3f91_a_removed_rate_is_removed_with_a_null_length();
     test_349aee201a6f_e3d51cf39a5b_the_qos_decision_overrides_the_values_of_the_5qi();
     test_85587a880cd0_a_dynamic_5qi_has_a_dynamic_descriptor();

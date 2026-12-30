@@ -374,7 +374,7 @@ static void cleanup_tmgis(void)
 /*
  * - TS 29.532 V19.3.0 Table 6.1.3.1-1: "TMGI collection | /tmgi | POST | Allocate |"
  */
-static void test_a74b44b1e33e_52f073ac21fa_post_on_the_tmgi_collection_is_the_allocate(void)
+static void test_a74b44b1e33e_52f073ac21fa_5f1ab466958b_post_on_the_tmgi_collection_is_the_allocate(void)
 {
     int before = smf_tmgi_count();
 
@@ -1027,7 +1027,7 @@ static void test_2676d858537c_a_subscription_has_its_mbs_session_id_event_list_a
 /*
  * - TS 29.532 V19.3.0 Table 6.2.3.4.3.1-3: “ProblemDetails | O | 0..1 | 404 Not Found | When used to represent an unsuccessful subscription to MBS session, the "cause" attribute of the "ProblemDetails" may be used to include one of the following application error codes: - UNKNOWN_MBS_SESSION, if the indicated MBS session is not found in the MB-SMF. - UNKNOWN_MBS_SERVICE_AREA, if the requested MBS Area Session ID is not found for a location dependent MBS session.”
  */
-static void test_52a803154758_a_subscription_to_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session(void)
+static void test_52a803154758_36b6f78a4b6a_a_subscription_to_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session(void)
 {
     drive("POST", SUBSCS_PATH, NULL,
             "{\"subscription\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"123456\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},"
@@ -1099,7 +1099,7 @@ static void test_6b1204b2035b_411f8dbfce6b_368401813cd4_a_patch_of_the_subscript
 /*
  * - TS 29.532 V19.3.0 clause 5.3.2.6.3: "The following information may be requested to be modified with array(PatchItem) structure (see Table 6.2.3.5.3.1-2): - Notification URI (callback URI), indicating the address where the MB-SMF shall send the notifications;"
  */
-static void test_4a2125a56dd0_the_notification_uri_of_a_subscription_can_be_modified_but_its_session_id_cannot(void)
+static void test_4a2125a56dd0_6f2d940b5912_the_notification_uri_of_a_subscription_can_be_modified_but_its_session_id_cannot(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     smf_mbs_subsc_t *subsc;
@@ -1973,7 +1973,7 @@ int main(void)
     ogs_assert(fake_server);
     fake_server->actions = &fake_actions;
 
-    test_a74b44b1e33e_52f073ac21fa_post_on_the_tmgi_collection_is_the_allocate();
+    test_a74b44b1e33e_52f073ac21fa_5f1ab466958b_post_on_the_tmgi_collection_is_the_allocate();
     test_0538241d2ddb_delete_on_the_tmgi_collection_is_the_deallocate();
     test_0735a4a372f6_a_successful_deallocation_answers_204_with_no_body();
 
@@ -2003,10 +2003,10 @@ int main(void)
     test_23749ebd09c9_post_creates_an_individual_status_subscription_for_the_mbs_session();
     test_7fc508d96c68_the_subscriptions_collection_is_routed_and_post_creates();
     test_2676d858537c_a_subscription_has_its_mbs_session_id_event_list_and_notification_uri();
-    test_52a803154758_a_subscription_to_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session();
+    test_52a803154758_36b6f78a4b6a_a_subscription_to_an_unknown_mbs_session_is_a_404_with_unknown_mbs_session();
     test_5d3cfe91204d_6b58923269e4_6889e91e396f_66d63c5355b4_delete_on_the_subscription_is_the_status_unsubscribe_and_answers_204();
     test_6b1204b2035b_411f8dbfce6b_368401813cd4_a_patch_of_the_subscription_answers_200_with_the_modified_subscription();
-    test_4a2125a56dd0_the_notification_uri_of_a_subscription_can_be_modified_but_its_session_id_cannot();
+    test_4a2125a56dd0_6f2d940b5912_the_notification_uri_of_a_subscription_can_be_modified_but_its_session_id_cannot();
 
     test_6e52b4e2fcc4_a_create_without_the_create_req_data_is_refused();
     test_95c15c517c18_eaf35f00b8cd_the_mbs_sessions_collection_has_no_query_parameter_and_is_under_the_api_root();

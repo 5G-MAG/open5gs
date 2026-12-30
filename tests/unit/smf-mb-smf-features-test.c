@@ -108,7 +108,7 @@ static const OpenAPI_nf_service_t *find_service(const OpenAPI_nf_profile_t *prof
  * TS 29.532 V19.3.0 clause 6.2.8: “The NF service consumer may use the feature for selecting an MB-SMF supporting the NrRedCapUeInfo (as defined in 3GPP TS 29.571 [18]) and communicating the same to the NG-RAN.”
  * TS 29.500 V19.7.1 clause 6.6.2: “Additionally, a NF instance should register all the features it supports to the NRF, to enable NF Service Consumers to discover NF Service Producers supporting specific features.”
  */
-static void test_956c70198c7d_the_mb_smf_registers_the_feature_redcap(void)
+static void test_956c70198c7d_e3a4d9db1dbb_the_mb_smf_registers_the_feature_redcap(void)
 {
     ogs_sbi_nf_instance_t *mbs;
     OpenAPI_nf_profile_t *profile;
@@ -144,7 +144,7 @@ int main(void)
         return 2;
     }
 
-    test_956c70198c7d_the_mb_smf_registers_the_feature_redcap();
+    test_956c70198c7d_e3a4d9db1dbb_the_mb_smf_registers_the_feature_redcap();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

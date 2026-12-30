@@ -1451,7 +1451,7 @@ static bool mb_upf_discovery_matches(ogs_sbi_nf_instance_t *nf_instance, const c
  * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “When required-pfcp-features is used as query parameter, the NRF shall return a list of candidate UPFs supporting all the required PFCP features.”
  * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The NRF may also return UPF profiles not including the "SupportedPfcpFeatures" attribute (e.g. pre-Rel-17 UPFs) but matching the other query parameters.”
  */
-static void test_977ecdd1fb1a_mb_upf_info_kept_by_the_nrf(void)
+static void test_977ecdd1fb1a_1b419ef2604e_mb_upf_info_kept_by_the_nrf(void)
 {
     ogs_sbi_nf_instance_t *mbupf, *stored;
     ogs_sbi_nf_info_t *nf_info;
@@ -1887,7 +1887,7 @@ int main(void)
     test_d96cc8c5e7a7_mb_smf_info_of_the_profile();
     test_24e53bf210ef_the_configured_tmgis_are_in_the_profile();
     test_mb_smf_info_kept_by_the_nrf();
-    test_977ecdd1fb1a_mb_upf_info_kept_by_the_nrf();
+    test_977ecdd1fb1a_1b419ef2604e_mb_upf_info_kept_by_the_nrf();
     test_977ecdd1fb1a_mb_upf_discovery_query();
     test_mbs_session_list_kept_by_the_nrf();
     test_mbs_session_list_updated_by_nfupdate();

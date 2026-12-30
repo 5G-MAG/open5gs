@@ -170,7 +170,7 @@ static void mbs_nas_container_test3_two_entries(abts_case *tc, void *data)
 /* (d) SSM-IPv4 entry followed by a TMGI entry: the SSM entry has its
  * addresses and is not recognized until it has a TMGI; the following TMGI
  * entry is recognized. */
-static void mbs_nas_container_test4_ssm_then_tmgi(abts_case *tc, void *data)
+static void mbs_nas_container_test4_049493e059f2_ssm_then_tmgi(abts_case *tc, void *data)
 {
     uint8_t buf[9 + TEST_TMGI_ENTRY_LEN];
     ogs_nas_requested_mbs_container_t container;
@@ -784,7 +784,7 @@ abts_suite *test_mbs_nas_container(abts_suite *suite)
     abts_run_test(suite, mbs_nas_container_test1_tmgi_join, NULL);
     abts_run_test(suite, mbs_nas_container_test2_tmgi_leave, NULL);
     abts_run_test(suite, mbs_nas_container_test3_two_entries, NULL);
-    abts_run_test(suite, mbs_nas_container_test4_ssm_then_tmgi, NULL);
+    abts_run_test(suite, mbs_nas_container_test4_049493e059f2_ssm_then_tmgi, NULL);
     abts_run_test(suite, mbs_nas_container_test5_truncated, NULL);
     abts_run_test(suite, mbs_nas_container_test6_reserved_type_stops, NULL);
     abts_run_test(suite, mbs_nas_container_test7_spec_vector, NULL);

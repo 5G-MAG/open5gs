@@ -8524,7 +8524,7 @@ static void test_17086d750472_208316a7279c_45627c03d488_mbs_pcf_classify(void)
  */
 /* TS 29.537 cl. 5.2.2.2.2 step 1: mbsSessionId, mbsServInfo "if available", suppFeat and areaSessPolId for an MBS session
  * of a location-dependent service, dnn and snssai */
-static void test_68a9af2222f6_a6b377930429_e8a02b7d782a_d7f3c9cfe0a0_24d45c685c3e_bf838b7df7d5_b40ceb2f58eb_0ca6996498ec_f530d3e1e1b3_af58fda20ab4_b4a198bb10d3_mbs_pcf_create_request(void)
+static void test_68a9af2222f6_a6b377930429_e8a02b7d782a_d7f3c9cfe0a0_24d45c685c3e_bf838b7df7d5_b40ceb2f58eb_0ca6996498ec_f530d3e1e1b3_af58fda20ab4_b4a198bb10d3_0396391c690c_mbs_pcf_create_request(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_sbi_request_t *request;
@@ -14902,7 +14902,7 @@ int main(void)
     test_0ba1128ca3ca_mbs_policy_control_config();
     test_npcf_mbspolicycontrol_messages();
     test_17086d750472_208316a7279c_45627c03d488_mbs_pcf_classify();
-    test_68a9af2222f6_a6b377930429_e8a02b7d782a_d7f3c9cfe0a0_24d45c685c3e_bf838b7df7d5_b40ceb2f58eb_0ca6996498ec_f530d3e1e1b3_af58fda20ab4_b4a198bb10d3_mbs_pcf_create_request();
+    test_68a9af2222f6_a6b377930429_e8a02b7d782a_d7f3c9cfe0a0_24d45c685c3e_bf838b7df7d5_b40ceb2f58eb_0ca6996498ec_f530d3e1e1b3_af58fda20ab4_b4a198bb10d3_0396391c690c_mbs_pcf_create_request();
     test_area_session_policy_id();
     test_3e51f0c4c4d3_a00ffb3c7884_e08cd0b9dbaf_associated_session_id();
     test_intended_service_area();
