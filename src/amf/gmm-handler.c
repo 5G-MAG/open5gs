@@ -478,7 +478,8 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_update(
             amf_ue->gmm_capability.s1_mode);
     }
 
-    if (amf_mbsr_registration_refused(amf_ue)) {
+    /* After the security mode control procedure the UDM is asked for the subscription, and it is looked at then */
+    if (!OGS_FSM_CHECK(&amf_ue->sm, gmm_state_security_mode) && amf_mbsr_registration_refused(amf_ue)) {
         ogs_error("[%s] Registration rejected: not authorized to operate as MBSR", amf_ue->supi);
         return AMF_MBSR_REJECT_CAUSE;
     }

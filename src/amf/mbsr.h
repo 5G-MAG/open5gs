@@ -42,7 +42,8 @@ void amf_mbsr_registering(amf_ue_t *amf_ue, bool mobile_iab);
  * Registration (if the PLMN does not allow the MBSR IAB-UE to be registered in the PLMN)." The cause #36 is for the
  * IAB-nodes only. */
 #define AMF_MBSR_REJECT_CAUSE OGS_5GMM_CAUSE_PLMN_NOT_ALLOWED
-/* Whether the PLMN does not let an MBSR that is not authorized register. The subscription of the UE is known. */
+/* Whether the PLMN does not let an MBSR that is not authorized register. A UE without a subscription is not authorized:
+ * it is asked once the UDM has answered. */
 bool amf_mbsr_registration_refused(amf_ue_t *amf_ue);
 /* Decides on the authorization that the REGISTRATION ACCEPT gives */
 void amf_mbsr_authorize(amf_ue_t *amf_ue);

@@ -541,6 +541,19 @@ static void test_registration_is_rejected_if_configured(amf_gnb_t *gnb)
     CHECK(gmm_handle_registration_update(ran_ue_find_by_id(amf_ue->ran_ue_id), amf_ue, &request) ==
             OGS_5GMM_CAUSE_PLMN_NOT_ALLOWED);
     remove_ue(amf_ue);
+
+    /* the whole REGISTRATION REQUEST comes in the SECURITY MODE COMPLETE, before the subscription */
+    amf_ue = add_registered_ue(gnb, 1, true, ALLOWED_IN_TAC_1_AND_2);
+    OpenAPI_mbsr_operation_allowed_free(amf_ue->mbsr.subscription);
+    amf_ue->mbsr.subscription = NULL;
+    OGS_FSM_TRAN(&amf_ue->sm, gmm_state_security_mode);
+    CHECK(gmm_handle_registration_update(ran_ue_find_by_id(amf_ue->ran_ue_id), amf_ue, &request) ==
+            OGS_5GMM_CAUSE_REQUEST_ACCEPTED);
+    /* one that was rejected tries again, and the UDM is not asked */
+    OGS_FSM_TRAN(&amf_ue->sm, gmm_state_exception);
+    CHECK(gmm_handle_registration_update(ran_ue_find_by_id(amf_ue->ran_ue_id), amf_ue, &request) ==
+            OGS_5GMM_CAUSE_PLMN_NOT_ALLOWED);
+    remove_ue(amf_ue);
     amf_self()->mbsr.reject_unauthorized = false;
 }
 
