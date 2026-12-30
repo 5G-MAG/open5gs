@@ -485,6 +485,7 @@ struct amf_ue_s {
     /* UE context transfer and Registration status update */
     ogs_nas_5gs_guti_t old_guti;
     amf_ue_context_transfer_state_t amf_ue_context_transfer_state;
+    bool is_transferred;        /* the new AMF has it: removed when the implicit de-registration timer expires */
     OpenAPI_list_t *to_release_session_list;
     OpenAPI_list_t *transferred_event_subscription_list;    /* to create when the UE is registered */
 

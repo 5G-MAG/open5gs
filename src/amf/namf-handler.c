@@ -1988,6 +1988,14 @@ int amf_namf_comm_handle_registration_status_update_request(
         CLEAR_AMF_UE_ALL_TIMERS(amf_ue);
         OGS_ASN_CLEAR_DATA(&amf_ue->ueRadioCapability);
 
+        /*
+         * TS 29.518 V19.8.0 clause 5.2.2.2.2.1: “The source AMF may choose to start a timer to supervise the release of the UE context resource and may keep the individual ueContext resource until the timer expires.”
+         * [Implementation-defined] Jaime (UPV): it waits as long as a request to another NF does, for the release of the PDU sessions.
+         */
+        amf_ue->is_transferred = true;
+        ogs_timer_start(amf_ue->implicit_deregistration.timer,
+                ogs_local_conf()->time.message.sbi.client_wait_duration);
+
     } else if (UeRegStatusUpdateReqData->transfer_status ==
             OpenAPI_ue_context_transfer_status_NOT_TRANSFERRED) {
     /*
@@ -2027,6 +2035,20 @@ cleanup:
         amf_ue->amf_ue_context_transfer_state = UE_CONTEXT_INITIAL_STATE;
 
     return OGS_ERROR;
+}
+
+/* Only here, as the new AMF has its PDU sessions */
+void amf_namf_comm_remove_transferred_ue(amf_ue_t *amf_ue)
+{
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+
+    if (ran_ue) {
+        ogs_expect(OGS_OK == ngap_send_ran_ue_context_release_command(ran_ue,
+                    NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release,
+                    NGAP_UE_CTX_REL_UE_CONTEXT_REMOVE, 0));
+        return;
+    }
+    amf_ue_remove(amf_ue);
 }
 
 int amf_namf_comm_handle_registration_status_update_response(

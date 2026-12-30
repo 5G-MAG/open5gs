@@ -1230,6 +1230,7 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
              */
             CLEAR_AMF_UE_TIMER(amf_ue->mobile_reachable);
             CLEAR_AMF_UE_TIMER(amf_ue->implicit_deregistration);
+            amf_ue->is_transferred = false;
         }
 
         ogs_assert(amf_ue);
@@ -1247,6 +1248,12 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
         amf_ue = amf_ue_find_by_id(e->amf_ue_id);
         if (!amf_ue) {
             ogs_error("UE(amf_ue) Context has already been removed");
+            break;
+        }
+
+        if (amf_ue->is_transferred &&
+            e->h.timer_id == AMF_TIMER_IMPLICIT_DEREGISTRATION) {
+            amf_namf_comm_remove_transferred_ue(amf_ue);
             break;
         }
 

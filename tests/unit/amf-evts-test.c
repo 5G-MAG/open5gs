@@ -1338,6 +1338,40 @@ static void test_subscription_of_a_group_goes_to_the_new_amf(amf_gnb_t *gnb)
     remove_ue(second);
 }
 
+/* TS 29.518 V19.8.0 clause 5.2.2.2.2.1: “remove the individual ueContext resource” */
+static void test_transferred_ue_is_removed(amf_gnb_t *gnb)
+{
+    ogs_time_t duration = ogs_local_conf()->time.message.sbi.client_wait_duration;
+    amf_ue_t *amf_ue = add_ue(gnb, 1, SUPI_1, 1, 0x100);
+    ogs_pool_id_t id = amf_ue->id;
+    char *context = NULL;
+    int ms;
+
+    ogs_local_conf()->time.message.sbi.client_wait_duration = ogs_time_from_msec(50);
+    release_ue(amf_ue);
+    context = leave(amf_ue);
+    CHECK(amf_ue_find_by_id(id) == amf_ue);
+    for (ms = 0; ms < 1000 && amf_ue_find_by_id(id); ms += 10) {
+        amf_event_t *e = NULL;
+
+        ogs_msleep(10);
+        ogs_timer_mgr_expire(ogs_app()->timer_mgr);
+        while (ogs_queue_trypop(ogs_app()->queue, (void **)&e) == OGS_OK && e) {
+            ogs_fsm_t sm;
+
+            memset(&sm, 0, sizeof(sm));
+            amf_state_operational(&sm, e);
+            ogs_event_free(e);
+            e = NULL;
+        }
+    }
+    CHECK(!amf_ue_find_by_id(id));
+    ogs_local_conf()->time.message.sbi.client_wait_duration = duration;
+    cJSON_free(context);
+    if (amf_ue_find_by_id(id))
+        remove_ue(amf_ue);
+}
+
 /* The report of this type in the last notification, NULL if there is none */
 static cJSON *report_of(const char *type)
 {
@@ -1431,6 +1465,7 @@ int main(void)
     test_old_amf_goes_on_without_the_transfer(gnb);
     test_subscription_of_a_group_goes_to_the_new_amf(gnb);
     test_group_goes_to_the_new_amf_with_an_event_that_a_ue_has_ended(gnb);
+    test_transferred_ue_is_removed(gnb);
     test_transferred_context_has_the_drx_and_the_groups(gnb);
     test_transferred_context_has_the_mbsr_operation(gnb);
 
