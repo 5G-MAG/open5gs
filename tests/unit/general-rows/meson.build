@@ -30,3 +30,28 @@ nef_relay_rows_unit_exe = executable('nef-relay-rows',
     dependencies : libnef_dep)
 
 test('nef-relay-rows', nef_relay_rows_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_mbs_comm_rows_unit_exe = executable('smf-mbs-comm-rows',
+    sources : files('smf-mbs-comm-rows-test.c'),
+    include_directories : include_directories('../../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=ogs_sbi_discover_and_send'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-comm-rows', smf_mbs_comm_rows_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbs_comm_rows_unit_exe = executable('amf-mbs-comm-rows',
+    sources : files('amf-mbs-comm-rows-test.c'),
+    include_directories : include_directories('../../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id'],
+    dependencies : libamf_dep)
+
+test('amf-mbs-comm-rows', amf_mbs_comm_rows_unit_exe, is_parallel : false, suite: 'unit')
