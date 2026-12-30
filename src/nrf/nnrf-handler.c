@@ -449,6 +449,8 @@ bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
 {
     OpenAPI_nf_status_e old_status;
     char *old_recovery_time = NULL;
+    bool *was_authorized = NULL;
+    int num_of_subscribers = 0;
     bool rc, changed;
 
     ogs_assert(nf_instance);
@@ -457,17 +459,22 @@ bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
     if (nf_instance->recovery_time)
         old_recovery_time = ogs_strdup(nf_instance->recovery_time);
 
+    /* who may access the NF instance now: a change of that is told to the subscribers that it concerns */
+    was_authorized = nrf_nnrf_nfm_subscribers_authorized(
+            nf_instance, &num_of_subscribers);
+
     rc = handle_nf_update(nf_instance, stream, recvmsg);
 
     changed = nrf_nnrf_profile_has_changed(old_status, old_recovery_time, nf_instance);
     if (old_recovery_time)
         ogs_free(old_recovery_time);
 
-    if (rc && changed)
+    if (rc)
         ogs_assert(true ==
-            nrf_nnrf_nfm_send_nf_status_notify_all(
-                OpenAPI_notification_event_type_NF_PROFILE_CHANGED,
-                nf_instance));
+            nrf_nnrf_nfm_send_nf_profile_changed(
+                nf_instance, was_authorized, num_of_subscribers, changed));
+
+    ogs_free(was_authorized);
 
     return rc;
 }
@@ -787,6 +794,10 @@ bool nrf_nnrf_handle_nf_status_subscribe(
             return false;
         }
     }
+
+    /* the NRF authorizes the subscription with what the subscriber says about itself */
+    ogs_nnrf_nfm_handle_subscription_requester(
+            subscription_data, SubscriptionData);
 
     if (SubscriptionData->subscription_id) {
         ogs_warn("[%s] NF should not send SubscriptionID",

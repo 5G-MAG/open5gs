@@ -20,6 +20,7 @@
 #include "ogs-sbi.h"
 #include "context.h"
 #include "nnrf-handler.h"
+#include "nrf-sm.h"
 #include "nnrf-build.h"
 
 static int checks, failures;
@@ -119,6 +120,45 @@ bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_
     forget_answer();
     answer_status = status;
     return true;
+}
+
+/* the notifications the NRF sends to the subscribers: caught where the NRF hands the request to the client */
+#define MAX_SENT 16
+static int num_sent;
+static char *sent_uri[MAX_SENT];
+static char *sent_body[MAX_SENT];
+
+bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data);
+ogs_sbi_server_t *__wrap_ogs_sbi_server_from_stream(ogs_sbi_stream_t *stream);
+
+static void forget_sent(void)
+{
+    int i;
+
+    for (i = 0; i < num_sent; i++) {
+        ogs_free(sent_uri[i]);
+        if (sent_body[i])
+            ogs_free(sent_body[i]);
+    }
+    num_sent = 0;
+}
+
+bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data)
+{
+    (void)client; (void)client_cb; (void)data;
+    if (num_sent < MAX_SENT) {
+        sent_uri[num_sent] = ogs_strdup(request->h.uri);
+        sent_body[num_sent] = request->http.content ? ogs_strdup(request->http.content) : NULL;
+        num_sent++;
+    }
+    return true;
+}
+
+/* the stream of a test is not a stream of the server: the server of the NRF is the one */
+ogs_sbi_server_t *__wrap_ogs_sbi_server_from_stream(ogs_sbi_stream_t *stream)
+{
+    (void)stream;
+    return ogs_sbi_server_first();
 }
 
 /* the id of the NF instance "x" is the last character of its id */
@@ -1380,6 +1420,247 @@ static void test_88abee9def38_the_profile_of_a_notification_has_no_authorization
     ogs_sbi_nf_instance_remove_all();
 }
 
+/* a subscriber subscribes to the NF instances of a type (or to one NF instance) with what the JSON text says; the NRF takes the request as it does */
+static void subscribe_json(const char *text)
+{
+    ogs_sbi_message_t message;
+    cJSON *json = cJSON_Parse(text);
+
+    CHECK(json != NULL);
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.SubscriptionData = json ? OpenAPI_subscription_data_parseFromJSON(json) : NULL;
+    CHECK(message.SubscriptionData != NULL);
+    if (message.SubscriptionData) {
+        forget_answer();
+        CHECK(nrf_nnrf_handle_nf_status_subscribe((ogs_sbi_stream_t *)&message, &message) == true);
+        CHECK(answer_status == OGS_SBI_HTTP_STATUS_CREATED);
+        OpenAPI_subscription_data_free(message.SubscriptionData);
+    }
+    if (json)
+        cJSON_Delete(json);
+}
+
+/* the notifications sent so far: the number of those to the callback URI, and the body of the last of them */
+static int sent_to(const char *uri, const char **body)
+{
+    int i, n = 0;
+
+    for (i = 0; i < num_sent; i++) {
+        if (strcmp(sent_uri[i], uri) == 0) {
+            n++;
+            if (body)
+                *body = sent_body[i];
+        }
+    }
+    return n;
+}
+
+/*
+ * A subscriber says who it is when it subscribes (reqNfType, reqNfFqdn, reqSnssais, reqPlmnList) and the NRF takes the same authorization
+ * parameters of the NF profile and of its NF services as for a discovery. A change of the NF profile that makes the NF instance start (or
+ * stop) being authorized to be accessed by the subscriber is notified to it as NF_PROFILE_CHANGED with the conditionEvent NF_ADDED (NF_REMOVED);
+ * the profile of the notification has no authorization attributes.
+ *
+ * TS 29.510 V19.8.0 clause 5.2.2.6.2: “Change of authorization attributes (allowedNfTypes, allowedNfDomains, allowedNssais, allowedPlmns etc) shall trigger a "NF_PROFILE_CHANGED" notification from NRF, if the change of the NF Profile results in that the NF Instance starts or stops being authorized to be accessed by an NF having subscribed to be notified about NF profile changes.”
+ * TS 29.510 V19.8.0 clause 5.2.2.6.2: “Otherwise change of authorization attributes shall not trigger notification.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.16: “When the subscription is for a set of NF Instances, the subscription may be accepted by NRF, but it shall only generate notifications from NF Instances whose authorization parameters allow the NF Service Consumer to access their services (NOTE 2).”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.17: “When a change in an NF Profile results in an NF to start being part of a given set or an NF Instance starts being authorized to be accessed by the NF consumer, the NRF shall indicate such condition by including the "conditionEvent" attribute with value "NF_ADDED", and it shall include in the notification the "nfProfile" attribute with the full NF Profile of the NF Instance; the "profileChanges" attribute shall not be included.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.17: “When a change in an NFProfile results in an NF to stop being part of a given set or an NF Instance stops being authorized to be accessed by the NF consumer, the NRF shall indicate such condition by including the "conditionEvent" attribute with value "NF_REMOVED", and it shall include in the notification either the "nfProfile" or the "profileChanges" attribute.”
+ */
+static void test_88abee9def38_a_change_that_makes_an_nf_start_or_stop_being_authorized_for_a_subscriber_is_notified(void)
+{
+    static const char *uri_amf = "http://127.0.0.21:7777/amf";
+    static const char *uri_smf = "http://127.0.0.22:7777/smf";
+    static const char *uri_other = "http://127.0.0.23:7777/other";
+    ogs_sbi_nf_instance_t *b;
+    struct patch_op ops[2];
+    const char *body = NULL;
+    char text[512];
+
+    ogs_local_conf()->time.subscription.validity_duration = 0;
+    forget_sent();
+
+    /* the NF has the PLMN 001/01, and a service that only the PLMN 003/03 is allowed to access (the PLMN of the NF is allowed too) */
+    b = register_json('b', OpenAPI_nf_type_NEF, ",\"plmnList\":[{\"mcc\":\"001\",\"mnc\":\"01\"}],\"nfServices\":["
+            SERVICE("s1", "nnef-eventexposure", ",\"allowedPlmns\":[{\"mcc\":\"003\",\"mnc\":\"03\"}]") "]");
+
+    /* a subscriber in the PLMN 002/02 (not allowed), one in the PLMN 003/03 (allowed), one that does not say its PLMN (the PLMN of the NRF, which is a PLMN of the NF) */
+    snprintf(text, sizeof(text), "{\"nfStatusNotificationUri\":\"%s\",\"reqNfType\":\"AMF\",\"reqPlmnList\":[{\"mcc\":\"002\",\"mnc\":\"02\"}],"
+            "\"subscrCond\":{\"nfInstanceId\":\"%s\"}}", uri_amf, id_of('b'));
+    subscribe_json(text);
+    snprintf(text, sizeof(text), "{\"nfStatusNotificationUri\":\"%s\",\"reqNfType\":\"SMF\",\"reqPlmnList\":[{\"mcc\":\"003\",\"mnc\":\"03\"}],"
+            "\"subscrCond\":{\"nfInstanceId\":\"%s\"}}", uri_smf, id_of('b'));
+    subscribe_json(text);
+    snprintf(text, sizeof(text), "{\"nfStatusNotificationUri\":\"%s\",\"reqNfType\":\"UPF\","
+            "\"subscrCond\":{\"nfInstanceId\":\"%s\"}}", uri_other, id_of('b'));
+    subscribe_json(text);
+
+    /* the NF adds the PLMN 002/02 of the subscriber: the PLMNs of the profile are allowed to its service, so the AMF starts being authorized */
+    ops[0] = (struct patch_op){ OpenAPI_patch_operation_replace, "/plmnList",
+            "[{\"mcc\":\"002\",\"mnc\":\"02\"},{\"mcc\":\"001\",\"mnc\":\"01\"}]" };
+    CHECK(send_patch(b, ops, 1) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(sent_to(uri_amf, &body) == 1);
+    CHECK(body != NULL && strstr(body, "\"event\":\"NF_PROFILE_CHANGED\"") != NULL && strstr(body, "\"conditionEvent\":\"NF_ADDED\"") != NULL);
+    CHECK(body != NULL && strstr(body, "\"nfProfile\"") != NULL && strstr(body, "\"profileChanges\"") == NULL && strstr(body, "\"allowed") == NULL);
+    /* the others were authorized (or not) before and are after: nothing for them */
+    CHECK(sent_to(uri_smf, NULL) == 0);
+    CHECK(sent_to(uri_other, NULL) == 0);
+
+    /* the PLMN of the subscriber is no longer one of the NF: the AMF stops being authorized */
+    forget_sent();
+    ops[0] = (struct patch_op){ OpenAPI_patch_operation_replace, "/plmnList", "[{\"mcc\":\"001\",\"mnc\":\"01\"}]" };
+    CHECK(send_patch(b, ops, 1) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(sent_to(uri_amf, &body) == 1);
+    CHECK(body != NULL && strstr(body, "\"event\":\"NF_PROFILE_CHANGED\"") != NULL && strstr(body, "\"conditionEvent\":\"NF_REMOVED\"") != NULL);
+    CHECK(body != NULL && (strstr(body, "\"nfProfile\"") != NULL) != (strstr(body, "\"profileChanges\"") != NULL));
+    CHECK(sent_to(uri_smf, NULL) == 0);
+    CHECK(sent_to(uri_other, NULL) == 0);
+
+    /* a change of the status is told to the subscribers that are authorized, without the conditionEvent */
+    forget_sent();
+    ops[0] = (struct patch_op){ OpenAPI_patch_operation_replace, "/nfStatus", "\"SUSPENDED\"" };
+    CHECK(send_patch(b, ops, 1) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(sent_to(uri_amf, NULL) == 0);
+    CHECK(sent_to(uri_smf, &body) == 1);
+    CHECK(body != NULL && strstr(body, "\"event\":\"NF_PROFILE_CHANGED\"") != NULL && strstr(body, "\"conditionEvent\"") == NULL);
+    CHECK(sent_to(uri_other, &body) == 1);
+    CHECK(body != NULL && strstr(body, "\"event\":\"NF_PROFILE_CHANGED\"") != NULL && strstr(body, "\"conditionEvent\"") == NULL);
+
+    forget_sent();
+    ogs_sbi_subscription_data_remove_all();
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
+ * The NF "a" sends the NRF a complete replacement of its profile (PUT): the NF type NEF, the status and the members after the status
+ * (a comma first, or empty). The NRF takes it as it does when the NF is registered.
+ */
+static int send_put(ogs_sbi_nf_instance_t *nf_instance, const char *status, const char *extra)
+{
+    ogs_sbi_message_t message;
+    char text[2048];
+    cJSON *json;
+
+    snprintf(text, sizeof(text), "{\"nfInstanceId\":\"%s\",\"nfType\":\"NEF\",\"nfStatus\":\"%s\",\"ipv4Addresses\":[\"127.0.0.5\"]%s}",
+            nf_instance->id, status, extra);
+    json = cJSON_Parse(text);
+    CHECK(json != NULL);
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_PUT;
+    message.NFProfile = json ? OpenAPI_nf_profile_parseFromJSON(json) : NULL;
+    CHECK(message.NFProfile != NULL);
+    forget_answer();
+    if (message.NFProfile) {
+        nf_instance->sm.state = (ogs_fsm_handler_t)nrf_nf_state_registered;
+        CHECK(nrf_nnrf_handle_nf_update(nf_instance, (ogs_sbi_stream_t *)&message, &message) == true);
+        OpenAPI_nf_profile_free(message.NFProfile);
+    }
+    if (json)
+        cJSON_Delete(json);
+    return answer_status;
+}
+
+/*
+ * The NRF authorizes a subscription with the NF type, the FQDN, the S-NSSAIs and the PLMNs that the subscriber gave, as for a discovery. A
+ * complete replacement of the profile (PUT) that changes the authorization attributes (allowedNfTypes, allowedNfDomains, allowedNssais)
+ * notifies, with the conditionEvent, the subscribers that start or stop being authorized, once, and no one else; one that changes the
+ * status too notifies those that were and are authorized, once.
+ *
+ * TS 29.510 V19.8.0 clause 5.2.2.6.2: “Change of authorization attributes (allowedNfTypes, allowedNfDomains, allowedNssais, allowedPlmns etc) shall trigger a "NF_PROFILE_CHANGED" notification from NRF, if the change of the NF Profile results in that the NF Instance starts or stops being authorized to be accessed by an NF having subscribed to be notified about NF profile changes.”
+ * TS 29.510 V19.8.0 clause 5.2.2.6.2: “In this case, the NRF indicates in the notification data whether the notification is due to the NF Instance to newly start or stop matching the subscription condition (i.e. based on the presence of the "conditionEvent" attribute of the NotificationData).”
+ * TS 29.510 V19.8.0 clause 5.2.2.6.2: “Otherwise change of authorization attributes shall not trigger notification.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.16: “The NRF shall use it for authorizing the request, in the same way as the "requester-nf-instance-fqdn" is used in the NF Discovery service (see Table 6.2.3.2.3.1-1).”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.16: “The NRF shall use it for authorizing the request, in the same way as the "requester-snssais" is used in the NF Discovery service (see Table 6.2.3.2.3.1-1).”
+ */
+static void test_88abee9def38_a_replacement_of_the_profile_notifies_the_subscribers_that_start_or_stop_being_authorized(void)
+{
+    static const char *uri_a = "http://127.0.0.31:7777/a";
+    static const char *uri_b = "http://127.0.0.32:7777/b";
+    static const char *uri_c = "http://127.0.0.33:7777/c";
+    static const char *uri_d = "http://127.0.0.34:7777/d";
+    ogs_sbi_nf_instance_t *a;
+    const char *body = NULL;
+    char text[512];
+
+    ogs_local_conf()->time.subscription.validity_duration = 0;
+    forget_sent();
+
+    /* only an SMF of the domain smf1 may access the NF */
+    a = register_json('a', OpenAPI_nf_type_NEF, ",\"ipv4Addresses\":[\"127.0.0.5\"],\"allowedNfTypes\":[\"SMF\"],"
+            "\"allowedNfDomains\":[\"^smf1\\\\.example\\\\.net$\"]");
+
+    /* an SMF of that domain, an AMF of another one, an SMF that gives its slice and no FQDN */
+    snprintf(text, sizeof(text), "{\"nfStatusNotificationUri\":\"%s\",\"reqNfType\":\"SMF\",\"reqNfFqdn\":\"smf1.example.net\","
+            "\"subscrCond\":{\"nfType\":\"NEF\"}}", uri_a);
+    subscribe_json(text);
+    snprintf(text, sizeof(text), "{\"nfStatusNotificationUri\":\"%s\",\"reqNfType\":\"AMF\",\"reqNfFqdn\":\"amf1.example.net\","
+            "\"subscrCond\":{\"nfType\":\"NEF\"}}", uri_b);
+    subscribe_json(text);
+    snprintf(text, sizeof(text), "{\"nfStatusNotificationUri\":\"%s\",\"reqNfType\":\"SMF\",\"reqSnssais\":[{\"sst\":1,\"sd\":\"000050\"}],"
+            "\"subscrCond\":{\"nfType\":\"NEF\"}}", uri_c);
+    subscribe_json(text);
+
+    /* an SMF whose slice is not one that the NF allows */
+    snprintf(text, sizeof(text), "{\"nfStatusNotificationUri\":\"%s\",\"reqNfType\":\"SMF\",\"reqSnssais\":[{\"sst\":1,\"sd\":\"000999\"}],"
+            "\"subscrCond\":{\"nfType\":\"NEF\"}}", uri_d);
+    subscribe_json(text);
+
+    /* the AMF and its domain are allowed: the AMF starts being authorized */
+    CHECK(send_put(a, "REGISTERED", ",\"allowedNfTypes\":[\"SMF\",\"AMF\"],"
+            "\"allowedNfDomains\":[\"^smf1\\\\.example\\\\.net$\",\"^amf1\\\\.example\\\\.net$\"]") == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(sent_to(uri_b, &body) == 1);
+    CHECK(body != NULL && strstr(body, "\"event\":\"NF_PROFILE_CHANGED\"") != NULL && strstr(body, "\"conditionEvent\":\"NF_ADDED\"") != NULL);
+    CHECK(body != NULL && strstr(body, "\"nfProfile\"") != NULL && strstr(body, "\"profileChanges\"") == NULL && strstr(body, "\"allowed") == NULL);
+    CHECK(sent_to(uri_a, NULL) == 0);
+    CHECK(sent_to(uri_c, NULL) == 0);
+
+    /* no domain is required and the slices 1/000040-000060 are allowed: the SMF that gave its slice starts being authorized; the others stay */
+    forget_sent();
+    CHECK(send_put(a, "REGISTERED", ",\"allowedNfTypes\":[\"SMF\",\"AMF\"],"
+            "\"allowedNssais\":[{\"sst\":1,\"sd\":\"000040\",\"sdRanges\":[{\"start\":\"000040\",\"end\":\"000060\"}]}]") ==
+            OGS_SBI_HTTP_STATUS_OK);
+    CHECK(sent_to(uri_c, &body) == 1);
+    CHECK(body != NULL && strstr(body, "\"conditionEvent\":\"NF_ADDED\"") != NULL);
+    CHECK(sent_to(uri_a, NULL) == 0);
+    CHECK(sent_to(uri_b, NULL) == 0);
+    CHECK(sent_to(uri_d, NULL) == 0);
+
+    /* the AMF is no longer allowed: it stops being authorized; the SMFs stay */
+    forget_sent();
+    CHECK(send_put(a, "REGISTERED", ",\"allowedNfTypes\":[\"SMF\"],"
+            "\"allowedNssais\":[{\"sst\":1,\"sd\":\"000040\",\"sdRanges\":[{\"start\":\"000040\",\"end\":\"000060\"}]}]") ==
+            OGS_SBI_HTTP_STATUS_OK);
+    CHECK(sent_to(uri_b, &body) == 1);
+    CHECK(body != NULL && strstr(body, "\"event\":\"NF_PROFILE_CHANGED\"") != NULL && strstr(body, "\"conditionEvent\":\"NF_REMOVED\"") != NULL);
+    CHECK(sent_to(uri_a, NULL) == 0);
+    CHECK(sent_to(uri_c, NULL) == 0);
+
+    /* the same profile again: nothing changed, nothing is notified */
+    forget_sent();
+    CHECK(send_put(a, "REGISTERED", ",\"allowedNfTypes\":[\"SMF\"],"
+            "\"allowedNssais\":[{\"sst\":1,\"sd\":\"000040\",\"sdRanges\":[{\"start\":\"000040\",\"end\":\"000060\"}]}]") ==
+            OGS_SBI_HTTP_STATUS_OK);
+    CHECK(num_sent == 0);
+
+    /* a change of the status that comes with the AMF being allowed again: once to each, with the conditionEvent for the AMF only */
+    forget_sent();
+    CHECK(send_put(a, "SUSPENDED", ",\"allowedNfTypes\":[\"SMF\",\"AMF\"],"
+            "\"allowedNssais\":[{\"sst\":1,\"sd\":\"000040\",\"sdRanges\":[{\"start\":\"000040\",\"end\":\"000060\"}]}]") ==
+            OGS_SBI_HTTP_STATUS_OK);
+    CHECK(num_sent == 3);
+    CHECK(sent_to(uri_b, &body) == 1);
+    CHECK(body != NULL && strstr(body, "\"conditionEvent\":\"NF_ADDED\"") != NULL);
+    CHECK(sent_to(uri_a, &body) == 1);
+    CHECK(body != NULL && strstr(body, "\"conditionEvent\"") == NULL && strstr(body, "\"nfStatus\":\"SUSPENDED\"") != NULL);
+    CHECK(sent_to(uri_c, &body) == 1);
+    CHECK(body != NULL && strstr(body, "\"conditionEvent\"") == NULL);
+
+    forget_sent();
+    ogs_sbi_subscription_data_remove_all();
+    ogs_sbi_nf_instance_remove_all();
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -1401,8 +1682,11 @@ int main(void)
     test_bcd1f5dbe768_the_snssais_of_an_nf_service_prevail_over_those_of_the_nf();
     test_88abee9def38_an_nf_that_leaves_undiscoverable_removes_its_shutdown_time_with_a_put_or_a_patch();
     test_88abee9def38_the_profile_of_a_notification_has_no_authorization_attributes();
+    test_88abee9def38_a_change_that_makes_an_nf_start_or_stop_being_authorized_for_a_subscriber_is_notified();
+    test_88abee9def38_a_replacement_of_the_profile_notifies_the_subscribers_that_start_or_stop_being_authorized();
 
     forget_answer();
+    forget_sent();
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

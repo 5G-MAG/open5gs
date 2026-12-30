@@ -5,7 +5,9 @@ nrf_discovery_rows_unit_exe = executable('nrf-discovery-rows',
     include_directories : include_directories('../../../src/nrf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
     link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
-                 '-Wl,--wrap=ogs_sbi_server_send_error'],
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client',
+                 '-Wl,--wrap=ogs_sbi_server_from_stream'],
     dependencies : libnrf_dep)
 
 test('nrf-discovery-rows', nrf_discovery_rows_unit_exe, is_parallel : false, suite: 'unit')

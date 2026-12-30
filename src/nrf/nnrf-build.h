@@ -31,6 +31,11 @@ ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify(
         ogs_sbi_subscription_data_t *subscription_data,
         OpenAPI_notification_event_type_e event,
         ogs_sbi_nf_instance_t *nf_instance);
+ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify_with_condition(
+        ogs_sbi_subscription_data_t *subscription_data,
+        OpenAPI_notification_event_type_e event,
+        OpenAPI_condition_event_type_e condition_event,
+        ogs_sbi_nf_instance_t *nf_instance);
 
 #ifdef __cplusplus
 }

@@ -24,6 +24,17 @@ ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify(
         OpenAPI_notification_event_type_e event,
         ogs_sbi_nf_instance_t *nf_instance)
 {
+    return nrf_nnrf_nfm_build_nf_status_notify_with_condition(
+            subscription_data, event,
+            OpenAPI_condition_event_type_NULL, nf_instance);
+}
+
+ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify_with_condition(
+        ogs_sbi_subscription_data_t *subscription_data,
+        OpenAPI_notification_event_type_e event,
+        OpenAPI_condition_event_type_e condition_event,
+        ogs_sbi_nf_instance_t *nf_instance)
+{
     ogs_sbi_message_t message;
     ogs_sbi_request_t *request = NULL;
 
@@ -50,6 +61,7 @@ ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify(
     }
 
     NotificationData->event = event;
+    NotificationData->condition_event = condition_event;
 
     server = ogs_sbi_server_first();
     if (!server) {

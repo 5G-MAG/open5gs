@@ -4683,6 +4683,9 @@ void ogs_sbi_subscription_data_remove(
     if (subscription_data->req_nf_instance_id)
         ogs_free(subscription_data->req_nf_instance_id);
 
+    if (subscription_data->requester)
+        ogs_sbi_discovery_option_free(subscription_data->requester);
+
     if (subscription_data->subscr_cond.nf_instance_id)
         ogs_free(subscription_data->subscr_cond.nf_instance_id);
 

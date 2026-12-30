@@ -508,6 +508,12 @@ typedef struct ogs_sbi_subscription_data_s {
     uint64_t requester_features;
     uint64_t nrf_supported_features;
 
+    /*
+     * What the subscriber says about itself (reqNfFqdn, reqSnssais, reqPerPlmnSnssais, reqPlmnList and reqNfInstanceId), as the
+     * requester of a discovery: the NRF authorizes the subscription with it. NULL for a subscription that the NF itself keeps.
+     */
+    ogs_sbi_discovery_option_t *requester;
+
     void *client;
 } ogs_sbi_subscription_data_t;
 

@@ -121,6 +121,40 @@ static int handle_allowed_nf_domain_list(OpenAPI_list_t *list, char **domain, in
     return n;
 }
 
+/*
+ * Why: the NRF authorizes a subscription for a set of NF instances like a discovery, with what the subscriber says about itself.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.16.
+ */
+void ogs_nnrf_nfm_handle_subscription_requester(
+        ogs_sbi_subscription_data_t *subscription_data, OpenAPI_subscription_data_t *SubscriptionData)
+{
+    ogs_sbi_discovery_option_t *requester = NULL;
+
+    ogs_assert(subscription_data);
+    ogs_assert(SubscriptionData);
+
+    if (subscription_data->requester) {
+        ogs_sbi_discovery_option_free(subscription_data->requester);
+        subscription_data->requester = NULL;
+    }
+
+    requester = ogs_sbi_discovery_option_new();
+    ogs_assert(requester);
+
+    if (SubscriptionData->req_nf_instance_id)
+        ogs_sbi_discovery_option_set_requester_nf_instance_id(requester, SubscriptionData->req_nf_instance_id);
+    if (SubscriptionData->req_nf_fqdn)
+        ogs_sbi_discovery_option_set_requester_nf_instance_fqdn(requester, SubscriptionData->req_nf_fqdn);
+    requester->num_of_requester_snssais = handle_ext_snssai_list(SubscriptionData->req_snssais,
+            requester->requester_snssais, requester->requester_snssais_ext, OGS_MAX_NUM_OF_SLICE, "reqSnssais");
+    requester->num_of_requester_plmn_specific_snssai_list = handle_per_plmn_snssai_list(SubscriptionData->req_per_plmn_snssais,
+            requester->requester_plmn_specific_snssai_list, OGS_MAX_NUM_OF_PLMN, "reqPerPlmnSnssais");
+    requester->num_of_requester_plmn_list = handle_allowed_plmn_list(SubscriptionData->req_plmn_list,
+            requester->requester_plmn_list, OGS_MAX_NUM_OF_PLMN, "reqPlmnList");
+
+    subscription_data->requester = requester;
+}
+
 void ogs_nnrf_nfm_handle_nf_register(
         ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_message_t *recvmsg)
 {

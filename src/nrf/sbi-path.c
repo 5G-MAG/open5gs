@@ -62,9 +62,10 @@ void nrf_sbi_close(void)
     ogs_sbi_server_stop_all();
 }
 
-bool nrf_nnrf_nfm_send_nf_status_notify(
+bool nrf_nnrf_nfm_send_nf_status_notify_with_condition(
         ogs_sbi_subscription_data_t *subscription_data,
         OpenAPI_notification_event_type_e event,
+        OpenAPI_condition_event_type_e condition_event,
         ogs_sbi_nf_instance_t *nf_instance)
 {
     bool rc;
@@ -78,8 +79,8 @@ bool nrf_nnrf_nfm_send_nf_status_notify(
         return false;
     }
 
-    request = nrf_nnrf_nfm_build_nf_status_notify(
-                subscription_data, event, nf_instance);
+    request = nrf_nnrf_nfm_build_nf_status_notify_with_condition(
+                subscription_data, event, condition_event, nf_instance);
     if (!request) {
         ogs_error("nrf_nnrf_nfm_build_nf_status_notify() failed");
         return false;
@@ -94,6 +95,73 @@ bool nrf_nnrf_nfm_send_nf_status_notify(
     return rc;
 }
 
+bool nrf_nnrf_nfm_send_nf_status_notify(
+        ogs_sbi_subscription_data_t *subscription_data,
+        OpenAPI_notification_event_type_e event,
+        ogs_sbi_nf_instance_t *nf_instance)
+{
+    return nrf_nnrf_nfm_send_nf_status_notify_with_condition(
+            subscription_data, event,
+            OpenAPI_condition_event_type_NULL, nf_instance);
+}
+
+/* the NF instance is one that the subscription is about (its condition), and not the subscriber itself */
+static bool subscription_is_about(
+        ogs_sbi_subscription_data_t *subscription_data,
+        ogs_sbi_nf_instance_t *nf_instance)
+{
+    if (subscription_data->req_nf_instance_id &&
+        strcmp(subscription_data->req_nf_instance_id, nf_instance->id) == 0)
+        return false;
+
+    /* Issue #2630 : The format of subscrCond is invalid. Must be 'oneOf'. */
+    if (subscription_data->subscr_cond.nf_type) {
+
+        if (subscription_data->subscr_cond.nf_type != nf_instance->nf_type)
+            return false;
+
+    } else if (subscription_data->subscr_cond.service_name) {
+
+        if (ogs_sbi_nf_service_find_by_name(nf_instance,
+                    subscription_data->subscr_cond.service_name) == NULL)
+            return false;
+
+    } else if (subscription_data->subscr_cond.nf_instance_id) {
+        if (strcmp(subscription_data->subscr_cond.nf_instance_id,
+                    nf_instance->id) != 0)
+            return false;
+    }
+
+    return true;
+}
+
+/*
+ * Why: a subscription for a set of NF instances generates notifications only from the NF instances whose authorization parameters
+ * allow the subscriber to access their services, checked as for a discovery with what the subscriber said about itself.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.16.
+ */
+static bool subscriber_is_authorized(
+        ogs_sbi_subscription_data_t *subscription_data,
+        ogs_sbi_nf_instance_t *nf_instance)
+{
+    ogs_sbi_nf_service_t *nf_service = NULL;
+
+    if (subscription_data->subscr_cond.service_name) {
+        nf_service = ogs_sbi_nf_service_find_by_name(nf_instance,
+                    subscription_data->subscr_cond.service_name);
+        if (nf_service == NULL)
+            return false;
+
+        return ogs_sbi_nf_service_requester_is_authorized(
+                nf_instance, nf_service, subscription_data->req_nf_type,
+                subscription_data->requester);
+    }
+
+    return ogs_sbi_nf_instance_allows_requester(
+            nf_instance, subscription_data->req_nf_type,
+            subscription_data->requester);
+}
+
 bool nrf_nnrf_nfm_send_nf_status_notify_all(
         OpenAPI_notification_event_type_e event,
         ogs_sbi_nf_instance_t *nf_instance)
@@ -106,39 +174,89 @@ bool nrf_nnrf_nfm_send_nf_status_notify_all(
     ogs_list_for_each(
             &ogs_sbi_self()->subscription_data_list, subscription_data) {
 
-        if (subscription_data->req_nf_instance_id &&
-            strcmp(subscription_data->req_nf_instance_id, nf_instance->id) == 0)
+        if (!subscription_is_about(subscription_data, nf_instance))
             continue;
 
-    /* Issue #2630 : The format of subscrCond is invalid. Must be 'oneOf'. */
-        if (subscription_data->subscr_cond.nf_type) {
-
-            if (subscription_data->subscr_cond.nf_type != nf_instance->nf_type)
-                continue;
-
-        } else if (subscription_data->subscr_cond.service_name) {
-
-            ogs_sbi_nf_service_t *nf_service =
-                ogs_sbi_nf_service_find_by_name(nf_instance,
-                    subscription_data->subscr_cond.service_name);
-            if (nf_service == NULL) continue;
-
-            if (subscription_data->req_nf_type &&
-                ogs_sbi_nf_service_is_allowed_nf_type(
-                    nf_service, subscription_data->req_nf_type) == false)
-                continue;
-        } else if (subscription_data->subscr_cond.nf_instance_id) {
-            if (strcmp(subscription_data->subscr_cond.nf_instance_id, nf_instance->id) != 0)
-                continue;
-        }
-
-        if (subscription_data->req_nf_type &&
-            ogs_sbi_nf_instance_is_allowed_nf_type(
-                nf_instance, subscription_data->req_nf_type) == false)
+        if (!subscriber_is_authorized(subscription_data, nf_instance))
             continue;
 
         rc = nrf_nnrf_nfm_send_nf_status_notify(
                 subscription_data, event, nf_instance);
+        if (rc == false) {
+            ogs_error("nrf_nnrf_nfm_send_nf_status_notify() failed");
+            return rc;
+        }
+    }
+
+    return true;
+}
+
+bool *nrf_nnrf_nfm_subscribers_authorized(
+        ogs_sbi_nf_instance_t *nf_instance, int *num)
+{
+    ogs_sbi_subscription_data_t *subscription_data = NULL;
+    bool *authorized = NULL;
+    int n = 0;
+
+    ogs_assert(nf_instance);
+    ogs_assert(num);
+
+    ogs_list_for_each(
+            &ogs_sbi_self()->subscription_data_list, subscription_data)
+        n++;
+
+    authorized = ogs_calloc(n ? n : 1, sizeof(*authorized));
+    ogs_assert(authorized);
+
+    n = 0;
+    ogs_list_for_each(
+            &ogs_sbi_self()->subscription_data_list, subscription_data)
+        authorized[n++] = subscriber_is_authorized(
+                subscription_data, nf_instance);
+
+    *num = n;
+    return authorized;
+}
+
+/*
+ * Why: a change of the profile that makes the NF instance start or stop being authorized to be accessed by a subscriber is notified to
+ * it as a change of the profile with the condition event, and a change of the authorization that leaves it as it was is not notified.
+ * Basis: 3GPP TS 29.510 V19.8.0, clauses 5.2.2.6.2 and 6.1.6.2.17.
+ */
+bool nrf_nnrf_nfm_send_nf_profile_changed(
+        ogs_sbi_nf_instance_t *nf_instance,
+        const bool *was_authorized, int num, bool profile_changed)
+{
+    bool rc, authorized;
+    ogs_sbi_subscription_data_t *subscription_data = NULL;
+    int n = 0;
+
+    ogs_assert(nf_instance);
+    ogs_assert(was_authorized);
+
+    ogs_list_for_each(
+            &ogs_sbi_self()->subscription_data_list, subscription_data) {
+        OpenAPI_condition_event_type_e condition_event =
+            OpenAPI_condition_event_type_NULL;
+        bool was = (n < num) ? was_authorized[n] : false;
+
+        n++;
+
+        if (!subscription_is_about(subscription_data, nf_instance))
+            continue;
+
+        authorized = subscriber_is_authorized(subscription_data, nf_instance);
+        if (authorized != was)
+            condition_event = authorized ?
+                OpenAPI_condition_event_type_NF_ADDED :
+                OpenAPI_condition_event_type_NF_REMOVED;
+        else if (!profile_changed || !authorized)
+            continue;
+
+        rc = nrf_nnrf_nfm_send_nf_status_notify_with_condition(
+                subscription_data,
+                OpenAPI_notification_event_type_NF_PROFILE_CHANGED,
+                condition_event, nf_instance);
         if (rc == false) {
             ogs_error("nrf_nnrf_nfm_send_nf_status_notify() failed");
             return rc;

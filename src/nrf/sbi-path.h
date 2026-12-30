@@ -34,9 +34,25 @@ bool nrf_nnrf_nfm_send_nf_status_notify(
         ogs_sbi_subscription_data_t *subscription_data,
         OpenAPI_notification_event_type_e event,
         ogs_sbi_nf_instance_t *nf_instance);
+bool nrf_nnrf_nfm_send_nf_status_notify_with_condition(
+        ogs_sbi_subscription_data_t *subscription_data,
+        OpenAPI_notification_event_type_e event,
+        OpenAPI_condition_event_type_e condition_event,
+        ogs_sbi_nf_instance_t *nf_instance);
 bool nrf_nnrf_nfm_send_nf_status_notify_all(
         OpenAPI_notification_event_type_e event,
         ogs_sbi_nf_instance_t *nf_instance);
+
+/*
+ * For each subscription, in the order of the list: is the subscriber authorized to access the NF instance now (the caller frees the
+ * array). After the NF instance has changed, nrf_nnrf_nfm_send_nf_profile_changed() notifies the subscribers that start or stop
+ * being authorized (with the condition event), and, when the status or the recovery time changed, those that were and are.
+ */
+bool *nrf_nnrf_nfm_subscribers_authorized(
+        ogs_sbi_nf_instance_t *nf_instance, int *num);
+bool nrf_nnrf_nfm_send_nf_profile_changed(
+        ogs_sbi_nf_instance_t *nf_instance,
+        const bool *was_authorized, int num, bool profile_changed);
 
 #ifdef __cplusplus
 }
