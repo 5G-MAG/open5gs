@@ -1118,6 +1118,29 @@ static void test_e71bbbc6b1be_at_t1_the_lease_is_renewed_by_a_unicast_dhcpreques
     end_all(sess);
 }
 
+static void test_e71bbbc6b1be_the_lease_of_a_renewal_runs_from_the_dhcprequest_not_from_the_dhcpack(void)
+{
+    smf_sess_t *sess = bind_lease("iptv", 60, 0, 0);
+    seen_t *r;
+    ogs_time_t acked;
+
+    /* the lease is 600 ms here: T1 is 300 ms after the DHCPREQUEST of the renewal that the DHCPACK answers */
+    seen_reset();
+    pump(one_request, 2000);
+    r = last_of(3);
+    CHECK(r != NULL);
+    if (r) {
+        pump(NULL, 200);
+        CHECK(inject(5, r->buf, 0xc0000264u) == OGS_OK);
+        acked = ogs_get_monotonic_time();
+        pump(two_requests, 2000);
+        CHECK(count_type(3) == 2);
+        /* the next DHCPREQUEST is 300 ms after the first one, so 100 ms after the DHCPACK, not 300 ms after it */
+        CHECK(seen[1].when - acked < ogs_time_from_msec(200));
+    }
+    end_all(sess);
+}
+
 static void test_e71bbbc6b1be_without_an_answer_the_lease_is_rebound_by_a_broadcast_at_t2_and_a_lost_lease_releases_the_pdu_session(void)
 {
     smf_sess_t *sess = bind_lease("bcast", 30, 0, 0);
@@ -1505,6 +1528,68 @@ static smf_sess_t *new_sess_without_dnn(void)
     return sess;
 }
 
+/* the ePCO of the UE: Configuration protocol 0, a request for the DNS server IPv4 address (000Dh) and the IPv4 link MTU (0010h) */
+static const uint8_t epco_request[] = { 0x80, 0x00, 0x0d, 0x00, 0x00, 0x10, 0x00 };
+
+static uint16_t get_mtu(const void *p)
+{
+    const uint8_t *b = p;
+
+    return (uint16_t)((b[0] << 8) | b[1]);
+}
+
+/* The PDU Session Establishment Accept that the SMF builds for the PDU session: the PDU address and the extended protocol
+ * configuration options, read back with the decoder of the NAS messages */
+static void check_accept(smf_sess_t *sess, uint32_t addr_host, uint32_t dns0_host, uint16_t mtu)
+{
+    ogs_pkbuf_t *pkbuf;
+    ogs_nas_5gs_message_t message;
+    ogs_pco_t pco;
+    int i, dns = 0, mtus = 0;
+    uint32_t a;
+
+    sess->session.ssc_mode = 1;
+    sess->s_nssai.sst = 1;
+    sess->pti = 3;
+    sess->session.ambr.uplink = sess->session.ambr.downlink = 1000000;
+    sess->nas.ue_epco.buffer = ogs_malloc(sizeof(epco_request));
+    memcpy(sess->nas.ue_epco.buffer, epco_request, sizeof(epco_request));
+    sess->nas.ue_epco.length = sizeof(epco_request);
+    CHECK(smf_qos_flow_add(sess) != NULL);
+
+    pkbuf = gsm_build_pdu_session_establishment_accept(sess);
+    CHECK(pkbuf != NULL);
+    if (!pkbuf)
+        return;
+    memset(&message, 0, sizeof(message));
+    CHECK(ogs_nas_5gsm_decode(&message, pkbuf) == OGS_OK);
+    {
+        ogs_nas_5gsm_message_t *gsm = &message.gsm;
+        ogs_nas_pdu_address_t *pa = &gsm->pdu_session_establishment_accept.pdu_address;
+
+        CHECK(gsm->h.message_type == OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_ACCEPT);
+        CHECK(pa->pdn_type == OGS_PDU_SESSION_TYPE_IPV4 && pa->addr == be32(addr_host));
+        pco.num_of_id = 0;
+        CHECK(gsm->pdu_session_establishment_accept.extended_protocol_configuration_options.length > 0);
+        CHECK(ogs_pco_parse(&pco, gsm->pdu_session_establishment_accept.extended_protocol_configuration_options.buffer,
+                    gsm->pdu_session_establishment_accept.extended_protocol_configuration_options.length) > 0);
+        for (i = 0; i < pco.num_of_id; i++) {
+            if (pco.ids[i].id == OGS_PCO_ID_DNS_SERVER_IPV4_ADDRESS_REQUEST) {
+                memcpy(&a, pco.ids[i].data, 4);
+                if (dns == 0)
+                    CHECK(a == be32(dns0_host));
+                dns++;
+            } else if (pco.ids[i].id == OGS_PCO_ID_IPV4_LINK_MTU_REQUEST) {
+                CHECK(pco.ids[i].len == 2 && get_mtu(pco.ids[i].data) == mtu);
+                mtus++;
+            }
+        }
+        CHECK(dns >= 1);
+        CHECK(mtus == (mtu ? 1 : 0));
+    }
+    ogs_pkbuf_free(pkbuf);
+}
+
 static bool one_discover_call(void)
 {
     return discover_calls >= 1 || error_calls >= 1;
@@ -1561,6 +1646,9 @@ static void test_e71bbbc6b1be_the_pdu_session_establishment_waits_for_the_addres
         CHECK(sess->paa.session_type == OGS_PDU_SESSION_TYPE_IPV4);
     }
     CHECK(sess->dhcp4 != NULL);
+
+    /* the PDU Session Establishment Accept has the address and the DNS server and the MTU of the DHCPACK for the UE */
+    check_accept(sess, 0xc0000264u, 0xc0000235u, 1400);
 
     /* the PDU session ends: the address goes back to the server */
     seen_reset();
@@ -1653,8 +1741,6 @@ static void test_e71bbbc6b1be_when_the_request_of_the_amf_is_gone_the_lease_is_g
     smf_dhcp4_set_ops(NULL);
 }
 
-/* the ePCO of the UE: Configuration protocol 0, a request for the DNS server IPv4 address (000Dh) and the IPv4 link MTU (0010h) */
-static const uint8_t epco_request[] = { 0x80, 0x00, 0x0d, 0x00, 0x00, 0x10, 0x00 };
 
 static void test_e71bbbc6b1be_the_dns_servers_and_the_mtu_of_the_dhcpv4_server_go_to_the_ue(void)
 {
@@ -1730,6 +1816,7 @@ int main(int argc, const char *argv[])
     test_e71bbbc6b1be_a_dhcpnak_to_the_dhcprequest_restarts_with_a_new_dhcpdiscover();
     test_e71bbbc6b1be_the_end_of_the_session_stops_an_acquisition_in_progress();
     test_e71bbbc6b1be_at_t1_the_lease_is_renewed_by_a_unicast_dhcprequest_and_the_dhcpack_restarts_the_timers();
+    test_e71bbbc6b1be_the_lease_of_a_renewal_runs_from_the_dhcprequest_not_from_the_dhcpack();
     test_e71bbbc6b1be_without_an_answer_the_lease_is_rebound_by_a_broadcast_at_t2_and_a_lost_lease_releases_the_pdu_session();
     test_e71bbbc6b1be_the_rebinding_request_goes_to_every_configured_server();
     test_e71bbbc6b1be_the_dhcprequest_of_the_renewal_is_retransmitted_after_half_the_remaining_time();
