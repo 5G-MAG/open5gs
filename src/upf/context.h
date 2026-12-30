@@ -312,6 +312,9 @@ void upf_sess_urr_acc_fill_usage_report(upf_sess_t *sess, const ogs_pfcp_urr_t *
                                         ogs_pfcp_user_plane_report_t *report, unsigned int idx);
 void upf_sess_urr_acc_snapshot(upf_sess_t *sess, ogs_pfcp_urr_t *urr);
 void upf_sess_urr_acc_timers_setup(upf_sess_t *sess, ogs_pfcp_urr_t *urr);
+/* The timers of a URR, or of all of them, have the URR: they end before it goes back to its pool */
+void upf_sess_urr_acc_timers_stop(upf_sess_t *sess, ogs_pfcp_urr_id_t id);
+void upf_sess_urr_acc_remove_all(upf_sess_t *sess);
 
 upf_mbs_sess_t *upf_mbs_sess_find_by_smf_n4mb_f_seid(ogs_pfcp_f_seid_t *f_seid);
 bool upf_mbs_sess_set_smf_n4mb_f_seid(upf_mbs_sess_t *mbs_sess, ogs_pfcp_f_seid_t *f_seid);

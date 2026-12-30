@@ -697,6 +697,14 @@ upf_nf_instance_unit_exe = executable('upf-nf-instance',
 
 test('upf-nf-instance', upf_nf_instance_unit_exe, is_parallel : false, suite: 'unit')
 
+upf_urr_timers_unit_exe = executable('upf-urr-timers',
+    sources : files('upf-urr-timers-test.c'),
+    include_directories : include_directories('../../src/upf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libupf_dep)
+
+test('upf-urr-timers', upf_urr_timers_unit_exe, is_parallel : false, suite: 'unit')
+
 nrf_discovery_selection_unit_exe = executable('nrf-discovery-selection',
     sources : files('nrf-discovery-selection-test.c'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],

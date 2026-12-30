@@ -42,8 +42,6 @@ static OGS_POOL(upf_mbs_sess_pool, upf_mbs_sess_t);
 
 static int context_initialized = 0;
 
-static void upf_sess_urr_acc_remove_all(upf_sess_t *sess);
-
 static void upf_mbs_sess_remove_all(void);
 static unsigned long long _ull_from_string(const char *str, unsigned long long min_value, unsigned long long max_value,
                                            char **error_string);
@@ -1638,23 +1636,35 @@ void upf_sess_urr_acc_timers_setup(upf_sess_t *sess, ogs_pfcp_urr_t *urr)
         upf_sess_urr_acc_time_threshold_setup(sess, urr);
 }
 
-static void upf_sess_urr_acc_remove_all(upf_sess_t *sess)
+void upf_sess_urr_acc_timers_stop(upf_sess_t *sess, ogs_pfcp_urr_id_t id)
+{
+    upf_sess_urr_acc_t *urr_acc = NULL;
+
+    ogs_assert(sess);
+    if (id < 1 || id > OGS_ARRAY_SIZE(sess->urr_acc))
+        return;
+    urr_acc = &sess->urr_acc[id-1];
+
+    if (urr_acc->t_time_threshold) {
+        ogs_timer_delete(urr_acc->t_time_threshold);
+        urr_acc->t_time_threshold = NULL;
+    }
+    if (urr_acc->t_validity_time) {
+        ogs_timer_delete(urr_acc->t_validity_time);
+        urr_acc->t_validity_time = NULL;
+    }
+    if (urr_acc->t_time_quota) {
+        ogs_timer_delete(urr_acc->t_time_quota);
+        urr_acc->t_time_quota = NULL;
+    }
+}
+
+void upf_sess_urr_acc_remove_all(upf_sess_t *sess)
 {
     unsigned int i;
-    for (i = 0; i < OGS_ARRAY_SIZE(sess->urr_acc); i++) {
-        if (sess->urr_acc[i].t_time_threshold) {
-            ogs_timer_delete(sess->urr_acc[i].t_time_threshold);
-            sess->urr_acc[i].t_time_threshold = NULL;
-        }
-        if (sess->urr_acc[i].t_validity_time) {
-            ogs_timer_delete(sess->urr_acc[i].t_validity_time);
-            sess->urr_acc[i].t_validity_time = NULL;
-        }
-        if (sess->urr_acc[i].t_time_quota) {
-            ogs_timer_delete(sess->urr_acc[i].t_time_quota);
-            sess->urr_acc[i].t_time_quota = NULL;
-        }
-    }
+
+    for (i = 1; i <= OGS_ARRAY_SIZE(sess->urr_acc); i++)
+        upf_sess_urr_acc_timers_stop(sess, i);
 }
 
 static upf_mbs_sess_t *upf_mbs_sess_add(ogs_pfcp_f_seid_t *cp_f_seid)

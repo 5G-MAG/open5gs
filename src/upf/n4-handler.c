@@ -284,6 +284,7 @@ void upf_n4_handle_session_establishment_request(
 cleanup:
     upf_metrics_inst_by_cause_add(cause_value,
             UPF_METR_CTR_SM_N4SESSIONESTABFAIL, 1);
+    upf_sess_urr_acc_remove_all(sess);
     ogs_pfcp_sess_clear(&sess->pfcp);
     ogs_pfcp_send_error_message(xact, sess ? sess->smf_n4_f_seid.seid : 0,
             OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE,
@@ -412,6 +413,8 @@ void upf_n4_handle_session_modification_request(
         goto cleanup;
 
     for (i = 0; i < OGS_MAX_NUM_OF_URR; i++) {
+        if (req->remove_urr[i].presence && req->remove_urr[i].urr_id.presence)
+            upf_sess_urr_acc_timers_stop(sess, req->remove_urr[i].urr_id.u32);
         if (ogs_pfcp_handle_remove_urr(&sess->pfcp, &req->remove_urr[i],
                 &cause_value, &offending_ie_value) == false)
             break;
@@ -567,6 +570,7 @@ void upf_n4_handle_session_modification_request(
     return;
 
 cleanup:
+    upf_sess_urr_acc_remove_all(sess);
     ogs_pfcp_sess_clear(&sess->pfcp);
     ogs_pfcp_send_error_message(xact, sess ? sess->smf_n4_f_seid.seid : 0,
             OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE,
