@@ -1670,9 +1670,12 @@ void amf_evts_transferred_list_free(OpenAPI_list_t *list)
 }
 
 /*
- * The events that still have something to report of this UE, or NULL.
- * [Implementation-defined] Jaime (UPV): each has the reports it has left as its maxReports, and the options the largest of
- * them, as theirs has precedence for an AMF that only reads that one.
+ * The maxReports of each event and that of the options:
+ * TS 29.518 V19.8.0 table 6.2.6.2.3-1: “the remaining number of reports for the event subscription for this specific UE, in the case of a group event subscription. If the group subscription has not expired and all reports have been sent already for this event, the remaining number of reports shall be set to "0".”
+ * TS 29.518 V19.8.0 table 6.2.6.2.6-1: “the maximum number of reports for each event of the AMF event subscription for each individual member of the group, in the case of a group event subscription.”
+ * [Implementation-defined] Jaime (UPV): the clause 5.2.2.2.1.1 gives the maxReports of the options as an example of what is of the UE, and
+ * the tables, which are followed, do not. The subscription of one UE only has the events that still have something to report of it, NULL if there are none,
+ * and its options have the largest number of them.
  */
 static OpenAPI_ext_amf_event_subscription_t *transferred_subscription(evts_subscription_t *sub, amf_ue_t *amf_ue)
 {
@@ -1681,6 +1684,7 @@ static OpenAPI_ext_amf_event_subscription_t *transferred_subscription(evts_subsc
     OpenAPI_lnode_t *node = view->event_list->first;
     evts_event_t *event = NULL;
     cJSON *json = NULL;
+    bool is_of_group = !target_is_one_ue(sub);
     int largest = 0;
 
     ogs_list_for_each(&sub->event_list, event) {
@@ -1688,9 +1692,18 @@ static OpenAPI_ext_amf_event_subscription_t *transferred_subscription(evts_subsc
         OpenAPI_amf_event_t *info = node->data;
         evts_ue_t *ue = event_ue(sub, event, amf_ue, true);
 
+        if (is_of_group && view->options && !view->options->is_max_reports && info->is_max_reports) {
+            view->options->is_max_reports = true;
+            view->options->max_reports = info->max_reports;
+        }
         if (ue->remaining == 0 || !ue->selected || ue->transferred) {
-            OpenAPI_list_remove(view->event_list, node);
-            OpenAPI_amf_event_free(info);
+            if (is_of_group) {
+                info->is_max_reports = true;
+                info->max_reports = 0;
+            } else {
+                OpenAPI_list_remove(view->event_list, node);
+                OpenAPI_amf_event_free(info);
+            }
         } else {
             info->is_max_reports = ue->remaining > 0 && sub->trigger != OpenAPI_amf_event_trigger_ONE_TIME;
             info->max_reports = info->is_max_reports ? ue->remaining : 0;
@@ -1698,7 +1711,7 @@ static OpenAPI_ext_amf_event_subscription_t *transferred_subscription(evts_subsc
         }
         node = next;
     }
-    if (view->options && view->options->is_max_reports && largest > 0)
+    if (view->options && view->options->is_max_reports && !is_of_group && largest > 0)
         view->options->max_reports = largest;
 
     /* the one type has all the attributes of the other */
@@ -1802,6 +1815,9 @@ static void take_over(amf_ue_t *amf_ue, OpenAPI_ext_amf_event_subscription_t *tr
         ue->selected = true;        /* the old AMF has not transferred the others */
         ue->last_known = true;
         ue->remaining = remaining_reports(sub, event->info, info->options);
+        /* the other members of the group have the reports of the options */
+        if (info->group_id)
+            event->info->is_max_reports = false;
     }
     notify_subscription_id(sub, amf_ue);
     timer_update(sub);
@@ -1864,7 +1880,7 @@ static int remaining_reports(
     int remaining = info->is_max_reports ? info->max_reports : -1;
 
     if (sub->trigger == OpenAPI_amf_event_trigger_ONE_TIME)
-        return 1;
+        return remaining ? 1 : 0;
     if (options && options->is_max_reports && (remaining < 0 || options->max_reports < remaining))
         remaining = options->max_reports;
 

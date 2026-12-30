@@ -1327,6 +1327,74 @@ static void test_subscription_of_a_group_goes_to_the_new_amf(amf_gnb_t *gnb)
     remove_ue(second);
 }
 
+/* The report of this type in the last notification, NULL if there is none */
+static cJSON *report_of(const char *type)
+{
+    int i;
+
+    for (i = 0; i < num_of_reports(notified); i++)
+        if (is(report(notified, i), "type", type))
+            return report(notified, i);
+    return NULL;
+}
+
+/* TS 29.518 V19.8.0 table 6.2.6.2.3-1: “If the group subscription has not expired and all reports have been sent already for this event, the remaining number of reports shall be set to "0".” */
+static void test_group_goes_to_the_new_amf_with_an_event_that_a_ue_has_ended(amf_gnb_t *gnb)
+{
+#define BY_CELL ",\"locationFilterList\":[\"CELL_ID\"]"
+    static const char *const options[] = {
+        "\"options\":{\"trigger\":\"CONTINUOUS\",\"maxReports\":2,\"expiry\":\"2099-01-01T00:00:00Z\"}",
+        "\"options\":{\"trigger\":\"CONTINUOUS\",\"expiry\":\"2099-01-01T00:00:00Z\"}",
+    };
+    static const char *const events[] = {
+        PRESENCE(TAC_1, NOW) "," LOCATION(BY_CELL),
+        PRESENCE(TAC_1, NOW "\"maxReports\":2,") "," LOCATION(BY_CELL ",\"maxReports\":2"),
+    };
+    amf_ue_t *first, *second, *third;
+    char *context_1 = NULL, *context_2 = NULL;
+    const char *uri = NULL;
+    int i;
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(options); i++) {
+        first = add_ue(gnb, 1, SUPI_1, 1, 0x100);
+        second = add_ue(gnb, 2, SUPI_2, 1, 0x100);
+        first->internal_group_id[first->num_of_internal_group_id++] = ogs_strdup(GROUP);
+        second->internal_group_id[second->num_of_internal_group_id++] = ogs_strdup(GROUP);
+        CHECK(subscribe("\"groupId\":\"" GROUP "\"", events[i], options[i]) == OGS_SBI_HTTP_STATUS_CREATED);
+        CHECK(num_of_reports(answer) == 2);
+        first->nr_tai.tac.v = 2;
+        amf_evts_ue_changed(first);
+        CHECK(remaining(report_of("PRESENCE_IN_AOI_REPORT")) == 0 && !report_of("LOCATION_REPORT"));
+        context_1 = leave(first);
+        context_2 = leave(second);
+        remove_ue(first);
+        remove_ue(second);
+        CHECK(unsubscribe() == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+
+        /* the first one brings the subscription, without any report of its presence */
+        first = arrive(gnb, 3, context_1, 1, GROUP);
+        CHECK(is(report(notified, 0), "supi", SUPI_1) && !report_of("PRESENCE_IN_AOI_REPORT"));
+        CHECK(remaining(report_of("LOCATION_REPORT")) == 0);
+        /* the others have both events, with the reports of each one */
+        second = arrive(gnb, 4, context_2, 1, GROUP);
+        CHECK(is(report(notified, 0), "supi", SUPI_2));
+        CHECK(remaining(report_of("PRESENCE_IN_AOI_REPORT")) == 0 && remaining(report_of("LOCATION_REPORT")) == 0);
+        third = add_ue(gnb, 5, "imsi-999700000000003", 1, 0x100);
+        third->internal_group_id[third->num_of_internal_group_id++] = ogs_strdup(GROUP);
+        amf_evts_ue_changed(third);
+        CHECK(is(report(notified, 0), "supi", "imsi-999700000000003"));
+        CHECK(remaining(report_of("PRESENCE_IN_AOI_REPORT")) == 1 && remaining(report_of("LOCATION_REPORT")) == 1);
+
+        uri = cJSON_GetStringValue(cJSON_GetObjectItem(report(changed, 0), "subscriptionId"));
+        if (uri)
+            ogs_cpystrn(subscription_id, strrchr(uri, '/') + 1, sizeof(subscription_id));
+        CHECK(unsubscribe() == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        remove_ue(first);
+        remove_ue(second);
+        remove_ue(third);
+    }
+}
+
 int main(void)
 {
     amf_gnb_t *gnb = NULL;
@@ -1351,6 +1419,7 @@ int main(void)
     test_subscription_of_a_ue_goes_to_the_new_amf(gnb);
     test_old_amf_goes_on_without_the_transfer(gnb);
     test_subscription_of_a_group_goes_to_the_new_amf(gnb);
+    test_group_goes_to_the_new_amf_with_an_event_that_a_ue_has_ended(gnb);
     test_transferred_context_has_the_drx_and_the_groups(gnb);
     test_transferred_context_has_the_mbsr_operation(gnb);
 
