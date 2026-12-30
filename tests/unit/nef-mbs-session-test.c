@@ -22,6 +22,8 @@
 #include "bounded.h"
 #include "nef-fixture.h"
 
+#include <math.h>
+
 #define SESSIONS "/3gpp-mbs-session/v1/mbs-sessions"
 #define SUBSCRIPTIONS SESSIONS "/subscriptions"
 #define NORTHBOUND "http://127.0.0.122:7777"
@@ -226,6 +228,80 @@ static void test_requests_with_errors(void)
         CHECK(has(response_of(s), "/invalidParams/0/param", cases[i].param));
     }
     CHECK(!next_request());
+}
+
+/* The answer to the AF when the MB-SMF keeps only the tracking area of the TAC */
+static const sent_t *created_in_part(const char *external, const char *tac)
+{
+    char *path = NULL;
+    ogs_pool_id_t s;
+
+    s = create(fmt("'tmgiAllocReq':true,'serviceType':'BROADCAST','extMbsServiceArea':{%s}", external), ",'suppFeat':'2'");
+    answer_from(next_request(), SMF_A, 201, fmt("{'mbsSession':{'serviceType':'BROADCAST','tmgi':" TMGI("0000c1") ","
+            "'redMbsServArea':{'taiList':[" TAI("%s") "]}}}", tac), SMF_SESSION);
+    path = path_of(s);
+    delete_session(path);
+    return response_of(s);
+}
+
+/* The metres from 39.48, -0.34 */
+static void metres_from_place(const cJSON *point, double *east, double *north)
+{
+    *north = (cJSON_GetObjectItem(point, "lat")->valuedouble - 39.48) * 111319.5;
+    *east = (cJSON_GetObjectItem(point, "lon")->valuedouble + 0.34) * 111319.5 * cos(39.48 * M_PI / 180);
+}
+
+/* TS 29.571 V19.8.0 clause 5.9.4.6: “When present, it shall contain the reduced MBS Service Area in which the MBS session has been created, which shall either be geographical area information or civic address information.” */
+static void test_reduced_place_is_in_that_of_the_af(void)
+{
+#define CIRCLE(radius) "{'shape':'POINT_UNCERTAINTY_CIRCLE','point':{'lat':39.48,'lon':-0.34},'uncertainty':" radius "}"
+    static const struct {
+        const char *external, *tac, *reduced;
+    } same[] = {
+        /* the smaller of both */
+        { "'geographicAreaList':[" CIRCLE("100") "]", "000003", "{'geographicAreaList':[" CIRCLE("100") "]}" },
+        { "'geographicAreaList':[" CIRCLE("20000") "]", "000003", "{'geographicAreaList':[" CIRCLE("5000") "]}" },
+        { "'civicAddressList':[{'A6':'Colon','HNO':'1'}]", "000002",
+            "{'civicAddressList':[{'country':'ES','A3':'Valencia','A6':'Colon','HNO':'1'}]}" },
+    };
+    /* the bounds in metres of what is asked for */
+    static const struct {
+        const char *shape;
+        double west, east, south, north, inner, outer;
+    } cut[] = {
+        { "'shape':'POLYGON','pointList':[{'lat':39.47,'lon':-0.44},{'lat':39.47,'lon':-0.34},{'lat':39.49,'lon':-0.34},"
+            "{'lat':39.49,'lon':-0.44}]", -5000, 0, -1114, 1114, 0, 5000 },
+        /* one that is not convex */
+        { "'shape':'POLYGON','pointList':[{'lat':39.47,'lon':-0.44},{'lat':39.48,'lon':-0.34},{'lat':39.49,'lon':-0.44},"
+            "{'lat':39.48,'lon':-0.36}]", -5000, 0, -1114, 1114, 0, 5000 },
+        { "'shape':'POINT_UNCERTAINTY_ELLIPSE','point':{'lat':39.48,'lon':-0.34},'uncertaintyEllipse':{'semiMajor':9000,"
+            "'semiMinor':1000,'orientationMajor':90},'confidence':90", -5000, 5000, -1000, 1000, 0, 5000 },
+        { "'shape':'ELLIPSOID_ARC','point':{'lat':39.48,'lon':-0.34},'innerRadius':3000,'uncertaintyRadius':6000,"
+            "'offsetAngle':0,'includedAngle':90,'confidence':90", 0, 5000, 0, 5000, 3000, 5000 },
+        { "'shape':'POINT_UNCERTAINTY_CIRCLE','point':{'lat':39.48,'lon':-0.29},'uncertainty':1000",
+            3290, 5000, -1000, 1000, 0, 5000 },
+    };
+    const cJSON *list = NULL, *point = NULL;
+    const sent_t *created = NULL;
+    double east, north;
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(same); i++)
+        CHECK(has(created_in_part(same[i].external, same[i].tac), "/mbsSession/extRedMbsServArea", same[i].reduced));
+    for (i = 0; i < OGS_ARRAY_SIZE(cut); i++) {
+        created = created_in_part(fmt("'geographicAreaList':[{%s}]", cut[i].shape), "000003");
+        CHECK(has(created, "/mbsSession/extRedMbsServArea/geographicAreaList/0/shape", "'POLYGON'"));
+        list = cJSON_GetArrayItem(cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(created ? created->json : NULL,
+                            "mbsSession"), "extRedMbsServArea"), "geographicAreaList"), 0);
+        list = cJSON_GetObjectItem(list, "pointList");
+        CHECK(cJSON_GetArraySize(list) >= 3 && cJSON_GetArraySize(list) <= 15);
+        cJSON_ArrayForEach(point, list) {
+            metres_from_place(point, &east, &north);
+            CHECK(east >= cut[i].west - 1 && east <= cut[i].east + 1);
+            CHECK(north >= cut[i].south - 1 && north <= cut[i].north + 1);
+            CHECK(hypot(east, north) >= cut[i].inner - 1 && hypot(east, north) <= cut[i].outer + 1);
+        }
+    }
 }
 
 static void test_place(void)
@@ -1050,6 +1126,7 @@ int main(void)
     test_creation_that_the_mb_smf_refuses();
     test_requests_with_errors();
     test_place();
+    test_reduced_place_is_in_that_of_the_af();
     test_mb_smf_with_the_features_of_the_session();
     test_intended_service_area();
     test_update();

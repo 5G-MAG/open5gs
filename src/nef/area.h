@@ -38,7 +38,7 @@ cJSON *nef_area_list_from_conf(const cJSON *conf);
 cJSON *nef_area_from_external(const cJSON *external);
 /* The same for a broadcast session, with the NR NTN Intended Service Areas */
 cJSON *nef_area_for_broadcast(const cJSON *external);
-/* The places of the operator that are in both areas, NULL if there is none */
+/* What the places of the AF have in the area, never out of them, NULL if it is nothing */
 cJSON *nef_area_to_external(const cJSON *external, const cJSON *area);
 
 /* The places that the operator relates to no tracking area, NULL if there is none */
