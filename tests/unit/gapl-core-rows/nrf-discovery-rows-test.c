@@ -14,6 +14,8 @@
  */
 
 #include <unistd.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 
 #include "ogs-core.h"
 #include "ogs-app.h"
@@ -1373,6 +1375,93 @@ static void test_88abee9def38_an_nf_that_leaves_undiscoverable_removes_its_shutd
 }
 
 /*
+ * The test (a function that returns true when it passes) ends in a child process that has 20 seconds of CPU and 2 GB, and takes less than
+ * 256 MB: a pattern of an NF that takes all the memory when it is compiled makes it end by the limits, and the test fails.
+ */
+static int base_failures;
+
+static bool is_bounded(bool (*test)(void))
+{
+    static const struct rlimit memory = { 2UL << 30, 2UL << 30 }, cpu = { 20, 20 }, core = { 0, 0 };
+    struct rusage usage;
+    int status = 0;
+    pid_t child;
+
+    fflush(NULL);
+    base_failures = failures;
+    child = fork();
+    if (!child) {
+        long before;
+
+        getrusage(RUSAGE_SELF, &usage);
+        before = usage.ru_maxrss;
+        setrlimit(RLIMIT_AS, &memory);
+        setrlimit(RLIMIT_CPU, &cpu);
+        setrlimit(RLIMIT_CORE, &core);
+        test();
+        getrusage(RUSAGE_SELF, &usage);
+        _exit(failures == base_failures && usage.ru_maxrss - before < 256 * 1024 ? 0 : 1);
+    }
+    return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status);
+}
+
+static bool large_patterns_match_nothing(void)
+{
+    static const char *const patterns[] = {
+        "(((.{0,100}){100}){100}){100}", "((((((((((((((((((((((((.+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+",
+        "(.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?){4000}", ".{0,900}(.{0,900}(.{0,900}))", "(.)\\1?"
+    };
+    int i;
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(patterns); i++)
+        CHECK(!ogs_sbi_pattern_matches(patterns[i], "amf1.example.net", false));
+    return failures == base_failures;
+}
+
+/* a pattern of the allowedNfDomains of a profile that takes all the memory is not compiled, in the discovery */
+static bool discovery_with_a_large_pattern(void)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+
+    CHECK_STR("e", discover_with(OpenAPI_nf_type_NEF, option, "requester-nf-instance-fqdn", "amf1.example.net"));
+    ogs_sbi_discovery_option_free(option);
+    return failures == base_failures;
+}
+
+/*
+ * The patterns of an NF (the regular expressions of allowedNfDomains) are of another NF: the NRF does not compile one that takes all
+ * its memory, and the NF that has it is not returned to the requester that its other patterns do not allow either.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “Pattern (regular expression according to the ECMA-262 dialect [8]) representing the NF domain names within the PLMN of the NRF allowed to access the NF instance.”
+ */
+static void test_a3c01de5eb_the_nrf_does_not_compile_a_large_pattern_of_an_nf(void)
+{
+    ogs_sbi_discovery_option_t *option;
+
+    CHECK(ogs_sbi_pattern_matches("54E[0-9]", "54E0", true) && ogs_sbi_pattern_matches("54E[0-9]", "54E0FF", false));
+    CHECK(!ogs_sbi_pattern_matches("54E[0-9]", "54E0FF", true) && !ogs_sbi_pattern_matches("E0FF", "54E0FF", true));
+    CHECK(ogs_sbi_pattern_matches("^([0-9]{2}){1,2}([[:alpha:]]|[]({]){2,}$", "5400FF", true));
+    CHECK(ogs_sbi_pattern_matches("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$",
+                "smf.5gc.mnc070.mcc999.3gppnetwork.org", true));
+    CHECK(!ogs_sbi_pattern_matches("(", "(", false) && !ogs_sbi_pattern_matches(")", ")", false) && !ogs_sbi_pattern_matches("[", "[", false));
+    CHECK(!ogs_sbi_pattern_matches("a{", "a{", false) && !ogs_sbi_pattern_matches("a{x}", "a{x}", false));
+    CHECK(is_bounded(large_patterns_match_nothing));
+
+    register_json('a', OpenAPI_nf_type_NEF, ",\"allowedNfDomains\":[\"((((((((((((((((((((((((.+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+)+\"]");
+    new_nf('e', OpenAPI_nf_type_NEF);
+    CHECK(is_bounded(discovery_with_a_large_pattern));
+    ogs_sbi_nf_instance_remove_all();
+
+    /* the patterns that are small are still compiled, and the case of the domain name does not matter */
+    register_json('a', OpenAPI_nf_type_NEF, ",\"allowedNfDomains\":[\"^AMF1\\\\.example\\\\.net$\"]");
+    new_nf('e', OpenAPI_nf_type_NEF);
+    option = ogs_sbi_discovery_option_new();
+    CHECK_STR("ae", discover_with(OpenAPI_nf_type_NEF, option, "requester-nf-instance-fqdn", "amf1.example.net"));
+    ogs_sbi_discovery_option_free(option);
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
  * The notification of a registration or of a change of the profile does not carry the authorization attributes (the allowedXXX attributes
  * of the NF profile and of its NF services) of the profile it monitors; the NRF has them, and the profile that it returns to a discovery
  * has none either.
@@ -2567,6 +2656,7 @@ int main(void)
     test_bcd1f5dbe768_the_sd_ranges_and_the_wildcard_sd_serve_the_per_plmn_list_of_the_query();
     test_bcd1f5dbe768_the_sd_ranges_and_the_wildcard_sd_serve_the_slices_of_the_requester();
     test_88abee9def38_an_nf_service_has_its_own_allowed_attributes_that_prevail_over_the_profile();
+    test_a3c01de5eb_the_nrf_does_not_compile_a_large_pattern_of_an_nf();
     test_bcd1f5dbe768_the_snssais_of_an_nf_service_prevail_over_those_of_the_nf();
     test_88abee9def38_an_nf_that_leaves_undiscoverable_removes_its_shutdown_time_with_a_put_or_a_patch();
     test_88abee9def38_the_profile_of_a_notification_has_no_authorization_attributes();

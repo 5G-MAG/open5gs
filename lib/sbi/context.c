@@ -4237,8 +4237,9 @@ static bool nf_domain_pattern_is_found(const char *pattern, const char *fqdn)
     regex_t re;
     bool found;
 
-    if (regcomp(&re, pattern, REG_EXTENDED | REG_NOSUB | REG_ICASE) != 0) {
-        ogs_error("allowedNfDomains [%s] is not a regular expression", pattern);
+    if (!ogs_sbi_pattern_is_cheap(pattern) ||
+            regcomp(&re, pattern, REG_EXTENDED | REG_NOSUB | REG_ICASE) != 0) {
+        ogs_error("allowedNfDomains [%.256s] is not a regular expression, or is too large", pattern);
         return false;
     }
     found = regexec(&re, fqdn, 0, NULL, 0) == 0;
