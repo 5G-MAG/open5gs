@@ -217,7 +217,7 @@ def t_8212484682fe_N19mb_one_tunnel_for_all_the_pfcp_sessions_of_an_mbs_session(
 
 # TS 29.244 V19.6.0 clause 5.34.3.1: “for a given multicast MBS session and MBS Service Area for a location dependent MBS service, only a single copy of MBS Session data is delivered from the MB-UPF to the UPF.”
 @test
-def t_d621ff9520d4_044238258876_186db8aca6dc_N19mb_other_mbs_sessions_and_service_areas_have_their_own_tunnel():
+def t_d621ff9520d4_044238258876_186db8aca6dc_bb591a9d0b3f_N19mb_other_mbs_sessions_and_service_areas_have_their_own_tunnel():
     a, b = mbs(3), mbs(4)
     r = H.U.establish(smf_request(0xa021, dl_pdr(1, a), dl_pdr(2, b), dl_pdr(3, a, area=7), dl_pdr(4, a, area=8),
                                   fwd_far(1, '127.0.0.41', 0x1111), fwd_far(2, '127.0.0.41', 0x1112),
@@ -240,7 +240,7 @@ def t_d621ff9520d4_044238258876_186db8aca6dc_N19mb_other_mbs_sessions_and_servic
 # TS 29.244 V19.6.0 clause 5.34.3.2: “The UPF shall forward the MBS DL QFI Sequence Number in the PDU Session Container (see TS 38.415 [34]) of MBS data packets received from the MB-UPF unmodified.”
 # TS 29.244 V19.6.0 clause 5.34.3.2: “the SMF may instruct the UPF to modify the QFI of downlink packets of the multicast QoS flow (received from the MB-UPF) to the QFI assigned by the SMF for the Associated (unicast) QoS flow”
 @test
-def t_05ff793c3650_1a50608a5ece_c1b72e761385_6b70ab973a76_0728fe00f902_N19mb_data_is_replicated_to_all_associated_pfcp_sessions():
+def t_05ff793c3650_1a50608a5ece_c1b72e761385_6b70ab973a76_0728fe00f902_808b5a6c3680_e45e7c944835_a8ad21a9a6a5_N19mb_data_is_replicated_to_all_associated_pfcp_sessions():
     m, other = mbs(5), mbs(6)
     p1, p2, p3 = peers('127.0.0.41', '127.0.0.42', '127.0.0.43')
     try:
@@ -359,7 +359,7 @@ def t_N19mb_the_pdu_session_container_is_deleted_when_the_outer_header_removal_s
 # TS 29.244 V19.6.0 clause 5.34.3.2: “or with a new Forwarding Action Rule with the Apply Action set to "Drop" if the SMF wishes to maintain the MBS data reception over N19mb but suspends the delivery of the data to the UE's PDU session”
 # TS 29.244 V19.6.0 clause 5.34.3.2: “associating the DL PDR(s) of the MBS QoS flows with the FAR provisioned with the N3 DL F-TEID to forward packets”
 @test
-def t_N19mb_drop_keeps_the_reception_and_stops_the_delivery():
+def t_438802d3e9fc_N19mb_drop_keeps_the_reception_and_stops_the_delivery():
     m = mbs(7)
     p1, = peers('127.0.0.41')
     try:
@@ -572,7 +572,7 @@ def send_to_group(group, c_teid, qfi=5, sn=None, source='127.0.0.1'):
 # TS 29.244 V19.6.0 clause 5.34.3.2: “an indication "JMTI"(Joined N19mb Multicast Tree Indication) in the MBSN4Resp-Flags IE indicating if the UPF has joined the multicast tree from MB-UPF, if the Multicast Transport Information was included in the request message.”
 # TS 29.244 V19.6.0 clause 5.34.3.2: “from the low layer Multicast transport address (where the packets shall be identified by the low layer Multicast transport address) when multicast transport is used”
 @test
-def t_0791f538ab9b_1a50608a5ece_N19mb_multicast_group_is_joined_and_the_data_replicated():
+def t_0791f538ab9b_1a50608a5ece_808b5a6c3680_e45e7c944835_N19mb_multicast_group_is_joined_and_the_data_replicated():
     m = mbs(20)
     group, c_teid = '239.77.0.1', 0x00abcdef
     p1, p2 = peers('127.0.0.41', '127.0.0.42')

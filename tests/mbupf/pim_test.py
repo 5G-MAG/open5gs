@@ -196,7 +196,7 @@ def t_pim_the_upf_sends_a_hello_on_the_n6_interface_when_it_starts():
 # TS 23.316 V19.3.0 clause 7.7.1.1.3: “if the IGMP or MLD Join message is the first IGMP or MLD request the UPF has received about the target IP multicast traffic: the UPF exchanges N6 signalling such as PIM (Protocol-Independent Multicast) in order to connect to the N6 multicast distribution tree related with this IP multicast traffic;”
 # TS 23.316 V19.3.0 clause 7.7.1.1.3: “the UPF may exchange N6 signalling such as PIM (Protocol-Independent Multicast) in order to leave a IP multicast Group if no other 5G-RG are connected to the same IP multicast Group;”
 @test
-def t_pim_the_first_join_of_a_source_specific_flow_is_joined_on_n6_and_the_last_leave_is_pruned():
+def t_de93c2523a63_pim_the_first_join_of_a_source_specific_flow_is_joined_on_n6_and_the_last_leave_is_pruned():
     pim = with_config(BASE)
     a = I.Ue(0xc001, '127.0.0.41', 0x4101)
     b = I.Ue(0xc002, '127.0.0.42', 0x4201)

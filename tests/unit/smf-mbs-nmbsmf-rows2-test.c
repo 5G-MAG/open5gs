@@ -581,7 +581,7 @@ static const char *path_of_location(const char *location)
  * The individual subscription is updated by a PATCH (StatusSubscribe) and deleted by a DELETE (StatusUnsubscribe); once
  * deleted it is not there to be updated, and the resource offers no other method.
  */
-static void test_969f7a090f1f_the_individual_subscription_is_updated_with_patch_and_deleted_with_delete(void)
+static void test_969f7a090f1f_27eedb7b4bab_the_individual_subscription_is_updated_with_patch_and_deleted_with_delete(void)
 {
     smf_mbs_sess_t *mbs_sess = new_session();
     smf_mbs_subsc_t *subsc;
@@ -2217,7 +2217,7 @@ static void test_d96f568ca60b_the_pllssm_flag_is_set_and_is_not_set_when_the_ses
  * Parameters IE with the Destination Interface Access and an Outer Header Creation that asks for the low layer SSM address and
  * the C-TEID (the Outer Header Creation with the low layer SSM flag, which has no TEID, address or port).
  */
-static void test_08fc5ab1fe49_the_create_far_forwards_to_the_low_layer_ssm_with_the_mbs_multicast_parameters(void)
+static void test_08fc5ab1fe49_a10c430ccf3d_the_create_far_forwards_to_the_low_layer_ssm_with_the_mbs_multicast_parameters(void)
 {
     smf_mbs_sess_t *mbs_sess = create_waiting("\"tmgiAllocReq\":true," MBS_FLOWS(FLOW_COMP(1, "\"5qi\":9") "," FLOW_COMP(2, "\"5qi\":5")));
     ogs_pfcp_message_t *msg;
@@ -2785,7 +2785,7 @@ int main(void)
     ogs_assert(fake_server);
     fake_server->actions = &fake_actions;
 
-    test_969f7a090f1f_the_individual_subscription_is_updated_with_patch_and_deleted_with_delete();
+    test_969f7a090f1f_27eedb7b4bab_the_individual_subscription_is_updated_with_patch_and_deleted_with_delete();
     test_9967244a62c6_2a2ad6b9a864_the_patch_of_a_subscription_is_answered_with_the_updated_mbs_session_subscription();
     test_a10d93dc23ae_6a639a20341c_the_delete_deletes_the_individual_mbs_session_resource();
     test_a1c8e1131b27_the_status_subscribe_request_data_is_mandatory_in_the_post_on_the_subscriptions();
@@ -2824,7 +2824,7 @@ int main(void)
     test_bc3ff41be15e_c3b7888f535c_2806b0f0bb2f_265f657e562b_59c40244b8ca_the_downlink_pdr_has_the_ip_multicast_addressing_info_of_the_ssm_address();
     test_66355bc704c6_101daf8dc266_the_jmbssm_flag_is_set_for_an_ssm_address_without_a_tunnel_and_resti_for_a_restoration();
     test_d96f568ca60b_the_pllssm_flag_is_set_and_is_not_set_when_the_session_is_restored();
-    test_08fc5ab1fe49_the_create_far_forwards_to_the_low_layer_ssm_with_the_mbs_multicast_parameters();
+    test_08fc5ab1fe49_a10c430ccf3d_the_create_far_forwards_to_the_low_layer_ssm_with_the_mbs_multicast_parameters();
     test_ed0e810f055a_the_ingress_tunnel_is_one_traffic_endpoint_with_the_choose_bit_for_all_flows();
     test_20cbf204d832_ed01a72a92bb_a_downlink_f_teid_makes_the_mbsu_apply_action_with_the_add_mbs_unicast_parameters();
     test_b72589447128_the_apply_action_is_drop_until_a_downlink_f_teid_is_known();

@@ -1047,7 +1047,7 @@ def routed_sender(src='10.99.0.2', dst='232.1.1.1', payload=b'mbs-data'):
 
 
 @test
-def t_4752309b4759_U04_data_from_the_joined_channel_reaches_n3mb():
+def t_4752309b4759_a8ad21a9a6a5_e45e7c944835_U04_data_from_the_joined_channel_reaches_n3mb():
     U.restart('0', ROUTER)
     try:
         subprocess.run(['ip', 'route', 'add', '232.0.0.0/8', 'dev', 'v1'], stderr=subprocess.DEVNULL)
@@ -1591,7 +1591,7 @@ def sent_to(r, *peers):
 
 
 @test
-def t_c2509804face_U08_4_U08_5_U12_5_mbsu_forwards_to_every_peer():
+def t_c2509804face_a8ad21a9a6a5_e45e7c944835_U08_4_U08_5_U12_5_mbsu_forwards_to_every_peer():
     r, s = drop_session(0xe301)
     peers = [GtpuPeer('127.0.0.41'), GtpuPeer('127.0.0.42'), GtpuPeer('127.0.0.43')]
     try:
@@ -3858,7 +3858,7 @@ def n3mb_sources(group, send):
 
 
 @test
-def t_704382553e9c_2dc2535d7a22_U12_2_packets_carry_the_announced_source_address():
+def t_704382553e9c_2dc2535d7a22_f80e84f674d6_U12_2_packets_carry_the_announced_source_address():
     """TS 29.244 cl. 3.1, Low Layer Source Specific Multicast address: "The MB-UPF sets the outer header of the DL UP packets with the respective
     source IP address and destination multicast IP address." With two GTP-U addresses the packets leave from the one the session announces: the
     source the MB-SMF gives when it restores a session, the one the MB-UPF allocates otherwise."""
@@ -4034,7 +4034,7 @@ def t_N3mb_ttl():
 # Notification) and 254 (End Marker) is on the group. The path management of the unicast peers is configured off the multicast path (see
 # t_gtpu_path_management_is_off_unless_configured_and_for_multicast_only).
 @test
-def t_131eab136dba_the_group_of_a_session_sees_g_pdus_only_from_the_setup_to_the_deletion():
+def t_131eab136dba_f80e84f674d6_the_group_of_a_session_sees_g_pdus_only_from_the_setup_to_the_deletion():
     s, group = data_session(0xf891, b'\x02' + V4G, b'\x02' + socket.inet_aton('10.46.0.1'))
     lst = N3mbListener(group)
     seen = []
