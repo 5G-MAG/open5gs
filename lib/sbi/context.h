@@ -563,6 +563,8 @@ typedef struct ogs_sbi_smf_info_s {
     int num_of_slice;
     struct {
         ogs_s_nssai_t s_nssai;
+        /* the sdRanges and the wildcardSd of the ExtSnssai of the S-NSSAI */
+        ogs_sbi_snssai_ext_t s_nssai_ext;
 
         int num_of_dnn;
         char *dnn[OGS_MAX_NUM_OF_DNN];
@@ -833,8 +835,20 @@ bool ogs_sbi_check_tai_scope_info_tai(
         ogs_sbi_tai_scope_info_t *tai_scope, ogs_5gs_tai_t *tai);
 /* The nf_info of the types that have the TAIs they serve (NEF, NWDAF, DCCF, MFAF) */
 bool ogs_sbi_nf_type_has_tai_scope_info(OpenAPI_nf_type_e nf_type);
+/*
+ * An S-NSSAI with its DNNs of the info (an SmfInfo, MbSmfInfo or MbUpfInfo) of the NF \p nf_instance serves the S-NSSAI \p s_nssai and
+ * the DNN \p dnn of a query (either may be NULL for any; the ExtSnssai of the info may have sdRanges or wildcardSd).
+ * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.2.3.2.3.1 (NOTE 10, NOTE 11) and 6.1.6.2.2 (NOTE 26).
+ */
 bool ogs_sbi_check_smf_info_slice(
-        ogs_sbi_smf_info_t *smf_info, ogs_s_nssai_t *s_nssai, char *dnn);
+        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_smf_info_t *smf_info, ogs_s_nssai_t *s_nssai, char *dnn);
+/*
+ * The dnn query parameter \p query matches the DNN \p profile_dnn of the NF Profile of \p nf_instance when both have the same Network
+ * Identifier and the same Operator Identifier or none of them has one, or only the DNN of the profile has one, or only the query has
+ * one and it is the one of a PLMN of the plmnList of the profile.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1 (NOTE 11).
+ */
+bool ogs_sbi_dnn_is_matched(ogs_sbi_nf_instance_t *nf_instance, const char *query, const char *profile_dnn);
 bool ogs_sbi_check_smf_info_tai(
         ogs_sbi_smf_info_t *smf_info, ogs_5gs_tai_t *tai);
 

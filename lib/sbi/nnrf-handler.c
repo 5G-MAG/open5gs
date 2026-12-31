@@ -852,8 +852,9 @@ static bool handle_smf_info(
 
                 s_nssai = &nf_info->smf.
                     slice[nf_info->smf.num_of_slice].s_nssai;
-                s_nssai->sst = sNssai->sst;
-                s_nssai->sd = ogs_s_nssai_sd_from_string(sNssai->sd);
+                /* the sdRanges and the wildcardSd of the ExtSnssai are kept. Basis: 3GPP TS 29.571 V19.8.0, clause 5.4.4.66. */
+                ogs_sbi_snssai_ext_parse(s_nssai,
+                        &nf_info->smf.slice[nf_info->smf.num_of_slice].s_nssai_ext, sNssai);
                 nf_info->smf.num_of_slice++;
             }
         }

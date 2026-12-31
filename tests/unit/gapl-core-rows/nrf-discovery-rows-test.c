@@ -2040,6 +2040,151 @@ static void test_88abee9def38_the_nrf_keeps_the_vendor_specific_features_and_the
     ogs_sbi_nf_instance_remove_all();
 }
 
+/* the SMFs that a query for an SMF finds, by the S-NSSAI, the DNN and the TAI (any of them may be absent: sst 0, NULL, tac 0) */
+static const char *smf_query(uint8_t sst, uint32_t sd, const char *dnn, uint32_t tac)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    const char *found;
+
+    if (sst) {
+        ogs_s_nssai_t s_nssai = snssai(sst, sd);
+
+        ogs_sbi_discovery_option_add_snssais(option, &s_nssai);
+    }
+    if (dnn)
+        ogs_sbi_discovery_option_set_dnn(option, (char *)dnn);
+    if (tac) {
+        ogs_5gs_tai_t tai;
+
+        memset(&tai, 0, sizeof(tai));
+        tai.plmn_id = plmn(1, 1);
+        tai.tac.v = tac;
+        ogs_sbi_discovery_option_set_tai(option, &tai);
+    }
+    found = discover(OpenAPI_nf_type_SMF, option);
+    ogs_sbi_discovery_option_free(option);
+    return found;
+}
+
+/*
+ * An SMF registers three smfInfo objects, each an independent combination of S-NSSAI, DNN and TAIs: the NRF finds it for the S-NSSAI,
+ * the DNN and the TAI of one of them (the TAI is any when the object has none), whichever of the three the query has. An SMF with no
+ * smfInfo and no smfInfoList can be selected for any S-NSSAI of its sNssais, for any DNN, TAI and access type.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “IEs which are defined as a list of xxxInfo objects (e.g. udrInfoList, smfInfoList, upfInfoList) to provide NF type specific information shall be interpreted as a union (not an intersection) of xxxInfo objects, where each xxxInfo object defines an independent combination of parameters that are supported by the NF.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “The absence of an IE within an xxxInfo object shall be interpreted with respect to the specific combination of parameters of the corresponding xxxInfo object.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “The SMF may be selected for any TAI for DNN Z, but only for TAI List 1 for DNN X and only for TAI List 2 for DNN Y.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “The absence of both the smfInfo and smfInfoList attributes in an SMF profile indicates that the SMF can be selected for any S-NSSAI listed in the sNssais and perPlmnSnssaiList IEs, or for any S-NSSAI if neither the sNssais IE nor the perPlmnSnssaiList IE are present, and for any DNN, TAI and access type.”
+ */
+static void test_88abee9def38_the_smf_infos_are_independent_combinations_of_snssai_dnn_and_tai(void)
+{
+#define INFO(__sd, __dnn, __tai) \
+    "{\"sNssaiSmfInfoList\":[{\"sNssai\":{\"sst\":1,\"sd\":\"" __sd "\"},\"dnnSmfInfoList\":[{\"dnn\":\"" __dnn "\"}]}]" __tai "}"
+    register_json('a', OpenAPI_nf_type_SMF, ",\"smfInfoList\":{"
+            "\"1\":" INFO("000001", "x", ",\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000001\"}]") ","
+            "\"2\":" INFO("000002", "y", ",\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000002\"}]") ","
+            "\"3\":" INFO("000003", "z", "") "}");
+    /* an SMF with no smfInfo and no smfInfoList serves the S-NSSAI of its profile */
+    register_json('b', OpenAPI_nf_type_SMF, ",\"sNssais\":[{\"sst\":1,\"sd\":\"000009\"}]");
+    register_json('c', OpenAPI_nf_type_SMF, "");
+
+    /* the three combinations, with the TAI of each (the third has none: any TAI); b serves the S-NSSAI 000009 only, c any */
+    CHECK_STR("ac", smf_query(1, 0x000003, "z", 1));
+    CHECK_STR("ac", smf_query(1, 0x000003, "z", 2));
+    CHECK_STR("ac", smf_query(1, 0x000001, "x", 1));
+    CHECK_STR("c", smf_query(1, 0x000001, "x", 2));
+    CHECK_STR("c", smf_query(1, 0x000002, "y", 1));
+    CHECK_STR("ac", smf_query(1, 0x000002, "y", 2));
+    /* the same with the DNN or the S-NSSAI only: the combination has the TAI of its own */
+    CHECK_STR("bc", smf_query(0, 0, "y", 1));
+    CHECK_STR("abc", smf_query(0, 0, "y", 2));
+    CHECK_STR("c", smf_query(1, 0x000002, NULL, 1));
+    CHECK_STR("ac", smf_query(1, 0x000002, NULL, 2));
+    CHECK_STR("abc", smf_query(0, 0, "z", 5));
+    /* an S-NSSAI of one combination with the DNN of another is not one of the combinations */
+    CHECK_STR("c", smf_query(1, 0x000001, "y", 1));
+    CHECK_STR("c", smf_query(1, 0x000001, "y", 2));
+    /* without a TAI the combinations do not differ */
+    CHECK_STR("ac", smf_query(1, 0x000001, "x", 0));
+    CHECK_STR("ac", smf_query(1, 0x000002, "y", 0));
+
+    /* the SMF without smfInfo: any DNN and TAI for the S-NSSAI of its sNssais; any S-NSSAI when it has none */
+    CHECK_STR("bc", smf_query(1, 0x000009, "w", 7));
+    CHECK_STR("c", smf_query(1, 0x00000a, "w", 7));
+    CHECK_STR("bc", smf_query(0, 0, "anything", 9));
+    ogs_sbi_nf_instance_remove_all();
+#undef INFO
+}
+
+/*
+ * The dnn of a query matches the DNN of a profile with the same Network Identifier and the same Operator Identifier, or when neither
+ * has an Operator Identifier; when only the DNN of the profile has one; and when only the query has one, if it is the Operator
+ * Identifier of a PLMN of the plmnList of the NF profile.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The dnn query parameter shall be considered as matching a DNN attribute in the NF Profile of a given NF Instance if: - both contain the same Network Identifier and Operator Identifier; - both contain the same Network Identifier and none contains an Operator Identifier; - the dnn query parameter contains the Network Identifier only, the DNN value in the NF Profile contains both the Network Identifier and Operator Identifier, and both contain the same Network Identifier; or - the dnn query parameter contains both the Network Identifier and Operator Identifier, the DNN value in the NF Profile contains the Network Identifier only, both contain the same Network Identifier and the Operator Identifier matches one PLMN of the NF (i.e. plmnList of the NF Profile).”
+ */
+static void test_bcd1f5dbe768_the_dnn_of_the_query_matches_with_or_without_an_operator_identifier(void)
+{
+    register_json('a', OpenAPI_nf_type_SMF, ",\"plmnList\":[{\"mcc\":\"001\",\"mnc\":\"01\"}],\"smfInfo\":{\"sNssaiSmfInfoList\":["
+            "{\"sNssai\":{\"sst\":1,\"sd\":\"000001\"},\"dnnSmfInfoList\":[{\"dnn\":\"internet\"},{\"dnn\":\"ims.mnc001.mcc001.gprs\"},"
+            "{\"dnn\":\"voice.mnc002.mcc002.gprs\"}]}]}");
+    register_json('b', OpenAPI_nf_type_SMF, ",\"smfInfo\":{\"sNssaiSmfInfoList\":["
+            "{\"sNssai\":{\"sst\":1,\"sd\":\"000001\"},\"dnnSmfInfoList\":[{\"dnn\":\"internet\"}]}]}");
+
+    /* the Network Identifier only on both sides; and the Network Identifier that the profile has no DNN for */
+    CHECK_STR("ab", smf_query(1, 0x000001, "internet", 0));
+    CHECK_STR("", smf_query(1, 0x000001, "other", 0));
+    /* the query has an Operator Identifier and the DNN of the profile has none: that of a PLMN of the NF (a has 001/01, b has none) */
+    CHECK_STR("a", smf_query(1, 0x000001, "internet.mnc001.mcc001.gprs", 0));
+    CHECK_STR("", smf_query(1, 0x000001, "internet.mnc009.mcc009.gprs", 0));
+    /* the profile has an Operator Identifier and the query has none */
+    CHECK_STR("a", smf_query(1, 0x000001, "ims", 0));
+    CHECK_STR("a", smf_query(1, 0x000001, "voice", 0));
+    /* both have one: the same */
+    CHECK_STR("a", smf_query(1, 0x000001, "ims.mnc001.mcc001.gprs", 0));
+    CHECK_STR("", smf_query(1, 0x000001, "ims.mnc002.mcc002.gprs", 0));
+    CHECK_STR("a", smf_query(1, 0x000001, "voice.mnc002.mcc002.gprs", 0));
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
+ * The S-NSSAI of an smfInfo is an ExtSnssai that may have sdRanges or wildcardSd: the SMF is found for any S-NSSAI of them, and the
+ * profile that the NRF returns has them as registered.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “An S-NSSAI value used in discovery request query parameters shall be considered as matching the S-NSSAI value in the NF Profile or NF Service of a given NF Instance if both the SST and SD components are identical (i.e. an S-NSSAI value where SD is absent, shall not be considered as matching an S-NSSAI where SD is present, regardless if SST is equal in both).”
+ */
+static void test_bcd1f5dbe768_the_smf_info_snssais_have_sd_ranges_and_wildcard_sd(void)
+{
+    char *text;
+
+    register_json('a', OpenAPI_nf_type_SMF, ",\"smfInfo\":{\"sNssaiSmfInfoList\":["
+            "{\"sNssai\":{\"sst\":1,\"sdRanges\":[{\"start\":\"000010\",\"end\":\"000020\"}]},\"dnnSmfInfoList\":[{\"dnn\":\"x\"}]},"
+            "{\"sNssai\":{\"sst\":2,\"wildcardSd\":true},\"dnnSmfInfoList\":[{\"dnn\":\"x\"}]},"
+            "{\"sNssai\":{\"sst\":3,\"sd\":\"000030\"},\"dnnSmfInfoList\":[{\"dnn\":\"x\"}]}]}");
+
+    CHECK_STR("a", smf_query(1, 0x000010, "x", 0));
+    CHECK_STR("a", smf_query(1, 0x000015, "x", 0));
+    CHECK_STR("a", smf_query(1, 0x000020, "x", 0));
+    CHECK_STR("", smf_query(1, 0x00000f, "x", 0));
+    CHECK_STR("", smf_query(1, 0x000021, "x", 0));
+    CHECK_STR("a", smf_query(2, 0x000001, "x", 0));
+    CHECK_STR("a", smf_query(2, 0xabcdef, "x", 0));
+    CHECK_STR("a", smf_query(3, 0x000030, "x", 0));
+    CHECK_STR("", smf_query(3, 0x000031, "x", 0));
+    CHECK_STR("", smf_query(4, 0x000010, "x", 0));
+    CHECK_STR("a", smf_query(1, 0x000015, NULL, 0));
+    CHECK_STR("", smf_query(1, 0x000015, "y", 0));
+
+    /* the profile that the NRF returns has the ranges and the wildcard of the S-NSSAIs as they were registered */
+    CHECK_STR("a", smf_query(1, 0x000015, "x", 0));
+    text = members_in_answer('a', "smfInfo");
+    CHECK(text != NULL && strstr(text, "\"sdRanges\":[{\"start\":\"000010\",\"end\":\"000020\"}]") != NULL &&
+            strstr(text, "\"wildcardSd\":true") != NULL && strstr(text, "\"sd\":\"000030\"") != NULL);
+    if (text)
+        cJSON_free(text);
+    ogs_sbi_nf_instance_remove_all();
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -2067,6 +2212,9 @@ int main(void)
     test_88abee9def38_the_nrf_returns_the_nf_services_as_a_map_to_a_consumer_that_supports_the_service_map();
     test_88abee9def38_the_nrf_keeps_the_default_notification_subscriptions_and_a_consumer_takes_one_of_the_endpoints();
     test_88abee9def38_the_nrf_keeps_the_vendor_specific_features_and_the_allowed_operations_of_a_registration();
+    test_88abee9def38_the_smf_infos_are_independent_combinations_of_snssai_dnn_and_tai();
+    test_bcd1f5dbe768_the_dnn_of_the_query_matches_with_or_without_an_operator_identifier();
+    test_bcd1f5dbe768_the_smf_info_snssais_have_sd_ranges_and_wildcard_sd();
 
     forget_answer();
     forget_sent();

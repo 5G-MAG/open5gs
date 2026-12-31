@@ -2431,23 +2431,95 @@ bool ogs_sbi_check_tai_scope_info_tai(
     return false;
 }
 
+/* a DNN as its Network Identifier and its Operator Identifier ("mnc<MNC>.mcc<MCC>.gprs", with "nid<NID>." before it in an SNPN) */
+typedef struct {
+    size_t ni_len;
+    const char *oi;     /* NULL when the DNN has the Network Identifier only */
+    const char *plmn;   /* the "mnc<MNC>.mcc<MCC>.gprs" of the Operator Identifier */
+} dnn_parts_t;
+
+static bool is_digits(const char *p, int n)
+{
+    int i;
+
+    for (i = 0; i < n; i++)
+        if (p[i] < '0' || p[i] > '9')
+            return false;
+    return true;
+}
+
+static dnn_parts_t dnn_split(const char *dnn)
+{
+    /* ".mnc" + 3 digits + ".mcc" + 3 digits + ".gprs" */
+    static const size_t oi_len = 19;
+    size_t len = strlen(dnn);
+    dnn_parts_t parts;
+    const char *tail, *label;
+
+    parts.ni_len = len;
+    parts.oi = parts.plmn = NULL;
+    if (len <= oi_len)
+        return parts;
+    tail = dnn + len - oi_len;
+    if (ogs_strncasecmp(tail, ".mnc", 4) != 0 || !is_digits(tail + 4, 3) || ogs_strncasecmp(tail + 7, ".mcc", 4) != 0 ||
+            !is_digits(tail + 11, 3) || ogs_strcasecmp(tail + 14, ".gprs") != 0)
+        return parts;
+    parts.ni_len = len - oi_len;
+    parts.oi = parts.plmn = tail + 1;
+    /* the label "nid<NID>" before it, of an SNPN, is a part of the Operator Identifier */
+    for (label = dnn + parts.ni_len; label > dnn && label[-1] != '.'; label--)
+        ;
+    if (label > dnn && label != dnn + parts.ni_len && ogs_strncasecmp(label, "nid", 3) == 0) {
+        parts.oi = label;
+        parts.ni_len = (size_t)(label - dnn) - 1;
+    }
+    return parts;
+}
+
+bool ogs_sbi_dnn_is_matched(ogs_sbi_nf_instance_t *nf_instance, const char *query, const char *profile_dnn)
+{
+    dnn_parts_t q, p;
+    int i, mnc, mcc;
+
+    ogs_assert(query);
+    ogs_assert(profile_dnn);
+
+    q = dnn_split(query);
+    p = dnn_split(profile_dnn);
+    if (q.ni_len != p.ni_len || ogs_strncasecmp(query, profile_dnn, q.ni_len) != 0)
+        return false;
+    if (q.oi && p.oi)
+        return ogs_strcasecmp(q.oi, p.oi) == 0;
+    /* the Network Identifier only in the query: the profile's DNN has an Operator Identifier or none; both are the same */
+    if (!q.oi)
+        return true;
+    /* the Operator Identifier is only in the query: the one of a PLMN of the NF */
+    if (!nf_instance || !q.plmn)
+        return false;
+    mnc = (q.plmn[3] - '0') * 100 + (q.plmn[4] - '0') * 10 + (q.plmn[5] - '0');
+    mcc = (q.plmn[10] - '0') * 100 + (q.plmn[11] - '0') * 10 + (q.plmn[12] - '0');
+    for (i = 0; i < nf_instance->num_of_plmn_id; i++)
+        if (ogs_plmn_id_mcc(&nf_instance->plmn_id[i]) == mcc && ogs_plmn_id_mnc(&nf_instance->plmn_id[i]) == mnc)
+            return true;
+    return false;
+}
+
 bool ogs_sbi_check_smf_info_slice(
-        ogs_sbi_smf_info_t *smf_info, ogs_s_nssai_t *s_nssai, char *dnn)
+        ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_smf_info_t *smf_info, ogs_s_nssai_t *s_nssai, char *dnn)
 {
     int i, j;
 
     ogs_assert(smf_info);
-    ogs_assert(s_nssai);
-    ogs_assert(dnn);
 
     for (i = 0; i < smf_info->num_of_slice; i++) {
-        if (s_nssai->sst == smf_info->slice[i].s_nssai.sst &&
-            s_nssai->sd.v == smf_info->slice[i].s_nssai.sd.v) {
-
-            for (j = 0; j < smf_info->slice[i].num_of_dnn; j++) {
-                if (ogs_strcasecmp(dnn, smf_info->slice[i].dnn[j]) == 0)
-                    return true;
-            }
+        if (s_nssai && !ogs_sbi_snssai_intersect(s_nssai, NULL,
+                    &smf_info->slice[i].s_nssai, &smf_info->slice[i].s_nssai_ext, NULL, NULL))
+            continue;
+        if (!dnn)
+            return true;
+        for (j = 0; j < smf_info->slice[i].num_of_dnn; j++) {
+            if (ogs_sbi_dnn_is_matched(nf_instance, dnn, smf_info->slice[i].dnn[j]))
+                return true;
         }
     }
 
@@ -3451,8 +3523,12 @@ bool ogs_sbi_discovery_option_is_matched(
     /* Determine which SMF filters are requested (the MbSmfInfo of an MB-SMF has the same S-NSSAI, DNN and TAI data) */
     if (nf_instance->nf_type == OpenAPI_nf_type_SMF ||
             nf_instance->nf_type == OpenAPI_nf_type_MB_SMF) {
-        need_smf_slice = (discovery_option->num_of_snssais &&
-                          discovery_option->dnn) ? true : false;
+        /*
+         * Why: an SmfInfo is one combination of S-NSSAI, DNN and TAI, so the S-NSSAIs and the DNN of the query are checked in each
+         * of them whether the other is in the query or not.
+         * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2 (NOTE 26).
+         */
+        need_smf_slice = (discovery_option->num_of_snssais || discovery_option->dnn) ? true : false;
         need_smf_tai = discovery_option->tai_presence ? true : false;
 
         /* If more SMF filters are added later, OR them here */
@@ -3520,13 +3596,17 @@ bool ogs_sbi_discovery_option_is_matched(
              */
             if (need_smf_slice && (nf_info->nf_type == OpenAPI_nf_type_SMF || served->num_of_slice > 0)) {
                 bool slice_ok = false;
-                for (i = 0; i < discovery_option->num_of_snssais; i++) {
-                    if (ogs_sbi_check_smf_info_slice(
-                            served,
-                            &discovery_option->snssais[i],
-                            discovery_option->dnn)) {
-                        slice_ok = true;
-                        break;
+                if (discovery_option->num_of_snssais == 0) {
+                    slice_ok = ogs_sbi_check_smf_info_slice(nf_instance, served, NULL, discovery_option->dnn);
+                } else {
+                    for (i = 0; i < discovery_option->num_of_snssais; i++) {
+                        if (ogs_sbi_check_smf_info_slice(
+                                nf_instance, served,
+                                &discovery_option->snssais[i],
+                                discovery_option->dnn)) {
+                            slice_ok = true;
+                            break;
+                        }
                     }
                 }
                 if (slice_ok == false)
@@ -3556,13 +3636,17 @@ bool ogs_sbi_discovery_option_is_matched(
             ogs_sbi_mb_upf_info_t *mb_upf = &nf_info->mb_upf;
             bool slice_ok = true;
 
-            if (discovery_option->num_of_snssais && discovery_option->dnn && mb_upf->served.num_of_slice > 0) {
+            if ((discovery_option->num_of_snssais || discovery_option->dnn) && mb_upf->served.num_of_slice > 0) {
                 slice_ok = false;
-                for (i = 0; i < discovery_option->num_of_snssais; i++) {
-                    if (ogs_sbi_check_smf_info_slice(&mb_upf->served, &discovery_option->snssais[i],
-                            discovery_option->dnn)) {
-                        slice_ok = true;
-                        break;
+                if (discovery_option->num_of_snssais == 0) {
+                    slice_ok = ogs_sbi_check_smf_info_slice(nf_instance, &mb_upf->served, NULL, discovery_option->dnn);
+                } else {
+                    for (i = 0; i < discovery_option->num_of_snssais; i++) {
+                        if (ogs_sbi_check_smf_info_slice(nf_instance, &mb_upf->served, &discovery_option->snssais[i],
+                                discovery_option->dnn)) {
+                            slice_ok = true;
+                            break;
+                        }
                     }
                 }
             }

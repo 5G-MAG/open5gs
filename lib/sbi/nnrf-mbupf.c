@@ -68,8 +68,7 @@ static OpenAPI_list_t *build_s_nssai_upf_info_list(const ogs_sbi_smf_info_t *ser
             OpenAPI_list_add(dnn_list, dnn);
         }
 
-        s_nssai = OpenAPI_ext_snssai_create(served->slice[i].s_nssai.sst,
-                ogs_s_nssai_sd_to_string(served->slice[i].s_nssai.sd), NULL, false, false);
+        s_nssai = ogs_sbi_snssai_ext_build(&served->slice[i].s_nssai, &served->slice[i].s_nssai_ext);
         ogs_assert(s_nssai);
         item = OpenAPI_snssai_upf_info_item_create(s_nssai, dnn_list, false, 0, NULL, false, 0);
         ogs_assert(item);
@@ -241,8 +240,7 @@ bool ogs_nnrf_handle_mb_upf_info(
             continue;
         }
 
-        served->slice[slice].s_nssai.sst = item->s_nssai->sst;
-        served->slice[slice].s_nssai.sd = ogs_s_nssai_sd_from_string(item->s_nssai->sd);
+        ogs_sbi_snssai_ext_parse(&served->slice[slice].s_nssai, &served->slice[slice].s_nssai_ext, item->s_nssai);
         served->num_of_slice++;
     }
 

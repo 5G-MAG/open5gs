@@ -1252,11 +1252,9 @@ static OpenAPI_smf_info_t *build_smf_info(ogs_sbi_nf_info_t *nf_info)
 
         sNssaiSmfInfoItem->dnn_smf_info_list = DnnSmfInfoList;
 
-        sNssaiSmfInfoItem->s_nssai = sNssai = ogs_calloc(1, sizeof(*sNssai));
+        sNssaiSmfInfoItem->s_nssai = sNssai = ogs_sbi_snssai_ext_build(
+                &nf_info->smf.slice[i].s_nssai, &nf_info->smf.slice[i].s_nssai_ext);
         ogs_assert(sNssai);
-        sNssai->sst = nf_info->smf.slice[i].s_nssai.sst;
-        sNssai->sd =
-            ogs_s_nssai_sd_to_string(nf_info->smf.slice[i].s_nssai.sd);
 
         OpenAPI_list_add(sNssaiSmfInfoList, sNssaiSmfInfoItem);
     }
@@ -1817,11 +1815,8 @@ static void free_smf_info(OpenAPI_smf_info_t *SmfInfo)
         OpenAPI_list_free(DnnSmfInfoList);
 
         sNssai = sNssaiSmfInfoItem->s_nssai;
-        if (sNssai) {
-            if (sNssai->sd)
-                ogs_free(sNssai->sd);
-            ogs_free(sNssai);
-        }
+        if (sNssai)
+            OpenAPI_ext_snssai_free(sNssai);
 
         ogs_free(sNssaiSmfInfoItem);
     }
