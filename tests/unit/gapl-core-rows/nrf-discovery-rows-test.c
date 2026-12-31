@@ -1106,8 +1106,9 @@ static void test_88abee9def38_an_nf_service_has_its_own_allowed_attributes_that_
     CHECK(text != NULL && strstr(text, "\"s2\"") != NULL && strstr(text, "\"s1\"") == NULL);
     if (text)
         cJSON_free(text);
+    /* the service is in the answer, without its authorization attributes (TS 29.510 V19.8.0 table 6.2.6.2.2-1) */
     text = members_in_answer('a', "nfServices");
-    CHECK(text != NULL && strstr(text, "\"allowedNfDomains\"") != NULL);
+    CHECK(text != NULL && strstr(text, "\"s1\"") != NULL && strstr(text, "\"allowedNfDomains\"") == NULL);
     if (text)
         cJSON_free(text);
     ogs_sbi_discovery_option_free(option);
@@ -1133,7 +1134,7 @@ static void test_88abee9def38_an_nf_service_has_its_own_allowed_attributes_that_
     ogs_sbi_discovery_option_add_requester_plmn_list(option, &p3);
     CHECK_STR("ae", discover(OpenAPI_nf_type_NEF, option));
     text = members_in_answer('a', "nfServices");
-    CHECK(text != NULL && strstr(text, "\"allowedPlmns\":[{\"mcc\":\"003\"") != NULL);
+    CHECK(text != NULL && strstr(text, "\"s1\"") != NULL && strstr(text, "\"allowedPlmns\"") == NULL);
     if (text)
         cJSON_free(text);
     ogs_sbi_discovery_option_free(option);
@@ -1155,7 +1156,7 @@ static void test_88abee9def38_an_nf_service_has_its_own_allowed_attributes_that_
     ogs_sbi_discovery_option_add_requester_snssais(option, &s11);
     CHECK_STR("ae", discover(OpenAPI_nf_type_NEF, option));
     text = members_in_answer('a', "nfServices");
-    CHECK(text != NULL && strstr(text, "\"allowedNssais\":[{\"sst\":1,\"sd\":\"000001\"}]") != NULL);
+    CHECK(text != NULL && strstr(text, "\"s1\"") != NULL && strstr(text, "\"allowedNssais\"") == NULL);
     if (text)
         cJSON_free(text);
     ogs_sbi_discovery_option_free(option);
@@ -1373,8 +1374,10 @@ static void test_88abee9def38_an_nf_that_leaves_undiscoverable_removes_its_shutd
 
 /*
  * The notification of a registration or of a change of the profile does not carry the authorization attributes (the allowedXXX attributes
- * of the NF profile and of its NF services) of the profile it monitors; the profile that the NRF returns to a discovery has them.
+ * of the NF profile and of its NF services) of the profile it monitors; the NRF has them, and the profile that it returns to a discovery
+ * has none either.
  *
+ * TS 29.510 V19.8.0 table 6.2.6.2.2-1: “NF instance profiles included in this IE shall not contain authorization attributes (such as the "allowedXXX" attributes of the NFProfile or NFService data types).”
  * TS 29.510 V19.8.0 clause 6.1.6.2.17: “This IE, if present, shall not contain authorization attributes (such as the "allowedXXX" attributes of the NFProfile or NFService data types).”
  * TS 29.510 V19.8.0 clause 5.2.2.6.2: “The notifications of new registrations, or updates of existing registrations, shall not include the content (or the changes) of the authorization attributes ("allowedXXX" atributes) of the target NF profile being monitored, unless the subscribing entity explicitly requested so, in the "completeProfileSubscription" attribute in the subscription request message, and the NRF authorized such a request.”
  */
@@ -1396,15 +1399,17 @@ static void test_88abee9def38_the_profile_of_a_notification_has_no_authorization
                     "\"allowedNfDomains\":[\"^b\\\\.example\\\\.net$\"],\"allowedNssais\":[{\"sst\":2}]"));
     a = register_json('a', OpenAPI_nf_type_NEF, profile_text);
 
-    /* the NRF has them (the discovery shows it) */
+    /* the NRF has them (it selects with them), the answer to the discovery does not carry them */
+    CHECK(a != NULL && a->num_of_allowed_nf_type == 1 && a->num_of_allowed_plmn == 1 &&
+            a->num_of_allowed_nf_domain == 1 && a->num_of_allowed_nssai == 1);
     option = ogs_sbi_discovery_option_new();
     CHECK_STR("a", discover_with(OpenAPI_nf_type_NEF, option, "requester-nf-instance-fqdn", "b.example.net"));
     ogs_sbi_discovery_option_free(option);
-    text = members_in_answer('a', "allowedNfTypes");
-    CHECK(text != NULL);
+    text = members_in_answer('a', "nfServices");
+    CHECK(text != NULL && strstr(text, "\"nnef-eventexposure\"") != NULL);
     if (text)
         cJSON_free(text);
-    CHECK(answer_body != NULL && strstr(answer_body, "\"allowedNssais\":[{\"sst\":2") != NULL);
+    CHECK(answer_body != NULL && strstr(answer_body, "\"allowed") == NULL);
 
     /* the notification does not carry them: the profile of the notification has the NF service, without them */
     subscription_data = ogs_sbi_subscription_data_add();
