@@ -23,6 +23,8 @@
 #include "mbs-n3mb.h"
 #include "mbs-legs.h"
 #include "mbs-charging.h"
+#include "n4mb-ids.h"
+#include "mbs-activity.h"
 
 /* TS 29.244 V18.10.0 clause 8.2.206: "The NID field shall be encoded with 11 hexadecimal digits, bit 8 to bit 5
  * of the octet "o" is the most significant digit and bit 8 to bit 5 of the octet "o+5" is the least significant
@@ -74,6 +76,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     uint8_t qer_indications = 0x01;    /* IQFISN */
     uint8_t traffic_endpoint_id = 1;
     uint8_t area_session_id[2];
+    uint32_t up_inactivity_timer, up_inactivity_seconds;
 
     ogs_debug("N4mb Session Establishment Request");
 
@@ -131,6 +134,9 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
         if ((mbs_sess->restoring || mbs_sess->relocating) && (far->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)) {
             smf_mbs_dl_tunnel_t *tunnel = NULL;
             int n = 0;
+
+            /* the new MB-UPF is given the stored tunnels: none is left to provision at the activation */
+            mbs_sess->dl_fteids_deleted = false;
 
             ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
                 if (tunnel->mb_upf != smf_mbs_sess_mb_upf_in_hand(mbs_sess))
@@ -263,69 +269,28 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
         }
     }
 
-    // NOTE (borieher): (O), user_plane_inactivity_timer
+    /* TS 29.244 V19.6.0 table 7.5.2.1-1: "User Plane Inactivity Timer | O | This IE may be present to request the UP
+     * function to send a User Plane Inactivity Report when no user plane packets are received for this PFCP session for a
+     * duration exceeding the User Plane Inactivity Timer." (N4mb "X"): the multicast MBS session that forwards, with the
+     * operator's timer (clause 5.34.2.4: the deactivation "is to be triggered upon user plane inactivity report from the
+     * MB-UPF"). */
+    if (smf_mbs_sess_up_inactivity_wanted(mbs_sess, &up_inactivity_seconds)) {
+        up_inactivity_timer = htobe32(up_inactivity_seconds);
+        req->user_plane_inactivity_timer.presence = 1;
+        req->user_plane_inactivity_timer.data = &up_inactivity_timer;
+        req->user_plane_inactivity_timer.len = sizeof(up_inactivity_timer);
+    }
 
     /* MBS Session N4mb Control Information */
     req->mbs_session_n4mb_control_information.presence = 1;
 
     // MBS Session ID for MBS Session N4mb Control Information
-    memset(&mbs_session_identifier, 0, sizeof(ogs_pfcp_mbs_session_identifier_t));
-
-    if (mbs_sess->mbs_session_id.is_tmgi) {
-        mbs_session_identifier.tmgif = 1;
-        ogs_uint24_t mbs_svc_id = ogs_htobe24(ogs_uint24_from_string_hexadecimal((char *)mbs_sess->mbs_session_id.tmgi->mbs_service_id));
-        memcpy(mbs_session_identifier.tmgi.mbs_service_id, &mbs_svc_id, sizeof(mbs_session_identifier.tmgi.mbs_service_id));
-
-        /* TS 24.008 V18.8.0 figure 10.5.154: octet 6 "MCC digit 2 | MCC digit 1", octet 7 "MNC digit 3 | MCC
-         * digit 3", octet 8 "MNC digit 2 | MNC digit 1" (TS 29.244 V18.10.0 cl. 8.2.206: "The TMGI field shall
-         * be encoded as octets 3 to octet 8 in the figure 10.5.154 of 3GPP TS 24.008"). The PLMN of the TMGI is an
-         * ogs_plmn_id_t, whose digit fields are not named as in that figure: it is converted to the NAS layout,
-         * which is the figure's, instead of being copied field by field. */
-        {
-            ogs_nas_plmn_id_t nas_plmn_id;
-            ogs_nas_from_plmn_id(&nas_plmn_id, &mbs_sess->mbs_session_id.tmgi->plmn_id);
-            memcpy(mbs_session_identifier.tmgi.plmn_id, &nas_plmn_id, sizeof(nas_plmn_id));
-        }
-    }
-    if (mbs_sess->mbs_session_id.is_ssm || mbs_sess->ssm) {
-	ogs_ssm_t *ssm = mbs_sess->mbs_session_id.is_ssm?mbs_sess->mbs_session_id.ssm:mbs_sess->ssm;
-        mbs_session_identifier.ssmif = 1;
-        // TODO (borieher): Build SSM as MBS Session ID
-        if (ssm->dest_ip_addr.ipv4) {
-            mbs_session_identifier.ssm.ip_multicast_distribution_address.address_type = 0; /* IPv4 */
-            mbs_session_identifier.ssm.ip_multicast_distribution_address.address_length =
-                    ssm->dest_ip_addr.len;
-            mbs_session_identifier.ssm.ip_multicast_distribution_address.ipv4_addr =
-                    ssm->dest_ip_addr.addr;
-        } else if (ssm->dest_ip_addr.ipv6) {
-            mbs_session_identifier.ssm.ip_multicast_distribution_address.address_type = 1; /* IPv6 */
-            mbs_session_identifier.ssm.ip_multicast_distribution_address.address_length =
-                    ssm->dest_ip_addr.len;
-            memcpy(mbs_session_identifier.ssm.ip_multicast_distribution_address.ipv6_addr, ssm->dest_ip_addr.addr6, sizeof(mbs_session_identifier.ssm.ip_multicast_distribution_address.ipv6_addr));
-        }
-	if (ssm->src_ip_addr.ipv4) {
-	    mbs_session_identifier.ssm.ip_source_address.address_type = 0; /* IPv4 */
-            mbs_session_identifier.ssm.ip_source_address.address_length =
-                    ssm->src_ip_addr.len;
-            mbs_session_identifier.ssm.ip_source_address.ipv4_addr =
-                    ssm->src_ip_addr.addr;
-        } else if (ssm->src_ip_addr.ipv6) {
-            mbs_session_identifier.ssm.ip_source_address.address_type = 1; /* IPv6 */
-            mbs_session_identifier.ssm.ip_source_address.address_length =
-                    ssm->src_ip_addr.len;
-            memcpy(mbs_session_identifier.ssm.ip_source_address.ipv6_addr, ssm->src_ip_addr.addr6, sizeof(mbs_session_identifier.ssm.ip_source_address.ipv6_addr));
-        }
-    }
-
-    if (mbs_sess->mbs_session_id.nid) {
-        if (!smf_n4mb_nid_to_octets(mbs_sess->mbs_session_id.nid, mbs_session_identifier.nid)) {
-            ogs_error("N4mb Session Establishment Request: NID [%s] is not 11 hexadecimal digits",
-                    mbs_sess->mbs_session_id.nid);
-            ogs_pfcp_pdrbuf_clear();
-            ogs_free(pfcp_message);
-            return NULL;
-        }
-        mbs_session_identifier.nidif = 1;
+    if (!smf_n4mb_fill_mbs_session_identifier(mbs_sess, &mbs_session_identifier)) {
+        ogs_error("N4mb Session Establishment Request: NID [%s] is not 11 hexadecimal digits",
+                mbs_sess->mbs_session_id.nid);
+        ogs_pfcp_pdrbuf_clear();
+        ogs_free(pfcp_message);
+        return NULL;
     }
 
     req->mbs_session_n4mb_control_information.mbs_session_identifier.presence = 1;
@@ -336,10 +301,8 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     memset(&mbsn4mbreq_flags, 0, sizeof(ogs_pfcp_mbsn4mbreq_flags_t));
 
     // If we are not using a UDP tunnel and SSM is present, add JMBSSM flag
-    if (!mbs_sess->ingress_tun_addr_req && !mbs_sess->ingress_tun_addr &&
-        (mbs_sess->mbs_session_id.is_ssm || mbs_sess->ssm)) {
+    if (smf_mbs_sess_multicast_ingress(mbs_sess))
         mbsn4mbreq_flags.join_mbs_session_ssm = 1;
-    }
 
     // Always allocate LL-SSM for talking to the RAN (or UPF)
     mbsn4mbreq_flags.provide_lower_layer_ssm = 1;
@@ -353,29 +316,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     if (mbs_sess->restoring) {
         mbsn4mbreq_flags.restoration_indication = 1;
         if (mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
-            memset(&multicast_transport_information, 0, sizeof(multicast_transport_information));
-            multicast_transport_information.c_teid = htobe32(mbs_sess->c_teid);
-            if (mbs_sess->ll_ssm.dest_ip_addr.ipv4) {
-                multicast_transport_information.ip_multicast_distribution_address.address_type = 0;
-                multicast_transport_information.ip_multicast_distribution_address.address_length = OGS_IPV4_LEN;
-                multicast_transport_information.ip_multicast_distribution_address.ipv4_addr =
-                        mbs_sess->ll_ssm.dest_ip_addr.addr;
-            } else {
-                multicast_transport_information.ip_multicast_distribution_address.address_type = 1;
-                multicast_transport_information.ip_multicast_distribution_address.address_length = OGS_IPV6_LEN;
-                memcpy(multicast_transport_information.ip_multicast_distribution_address.ipv6_addr,
-                        mbs_sess->ll_ssm.dest_ip_addr.addr6, OGS_IPV6_LEN);
-            }
-            if (mbs_sess->ll_ssm.src_ip_addr.ipv6) {
-                multicast_transport_information.ip_source_address.address_type = 1;
-                multicast_transport_information.ip_source_address.address_length = OGS_IPV6_LEN;
-                memcpy(multicast_transport_information.ip_source_address.ipv6_addr,
-                        mbs_sess->ll_ssm.src_ip_addr.addr6, OGS_IPV6_LEN);
-            } else {
-                multicast_transport_information.ip_source_address.address_type = 0;
-                multicast_transport_information.ip_source_address.address_length = OGS_IPV4_LEN;
-                multicast_transport_information.ip_source_address.ipv4_addr = mbs_sess->ll_ssm.src_ip_addr.addr;
-            }
+            smf_n4mb_fill_multicast_transport_information(mbs_sess, &multicast_transport_information);
             req->mbs_session_n4mb_control_information.multicast_transport_information_for_n3mb_and_or_n19mb.presence = 1;
             ogs_pfcp_build_multicast_transport_information(
                     &req->mbs_session_n4mb_control_information.multicast_transport_information_for_n3mb_and_or_n19mb,
@@ -456,6 +397,8 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
     const smf_mbs_flow_change_t *flows = mod->flows;
     ogs_pfcp_far_t *far = NULL;
     ogs_pfcp_outer_header_creation_t outer_header_creation;
+    ogs_pfcp_outer_header_creation_t unicast_ohc[SMF_N4MB_MAX_UNICAST_PARAMS];
+    uint8_t unicast_ids[SMF_N4MB_MAX_UNICAST_PARAMS][2];
     uint8_t unicast_params_id[2], remove_params[2];
     uint8_t destination_interface;
 
@@ -468,6 +411,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
     int len;
     uint8_t qer_indications = 0x01;    /* IQFISN */
     uint8_t traffic_endpoint_id = 1;
+    uint32_t up_inactivity_timer, up_inactivity_seconds;
     int i;
 
     ogs_debug("N4mb Session Modification Request");
@@ -512,7 +456,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
      * 7.5.2.3-6 (Add MBS Unicast Parameters): Destination Interface "M", MBS Unicast Parameters ID "M", Outer Header
      * Creation "M ... It shall contain the F-TEID of the remote GTP-U peer when adding a GTP-U/UDP/IP header." Table
      * 7.5.4.3-4 (Remove MBS Unicast Parameters): MBS Unicast Parameters ID "M". */
-    if (mod->tunnel || mod->update_apply_action) {
+    if (mod->tunnel || mod->update_apply_action || mod->provision_dl_tunnels) {
         i = 0;
         ogs_list_for_each(&mbs_sess->pfcp.far_list, far) {
             if (i >= OGS_MAX_NUM_OF_FAR)
@@ -524,9 +468,12 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
                 req->update_far[i].apply_action.presence = 1;
                 /* TS 29.244 V19.6.0 clause 5.34.2.4: at deactivation the MB-SMF requests the MB-UPF "to change the
                  * Apply Action IE from "FSSM and/or MBSU" to "DROP" or "BUFF" in the FAR of the PFCP session
-                 * corresponding to the MBS session, if the deactivation is requested by the AF;" */
+                 * corresponding to the MBS session, if the deactivation is requested by the AF;" or "to report the
+                 * receipt of subsequent DL MBS session data, by setting the Apply Action IE from "FSSM and/or MBSU" to
+                 * "BUFF and NOCP" in the FAR of the PFCP session corresponding to the MBS session, if the activation of
+                 * the MBS session is to be triggered upon receiving DL data report from the MB-UPF;" */
                 req->update_far[i].apply_action.u16 = smf_mbs_sess_forwarding_stopped(mbs_sess) ?
-                        OGS_PFCP_APPLY_ACTION_DROP : far->apply_action;
+                        smf_mbs_sess_stopped_apply_action(mbs_sess) : far->apply_action;
             }
             if (mod->tunnel && mod->tunnel->has_add) {
                 memset(&outer_header_creation, 0, sizeof(outer_header_creation));
@@ -551,6 +498,47 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
                 req->update_far[i].add_mbs_unicast_parameters[0].mbs_unicast_parameters_id.len = sizeof(unicast_params_id);
                 req->update_far[i].add_mbs_unicast_parameters[0].outer_header_creation.presence = 1;
                 req->update_far[i].add_mbs_unicast_parameters[0].outer_header_creation.data = &outer_header_creation;
+            }
+            /* At the activation, the tunnels that the deactivation took away: "provisioning all unicast NG-RAN DL N3mb F-TEIDs and UPF
+             * N19mb F-TEID (which are stored and were possibly updated in the MB-SMF) in the Add MBS Unicast Parameters IEs ... if all the
+             * DL N3mb and N19mb F-TEIDs were deleted during the MBS session deactivation procedure". Basis: 3GPP TS 29.244 V19.6.0,
+             * clause 5.34.2.4. */
+            if (mod->provision_dl_tunnels) {
+                smf_mbs_dl_tunnel_t *stored = NULL;
+                int n = 0, skip = mod->tunnels_skip;
+
+                ogs_list_for_each(&mbs_sess->dl_tunnel_list, stored) {
+                    if (smf_mbs_sess_dl_tunnel_id_given_before(mbs_sess, stored))
+                        continue;
+                    if (skip > 0) {
+                        skip--;
+                        continue;
+                    }
+                    if (n >= SMF_N4MB_MAX_UNICAST_PARAMS)
+                        break;
+                    memset(&unicast_ohc[n], 0, sizeof(unicast_ohc[n]));
+                    unicast_ohc[n].teid = htobe32(stored->teid);
+                    unicast_ids[n][0] = (stored->unicast_params_id >> 8) & 0xff;
+                    unicast_ids[n][1] = stored->unicast_params_id & 0xff;
+                    if (stored->addr.ipv4) {
+                        unicast_ohc[n].gtpu4 = 1;
+                        unicast_ohc[n].addr = stored->addr.addr;
+                        req->update_far[i].add_mbs_unicast_parameters[n].outer_header_creation.len = 2 + 4 + OGS_IPV4_LEN;
+                    } else {
+                        unicast_ohc[n].gtpu6 = 1;
+                        memcpy(unicast_ohc[n].addr6, stored->addr.addr6, OGS_IPV6_LEN);
+                        req->update_far[i].add_mbs_unicast_parameters[n].outer_header_creation.len = 2 + 4 + OGS_IPV6_LEN;
+                    }
+                    req->update_far[i].add_mbs_unicast_parameters[n].presence = 1;
+                    req->update_far[i].add_mbs_unicast_parameters[n].destination_interface.presence = 1;
+                    req->update_far[i].add_mbs_unicast_parameters[n].destination_interface.u8 = OGS_PFCP_INTERFACE_ACCESS;
+                    req->update_far[i].add_mbs_unicast_parameters[n].mbs_unicast_parameters_id.presence = 1;
+                    req->update_far[i].add_mbs_unicast_parameters[n].mbs_unicast_parameters_id.data = unicast_ids[n];
+                    req->update_far[i].add_mbs_unicast_parameters[n].mbs_unicast_parameters_id.len = sizeof(unicast_ids[n]);
+                    req->update_far[i].add_mbs_unicast_parameters[n].outer_header_creation.presence = 1;
+                    req->update_far[i].add_mbs_unicast_parameters[n].outer_header_creation.data = &unicast_ohc[n];
+                    n++;
+                }
             }
             if (mod->tunnel && mod->tunnel->has_remove) {
                 remove_params[0] = (mod->tunnel->remove_id >> 8) & 0xff;
@@ -641,11 +629,25 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
     /* TS 29.244 V18.10.0 clause 5.34.2.5: "The MB-SMF may request the MB-UPF, in a PFCP Session Modification Request, to
      * report its ongoing volume measurement for one or multiple URRs of the PFCP session, by including one or more
      * Query URR IEs or by setting the QAURR (Query All URRs) flag, as defined in clause 5.2.2.3.1" */
-    if (mod->query_all_urrs) {
+    if (mod->query_all_urrs || mod->delete_dl_fteids) {
         smreq_flags.value = 0;
-        smreq_flags.query_all_urrs = 1;
+        smreq_flags.query_all_urrs = mod->query_all_urrs;
+        /* the DL F-TEIDs of the NG-RAN nodes and UPFs that the MB-UPF forwards to are deleted at the deactivation. Basis: 3GPP TS 29.244
+         * V19.6.0, clauses 5.34.2.4 and 8.2.31. */
+        smreq_flags.delete_all_dl_n3mb_and_or_n19mb_f_teids = mod->delete_dl_fteids;
         pfcp_message->pfcp_session_modification_request.pfcpsmreq_flags.presence = 1;
         pfcp_message->pfcp_session_modification_request.pfcpsmreq_flags.u8 = smreq_flags.value;
+    }
+
+    /* TS 29.244 V19.6.0 clause 5.34.2.4: at the (re)activation, "optionally including a User Plane Inactivity Timer IE to
+     * provision or update the user plane inactivity timer to request the MB-UPF to report user plane inactivity, if the
+     * deactivation of the MBS session is to be triggered upon user plane inactivity report from the MB-UPF." Table
+     * 7.5.4.1-1: "User Plane Inactivity Timer | C | This IE shall be present if it needs to be changed." (N4mb "X"). */
+    if (mod->provision_inactivity_timer && smf_mbs_sess_up_inactivity_wanted(mbs_sess, &up_inactivity_seconds)) {
+        up_inactivity_timer = htobe32(up_inactivity_seconds);
+        req->user_plane_inactivity_timer.presence = 1;
+        req->user_plane_inactivity_timer.data = &up_inactivity_timer;
+        req->user_plane_inactivity_timer.len = sizeof(up_inactivity_timer);
     }
 
     pfcp_message->h.type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;

@@ -19,6 +19,7 @@
 #include "nmbsmf-handler.h"
 #include "mbs-session-id.h"
 #include "mbs-subsc.h"
+#include "mbs-ctxsubsc.h"
 #include "mbs-redirect.h"
 #include "mbs-pcf.h"
 
@@ -698,6 +699,86 @@ static void test_c02fc6b74a1c_handlers_redirect_what_is_not_held(void)
     answer_clear();
 }
 
+#define CONSUMER_NF_INSTANCE_ID "3f1b2c3e-0000-4000-8000-000000000001"
+#define CONSUMER_NOTIFY_URI "http://127.0.91.52:9000/notify"
+
+/* Case 31f79d72343c: the ContextUpdate of a multicast MBS session that the MB-SMF does not hold gets the redirection, and 404 where
+ * smf.mbsRedirect is not set.
+ * TS 29.532 V19.3.0 clause 6.2.3.2.4.2.2: “An alternative URI of the resource located on an alternative service instance within the same MB-SMF or MB-SMF (service) set.” */
+static void test_31f79d72343c_context_update_redirects_what_is_not_held(void)
+{
+    OpenAPI_mbs_session_id_t *id = OpenAPI_mbs_session_id_create(
+            ogs_sbi_build_tmgi(&(ogs_tmgi_t){ .mbs_service_id = (char *)"0000fd" }), NULL, NULL);
+    OpenAPI_nmbsmf_context_update_req_data_t *data = OpenAPI_nmbsmf_context_update_req_data_create(
+            ogs_strdup(CONSUMER_NF_INSTANCE_ID), id, false, 0, OpenAPI_context_update_action_NULL, NULL, NULL, NULL,
+            false, 0);
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request;
+
+    memset(&message, 0, sizeof(message));
+    message.NmbsmfContextUpdateReqData = data;
+    message.h.uri = (char *)"/nmbsmf-mbs-session/v1/mbs-sessions/contexts/update";
+    request = request_new(message.h.uri, NULL, NULL);
+
+    smf_mbs_redirect_reset();
+    answer_clear();
+    smf_nmbsmf_handle_mbs_session_context_update((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 404);
+
+    CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777", "3f1b2c3e-0000-4000-8000-000000000014", NULL, NULL));
+    smf_mbs_redirect_begin(request);
+    answer_clear();
+    smf_nmbsmf_handle_mbs_session_context_update((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 307);
+    CHECK_STR("http://127.0.0.14:7777/nmbsmf-mbs-session/v1/mbs-sessions/contexts/update", answer.location);
+
+    OpenAPI_nmbsmf_context_update_req_data_free(data);
+    ogs_sbi_request_free(request);
+    smf_mbs_redirect_reset();
+    answer_clear();
+}
+
+/* Cases 31f79d72343c and 8ce6cfb4998a: the ContextStatusSubscribe of the context of a multicast MBS session that the MB-SMF does not
+ * hold gets the redirection, and 404 where smf.mbsRedirect is not set.
+ * TS 29.532 V19.3.0 clause 6.2.3.6.3.1: “Permanent redirection.” */
+static void test_31f79d72343c_context_status_subscribe_redirects_what_is_not_held(void)
+{
+    OpenAPI_mbs_session_id_t *id = OpenAPI_mbs_session_id_create(
+            ogs_sbi_build_tmgi(&(ogs_tmgi_t){ .mbs_service_id = (char *)"0000fc" }), NULL, NULL);
+    OpenAPI_list_t *events = OpenAPI_list_create();
+    OpenAPI_context_status_subscription_t *subscription;
+    OpenAPI_context_status_subscribe_req_data_t *data;
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request;
+
+    OpenAPI_list_add(events, OpenAPI_context_status_event_create(OpenAPI_context_status_event_type_QOS_INFO, false, 0,
+            OpenAPI_reporting_mode_NULL));
+    subscription = OpenAPI_context_status_subscription_create(ogs_strdup(CONSUMER_NF_INSTANCE_ID), id, events,
+            ogs_strdup(CONSUMER_NOTIFY_URI), NULL, NULL);
+    data = OpenAPI_context_status_subscribe_req_data_create(subscription);
+    memset(&message, 0, sizeof(message));
+    message.ContextStatusSubscribeReqData = data;
+    message.h.uri = (char *)"/nmbsmf-mbs-session/v1/mbs-sessions/contexts/subscriptions";
+    request = request_new(message.h.uri, NULL, NULL);
+
+    smf_mbs_redirect_reset();
+    answer_clear();
+    smf_nmbsmf_handle_context_status_subscribe((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 404);
+
+    CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777", "3f1b2c3e-0000-4000-8000-000000000014", "308", NULL));
+    smf_mbs_redirect_begin(request);
+    answer_clear();
+    smf_nmbsmf_handle_context_status_subscribe((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 308);
+    CHECK_STR("http://127.0.0.14:7777/nmbsmf-mbs-session/v1/mbs-sessions/contexts/subscriptions", answer.location);
+
+    OpenAPI_context_status_subscribe_req_data_free(data);
+    ogs_sbi_request_free(request);
+    smf_mbs_redirect_reset();
+    answer_clear();
+}
+
 /* The answer of the PCF to a request of the MBS Policy Association, as the SMF gets it */
 static void pcf_answers(smf_mbs_sess_t *mbs_sess, int op, int status, const char *location)
 {
@@ -853,6 +934,8 @@ int main(void)
     test_c1793cdb48fa_every_redirection_has_the_target_nf_id_header();
     test_31f79d72343c_the_target_nf_id_header_has_the_nfinst_parameter();
     test_c02fc6b74a1c_handlers_redirect_what_is_not_held();
+    test_31f79d72343c_context_update_redirects_what_is_not_held();
+    test_31f79d72343c_context_status_subscribe_redirects_what_is_not_held();
     test_e750e651a109_the_request_to_the_pcf_is_repeated_towards_the_other_pcf();
     test_c589b1b78d9e_an_incorrect_tmgi_list_is_a_400_with_mandatory_query_param_incorrect();
 

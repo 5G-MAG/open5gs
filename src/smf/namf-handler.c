@@ -73,6 +73,16 @@ bool smf_namf_comm_handle_n1_n2_message_transfer(
     /* Same shape again: the SMF pushed N2 content on its own initiative with nothing waiting on a
      * stream, and this switch branches on the AMF's generic status and cause, never on why. */
     case SMF_MBS_SESSION_ACTIVATION:
+    /* And again for the N1 SM container of an MBS security information update. */
+    case SMF_MBS_SECURITY_UPDATE:
+    /* And the N1 SM container that removes a UE from a multicast MBS session that is released. */
+    case SMF_MBS_UE_REMOVAL:
+    /* And the N1 SM container that deletes the QoS flows dedicated for multicast that the NG-RAN node rejected. */
+    case SMF_MBS_QOS_FLOW_RELEASE:
+    /* And the N1 SM container that adds, modifies or deletes the QoS flows dedicated for multicast of a session whose QoS was updated. */
+    case SMF_MBS_QOS_FLOW_UPDATE:
+    /* And the N1 SM container that gives the UE the updated MBS service area of a multicast MBS session that it joined. */
+    case SMF_MBS_SERVICE_AREA_UPDATE:
         N1N2MessageTransferRspData = recvmsg->N1N2MessageTransferRspData;
         if (!N1N2MessageTransferRspData) {
             ogs_error("No N1N2MessageTransferRspData [status:%d]",

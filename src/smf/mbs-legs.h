@@ -50,6 +50,15 @@ smf_mbs_leg_t *smf_mbs_sess_leg_find_by_seid(smf_mbs_sess_t *mbs_sess, uint64_t 
 /* The leg that serves \p tai, NULL when the MB-UPF of the session itself does (or no part does) */
 smf_mbs_leg_t *smf_mbs_sess_leg_of_tai(const smf_mbs_sess_t *mbs_sess, const ogs_5gs_tai_t *tai);
 
+/* The leg that serves the tracking areas of the NF service consumer (an AMF or an SMF) whose NF instance ID is \p nf_instance_id: the
+ * TAIs that its NF profile names. NULL when the MB-UPF of the session itself is the one to use: the consumer is not known (its profile
+ * is not in this NF), its profile names no TAI, or none of them is served by a leg. */
+smf_mbs_leg_t *smf_mbs_sess_leg_of_consumer(const smf_mbs_sess_t *mbs_sess, const char *nf_instance_id);
+
+/* Swaps in the leg of the consumer (smf_mbs_sess_leg_of_consumer()) when it has one and no leg is in hand, and returns it; the caller puts
+ * the session back with smf_mbs_sess_leg_leave() when the return value is not NULL. */
+smf_mbs_leg_t *smf_mbs_sess_leg_enter_for_consumer(smf_mbs_sess_t *mbs_sess, const char *nf_instance_id);
+
 /* Swaps the N4mb state of \p leg into the fields of the session, and back: between the two the code of the N4mb session of the session
  * (its builders and its handlers) works on the MB-UPF of the leg. The session's own state is in the leg meanwhile. */
 void smf_mbs_sess_leg_enter(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg);

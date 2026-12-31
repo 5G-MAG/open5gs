@@ -118,6 +118,8 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_SMF_REGISTRATIONS     "smf-registrations"
 
 #define OGS_SBI_RESOURCE_NAME_SUBSCRIPTION_DATA     "subscription-data"
+#define OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP  "mbs-group-membership"
+#define OGS_SBI_RESOURCE_NAME_PP_DATA               "pp-data"
 #define OGS_SBI_RESOURCE_NAME_AUTHENTICATION_DATA   "authentication-data"
 #define OGS_SBI_RESOURCE_NAME_AUTHENTICATION_SUBSCRIPTION \
                                             "authentication-subscription"
@@ -560,6 +562,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_DATASET_NAME_AM                    "AM"
 #define OGS_SBI_PARAM_DATASET_NAME_SMF_SEL               "SMF_SEL"
 #define OGS_SBI_PARAM_DATASET_NAME_SM                    "SM"
+#define OGS_SBI_PARAM_DATASET_NAME_MBS                   "MBS"
 #define OGS_SBI_MAX_NUM_OF_DATASETNAMES                   8
 #define OGS_SBI_PARAM_TMGI_LIST                     "tmgi-list"
 
@@ -938,6 +941,7 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_amf3_gpp_access_registration_modification_t
         *Amf3GppAccessRegistrationModification;
     OpenAPI_provisioned_data_sets_t *ProvisionedDataSets;
+    OpenAPI_subscription_data_sets_t *SubscriptionDataSets;
     OpenAPI_nssai_t *Nssai;
     OpenAPI_access_and_mobility_subscription_data_t
         *AccessAndMobilitySubscriptionData;
@@ -1019,6 +1023,11 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_status_subscribe_rsp_data_t *StatusSubscribeRspData;
     OpenAPI_mbs_session_subscription_t *MbsSessionSubscription;
     OpenAPI_status_notify_req_data_t *StatusNotifyReqData;
+    /* Nmbsmf_MBSSession ContextStatusSubscribe and ContextStatusNotify (TS 29.532 V19.3.0 cl. 5.3.2.9 to 5.3.2.11) */
+    OpenAPI_context_status_subscribe_req_data_t *ContextStatusSubscribeReqData;
+    OpenAPI_context_status_subscribe_rsp_data_t *ContextStatusSubscribeRspData;
+    OpenAPI_context_status_subscription_t *ContextStatusSubscription;
+    OpenAPI_context_status_notify_req_data_t *ContextStatusNotifyReqData;
     OpenAPI_context_create_req_data_t *ContextCreateReqData;
     OpenAPI_context_create_rsp_data_t *ContextCreateRspData;
     OpenAPI_context_status_notification_t *ContextStatusNotification;

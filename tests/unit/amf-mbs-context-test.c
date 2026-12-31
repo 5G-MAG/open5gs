@@ -11,6 +11,7 @@
 #include "ogs-app.h"
 #include "ogs-sbi.h"
 #include "context.h"
+#include "namf-build.h"
 #include "namf-handler.h"
 #include "ngap-build.h"
 #include "ngap-handler.h"
@@ -291,7 +292,7 @@ static void test_5b567e6e5bc5_multicast_context_update_carries_ran_node_id(void)
     ogs_sbi_nf_instance_set_id(instance, (char *)"11111111-2222-3333-4444-555555555555");
     ogs_sbi_self()->nf_instance = instance;
 
-    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, gnb);
+    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, NULL, false, 0, gnb);
     CHECK(ctx != NULL);
     if (ctx) {
         request = amf_nmbsmf_mbs_session_build_context_update(ctx, NULL);
@@ -316,7 +317,7 @@ static void test_5b567e6e5bc5_multicast_context_update_carries_ran_node_id(void)
         if (request) ogs_sbi_request_free(request);
 
         /* the same node connecting anew finds its entry again */
-        CHECK(amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, gnb) == ctx);
+        CHECK(amf_mbs_multicast_gnb_context_create(&tmgi, NULL, false, 0, gnb) == ctx);
         amf_mbs_multicast_gnb_context_remove(ctx);
     }
     ogs_free(gnb);
@@ -324,10 +325,13 @@ static void test_5b567e6e5bc5_multicast_context_update_carries_ran_node_id(void)
     ogs_sbi_self()->nf_instance = NULL;
 }
 
+/* The NID of the MBS Session ID of the next DISTRIBUTION RELEASE REQUEST, NULL for none */
+static const char *release_request_nid;
+
 /* A DISTRIBUTION RELEASE REQUEST of the NG-RAN node \p gnb as the AMF receives it: encoded and decoded, then handed to the
  * handler of the NGAP state machine. The node has a socket that is not open, so what the AMF answers is dropped. */
-static void receive_distribution_release_request(
-        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area, uint16_t area)
+static void receive_distribution_release_request_with_transfer(
+        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area, uint16_t area, bool has_transfer)
 {
     ogs_ngap_message_t pdu, decoded;
     NGAP_InitiatingMessage_t *initiating;
@@ -354,7 +358,7 @@ static void receive_distribution_release_request(
     ie->value.present = NGAP_DistributionReleaseRequestIEs__value_PR_MBS_SessionID;
     session_id = ogs_calloc(1, sizeof(*session_id));
     ie->value.choice.MBS_SessionID = session_id;
-    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &session_id->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN((ogs_tmgi_t *)tmgi, release_request_nid, session_id);
 
     if (has_area) {
         ie = ogs_calloc(1, sizeof(*ie));
@@ -364,6 +368,20 @@ static void receive_distribution_release_request(
         ie->value.present = NGAP_DistributionReleaseRequestIEs__value_PR_MBS_AreaSessionID;
         ie->value.choice.MBS_AreaSessionID = ogs_calloc(1, sizeof(NGAP_MBS_AreaSessionID_t));
         *ie->value.choice.MBS_AreaSessionID = area;
+    }
+
+    if (has_transfer) {
+        /* the MBS Distribution Release Request Transfer of the node, opaque to the AMF */
+        static const uint8_t transfer[] = { 0x00, 0x01, 0x02, 0x03 };
+
+        ie = ogs_calloc(1, sizeof(*ie));
+        ASN_SEQUENCE_ADD(request->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_DistributionReleaseRequestTransfer;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present =
+            NGAP_DistributionReleaseRequestIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionReleaseRequestTransfer_;
+        ogs_asn_buffer_to_OCTET_STRING((void *)transfer, sizeof(transfer),
+                &ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionReleaseRequestTransfer_);
     }
 
     pkbuf = ogs_ngap_encode(&pdu);
@@ -378,6 +396,12 @@ static void receive_distribution_release_request(
     ogs_ngap_free(&decoded);
 }
 
+static void receive_distribution_release_request(
+        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area, uint16_t area)
+{
+    receive_distribution_release_request_with_transfer(gnb, tmgi, has_area, area, false);
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.2.4 step 6: "The AMF removes the information of the RAN node from the context of the multicast
  * MBS session (or location dependent part of the multicast MBS session if an Area Session ID was received)." The entry is
  * found by the node and the session (and area), not by the association. */
@@ -387,10 +411,10 @@ static void test_c42b662810b6_multicast_release_removes_the_node(void)
     amf_gnb_t *a = make_gnb(0x100), *b = make_gnb(0x200);
     amf_mbs_multicast_gnb_context_t *a1, *b1, *a1_area, *a2;
 
-    a1 = amf_mbs_multicast_gnb_context_create(&t1, false, 0, a);
-    b1 = amf_mbs_multicast_gnb_context_create(&t1, false, 0, b);
-    a1_area = amf_mbs_multicast_gnb_context_create(&t1, true, 5, a);
-    a2 = amf_mbs_multicast_gnb_context_create(&t2, false, 0, a);
+    a1 = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, a);
+    b1 = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, b);
+    a1_area = amf_mbs_multicast_gnb_context_create(&t1, NULL, true, 5, a);
+    a2 = amf_mbs_multicast_gnb_context_create(&t2, NULL, false, 0, a);
     CHECK(a1 && b1 && a1_area && a2 && ogs_list_count(&amf_self()->amf_mbs_multicast_gnb_context_list) == 4);
     CHECK(a1 != b1 && a1 != a1_area && a1 != a2);
 
@@ -403,12 +427,12 @@ static void test_c42b662810b6_multicast_release_removes_the_node(void)
 
     receive_distribution_release_request(a, &t1, false, 0);
     CHECK(ogs_list_count(&amf_self()->amf_mbs_multicast_gnb_context_list) == 3);
-    CHECK(amf_mbs_multicast_gnb_context_find(&t1, false, 0, a) == NULL);
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, NULL, false, 0, a) == NULL);
     /* the same node for the same session has no entry any more; the other node, area and session keep theirs */
-    CHECK(!amf_mbs_multicast_gnb_context_release(&t1, false, 0, a));
-    CHECK(amf_mbs_multicast_gnb_context_find(&t1, false, 0, b) == b1);
-    CHECK(amf_mbs_multicast_gnb_context_find(&t1, true, 5, a) == a1_area);
-    CHECK(amf_mbs_multicast_gnb_context_find(&t2, false, 0, a) == a2);
+    CHECK(!amf_mbs_multicast_gnb_context_release(&t1, NULL, false, 0, a));
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, NULL, false, 0, b) == b1);
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, NULL, true, 5, a) == a1_area);
+    CHECK(amf_mbs_multicast_gnb_context_find(&t2, NULL, false, 0, a) == a2);
 
     /* a release for another area of the session releases nothing */
     receive_distribution_release_request(a, &t1, true, 6);
@@ -432,14 +456,15 @@ static int num_updated;
 static amf_gnb_t *released_to[8];
 static int released_area[8];        /* the MBS Area Session ID of each answer, -1 without one */
 static int num_released;
+static char released_nid[8][16];    /* the NID of each answer, empty without one */
 static int num_setup_failures;
 
 int __wrap_amf_mbs_multicast_gnb_context_sbi_discover_and_send(
         OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
         ogs_sbi_request_t *(*build)(void *context, void *data), amf_mbs_multicast_gnb_context_t *mc_ctx, void *data);
 int __wrap_ngap_send_distribution_release_response(
-        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id);
-int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id);
+int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, const char *nid, NGAP_Cause_PR group, long cause);
 
 int __wrap_amf_mbs_multicast_gnb_context_sbi_discover_and_send(
         OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
@@ -453,16 +478,17 @@ int __wrap_amf_mbs_multicast_gnb_context_sbi_discover_and_send(
 }
 
 int __wrap_ngap_send_distribution_release_response(
-        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id)
 {
     if (num_released < (int)OGS_ARRAY_SIZE(released_to)) {
+        snprintf(released_nid[num_released], sizeof(released_nid[0]), "%s", nid ? nid : "");
         released_area[num_released] = has_area_session_id ? area_session_id : -1;
         released_to[num_released++] = gnb;
     }
     return OGS_OK;
 }
 
-int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause)
+int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, const char *nid, NGAP_Cause_PR group, long cause)
 {
     num_setup_failures++;
     return OGS_OK;
@@ -508,20 +534,20 @@ static void test_8a34310b7ca7_c42b662810b6_release_of_the_last_node_waits_for_th
     ogs_sbi_self()->nf_instance = instance;
     num_updated = num_released = num_setup_failures = 0;
 
-    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, a);
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, a);
     ctx->established = true;
     a1 = ctx->id;
-    ctx = amf_mbs_multicast_gnb_context_create(&t1, true, 5, a);
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, true, 5, a);
     ctx->established = true;
     a1_area = ctx->id;
-    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, b);
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, b);
     ctx->established = true;
 
     /* another node of the AMF still serves the session: the node is answered at once, the MB-SMF is not told */
     receive_distribution_release_request(b, &t1, false, 0);
     CHECK(num_updated == 0);
     CHECK(num_released == 1 && released_to[0] == b && released_area[0] == -1);
-    CHECK(amf_mbs_multicast_gnb_context_find(&t1, false, 0, b) == NULL);
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, NULL, false, 0, b) == NULL);
 
     /* the last node: the leave indication goes to the MB-SMF and the node waits for its answer */
     receive_distribution_release_request(a, &t1, false, 0);
@@ -543,7 +569,7 @@ static void test_8a34310b7ca7_c42b662810b6_release_of_the_last_node_waits_for_th
     /* a repeated release, or a setup of the node before the answer, starts nothing */
     receive_distribution_release_request(a, &t1, false, 0);
     CHECK(num_updated == 1 && num_released == 1);
-    CHECK(amf_mbs_multicast_gnb_context_create(&t1, false, 0, a) == NULL);
+    CHECK(amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, a) == NULL);
 
     /* the MB-SMF answers "204 No Content": the node is removed and answered */
     memset(&answer, 0, sizeof(answer));
@@ -573,13 +599,13 @@ static void test_8a34310b7ca7_c42b662810b6_release_of_the_last_node_waits_for_th
     CHECK(num_setup_failures == 0);
 
     /* a node whose setup is under way is answered at once, as before */
-    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, b);
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, b);
     CHECK(ctx != NULL);
     receive_distribution_release_request(b, &t1, false, 0);
     CHECK(num_updated == 2);
     CHECK(num_released == 4 && released_to[3] == b && released_area[3] == -1);
     /* and with its area, which goes back in the answer */
-    ctx = amf_mbs_multicast_gnb_context_create(&t1, true, 7, b);
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, true, 7, b);
     CHECK(ctx != NULL);
     receive_distribution_release_request(b, &t1, true, 7);
     CHECK(num_updated == 2);
@@ -594,6 +620,331 @@ static void test_8a34310b7ca7_c42b662810b6_release_of_the_last_node_waits_for_th
     ogs_sbi_self()->nf_instance = NULL;
 }
 
+/* The ContextUpdate as the MB-SMF receives it: the JSON and the part n2MbsSmInfo refers to (ogs_sbi_parse_request()) */
+static int parse_context_update(ogs_sbi_message_t *parsed, ogs_sbi_request_t *request)
+{
+    request->h.uri = ogs_strdup("/" OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION "/v1/mbs-sessions/contexts/update");
+    memset(parsed, 0, sizeof(*parsed));
+    return ogs_sbi_parse_request(parsed, request);
+}
+
+/* The AMF relays the MBS Distribution Release Request Transfer as received, and sets no requestedAction, which TS 29.532
+ * V19.3.0 table 6.2.6.2.5-1 leaves to the SMF: "This IE shall be set by an SMF." */
+static void check_release_container(const OpenAPI_nmbsmf_context_update_req_data_t *data, const ogs_sbi_message_t *parsed)
+{
+    static const uint8_t sent[] = { 0x00, 0x01, 0x02, 0x03 };
+
+    CHECK(data != NULL);
+    if (!data)
+        return;
+    CHECK(data->requested_action == OpenAPI_context_update_action_NULL);
+    CHECK(data->ran_node_id != NULL);
+    CHECK(data->n2_mbs_sm_info != NULL);
+    if (data->n2_mbs_sm_info)
+        CHECK(data->n2_mbs_sm_info->ngap_ie_type == OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ);
+    CHECK(parsed->num_of_part == 1);
+    CHECK(parsed->part[0].pkbuf && parsed->part[0].pkbuf->len == sizeof(sent) &&
+            memcmp(parsed->part[0].pkbuf->data, sent, sizeof(sent)) == 0);
+}
+
+/* Step 3, TS 23.247 V19.3.0 clause 7.2.2.4: "If the N2 SM information is received or it is the last RAN node controlled by
+ * the AMF serving the multicast MBS session, the AMF invokes Nmbsmf_MBSSession_ContextUpdate request". The container of
+ * the node goes to the MB-SMF whether or not the node is the last one (TS 29.532 V19.3.0 clause 5.3.2.5.1), the leave
+ * indication only when it is. */
+static void test_release_relays_the_container_of_the_node(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    amf_gnb_t *a = add_gnb(0x100, 1001), *b = add_gnb(0x200, 1002);
+    amf_mbs_multicast_gnb_context_t *ctx, *next;
+    ogs_pool_id_t a1, b1;
+    ogs_sbi_nf_instance_t *instance;
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t answer, parsed;
+
+    instance = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_instance_set_id(instance, (char *)"11111111-2222-3333-4444-555555555555");
+    instance->nf_type = OpenAPI_nf_type_AMF;
+    ogs_sbi_self()->nf_instance = instance;
+    num_updated = num_released = num_setup_failures = 0;
+
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, a);
+    ctx->established = true;
+    a1 = ctx->id;
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, b);
+    ctx->established = true;
+    b1 = ctx->id;
+
+    /* the node is not the last one and sent its container: the MB-SMF gets the container and no leave indication, and
+     * the node is answered after the MB-SMF, steps 5 to 7 */
+    receive_distribution_release_request_with_transfer(b, &t1, false, 0, true);
+    ctx = amf_mbs_multicast_gnb_context_find_by_id(b1);
+    CHECK(num_updated == 1 && ctx && updated[0] == ctx);
+    CHECK(num_released == 0);
+    if (ctx) {
+        request = amf_nmbsmf_mbs_session_build_context_update(ctx, NULL);
+        CHECK(request != NULL);
+        if (request) {
+            CHECK(parse_context_update(&parsed, request) == OGS_OK);
+            CHECK(parsed.NmbsmfContextUpdateReqData && !parsed.NmbsmfContextUpdateReqData->is_leave_ind);
+            check_release_container(parsed.NmbsmfContextUpdateReqData, &parsed);
+            ogs_sbi_message_free(&parsed);
+            ogs_sbi_request_free(request);
+        }
+    }
+
+    /* a repeated release before the answer starts nothing */
+    receive_distribution_release_request_with_transfer(b, &t1, false, 0, true);
+    CHECK(num_updated == 1 && num_released == 0);
+
+    memset(&answer, 0, sizeof(answer));
+    answer.res_status = OGS_SBI_HTTP_STATUS_NO_CONTENT;
+    ctx = amf_mbs_multicast_gnb_context_find_by_id(b1);
+    if (ctx)
+        amf_nmbsmf_mbs_session_handle_context_update(ctx, &answer);
+    CHECK(amf_mbs_multicast_gnb_context_find_by_id(b1) == NULL);
+    CHECK(num_released == 1 && released_to[0] == b && released_area[0] == -1);
+    CHECK(amf_mbs_multicast_gnb_context_find_by_id(a1) != NULL);
+
+    /* the last node with its container: both go in one request */
+    receive_distribution_release_request_with_transfer(a, &t1, false, 0, true);
+    ctx = amf_mbs_multicast_gnb_context_find_by_id(a1);
+    CHECK(num_updated == 2 && ctx && updated[1] == ctx);
+    CHECK(num_released == 1);
+    if (ctx) {
+        request = amf_nmbsmf_mbs_session_build_context_update(ctx, NULL);
+        CHECK(request != NULL);
+        if (request) {
+            CHECK(parse_context_update(&parsed, request) == OGS_OK);
+            CHECK(parsed.NmbsmfContextUpdateReqData && parsed.NmbsmfContextUpdateReqData->is_leave_ind &&
+                    parsed.NmbsmfContextUpdateReqData->leave_ind);
+            check_release_container(parsed.NmbsmfContextUpdateReqData, &parsed);
+            ogs_sbi_message_free(&parsed);
+            ogs_sbi_request_free(request);
+        }
+        amf_nmbsmf_mbs_session_handle_context_update(ctx, &answer);
+    }
+    CHECK(amf_mbs_multicast_gnb_context_find_by_id(a1) == NULL);
+    CHECK(num_released == 2 && released_to[1] == a);
+    CHECK(num_setup_failures == 0);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
+
+    ogs_list_for_each_safe(&amf_self()->amf_mbs_multicast_gnb_context_list, next, ctx)
+        amf_mbs_multicast_gnb_context_remove(ctx);
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+    ogs_sbi_nf_instance_remove(instance);
+    ogs_sbi_self()->nf_instance = NULL;
+}
+
+/* An MBS session in an SNPN is identified by the TMGI and the NID: the entries of the nodes are kept apart by it, and the same TMGI
+ * without a NID, or with another one, is another session.
+ *
+ * TS 29.571 V19.8.0 clause 5.9.4.1: “Network Identity used together with the TMGI to identify an MBS session in an SNPN”
+ */
+static void test_0489ebda6ff7_the_nid_is_part_of_the_identity_of_a_multicast_mbs_session(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    amf_gnb_t *a = make_gnb(0x100), *b = make_gnb(0x200);
+    amf_mbs_multicast_gnb_context_t *plain, *nid1, *nid2, *nid1_b;
+
+    plain = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, a);
+    nid1 = amf_mbs_multicast_gnb_context_create(&t1, "00000000001", false, 0, a);
+    nid2 = amf_mbs_multicast_gnb_context_create(&t1, "0000000000A", false, 0, a);
+    CHECK(plain && nid1 && nid2 && plain != nid1 && plain != nid2 && nid1 != nid2);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_multicast_gnb_context_list) == 3);
+    CHECK(plain && plain->nid == NULL);
+    CHECK(nid1 && nid1->nid && strcmp(nid1->nid, "00000000001") == 0);
+
+    /* each is found by its own identity; the digits of a NID are the same in either case; another NID has no entry */
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, NULL, false, 0, a) == plain);
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, "00000000001", false, 0, a) == nid1);
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, "0000000000a", false, 0, a) == nid2);
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, "00000000002", false, 0, a) == NULL);
+    CHECK(amf_mbs_multicast_gnb_context_create(&t1, "0000000000a", false, 0, a) == nid2);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_multicast_gnb_context_list) == 3);
+
+    /* the node that is the last one of the AMF for a session is judged among the entries of that session only */
+    nid1_b = amf_mbs_multicast_gnb_context_create(&t1, "00000000001", false, 0, b);
+    CHECK(nid1_b && !amf_mbs_multicast_gnb_context_is_last(nid1) && !amf_mbs_multicast_gnb_context_is_last(nid1_b));
+    CHECK(amf_mbs_multicast_gnb_context_release(&t1, "00000000001", false, 0, b));
+    CHECK(amf_mbs_multicast_gnb_context_is_last(nid1));
+    CHECK(amf_mbs_multicast_gnb_context_is_last(plain));
+
+    /* a release names the NID too */
+    CHECK(!amf_mbs_multicast_gnb_context_release(&t1, "00000000002", false, 0, a));
+    CHECK(amf_mbs_multicast_gnb_context_release(&t1, "00000000001", false, 0, a));
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, NULL, false, 0, a) == plain);
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, "0000000000A", false, 0, a) == nid2);
+    CHECK(amf_mbs_multicast_gnb_context_release(&t1, NULL, false, 0, a));
+    CHECK(amf_mbs_multicast_gnb_context_release(&t1, "0000000000A", false, 0, a));
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
+
+    ogs_free(a);
+    ogs_free(b);
+}
+
+/* The DISTRIBUTION RELEASE REQUEST of a node names the NID with the TMGI: it releases the entry of that session only, and the
+ * answer carries the NID of the request.
+ *
+ * TS 29.571 V19.8.0 clause 5.9.4.1: “Network Identity used together with the TMGI to identify an MBS session in an SNPN”
+ */
+static void test_0489ebda6ff7_the_release_request_of_a_session_in_an_snpn_releases_that_session_only(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    amf_gnb_t *a = make_gnb(0x100);
+    amf_mbs_multicast_gnb_context_t *plain, *nid1;
+
+    plain = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, a);
+    nid1 = amf_mbs_multicast_gnb_context_create(&t1, "00000000001", false, 0, a);
+    CHECK(plain && nid1 && ogs_list_count(&amf_self()->amf_mbs_multicast_gnb_context_list) == 2);
+    a->sctp.sock = ogs_calloc(1, sizeof(ogs_sock_t));
+    a->sctp.sock->fd = INVALID_SOCKET;
+    num_released = 0;
+
+    /* the release of the session with the NID leaves the session without it */
+    release_request_nid = "00000000001";
+    receive_distribution_release_request(a, &t1, false, 0);
+    release_request_nid = NULL;
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_multicast_gnb_context_list) == 1);
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, NULL, false, 0, a) == plain);
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, "00000000001", false, 0, a) == NULL);
+    CHECK(num_released == 1 && strcmp(released_nid[0], "00000000001") == 0);
+
+    /* a release for another NID releases nothing, and is answered all the same */
+    release_request_nid = "00000000002";
+    receive_distribution_release_request(a, &t1, false, 0);
+    release_request_nid = NULL;
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_multicast_gnb_context_list) == 1);
+    CHECK(num_released == 2 && strcmp(released_nid[1], "00000000002") == 0);
+
+    receive_distribution_release_request(a, &t1, false, 0);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
+    CHECK(num_released == 3 && released_nid[2][0] == '\0');
+
+    ogs_free(a->sctp.sock);
+    ogs_free(a);
+}
+
+/* The NID of the MBS Session ID, as the NG-RAN node reads it from an NGAP message of the AMF for a multicast MBS session */
+static char *nid_of_session_id(NGAP_MBS_SessionID_t *session_id)
+{
+    return session_id ? ogs_ngap_ASN_to_mbs_session_nid(session_id) : NULL;
+}
+
+/* The MBS Session ID of an NGAP message that the AMF built, decoded: the NID that it carries (NULL for none) */
+static char *nid_in_message(ogs_pkbuf_t *pkbuf, bool *found)
+{
+    ogs_ngap_message_t decoded;
+    char *nid = NULL;
+    int i;
+
+    *found = false;
+    memset(&decoded, 0, sizeof(decoded));
+    CHECK(pkbuf != NULL);
+    if (!pkbuf)
+        return NULL;
+    CHECK(ogs_ngap_decode(&decoded, pkbuf) == OGS_OK);
+    ogs_pkbuf_free(pkbuf);
+
+    if (decoded.present == NGAP_NGAP_PDU_PR_successfulOutcome &&
+            decoded.choice.successfulOutcome->value.present == NGAP_SuccessfulOutcome__value_PR_DistributionReleaseResponse) {
+        NGAP_DistributionReleaseResponse_t *m = decoded.choice.successfulOutcome->value.choice.DistributionReleaseResponse;
+
+        for (i = 0; m && i < OGS_ASN_LIST_COUNT(m->protocolIEs); i++) {
+            NGAP_DistributionReleaseResponseIEs_t *ie = OGS_ASN_LIST_GET(m->protocolIEs, i);
+
+            if (ie->value.present == NGAP_DistributionReleaseResponseIEs__value_PR_MBS_SessionID) {
+                *found = true;
+                nid = nid_of_session_id(ie->value.choice.MBS_SessionID);
+            }
+        }
+    } else if (decoded.present == NGAP_NGAP_PDU_PR_unsuccessfulOutcome &&
+            decoded.choice.unsuccessfulOutcome->value.present == NGAP_UnsuccessfulOutcome__value_PR_DistributionSetupFailure) {
+        NGAP_DistributionSetupFailure_t *m = decoded.choice.unsuccessfulOutcome->value.choice.DistributionSetupFailure;
+
+        for (i = 0; m && i < OGS_ASN_LIST_COUNT(m->protocolIEs); i++) {
+            NGAP_DistributionSetupFailureIEs_t *ie = OGS_ASN_LIST_GET(m->protocolIEs, i);
+
+            if (ie->value.present == NGAP_DistributionSetupFailureIEs__value_PR_MBS_SessionID) {
+                *found = true;
+                nid = nid_of_session_id(ie->value.choice.MBS_SessionID);
+            }
+        }
+    } else if (decoded.present == NGAP_NGAP_PDU_PR_initiatingMessage &&
+            decoded.choice.initiatingMessage->value.present ==
+            NGAP_InitiatingMessage__value_PR_MulticastSessionActivationRequest) {
+        NGAP_MulticastSessionActivationRequest_t *m =
+            decoded.choice.initiatingMessage->value.choice.MulticastSessionActivationRequest;
+
+        for (i = 0; m && i < OGS_ASN_LIST_COUNT(m->protocolIEs); i++) {
+            NGAP_MulticastSessionActivationRequestIEs_t *ie = OGS_ASN_LIST_GET(m->protocolIEs, i);
+
+            if (ie->value.present == NGAP_MulticastSessionActivationRequestIEs__value_PR_MBS_SessionID) {
+                *found = true;
+                nid = nid_of_session_id(ie->value.choice.MBS_SessionID);
+            }
+        }
+    }
+    ogs_ngap_free(&decoded);
+    return nid;
+}
+
+/* The NGAP messages that the AMF builds for a multicast MBS session of an SNPN carry the NID in the MBS Session ID, and those of a
+ * session without one carry none.
+ *
+ * TS 29.571 V19.8.0 clause 5.9.4.1: “Network Identity used together with the TMGI to identify an MBS session in an SNPN”
+ */
+static void test_0489ebda6ff7_the_ngap_messages_of_a_multicast_session_carry_its_nid(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    static const uint8_t transfer[] = { 0x00, 0x01, 0x02, 0x03 };
+    bool found;
+    char *nid;
+    ogs_pkbuf_t *container;
+
+    nid = nid_in_message(ngap_build_distribution_release_response(&t1, "00000000001", false, 0), &found);
+    CHECK(found && nid && strcasecmp(nid, "00000000001") == 0);
+    if (nid) ogs_free(nid);
+    nid = nid_in_message(ngap_build_distribution_release_response(&t1, NULL, false, 0), &found);
+    CHECK(found && nid == NULL);
+
+    nid = nid_in_message(ngap_build_distribution_setup_failure(&t1, "0000000000A", NGAP_Cause_PR_misc,
+                NGAP_CauseMisc_unspecified), &found);
+    CHECK(found && nid && strcasecmp(nid, "0000000000A") == 0);
+    if (nid) ogs_free(nid);
+    nid = nid_in_message(ngap_build_distribution_setup_failure(&t1, NULL, NGAP_Cause_PR_misc,
+                NGAP_CauseMisc_unspecified), &found);
+    CHECK(found && nid == NULL);
+
+    container = ogs_pkbuf_alloc(NULL, 16);
+    ogs_pkbuf_put_data(container, transfer, sizeof(transfer));
+    nid = nid_in_message(ngap_build_multicast_session_activation_request(&t1, "00000000001", container), &found);
+    CHECK(found && nid && strcasecmp(nid, "00000000001") == 0);
+    if (nid) ogs_free(nid);
+    nid = nid_in_message(ngap_build_multicast_session_activation_request(&t1, NULL, container), &found);
+    CHECK(found && nid == NULL);
+    ogs_pkbuf_free(container);
+}
+
+/* The Notify request of a failure of an NG-RAN node names the MBS session as the request did, with its NID.
+ *
+ * TS 29.571 V19.8.0 clause 5.9.4.1: “Network Identity used together with the TMGI to identify an MBS session in an SNPN”
+ */
+static void test_0489ebda6ff7_the_notify_request_of_a_session_in_an_snpn_carries_its_nid(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    OpenAPI_list_t *failures = OpenAPI_list_create();
+    ogs_sbi_request_t *request;
+
+    request = amf_namf_build_mbs_comm_notify_failures(&t1, "00000000001", false, 0, "http://127.0.0.31:8888/n", NULL, failures);
+    CHECK(request && request->http.content && strstr(request->http.content, "\"nid\":\"00000000001\""));
+    if (request) ogs_sbi_request_free(request);
+    request = amf_namf_build_mbs_comm_notify_failures(&t1, NULL, false, 0, "http://127.0.0.31:8888/n", NULL, failures);
+    CHECK(request && request->http.content && !strstr(request->http.content, "\"nid\""));
+    if (request) ogs_sbi_request_free(request);
+    OpenAPI_list_free(failures);
+}
+
 /* TS 38.413 V19.4.0 clause 8.18.2.2: "For location dependent multicast session, the NG-RAN node shall include the MBS Area
  * Session ID IE in the DISTRIBUTION RELEASE REQUEST message, and the AMF shall provide the same value of the MBS Area
  * Session ID IE in the DISTRIBUTION RELEASE RESPONSE message." */
@@ -606,7 +957,7 @@ static void test_distribution_release_response_carries_the_area(void)
         ogs_ngap_message_t decoded;
         NGAP_DistributionReleaseResponse_t *response;
         NGAP_DistributionReleaseResponseIEs_t *ie;
-        ogs_pkbuf_t *pkbuf = ngap_build_distribution_release_response(&t1, pass == 1, 5);
+        ogs_pkbuf_t *pkbuf = ngap_build_distribution_release_response(&t1, NULL, pass == 1, 5);
         bool has_session = false, has_area = false;
         long area = -1;
         int i;
@@ -728,13 +1079,13 @@ static void test_n2_message_transfer_distribution(void)
     ogs_list_add(&amf_self()->gnb_list, c);
 
     /* the registry: A and B established shared delivery of session 1, C that of area 5 of it, a setup of D is under way */
-    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, a);
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, a);
     ctx->established = true;
-    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, b);
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, b);
     ctx->established = true;
-    ctx = amf_mbs_multicast_gnb_context_create(&t1, true, 5, c);
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, true, 5, c);
     ctx->established = true;
-    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, d);
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, d);
     CHECK(!ctx->established);
 
     /* no list: the nodes stored for the session; not the node of another area, not a setup under way */
@@ -781,10 +1132,10 @@ static void test_n2_message_transfer_distribution(void)
     OpenAPI_mbs_n2_message_transfer_req_data_free(request);
 
     /* an AMF that restarted stores nothing: the list is all there is, and it is enough */
-    amf_mbs_multicast_gnb_context_release(&t1, false, 0, a);
-    amf_mbs_multicast_gnb_context_release(&t1, false, 0, b);
-    amf_mbs_multicast_gnb_context_release(&t1, true, 5, c);
-    amf_mbs_multicast_gnb_context_release(&t1, false, 0, d);
+    amf_mbs_multicast_gnb_context_release(&t1, NULL, false, 0, a);
+    amf_mbs_multicast_gnb_context_release(&t1, NULL, false, 0, b);
+    amf_mbs_multicast_gnb_context_release(&t1, NULL, true, 5, c);
+    amf_mbs_multicast_gnb_context_release(&t1, NULL, false, 0, d);
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
     num_sent_to = 0;
     request = n2_message_transfer_request("1", "[" RAN_ID_JSON("000200") "," RAN_ID_JSON("000300") "]");
@@ -801,7 +1152,7 @@ static void test_n2_message_transfer_distribution(void)
     OpenAPI_mbs_n2_message_transfer_req_data_free(request);
 
     /* a node whose association is gone: its entry is counted, nothing is sent to it */
-    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, a);
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, NULL, false, 0, a);
     ctx->established = true;
     ogs_list_remove(&amf_self()->gnb_list, a);
     num_sent_to = 0;
@@ -836,7 +1187,7 @@ static void test_n2_message_transfer_distribution(void)
     CHECK(amf_namf_mbs_comm_negotiate_features("2") == 0);
     CHECK(amf_namf_mbs_comm_negotiate_features("3") == 1);
 
-    amf_mbs_multicast_gnb_context_release(&t1, false, 0, a);
+    amf_mbs_multicast_gnb_context_release(&t1, NULL, false, 0, a);
     ogs_list_remove(&amf_self()->gnb_list, a);
     ogs_list_remove(&amf_self()->gnb_list, b);
     ogs_list_remove(&amf_self()->gnb_list, c);
@@ -1021,7 +1372,7 @@ static void test_notify_of_a_failure_of_the_ran_node(void)
     amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
     CHECK(result.sent == 1 && was_sent_to(a));
     OpenAPI_mbs_n2_message_transfer_req_data_free(request);
-    CHECK(amf_mbs_comm_pending_find(&t1, a) != NULL && amf_mbs_comm_pending_find(&t1, b) == NULL);
+    CHECK(amf_mbs_comm_pending_find(&t1, NULL, a) != NULL && amf_mbs_comm_pending_find(&t1, NULL, b) == NULL);
 
     /* the failure of node A is notified to the URI of the request */
     receive_answer(a, &t1, ANSWER_ACTIVATION_FAILURE, NGAP_CauseRadioNetwork_unknown_MBS_Session_ID);
@@ -1056,7 +1407,7 @@ static void test_notify_of_a_failure_of_the_ran_node(void)
     }
     forget_notifications();
     /* the record is gone: a second failure is not notified again */
-    CHECK(amf_mbs_comm_pending_find(&t1, a) == NULL);
+    CHECK(amf_mbs_comm_pending_find(&t1, NULL, a) == NULL);
     receive_answer(a, &t1, ANSWER_ACTIVATION_FAILURE, NGAP_CauseRadioNetwork_unspecified);
     CHECK(num_notification == 0);
 
@@ -1068,9 +1419,9 @@ static void test_notify_of_a_failure_of_the_ran_node(void)
     request = n2_message_transfer_request_ex("1", list_a, uri, NULL);
     amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
     OpenAPI_mbs_n2_message_transfer_req_data_free(request);
-    CHECK(amf_mbs_comm_pending_find(&t1, a) != NULL);
+    CHECK(amf_mbs_comm_pending_find(&t1, NULL, a) != NULL);
     receive_answer(a, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
-    CHECK(amf_mbs_comm_pending_find(&t1, a) == NULL);
+    CHECK(amf_mbs_comm_pending_find(&t1, NULL, a) == NULL);
     receive_answer(a, &t1, ANSWER_UPDATE_FAILURE, NGAP_CauseRadioNetwork_unspecified);
     CHECK(num_notification == 0);
 
@@ -1099,7 +1450,7 @@ static void test_notify_of_a_failure_of_the_ran_node(void)
     request = n2_message_transfer_request_ex("1", list_a, NULL, NULL);
     amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
     OpenAPI_mbs_n2_message_transfer_req_data_free(request);
-    CHECK(amf_mbs_comm_pending_find(&t1, a) == NULL);
+    CHECK(amf_mbs_comm_pending_find(&t1, NULL, a) == NULL);
 
     ogs_list_remove(&amf_self()->gnb_list, a);
     ogs_list_remove(&amf_self()->gnb_list, b);
@@ -1118,8 +1469,11 @@ static ogs_pool_id_t response_stream[8];
 static int response_status[8];
 static OpenAPI_n2_information_transfer_result_e response_result[8];
 
+/* The failureList of the last response, as the JSON of its RanFailure items; NULL when the response had none */
+static char *response_failure_list;
+
 static void record_responder(ogs_pool_id_t stream_id, int status, OpenAPI_n2_information_transfer_result_e result,
-        uint64_t features)
+        uint64_t features, OpenAPI_list_t *failures)
 {
     (void)features;
     if (num_responses < (int)OGS_ARRAY_SIZE(response_stream)) {
@@ -1128,6 +1482,27 @@ static void record_responder(ogs_pool_id_t stream_id, int status, OpenAPI_n2_inf
         response_result[num_responses] = result;
     }
     num_responses++;
+    if (response_failure_list) {
+        ogs_free(response_failure_list);
+        response_failure_list = NULL;
+    }
+    if (failures && failures->count > 0) {
+        OpenAPI_mbs_n2_message_transfer_rsp_data_t data;
+        cJSON *json;
+        char *printed;
+
+        memset(&data, 0, sizeof(data));
+        data.result = result;
+        data.failure_list = failures;
+        json = OpenAPI_mbs_n2_message_transfer_rsp_data_convertToJSON(&data);
+        printed = json ? cJSON_PrintUnformatted(json) : NULL;
+        if (printed) {
+            response_failure_list = ogs_strdup(printed);
+            cJSON_free(printed);
+        }
+        if (json)
+            cJSON_Delete(json);
+    }
 }
 
 /* TS 29.518 V19.8.0 clause 5.7.2.2: "The AMF should respond success when it receives the first successful response from
@@ -1251,6 +1626,94 @@ static void test_n2_message_transfer_response_waits_for_the_ran(void)
     ogs_free(b);
 }
 
+/* TS 29.518 V19.8.0 clause 5.7.2.2: "the AMF shall report failure(s) of the N2 MBS related N2 procedure with an NG RAN node in this list by including the failureList IE in the"
+ *
+ * TS 29.518 V19.8.0 clause 6.6.6.2.6: "This IE shall be present if the AMF cannot deliver the MBS related N2 message to the NG-RAN node. (NOTE)"
+ *
+ * Case f3ea636e5fd2. With amf.mbs.n2_failure_list_in_response the failures that the AMF knows when it answers the N2MessageTransfer with
+ * the 200 OK (a node of the list that it cannot reach, a node that answered with a failure before the first success) are the failureList
+ * of that response, and are not notified besides; a failure that comes after the response is notified, as without the option. Without
+ * the option the 200 OK has no failureList and the failures are notified. */
+static void test_f3ea636e5fd2_the_200_ok_of_the_n2_message_transfer_carries_the_failure_list(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    amf_gnb_t *a = make_gnb(0x100), *b = make_gnb(0x200);
+    OpenAPI_mbs_n2_message_transfer_req_data_t *request;
+    ogs_pkbuf_t *pdu = ogs_pkbuf_alloc(NULL, 8);
+    const char *uri = "http://127.0.0.30:9999/namf-mbs-comm/v1/mbs-comm-notify";
+    const char *list = "[" RAN_ID_JSON("000100") "," RAN_ID_JSON("000500") "," RAN_ID_JSON("000200") "]";
+
+    ogs_pkbuf_put_data(pdu, "\x01\x02\x03\x04", 4);
+    amf_namf_mbs_comm_set_ngap_sender(record_sender);
+    amf_namf_mbs_comm_set_transfer_responder(record_responder);
+    amf_namf_mbs_comm_set_notify_sender(record_notify_sender);
+    ogs_list_add(&amf_self()->gnb_list, a);
+    ogs_list_add(&amf_self()->gnb_list, b);
+    a->sctp.sock = ogs_calloc(1, sizeof(ogs_sock_t));
+    a->sctp.sock->fd = INVALID_SOCKET;
+    b->sctp.sock = ogs_calloc(1, sizeof(ogs_sock_t));
+    b->sctp.sock->fd = INVALID_SOCKET;
+    request = n2_message_transfer_request_ex("1", list, uri, NULL);
+    CHECK(request != NULL);
+
+    /* without the option: no failureList in the 200 OK, the node the AMF cannot reach is notified */
+    CHECK(!amf_self()->mbs_n2_failure_list_in_response);
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(31, request, &t1, pdu);
+    CHECK(num_notification == 1 && strstr(notification[0]->http.content, "000500") != NULL);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 1 && response_status[0] == OGS_SBI_HTTP_STATUS_OK && response_failure_list == NULL);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    forget_notifications();
+
+    /* with it: the node it cannot reach, and the node that failed before the first success, are in the 200 OK; nothing is notified */
+    amf_self()->mbs_n2_failure_list_in_response = true;
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(32, request, &t1, pdu);
+    CHECK(num_notification == 0);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_FAILURE, NGAP_CauseRadioNetwork_unknown_MBS_Session_ID);
+    CHECK(num_responses == 0 && num_notification == 0);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 1 && response_stream[0] == 32 && response_status[0] == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(response_failure_list != NULL);
+    if (response_failure_list) {
+        CHECK(strstr(response_failure_list, "\"failureList\"") != NULL);
+        CHECK(strstr(response_failure_list, "\"gNBValue\":\"000500\"") != NULL);
+        CHECK(strstr(response_failure_list, "\"ranFailureIndication\":\"NG_RAN_NOT_REACHABLE\"") != NULL);
+        CHECK(strstr(response_failure_list, "\"gNBValue\":\"000100\"") != NULL);
+        CHECK(strstr(response_failure_list, "\"ranFailureCause\"") != NULL);
+        CHECK(strstr(response_failure_list, "\"gNBValue\":\"000200\"") == NULL);
+    }
+    CHECK(num_notification == 0);
+
+    /* a failure after the response is notified as before */
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(33, request, &t1, pdu);
+    CHECK(num_notification == 0);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 1 && response_failure_list != NULL && strstr(response_failure_list, "000100") == NULL);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_FAILURE, NGAP_CauseRadioNetwork_unspecified);
+    CHECK(num_notification == 1 && strstr(notification[0]->http.content, "000100") != NULL);
+    forget_notifications();
+    amf_self()->mbs_n2_failure_list_in_response = false;
+
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+    if (response_failure_list) {
+        ogs_free(response_failure_list);
+        response_failure_list = NULL;
+    }
+    ogs_list_remove(&amf_self()->gnb_list, a);
+    ogs_list_remove(&amf_self()->gnb_list, b);
+    amf_namf_mbs_comm_set_ngap_sender(NULL);
+    amf_namf_mbs_comm_set_transfer_responder(NULL);
+    amf_namf_mbs_comm_set_notify_sender(NULL);
+    ogs_pkbuf_free(pdu);
+    ogs_free(a->sctp.sock);
+    ogs_free(b->sctp.sock);
+    ogs_free(a);
+    ogs_free(b);
+}
+
 /* The shutdown of the AMF removes every context, with what each holds. */
 /* A request on /mbs-contexts, answered on a recorded stream */
 static struct {
@@ -1339,9 +1802,9 @@ static void test_9c52423ca8db_the_amf_holds_800_groups_at_every_node(void)
 
         snprintf(service_id, sizeof(service_id), "%06x", 0x1000 + i);
         tmgi = make_tmgi(service_id);
-        if (!amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, a))
+        if (!amf_mbs_multicast_gnb_context_create(&tmgi, NULL, false, 0, a))
             refused++;
-        if (!amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, b))
+        if (!amf_mbs_multicast_gnb_context_create(&tmgi, NULL, false, 0, b))
             refused++;
         broadcast[i] = amf_mbs_context_create(&tmgi);
         if (!broadcast[i])
@@ -1394,10 +1857,16 @@ int main(void)
     test_5b567e6e5bc5_multicast_context_update_carries_ran_node_id();
     test_c42b662810b6_multicast_release_removes_the_node();
     test_8a34310b7ca7_c42b662810b6_release_of_the_last_node_waits_for_the_mb_smf();
+    test_release_relays_the_container_of_the_node();
     test_distribution_release_response_carries_the_area();
+    test_0489ebda6ff7_the_nid_is_part_of_the_identity_of_a_multicast_mbs_session();
+    test_0489ebda6ff7_the_release_request_of_a_session_in_an_snpn_releases_that_session_only();
+    test_0489ebda6ff7_the_ngap_messages_of_a_multicast_session_carry_its_nid();
+    test_0489ebda6ff7_the_notify_request_of_a_session_in_an_snpn_carries_its_nid();
     test_n2_message_transfer_distribution();
     test_notify_of_a_failure_of_the_ran_node();
     test_n2_message_transfer_response_waits_for_the_ran();
+    test_f3ea636e5fd2_the_200_ok_of_the_n2_message_transfer_carries_the_failure_list();
     test_method_not_taken_by_an_mbs_broadcast_resource();
     test_9c52423ca8db_the_amf_holds_800_groups_at_every_node();
     test_final_frees_contexts();

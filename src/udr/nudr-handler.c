@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "mbs-subscription.h"
 #include "sbi-path.h"
 #include "nudr-handler.h"
 #include "mbs-session-policy.h"
@@ -543,6 +544,7 @@ bool udr_nudr_dr_handle_subscription_provisioned(
     bool processAmData = false;
     bool processSmfSel = false;
     bool processSmData = false;
+    bool processMbsData = false;
     bool returnProvisionedData = false;
 
     ogs_sbi_message_t sendmsg;
@@ -657,75 +659,23 @@ bool udr_nudr_dr_handle_subscription_provisioned(
             processAmData = true;
             break;
         CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
-        int i;
+        {
+            OpenAPI_mbs_subscription_data_t *MbsSubscriptionData = NULL;
 
-        OpenAPI_mbs_subscription_data_t MbsSubscriptionData;
-        OpenAPI_list_t *MbsSessionIdList = NULL;
-        OpenAPI_lnode_t *node = NULL;
+            MbsSubscriptionData =
+                udr_mbs_subscription_data_build(&subscription_data);
+            ogs_assert(MbsSubscriptionData);
 
-        MbsSessionIdList = OpenAPI_list_create();
-        ogs_assert(MbsSessionIdList);
+            memset(&sendmsg, 0, sizeof(sendmsg));
+            sendmsg.MbsSubscriptionData = MbsSubscriptionData;
 
-        for (i = 0; i < subscription_data.num_of_mbs_allowed_session_id;
-                i++) {
-            ogs_mbs_allowed_session_id_t *allowed =
-                &subscription_data.mbs_allowed_session_id[i];
-            OpenAPI_plmn_id_t *PlmnId = NULL;
-            OpenAPI_tmgi_t *Tmgi = NULL;
-            OpenAPI_mbs_session_id_t *MbsSessionId = NULL;
+            response = ogs_sbi_build_response(
+                    &sendmsg, OGS_SBI_HTTP_STATUS_OK);
+            ogs_assert(response);
+            ogs_assert(true == ogs_sbi_server_send_response(stream, response));
 
-            PlmnId = ogs_calloc(1, sizeof(*PlmnId));
-            ogs_assert(PlmnId);
-            PlmnId->mcc = ogs_strdup(allowed->mcc);
-            ogs_assert(PlmnId->mcc);
-            PlmnId->mnc = ogs_strdup(allowed->mnc);
-            ogs_assert(PlmnId->mnc);
-
-            Tmgi = ogs_calloc(1, sizeof(*Tmgi));
-            ogs_assert(Tmgi);
-            Tmgi->mbs_service_id = ogs_strdup(allowed->mbs_service_id);
-            ogs_assert(Tmgi->mbs_service_id);
-            Tmgi->plmn_id = PlmnId;
-
-            MbsSessionId = ogs_calloc(1, sizeof(*MbsSessionId));
-            ogs_assert(MbsSessionId);
-            MbsSessionId->tmgi = Tmgi;
-
-            OpenAPI_list_add(MbsSessionIdList, MbsSessionId);
+            udr_mbs_subscription_data_free(MbsSubscriptionData);
         }
-
-        memset(&MbsSubscriptionData, 0, sizeof(MbsSubscriptionData));
-        MbsSubscriptionData.is_mbs_allowed = true;
-        MbsSubscriptionData.mbs_allowed = subscription_data.mbs_allowed;
-        if (MbsSessionIdList->count)
-            MbsSubscriptionData.mbs_session_id_list = MbsSessionIdList;
-
-        memset(&sendmsg, 0, sizeof(sendmsg));
-        sendmsg.MbsSubscriptionData = &MbsSubscriptionData;
-
-        response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
-        ogs_assert(response);
-        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
-
-        OpenAPI_list_for_each(MbsSessionIdList, node) {
-            OpenAPI_mbs_session_id_t *item = node->data;
-            if (item) {
-                if (item->tmgi) {
-                    if (item->tmgi->mbs_service_id)
-                        ogs_free(item->tmgi->mbs_service_id);
-                    if (item->tmgi->plmn_id) {
-                        if (item->tmgi->plmn_id->mcc)
-                            ogs_free(item->tmgi->plmn_id->mcc);
-                        if (item->tmgi->plmn_id->mnc)
-                            ogs_free(item->tmgi->plmn_id->mnc);
-                        ogs_free(item->tmgi->plmn_id);
-                    }
-                    ogs_free(item->tmgi);
-                }
-                ogs_free(item);
-            }
-        }
-        OpenAPI_list_free(MbsSessionIdList);
         break;
 
     CASE(OGS_SBI_RESOURCE_NAME_SMF_SELECTION_SUBSCRIPTION_DATA)
@@ -758,6 +708,10 @@ bool udr_nudr_dr_handle_subscription_provisioned(
                     processSmData = true;
                     validParams = true;
                     break;
+                CASE(OGS_SBI_PARAM_DATASET_NAME_MBS)
+                    processMbsData = true;
+                    validParams = true;
+                    break;
                 DEFAULT
                     ogs_error("Unexpected dataset-name! [%s]",
                             recvmsg->param.dataset_names[i]);
@@ -772,6 +726,13 @@ bool udr_nudr_dr_handle_subscription_provisioned(
             processAmData = true;
             processSmfSel = true;
             processSmData = true;
+            /*
+             * All the provisioned data sets are returned, and the MBS
+             * subscription data is one of them when the UE has any.
+             * Basis: 3GPP TS 29.505 V19.6.0, clause 5.2.26.3.1.
+             */
+            processMbsData = udr_mbs_subscription_data_provisioned(
+                    &subscription_data);
         }
     }
 
@@ -865,6 +826,21 @@ bool udr_nudr_dr_handle_subscription_provisioned(
                         "(TS 29.571 table 5.6.4.7-1): no QMC job is given",
                         supi, OGS_QMC_CONFIG_INFO_STRING);
             }
+        }
+
+        /*
+         * Whether the UE is allowed for MBSR operation, optionally with the
+         * location and the time it is restricted to. Data that is not a valid
+         * MbsrOperationAllowed gives none, so the UE is not allowed.
+         * Basis: 3GPP TS 29.503 V19.7.0, clause 6.1.6.2.4.
+         */
+        if (processMbsrOperationAllowed &&
+                subscription_data.mbsr_operation_allowed) {
+            MbsrOperationAllowed = udr_mbsr_operation_allowed_build(supi,
+                    subscription_data.mbsr_operation_allowed);
+            if (MbsrOperationAllowed)
+                AccessAndMobilitySubscriptionData.mbsr_operation_allowed =
+                    MbsrOperationAllowed;
         }
 
         if (processGpsi) {
@@ -1324,6 +1300,7 @@ bool udr_nudr_dr_handle_subscription_provisioned(
     /* Build Provisioned Data Sets */
     if (returnProvisionedData) {
         OpenAPI_provisioned_data_sets_t ProvisionedDataSets;
+        OpenAPI_mbs_subscription_data_1_t *MbsSubscriptionData1 = NULL;
 
         memset(&ProvisionedDataSets, 0,
                 sizeof(ProvisionedDataSets));
@@ -1337,12 +1314,26 @@ bool udr_nudr_dr_handle_subscription_provisioned(
         if (processSmData) {
             ProvisionedDataSets.sm_data = &smSubsData;
         }
+        if (processMbsData) {
+            /*
+             * The data set "MBS" of the provisioned data is the
+             * mbsSubscriptionData member, as the 5mbs-data resource gives it.
+             * Basis: 3GPP TS 29.505 V19.6.0, clause 5.4.2.8.
+             */
+            MbsSubscriptionData1 =
+                udr_mbs_subscription_data_1_build(&subscription_data);
+            ogs_assert(MbsSubscriptionData1);
+            ProvisionedDataSets.mbs_subscription_data = MbsSubscriptionData1;
+        }
         memset(&sendmsg, 0, sizeof(sendmsg));
         sendmsg.ProvisionedDataSets = &ProvisionedDataSets;
 
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
         ogs_assert(response);
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+
+        if (MbsSubscriptionData1)
+            udr_mbs_subscription_data_1_free(MbsSubscriptionData1);
     }
 
     /* Free resources used above */

@@ -49,12 +49,40 @@ extern "C" {
 typedef struct smf_mbs_join_s {
     ogs_lnode_t lnode;
     ogs_pool_id_t sess_id;
+
+    /* 5GC Individual MBS traffic delivery (mbs-indiv.h): the DL PDRs of the MBS session's data are in the PFCP session of the
+     * PDU session, and a PFCP request that puts them there or takes them away is on its way */
+    bool n4_associated;
+    bool n4_pending;
+    /* The QoS flows of the MBS session were updated while the DL PDRs are in the UPF: they are taken away and given again as the flows are now */
+    bool qos_changed;
+    /* The DL PDRs are kept with a FAR that drops (the multicast MBS session is inactive, and the SMF keeps the UPF receiving its data over
+     * N19mb): the FAR is drop_far_id in the PFCP session, 0 when there is none. TS 29.244 V19.6.0 clause 5.34.3.2. */
+    bool n4_suspended;
+    uint32_t drop_far_id;
+
+    /* The delivery method that the SMF last told the observer (smf_mbs_indiv_set_delivery_observer()): shared until it says individual */
+    bool delivery_individual;
+
+    /* MBS charging of the individual delivery (mbs-indiv.h): the URR that goes with the DL PDRs in the PFCP session of the PDU session (0 when
+     * there is none), and the usage that the UPF reported for it since the join */
+    uint32_t urr_id;
+    uint32_t usage_reports;
+    uint64_t usage_total_volume;
+    uint64_t usage_downlink_volume;
 } smf_mbs_join_t;
 
 bool smf_mbs_sess_add_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
 bool smf_mbs_sess_remove_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
-unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess);
 bool smf_mbs_sess_has_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
+/* The record of the join of the PDU session, NULL when it did not join the session */
+smf_mbs_join_t *smf_mbs_sess_find_join(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
+
+/* The part of the SMF that keeps state per join (mbs-indiv.h) is told of a leave, before the join is removed. It sets this itself,
+ * once it holds such state, so that this file needs no other part of the SMF. */
+typedef void (*smf_mbs_join_leave_f)(smf_mbs_sess_t *mbs_sess, smf_mbs_join_t *join);
+void smf_mbs_join_set_leave_callback(smf_mbs_join_leave_f callback);
+unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess);
 /* The number of MBS sessions that the PDU session sess_id has joined */
 unsigned int smf_mbs_num_sessions_joined_by(ogs_pool_id_t sess_id);
 

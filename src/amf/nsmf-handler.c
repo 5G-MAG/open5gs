@@ -543,6 +543,8 @@ int amf_nsmf_pdusession_handle_update_sm_context(
                  * 4. PFCP Session Modifcation Response
                  */
             } else if (state == AMF_UPDATE_SM_CONTEXT_SETUP_FAIL) {
+                /* the NG-RAN did not set up the user plane resources over 3GPP access */
+                sess->ma.up_3gpp = false;
                 /*
                  * TS23.502
                  * 4.2.3 Service Request procedures
@@ -673,6 +675,16 @@ int amf_nsmf_pdusession_handle_update_sm_context(
                 ogs_error("[%s:%d] No N2 SM information in service "
                         "request update", amf_ue->supi, sess->psi);
                 return OGS_ERROR;
+
+            } else if (state == AMF_UPDATE_SM_CONTEXT_MA_RELEASED) {
+                /*
+                 * 1. REGISTRATION REQUEST or NOTIFICATION RESPONSE with the
+                 *    PDU session status IE of the UE
+                 * 2. /nsmf-pdusession/v1/sm-contexts/{smContextRef}/modify
+                 *    with maReleaseInd: nothing more to do in the AMF
+                 */
+                ogs_info("[%s:%d] Receive Update SM context(MA-RELEASED)",
+                        amf_ue->supi, sess->psi);
 
             } else if (state == AMF_UPDATE_SM_CONTEXT_N2_RELEASED) {
 

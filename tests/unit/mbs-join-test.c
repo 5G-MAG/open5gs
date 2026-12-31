@@ -277,7 +277,7 @@ static void mbs_join_test9_497bb2cb0a49_0065340acc31_authorized_any_ue_indicatio
 
 /* (d) mbsAllowed false -> not authorized, regardless of the allowed list or
  * Any UE indication. */
-static void mbs_join_test10_not_authorized_mbs_not_allowed(
+static void mbs_join_test10_7e4c4e156e61_not_authorized_mbs_not_allowed(
         abts_case *tc, void *data)
 {
     smf_ue_t *smf_ue = make_smf_ue();
@@ -362,7 +362,7 @@ abts_suite *test_mbs_join(abts_suite *suite)
     abts_run_test(suite, mbs_join_test7_authorized_tmgi_in_list, NULL);
     abts_run_test(suite, mbs_join_test8_not_authorized_tmgi_not_in_list, NULL);
     abts_run_test(suite, mbs_join_test9_497bb2cb0a49_0065340acc31_authorized_any_ue_indication, NULL);
-    abts_run_test(suite, mbs_join_test10_not_authorized_mbs_not_allowed, NULL);
+    abts_run_test(suite, mbs_join_test10_7e4c4e156e61_not_authorized_mbs_not_allowed, NULL);
     abts_run_test(suite, mbs_join_test11_not_authorized_no_cached_data, NULL);
     abts_run_test(suite, mbs_join_test12_authorized_ssm_in_list, NULL);
 

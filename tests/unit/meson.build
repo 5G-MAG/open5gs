@@ -35,7 +35,9 @@ testunit_unit_sources = files('''
     test-only-mbs-join-test.c
     ../../src/smf/mbs-nas.c
     ../../src/smf/mbs-join.c
+    ../../src/smf/mbs-qosflow.c
     ../../src/smf/ngap-build.c
+    ../../src/smf/mbs-assistance.c
     ../../src/smf/test-only-mbs-join.c
 '''.split())
 
@@ -67,6 +69,75 @@ amf_mbs_unit_exe = executable('amf-mbs',
 
 test('amf-mbs', amf_mbs_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_mbs_ran_failure_unit_exe = executable('amf-mbs-ran-failure',
+    sources : files('amf-mbs-ran-failure-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-mbs-ran-failure', amf_mbs_ran_failure_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_path_switch_ack_unit_exe = executable('amf-path-switch-ack',
+    sources : files('amf-path-switch-ack-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-path-switch-ack', amf_path_switch_ack_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbs_n2_transfer_unit_exe = executable('amf-mbs-n2-transfer',
+    sources : files('amf-mbs-n2-transfer-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_response'],
+    dependencies : libamf_dep)
+
+test('amf-mbs-n2-transfer', amf_mbs_n2_transfer_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbs_paging_area_unit_exe = executable('amf-mbs-paging-area',
+    sources : files('amf-mbs-paging-area-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-mbs-paging-area', amf_mbs_paging_area_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_notification_response_unit_exe = executable('amf-notification-response',
+    sources : files('amf-notification-response-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=nas_5gs_send_service_accept'],
+    dependencies : libamf_dep)
+
+test('amf-notification-response', amf_notification_response_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbs_distribution_setup_unit_exe = executable('amf-mbs-distribution-setup',
+    sources : files('amf-mbs-distribution-setup-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=amf_mbs_multicast_gnb_context_sbi_discover_and_send',
+                 '-Wl,--wrap=ogs_sbi_discover_and_send',
+                 '-Wl,--wrap=ngap_send_distribution_setup_failure'],
+    dependencies : libamf_dep)
+
+test('amf-mbs-distribution-setup', amf_mbs_distribution_setup_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbs_broadcast_handlers_unit_exe = executable('amf-mbs-broadcast-handlers',
+    sources : files('amf-mbs-broadcast-handlers-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_method_not_allowed',
+                 '-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libamf_dep)
+
+test('amf-mbs-broadcast-handlers', amf_mbs_broadcast_handlers_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_qmc_unit_exe = executable('amf-qmc',
     sources : files('amf-qmc-test.c'),
     include_directories : include_directories('../../src/amf'),
@@ -85,20 +156,6 @@ amf_mbs_context_unit_exe = executable('amf-mbs-context',
     dependencies : libamf_dep)
 
 test('amf-mbs-context', amf_mbs_context_unit_exe, is_parallel : false, suite: 'unit')
-
-amf_mbs_broadcast_handlers_unit_exe = executable('amf-mbs-broadcast-handlers',
-    sources : files('amf-mbs-broadcast-handlers-test.c'),
-    include_directories : include_directories('../../src/amf'),
-    c_args : [testunit_core_cc_flags, sbi_cc_flags],
-    link_args : ['-Wl,--wrap=ogs_sbi_server_send_error',
-                 '-Wl,--wrap=ogs_sbi_server_send_method_not_allowed',
-                 '-Wl,--wrap=ogs_sbi_server_send_response',
-                 '-Wl,--wrap=ogs_sbi_id_from_stream',
-                 '-Wl,--wrap=ogs_sbi_stream_find_by_id',
-                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
-    dependencies : libamf_dep)
-
-test('amf-mbs-broadcast-handlers', amf_mbs_broadcast_handlers_unit_exe, is_parallel : false, suite: 'unit')
 
 amf_evts_unit_exe = executable('amf-evts',
     sources : files('amf-evts-test.c'),
@@ -326,9 +383,11 @@ smf_mbs_unit_exe = executable('smf-mbs',
     link_args : ['-Wl,--wrap=smf_sbi_send_mbs_multicast_n2_message_transfer',
                  '-Wl,--wrap=smf_sbi_send_mbs_status_notify',
                  '-Wl,--wrap=smf_namf_comm_send_n1_n2_message_transfer',
+                 '-Wl,--wrap=smf_5gc_pfcp_send_qos_flow_list_modification_request',
                  '-Wl,--wrap=smf_sbi_send_amf_event_unsubscribe',
                  '-Wl,--wrap=smf_sbi_send_amf_event_update',
-                 '-Wl,--wrap=smf_5gc_pfcp_send_qos_flow_list_modification_request'],
+                 '-Wl,--wrap=smf_gtp2_send_modify_bearer_response',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id'],
     dependencies : libsmf_dep)
 
 test('smf-mbs', smf_mbs_unit_exe, is_parallel : false, suite: 'unit')
@@ -346,6 +405,31 @@ smf_mbs_nmbsmf_api_unit_exe = executable('smf-mbs-nmbsmf-api',
     dependencies : libsmf_dep)
 
 test('smf-mbs-nmbsmf-api', smf_mbs_nmbsmf_api_unit_exe, is_parallel : false, suite: 'unit')
+smf_mbs_nmbsmf_ctx_api_unit_exe = executable('smf-mbs-nmbsmf-ctx-api',
+    sources : files('smf-mbs-nmbsmf-ctx-api-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-nmbsmf-ctx-api', smf_mbs_nmbsmf_ctx_api_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_mbs_mobility_unit_exe = executable('smf-mbs-mobility',
+    sources : files('smf-mbs-mobility-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=ogs_sbi_send_response',
+                 '-Wl,--wrap=smf_sbi_send_sm_context_updated_data',
+                 '-Wl,--wrap=smf_namf_comm_send_n1_n2_message_transfer',
+                 '-Wl,--wrap=smf_pdu_chf_joined',
+                 '-Wl,--wrap=smf_pdu_chf_left',
+                 '-Wl,--wrap=smf_pdu_chf_delivery_observer'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-mobility', smf_mbs_mobility_unit_exe, is_parallel : false, suite: 'unit')
 
 smf_mbs_legs_unit_exe = executable('smf-mbs-legs',
     sources : files('smf-mbs-legs-test.c'),
@@ -454,6 +538,14 @@ smf_mbs_notify_unit_exe = executable('smf-mbs-notify',
 
 test('smf-mbs-notify', smf_mbs_notify_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_ctxqos_unit_exe = executable('smf-mbs-ctxqos',
+    sources : files('smf-mbs-ctxqos-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-ctxqos', smf_mbs_ctxqos_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_nf_instance_unit_exe = executable('smf-nf-instance',
     sources : files('smf-nf-instance-test.c'),
     include_directories : include_directories('../../src/smf'),
@@ -462,6 +554,7 @@ smf_nf_instance_unit_exe = executable('smf-nf-instance',
     dependencies : libsmf_dep)
 
 test('smf-nf-instance', smf_nf_instance_unit_exe, is_parallel : false, suite: 'unit')
+
 
 smf_qos_modify_unit_exe = executable('smf-qos-modify',
     sources : files('smf-qos-modify-test.c'),
@@ -660,6 +753,15 @@ smf_mbs_routed_unit_exe = executable('smf-mbs-routed',
     dependencies : libsmf_dep)
 
 test('smf-mbs-routed', smf_mbs_routed_unit_exe, is_parallel : false, suite: 'unit')
+smf_mbs_nmbsmf_ctxrows_unit_exe = executable('smf-mbs-nmbsmf-ctxrows',
+    sources : files('smf-mbs-nmbsmf-ctxrows-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-nmbsmf-ctxrows', smf_mbs_nmbsmf_ctxrows_unit_exe, is_parallel : false, suite: 'unit')
 
 nef_unit_exe = executable('nef',
     sources : files('nef-test.c'),
@@ -886,14 +988,6 @@ amf_mbsr_ue_context_unit_exe = executable('amf-mbsr-ue-context',
 
 test('amf-mbsr-ue-context', amf_mbsr_ue_context_unit_exe, is_parallel : false, suite: 'unit')
 
-amf_path_switch_ack_unit_exe = executable('amf-path-switch-ack',
-    sources : files('amf-path-switch-ack-test.c'),
-    include_directories : include_directories('../../src/amf'),
-    c_args : [testunit_core_cc_flags, sbi_cc_flags],
-    dependencies : libamf_dep)
-
-test('amf-path-switch-ack', amf_path_switch_ack_unit_exe, is_parallel : false, suite: 'unit')
-
 amf_mbsr_ran_update_unit_exe = executable('amf-mbsr-ran-update',
     sources : files('amf-mbsr-ran-update-test.c'),
     include_directories : include_directories('../../src/amf'),
@@ -915,6 +1009,60 @@ pfcp_bitrate_unit_exe = executable('pfcp-bitrate',
     dependencies : libpfcp_dep)
 
 test('pfcp-bitrate', pfcp_bitrate_unit_exe, is_parallel : false, suite: 'unit')
+
+# The 5G MBS Group data of the UDR (TS 29.505 clauses 5.2.54 to 5.2.56), the groups of the Nudm_PP mbs-group-membership resource
+udr_mbs_group_unit_exe = executable('udr-mbs-group',
+    sources : files('udr-mbs-group-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudr_dep)
+
+test('udr-mbs-group', udr_mbs_group_unit_exe, is_parallel : false, suite: 'unit')
+
+# The 5G MBS Group provisioning of the UDM (TS 29.503 clauses 5.6.2 and 6.5.3.5, resource mbs-group-membership of Nudm_PP)
+udm_mbs_group_unit_exe = executable('udm-mbs-group',
+    sources : files('udm-mbs-group-test.c'),
+    include_directories : include_directories('../../src/udm'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudm_dep)
+
+test('udm-mbs-group', udm_mbs_group_unit_exe, is_parallel : false, suite: 'unit')
+
+# The MBS subscription data of the UDR (TS 29.503 clause 6.1.6.2.84, TS 29.505 clauses 5.2.46 and 5.4.2.8) built from the subscriber record
+udr_mbs_subscription_unit_exe = executable('udr-mbs-subscription',
+    sources : files('udr-mbs-subscription-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudr_dep)
+
+test('udr-mbs-subscription', udr_mbs_subscription_unit_exe, is_parallel : false, suite: 'unit')
+
+# The SubscriptionDataSets of the UDM (TS 29.503 clause 6.1.3.11) made from the ProvisionedDataSets of the UDR (TS 29.505 clause 5.4.2.8)
+udm_subscription_data_sets_unit_exe = executable('udm-subscription-data-sets',
+    sources : files('udm-subscription-data-sets-test.c'),
+    include_directories : include_directories('../../src/udm'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudm_dep)
+
+test('udm-subscription-data-sets', udm_subscription_data_sets_unit_exe, is_parallel : false, suite: 'unit')
+
+# The provisioned parameter data of the UDR (TS 29.505 clause 5.2.14, TS 29.503 clause 6.5.6.2.2): GET and PATCH of pp-data
+udr_pp_data_unit_exe = executable('udr-pp-data',
+    sources : files('udr-pp-data-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudr_dep)
+
+test('udr-pp-data', udr_pp_data_unit_exe, is_parallel : false, suite: 'unit')
+
+# The update of the provisioned parameter data of the UDM (TS 29.503 clauses 5.6.2.2.2 and 6.5.3.2.3.1): mbsAssistanceInfo and 5mbsAuthorizationInfo of PpData
+udm_pp_data_unit_exe = executable('udm-pp-data',
+    sources : files('udm-pp-data-test.c'),
+    include_directories : include_directories('../../src/udm'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudm_dep)
+
+test('udm-pp-data', udm_pp_data_unit_exe, is_parallel : false, suite: 'unit')
 
 pfcp_update_pdr_unit_exe = executable('pfcp-update-pdr',
     sources : files('pfcp-update-pdr-test.c'),
@@ -1081,3 +1229,9 @@ subdir('general-rows-4')
 
 # Unit tests whose names carry the ids of the requirement rows they prove (the o5gs core gap lane, broadcast part)
 subdir('gapl-core-rows')
+
+# Unit tests whose names carry the ids of the requirement rows they prove (rows of general scope, fourth chunk, multicast part)
+subdir('general-rows-4-mc')
+
+# Unit tests whose names carry the ids of the requirement rows they prove (the o5gs core gap lane, multicast part)
+subdir('gapl-core-rows-mc')

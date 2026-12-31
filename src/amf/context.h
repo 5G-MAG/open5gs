@@ -148,6 +148,34 @@ typedef struct amf_context_s {
      * session it served (TS 23.527 V18.6.0 cl. 8.3.3, optional to support); false unless configured. */
     bool            mbs_report_ng_ran_failure;
 
+    /* amf.mbs.n2_failure_list_in_response: the failures of the NG-RAN nodes of an N2MessageTransfer request that the AMF knows when it
+     * answers 200 OK are the failureList of the answer, not notified besides (TS 29.518 V19.8.0 cl. 5.7.2.2 allows either); false
+     * unless configured: the failures are notified. */
+    bool            mbs_n2_failure_list_in_response;
+
+    /* amf.mbs.gnb_ids_without_mbs: the gNB IDs of the NG-RAN nodes that do not support MBS, by configuration. A multicast
+     * session reaches the UEs that these nodes serve by a Paging message for each UE instead of a Multicast Group Paging
+     * (TS 23.247 V19.3.0, clause 7.2.5.2). NG Setup does not say whether a node supports MBS, so none unless configured. */
+#define AMF_MAX_NUM_OF_GNB_WITHOUT_MBS 256
+    uint32_t        mbs_gnb_id_without_mbs[AMF_MAX_NUM_OF_GNB_WITHOUT_MBS];
+    int             mbs_num_of_gnb_without_mbs;
+
+    /* amf.mbs.paging_strategy: the paging strategies for the multicast MBS sessions, by the most demanding 5QI and ARP of the
+     * session that the request of the EnableGroupReachability gives; the first entry that matches the request is the strategy.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 6.12. */
+#define AMF_MAX_NUM_OF_MBS_PAGING_STRATEGY 16
+#define AMF_MAX_NUM_OF_MBS_PAGING_MATCH 16
+    struct amf_mbs_paging_strategy_s {
+        int         num_of_five_qi;                 /* 0: any 5QI */
+        uint16_t    five_qi[AMF_MAX_NUM_OF_MBS_PAGING_MATCH];
+        int         num_of_arp_priority_level;      /* 0: any priority level of the ARP */
+        uint8_t     arp_priority_level[AMF_MAX_NUM_OF_MBS_PAGING_MATCH];
+        uint32_t    retransmissions;                /* further pagings after the first, each after \p interval */
+        uint32_t    interval;                       /* seconds */
+        uint8_t     paging_priority;                /* 1 to 8: the Paging Priority of the Paging of a UE; 0: none */
+    } mbs_paging_strategy[AMF_MAX_NUM_OF_MBS_PAGING_STRATEGY];
+    int             mbs_num_of_paging_strategy;
+
     /* amf.mbsr: the operator configuration of the MBSR authorization (TS 23.501 V19.9.0 cl. 5.35A.4); the defaults are
      * set in amf_context_init(). */
     struct {
@@ -921,6 +949,17 @@ typedef struct amf_sess_s {
     uint8_t pti;            /* Procedure Trasaction Identity */
     uint8_t request_type;   /* Request type */
 
+    /*
+     * Multi-access PDU session: the AMF holds the state of the user plane resources per access, no traffic is steered.
+     * Assumption: the second access is only simulated (owner decision F01/Q14, MA PDU session: NAS and session state only);
+     * the 3GPP flag follows the N2 resources, the non-3GPP flag is given by the caller that knows the other access.
+     */
+    struct {
+        bool is_ma;             /* the PDU session was requested as an MA PDU session */
+        bool up_3gpp;           /* user plane resources are being established or established over 3GPP access */
+        bool up_non_3gpp;       /* user plane resources are being established or established over non-3GPP access */
+    } ma;
+
 #define SESSION_CONTEXT_IN_SMF(__sESS)  \
     ((__sESS) && (__sESS)->sm_context_ref)
 #define STORE_SESSION_CONTEXT(__sESS, __rESOURCE_URI, __rEF) \
@@ -1428,6 +1467,9 @@ typedef struct amf_mbs_multicast_gnb_context_s {
      * merge of that struct: the two track genuinely different shapes (RULES.md rule 6).
      */
     ogs_tmgi_t tmgi;
+    /* The NID that identifies the MBS session together with the TMGI in an SNPN, as 11 hexadecimal digits; NULL for none (a PLMN).
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.1. */
+    char *nid;
     bool has_area_session_id;
     uint16_t area_session_id;
 
@@ -1448,10 +1490,14 @@ typedef struct amf_mbs_multicast_gnb_context_s {
      * delivery of the session through this AMF. Until then the entry is a setup under way. */
     bool established;
 
-    /* The node released the shared delivery as the last node of the AMF for the session (and area): the ContextUpdate
-     * in flight carries the leave indication, and the release is answered when it ends (TS 23.247 V19.3.0 clause
-     * 7.2.2.4 steps 3 to 7). */
+    /* The node asked to release the shared delivery (TS 38.413 V19.4.0 clause 8.18.2) and the AMF waits for the MB-SMF's
+     * answer to the ContextUpdate that tells it: the entry goes, and the node is answered, with that answer (TS 23.247
+     * V19.3.0 clause 7.2.2.4 steps 3 to 7). leave_ind: the ContextUpdate carries the leave indication, as the node is the
+     * last one of the AMF for the session (and area). n2_transfer: the node's MBS Distribution Release Request Transfer,
+     * relayed as received (TS 29.532 V19.3.0 clause 5.3.2.5.1). */
     bool leaving;
+    bool leave_ind;
+    ogs_pkbuf_t *n2_transfer;
 } amf_mbs_multicast_gnb_context_t;
 
 /*
@@ -1465,6 +1511,7 @@ typedef struct amf_mbs_comm_pending_s {
     ogs_lnode_t lnode;
 
     ogs_tmgi_t tmgi;
+    char *nid;          /* the NID of the MBS session in an SNPN; NULL for none */
     bool has_area_session_id;
     uint16_t area_session_id;
 
@@ -1487,6 +1534,7 @@ typedef struct amf_mbs_comm_transfer_s {
 
     ogs_pool_id_t stream_id;
     ogs_tmgi_t tmgi;
+    char *nid;          /* the NID of the MBS session in an SNPN; NULL for none */
     OpenAPI_mbs_ngap_ie_type_e ngap_ie_type;    /* the N2 message the answers are to */
 
     /* what the response says once it is sent */
@@ -1498,6 +1546,9 @@ typedef struct amf_mbs_comm_transfer_s {
     ogs_pool_id_t *awaited;
     int num_of_awaited;
     int max_num_of_awaited;
+
+    /* the failures (OpenAPI_ran_failure_t) that the 200 OK is to carry as its failureList, while it is not sent; NULL for none */
+    OpenAPI_list_t *failures;
 } amf_mbs_comm_transfer_t;
 
 void amf_context_init(void);
@@ -1664,6 +1715,18 @@ bool amf_paging_ongoing(amf_ue_t *amf_ue);
 bool amf_downlink_signalling_pending(amf_ue_t *amf_ue);
 
 int amf_find_served_tai(ogs_5gs_tai_t *nr_tai);
+/* The TAIs of the registration area of a UE last seen in \p nr_tai: those of the served TAI entry that holds it, the TAI list
+ * that the Registration Accept gives. At most \p max are written to \p out; returns their number, -1 when no served TAI
+ * holds \p nr_tai. */
+int amf_registration_area_tais(const ogs_5gs_tai_t *nr_tai, ogs_5gs_tai_t *out, int max);
+/* Whether \p gnb is one of the NG-RAN nodes that the configuration says do not support MBS (amf.mbs.gnb_ids_without_mbs) */
+bool amf_gnb_without_mbs(const amf_gnb_t *gnb);
+/* The paging strategy (amf.mbs.paging_strategy) of a multicast MBS session whose most demanding 5QI is \p five_qi and whose most
+ * demanding ARP has the priority level \p arp_priority_level, when the request gave them; NULL when no entry matches. An entry that
+ * names 5QIs does not match a request without a 5QI, one that names priority levels does not match a request without an ARP. */
+typedef struct amf_mbs_paging_strategy_s amf_mbs_paging_strategy_t;
+const amf_mbs_paging_strategy_t *amf_mbs_paging_strategy_find(bool has_five_qi, int five_qi, bool has_arp,
+        int arp_priority_level);
 
 /* The MBSRAI values of the Feature authorization indication (TS 24.501 clause 9.11.3.105) */
 #define AMF_MBSR_NO_INFORMATION     0
@@ -1765,17 +1828,19 @@ void amf_mbs_n2_info_remove_all(ogs_list_t *n2_info_list);
 /* Moves the items of \p n2_info_list after its first \p keep to \p rest, in order (\p rest is appended to) */
 void amf_mbs_n2_info_split(ogs_list_t *n2_info_list, ogs_list_t *rest, int keep);
 /* The entry of \p gnb (the node, not the association: found again when the node connects anew) for the session */
+/* Whether two NIDs of an MBS session in an SNPN (NULL for none) are the same: both absent, or the same hexadecimal digits in either case */
+bool amf_mbs_nid_same(const char *a, const char *b);
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         const amf_gnb_t *gnb);
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         const amf_gnb_t *gnb);
 /* TS 23.247 V19.3.0 clause 7.2.2.4 step 6: "The AMF removes the information of the RAN node from the context of the multicast
  * MBS session (or location dependent part of the multicast MBS session if an Area Session ID was received)." Returns
  * false when the node had no entry for the session (or area). */
 bool amf_mbs_multicast_gnb_context_release(
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb);
+        const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb);
 /* Whether no other entry of the AMF, but those leaving, is for the session (and area) of \p ctx */
 bool amf_mbs_multicast_gnb_context_is_last(const amf_mbs_multicast_gnb_context_t *ctx);
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find_by_id(ogs_pool_id_t id);
@@ -1787,14 +1852,14 @@ void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx);
 
 /* Records that an N2 message of the session (and area) was handed to \p gnb for a request with \p notify_uri (and the
  * correlation ID, NULL for none); replaces the record the node has for the session and area. */
-void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         const amf_gnb_t *gnb, const char *notify_uri, const char *notify_correlation_id);
 /* The record of \p gnb for the session, the latest set when the node has several areas of it; NULL for none */
-amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const amf_gnb_t *gnb);
+amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const char *nid, const amf_gnb_t *gnb);
 void amf_mbs_comm_pending_remove(amf_mbs_comm_pending_t *pending);
 /* A transfer for the request on \p stream_id that can wait for each NG-RAN node connected now */
 amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(
-        ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
+        ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi, const char *nid, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
 void amf_mbs_comm_transfer_remove(amf_mbs_comm_transfer_t *transfer);
 
 #ifdef __cplusplus

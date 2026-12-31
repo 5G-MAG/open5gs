@@ -49,6 +49,27 @@ typedef struct smf_n1_n2_message_transfer_param_s {
  * QOS_FLOW_MODIFICATION so the log and any future response handling can tell the two apart; the N2 IE
  * type and the response handling are the same as that state's, and both switches say so. */
 #define SMF_MBS_SESSION_ACTIVATION                      8
+/* TS 23.247 cl.7.2.6 step 12: the N1 SM container the SMF pushes to a UE that joined a multicast MBS session whose MSK was updated
+ * (a PDU SESSION MODIFICATION COMMAND with the MBS security container). No N2 SM information goes with it, so namf-build.c has no
+ * IE type for it; the response handling is the one of the other pushes with nothing waiting on a stream. */
+#define SMF_MBS_SECURITY_UPDATE                         9
+/* TS 23.247 cl.7.2.2.3 step 3: the N1 SM container the SMF pushes to a UE that is removed from a multicast MBS session that is released (a
+ * PDU SESSION MODIFICATION COMMAND with the decision "Remove UE from multicast MBS session"). Like the security update it has no N2 SM
+ * information in this SMF, and the response handling is the one of the other pushes with nothing waiting on a stream. */
+#define SMF_MBS_UE_REMOVAL                              10
+/* TS 23.502 cl.4.3.3.2: the N1 SM container the SMF pushes to a UE when the NG-RAN node rejected QoS flows dedicated for multicast (a PDU
+ * SESSION MODIFICATION COMMAND that deletes them). No N2 SM information goes with it when the NG-RAN node has not got the flows; the release of
+ * flows that it has (a path switch to a node without MBS support while the session is inactive) has the N2 SM information that releases them.
+ * The response handling is the one of the other pushes with nothing waiting on a stream. */
+#define SMF_MBS_QOS_FLOW_RELEASE                        11
+/* TS 24.501 cl.6.3.2.2: the N1 SM container the SMF pushes to a UE that joined a multicast MBS session whose MBS service area was updated (a
+ * PDU SESSION MODIFICATION COMMAND with the decision "MBS service area update"). No N2 SM information goes with it, and the response handling
+ * is the one of the other pushes with nothing waiting on a stream. */
+#define SMF_MBS_SERVICE_AREA_UPDATE                     12
+/* TS 23.247 cl.7.2.6 step 12: the PDU SESSION MODIFICATION COMMAND the SMF pushes to a UE that joined a multicast MBS session whose QoS was
+ * updated, with the QoS flows dedicated for multicast that are added, modified or deleted, and the N2 SM information of them when the user plane
+ * of the PDU session is activated. The response handling is the one of the other pushes with nothing waiting on a stream. */
+#define SMF_MBS_QOS_FLOW_UPDATE                         13
     int state;
 
     ogs_pkbuf_t *n1smbuf;

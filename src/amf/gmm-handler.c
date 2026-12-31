@@ -522,6 +522,8 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_update(
         psimask |= pdu_session_status->psi >> 8;
 
         ogs_list_for_each(&amf_ue->sess_list, sess) {
+            if (sess->ma.is_ma)
+                continue;
             if ((psimask & (1 << sess->psi)) == 0) {
                 if (SESSION_CONTEXT_IN_SMF(sess)) {
                     amf_nsmf_pdusession_sm_context_param_t param;
@@ -536,6 +538,9 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_update(
                 }
             }
         }
+
+        gmm_ma_pdu_session_status(ran_ue, amf_ue, amf_ue->nas.access_type,
+                psimask, AMF_RELEASE_SM_CONTEXT_REGISTRATION_ACCEPT);
     }
 
     if ((registration_request->presencemask &
@@ -787,6 +792,10 @@ ogs_nas_5gmm_cause_t gmm_handle_service_request(amf_ue_t *amf_ue,
     return OGS_5GMM_CAUSE_REQUEST_ACCEPTED;
 }
 
+/* the request to the SMF to release a PDU session (below, a test replaces it) */
+static void (*release_session)(
+        ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data);
+
 ogs_nas_5gmm_cause_t gmm_handle_service_update(
         ran_ue_t *ran_ue, amf_ue_t *amf_ue,
         ogs_nas_5gs_service_request_t *service_request)
@@ -818,7 +827,9 @@ ogs_nas_5gmm_cause_t gmm_handle_service_update(
                 &service_request->nas_message_container);
     }
 
-    xact_count = amf_sess_xact_count(amf_ue);
+    /* The notice to the SMF about the resources of an MA PDU session over 3GPP access has no answer that the SERVICE ACCEPT waits for. */
+    xact_count = amf_sess_xact_count(amf_ue) -
+        amf_sess_xact_state_count(amf_ue, AMF_UPDATE_SM_CONTEXT_MA_RELEASED);
 
     /*
      * TS24.501
@@ -846,6 +857,8 @@ ogs_nas_5gmm_cause_t gmm_handle_service_update(
         psimask |= pdu_session_status->psi >> 8;
 
         ogs_list_for_each(&amf_ue->sess_list, sess) {
+            if (sess->ma.is_ma)
+                continue;
             if ((psimask & (1 << sess->psi)) == 0) {
                 if (SESSION_CONTEXT_IN_SMF(sess)) {
                     amf_nsmf_pdusession_sm_context_param_t param;
@@ -854,12 +867,18 @@ ogs_nas_5gmm_cause_t gmm_handle_service_update(
                     param.ue_location = true;
                     param.ue_timezone = true;
 
-                    amf_sbi_send_release_session(
+                    release_session(
                         ran_ue, sess,
                         AMF_RELEASE_SM_CONTEXT_SERVICE_ACCEPT, &param);
                 }
             }
         }
+
+        /* An MA PDU session that the UE does not mark has no user plane resources there: the AMF releases the PDU session, or the
+         * resources on the access of the message, and the SMF considers the UE as removed from the multicast MBS sessions.
+         * Basis: 3GPP TS 24.501 V19.9.0, clause 5.6.1.4.1. */
+        gmm_ma_pdu_session_status(ran_ue, amf_ue, amf_ue->nas.access_type,
+                psimask, AMF_RELEASE_SM_CONTEXT_SERVICE_ACCEPT);
     }
 
     if ((service_request->presencemask &
@@ -890,7 +909,7 @@ ogs_nas_5gmm_cause_t gmm_handle_service_update(
         }
     }
 
-    if (amf_sess_xact_count(amf_ue) == xact_count) {
+    if (amf_sess_xact_count(amf_ue) - amf_sess_xact_state_count(amf_ue, AMF_UPDATE_SM_CONTEXT_MA_RELEASED) == xact_count) {
         r = nas_5gs_send_service_accept(amf_ue);
         ogs_expect(r == OGS_OK);
         ogs_assert(r != OGS_ERROR);
@@ -1310,6 +1329,10 @@ int gmm_handle_ul_nas_transport(ran_ue_t *ran_ue, amf_ue_t *amf_ue,
         }
 
         sess->request_type = request_type->value;
+        if (request_type->value == OGS_NAS_5GS_REQUEST_TYPE_MA_PDU_REQUEST)
+            sess->ma.is_ma = true;
+        else if (request_type->value == OGS_NAS_5GS_REQUEST_TYPE_INITIAL)
+            sess->ma.is_ma = false;
 
         /*
          * To check if Reactivation Request has been used.
@@ -1937,6 +1960,125 @@ static uint8_t gmm_cause_from_access_control(ogs_plmn_id_t *plmn_id)
         return amf_self()->default_reject_cause;
 
     return OGS_5GMM_CAUSE_PLMN_NOT_ALLOWED;
+}
+
+static void (*release_session)(
+        ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data) =
+    amf_sbi_send_release_session;
+
+void amf_gmm_set_release_session(
+        void (*fn)(ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data))
+{
+    release_session = fn ? fn : amf_sbi_send_release_session;
+}
+
+static void (*ma_release_3gpp)(ran_ue_t *ran_ue, amf_sess_t *sess) = amf_sbi_send_ma_release_3gpp;
+
+void amf_gmm_set_ma_release_3gpp(void (*fn)(ran_ue_t *ran_ue, amf_sess_t *sess))
+{
+    ma_release_3gpp = fn ? fn : amf_sbi_send_ma_release_3gpp;
+}
+
+static void (*ma_release_non_3gpp)(ran_ue_t *ran_ue, amf_sess_t *sess) = amf_sbi_send_ma_release_non_3gpp;
+
+void amf_gmm_set_ma_release_non_3gpp(void (*fn)(ran_ue_t *ran_ue, amf_sess_t *sess))
+{
+    ma_release_non_3gpp = fn ? fn : amf_sbi_send_ma_release_non_3gpp;
+}
+
+int gmm_ma_pdu_session_status(ran_ue_t *ran_ue, amf_ue_t *amf_ue, uint8_t access_type, uint16_t psimask, int release_state)
+{
+    amf_sess_t *sess = NULL;
+    int released = 0;
+
+    ogs_assert(amf_ue);
+
+    ogs_list_for_each(&amf_ue->sess_list, sess) {
+        bool up_here, up_other;
+        amf_nsmf_pdusession_sm_context_param_t param;
+
+        if (!sess->ma.is_ma || !SESSION_CONTEXT_IN_SMF(sess))
+            continue;
+
+        up_here = access_type == OGS_ACCESS_TYPE_3GPP ? sess->ma.up_3gpp : sess->ma.up_non_3gpp;
+        up_other = access_type == OGS_ACCESS_TYPE_3GPP ? sess->ma.up_non_3gpp : sess->ma.up_3gpp;
+
+        /* The PDU session status IE marks an MA PDU session with user plane resources on the access of the message with 1
+         * (clause 5.5.1.3.2); the AMF acts on those it holds there that the UE does not mark. */
+        if (!up_here || (psimask & (1 << sess->psi)))
+            continue;
+
+        if (!up_other) {
+            /* Only on this access: the MA PDU session is released locally and the SMF releases it, so that the SMF
+             * considers the UE as removed from the multicast MBS sessions associated with it.
+             * Basis: 3GPP TS 24.501 V19.9.0, clauses 5.5.1.3.4 and 5.6.3.3. */
+            memset(&param, 0, sizeof(param));
+            param.ue_location = true;
+            param.ue_timezone = true;
+            sess->ma.up_3gpp = false;
+            sess->ma.up_non_3gpp = false;
+            release_session(ran_ue, sess, release_state, &param);
+        } else if (access_type == OGS_ACCESS_TYPE_3GPP) {
+            /* On both accesses: the user plane resources over 3GPP access are released locally and the SMF
+             * considers the UE as removed from the multicast MBS sessions associated with the MA PDU session.
+             * Basis: 3GPP TS 24.501 V19.9.0, clauses 5.5.1.3.4 and 5.6.3.3. */
+            sess->ma.up_3gpp = false;
+            ma_release_3gpp(ran_ue, sess);
+        } else {
+            /* On both accesses, the message over non-3GPP access: only the resources of that access are released, and a SERVICE
+             * REQUEST has the SMF asked to release them too, the UE stays in the multicast MBS sessions.
+             * Basis: 3GPP TS 24.501 V19.9.0, clauses 5.5.1.3.4 and 5.6.1.4.1. */
+            sess->ma.up_non_3gpp = false;
+            if (release_state == AMF_RELEASE_SM_CONTEXT_SERVICE_ACCEPT)
+                ma_release_non_3gpp(ran_ue, sess);
+        }
+        released++;
+    }
+
+    return released;
+}
+
+int gmm_handle_notification_response(ran_ue_t *ran_ue, amf_ue_t *amf_ue,
+        ogs_nas_5gs_notification_response_t *notification_response)
+{
+    amf_sess_t *sess = NULL;
+    ogs_nas_pdu_session_status_t *pdu_session_status = NULL;
+    uint16_t psimask = 0;
+    int released = 0;
+
+    ogs_assert(amf_ue);
+    ogs_assert(notification_response);
+
+    if ((notification_response->presencemask &
+        OGS_NAS_5GS_NOTIFICATION_RESPONSE_PDU_SESSION_STATUS_PRESENT) == 0)
+        return 0;
+
+    pdu_session_status = &notification_response->pdu_session_status;
+    psimask |= pdu_session_status->psi << 8;
+    psimask |= pdu_session_status->psi >> 8;
+
+    /* A PDU session that the UE holds INACTIVE but the AMF does not is released, and the SMF releases it too.
+     * Basis: 3GPP TS 24.501 V19.9.0, clause 5.6.3.3. */
+    ogs_list_for_each(&amf_ue->sess_list, sess) {
+        if (sess->ma.is_ma)
+            continue;
+        if ((psimask & (1 << sess->psi)) == 0 && SESSION_CONTEXT_IN_SMF(sess)) {
+            amf_nsmf_pdusession_sm_context_param_t param;
+
+            memset(&param, 0, sizeof(param));
+            param.ue_location = true;
+            param.ue_timezone = true;
+
+            release_session(ran_ue, sess, AMF_RELEASE_SM_CONTEXT_NO_STATE, &param);
+            released++;
+        }
+    }
+
+    /* the MA PDU sessions are those of the notification, which comes over 3GPP access only (clause 5.6.3.3 names no other) */
+    released += gmm_ma_pdu_session_status(ran_ue, amf_ue, OGS_ACCESS_TYPE_3GPP, psimask,
+            AMF_RELEASE_SM_CONTEXT_NO_STATE);
+
+    return released;
 }
 
 bool gmm_mbsr_hold_back_deregistration(

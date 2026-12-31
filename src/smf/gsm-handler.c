@@ -18,18 +18,219 @@
  */
 
 #include "gsm-handler.h"
+#include "mbs-timer.h"
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "ngap-build.h"
 #include "mbs-nas.h"
 #include "mbs-join.h"
-#include "pdu-chf.h"
+#include "mbs-ctxcons.h"
+#include "mbs-qosflow.h"
 #include "mbs-aoi.h"
+#include "pdu-chf.h"
 
 #include "ipfw/ipfw2.h"
 
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __gsm_log_domain
+
+/* Rejection cause of a Received MBS information (bits 6 to 8 of octet 4).
+ * Basis: 3GPP TS 24.501 V19.9.0, clause 9.11.4.31. */
+#define SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED   0x2
+#define SMF_MBS_NAS_CAUSE_SESSION_RELEASED 0x6
+
+void gsm_decide_pdu_session_establishment_mbs_joins(smf_sess_t *sess)
+{
+    smf_ue_t *smf_ue = NULL;
+    smf_mbs_nas_session_info_t *info = NULL;
+
+    ogs_assert(sess);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_assert(smf_ue);
+
+    if (sess->mbs_join_decided)
+        return;
+    sess->mbs_join_decided = true;
+
+    ogs_list_for_each(&sess->mbs_join_request_list, info) {
+        smf_mbs_sess_t *mbs_sess = NULL;
+
+        if (info->has_ssm && !info->recognized) {
+            /* The entry names its MBS session by the source and the destination address; the Received MBS information
+             * names it by its TMGI, so that an SSM of no MBS session of this SMF gets none.
+             * Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+            smf_mbs_sess_t *by_ssm = smf_mbs_sess_find_by_ssm(&info->ssm);
+
+            if (by_ssm && by_ssm->tmgi)
+                smf_mbs_nas_session_info_set_tmgi(info, by_ssm->tmgi);
+            else
+                ogs_warn("[%s:%d] MBS join with the PDU session establishment: the SSM is of no MBS session of this SMF, no "
+                        "Received MBS information for it", smf_ue->supi, sess->psi);
+        }
+
+        if (!info->recognized)
+            continue;
+
+        /* A request that establishes the PDU session can only join, a leave names no session and has no answer.
+         * Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.2. */
+        if (info->operation != SMF_MBS_NAS_OPERATION_JOIN) {
+            ogs_free(info->tmgi.mbs_service_id);
+            info->tmgi.mbs_service_id = NULL;
+            info->recognized = false;
+            continue;
+        }
+
+        mbs_sess = smf_mbs_sess_find_by_tmgi(&info->tmgi);
+        if (mbs_sess && mbs_sess->service_type &&
+                ogs_strcasecmp(mbs_sess->service_type, "MULTICAST") != 0)
+            mbs_sess = NULL;
+        if (!mbs_sess && smf_mbs_ctx_cons_is_ready(smf_mbs_ctx_cons_find_by_tmgi(&info->tmgi))) {
+            /* The session is one of another MB-SMF, of which the SMF holds the context it subscribed to. */
+            smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(&info->tmgi);
+            /* a UE outside the area(s) that the MB-SMF reported is refused, as for a session of this SMF.
+             * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+            smf_mbs_cons_place_e place = smf_mbs_cons_locate_ue(cons, &sess->nr_tai, &sess->nr_cgi, &info->has_area_session_id,
+                    &info->area_session_id, &info->service_area_copy);
+
+            info->mbs_sess_found = true;
+            if (place == SMF_MBS_CONS_PLACE_OUTSIDE) {
+                info->rejection_cause = SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA;
+                info->service_area = info->service_area_copy;
+                ogs_warn("[%s:%d] MBS join with the PDU session establishment REJECTED, the UE is outside of the MBS service area(s) "
+                        "(the context of another MB-SMF)", smf_ue->supi, sess->psi);
+                continue;
+            }
+            if (!smf_ue_mbs_join_authorized(smf_ue, &info->tmgi, NULL, cons->has_any_ue_ind && cons->any_ue_ind)) {
+                info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED;
+                ogs_warn("[%s:%d] MBS join with the PDU session establishment REJECTED, not authorized (the context of "
+                        "another MB-SMF)", smf_ue->supi, sess->psi);
+                continue;
+            }
+            /* the session starts later than the operator's limit: refused, with the back-off timer if there is one.
+             * Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+            if (!smf_mbs_ctx_cons_has_joined_ue(cons, sess->id) &&
+                    smf_mbs_timer_early_join_rejected(cons->start_time, &info->has_back_off, &info->back_off)) {
+                info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_STARTED;
+                info->service_area = info->service_area_copy;
+                ogs_warn("[%s:%d] MBS join with the PDU session establishment REJECTED, the session of another MB-SMF starts at %s",
+                        smf_ue->supi, sess->psi, cons->start_time);
+                continue;
+            }
+            smf_mbs_ctx_cons_add_joined_ue(cons, sess->id);
+            info->service_area = info->service_area_copy;
+            /* the accepted join subscribes the Area Of Interest at the AMF, as for a session of this SMF.
+             * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+            smf_mbs_aoi_joined_context(sess, cons);
+            /* with a QoS flow dedicated for multicast for each of its QoS flows. Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+            smf_mbs_assoc_flows_join_cons(sess, &info->tmgi, &cons->flow_list);
+            ogs_info("[%s:%d] MBS join with the PDU session establishment (authorized, the context of another MB-SMF)",
+                    smf_ue->supi, sess->psi);
+            continue;
+        }
+        if (!mbs_sess) {
+            /* A session this process holds no context of, and of which no other MB-SMF reported one, is refused (cause 5, which
+             * the builder gives to a join of a session not found). Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+            ogs_warn("[%s:%d] MBS join with the PDU session establishment REJECTED, no MBS Session Context for the "
+                    "TMGI", smf_ue->supi, sess->psi);
+            continue;
+        }
+        info->mbs_sess_found = true;
+
+        if (mbs_sess->release_triggered) {
+            info->rejection_cause = SMF_MBS_NAS_CAUSE_SESSION_RELEASED;
+            continue;
+        }
+
+        /* the join takes the part that covers the UE and is refused outside all parts, and outside the area of a local session.
+         * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+        if (mbs_sess->location_dependent) {
+            smf_mbs_sess_t *part = smf_mbs_sess_find_by_tmgi_and_location(&info->tmgi, &sess->nr_tai, &sess->nr_cgi);
+
+            if (!part) {
+                info->rejection_cause = SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA;
+                ogs_warn("[%s:%d] MBS Session[%d]: join with the PDU session establishment REJECTED, the UE is outside of all its MBS "
+                        "service areas", smf_ue->supi, sess->psi, mbs_sess->index);
+                continue;
+            }
+            mbs_sess = part;
+            info->has_area_session_id = true;
+            info->area_session_id = part->area_session_id;
+        }
+        if (smf_mbs_sess_is_local(mbs_sess) && !smf_mbs_sess_covers_location(mbs_sess, &sess->nr_tai, &sess->nr_cgi)) {
+            info->rejection_cause = SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA;
+            info->service_area = mbs_sess->mbs_service_area;
+            ogs_warn("[%s:%d] MBS Session[%d]: join with the PDU session establishment REJECTED, the UE is outside of its MBS service "
+                    "area", smf_ue->supi, sess->psi, mbs_sess->index);
+            continue;
+        }
+
+        /* A join that the subscription does not allow is refused in the Received MBS container, the PDU session is
+         * established. Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+        if (!smf_ue_mbs_join_authorized(smf_ue, &info->tmgi, mbs_sess->ssm, mbs_sess->any_ue_ind)) {
+            info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED;
+            ogs_warn("[%s:%d] MBS Session[%d]: join with the PDU session establishment REJECTED, not authorized",
+                    smf_ue->supi, sess->psi, mbs_sess->index);
+            continue;
+        }
+
+        /* the session starts later than the operator's limit: refused, with the MBS service area and the back-off timer if there is one.
+         * Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+        if (!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id) &&
+                smf_mbs_timer_early_join_rejected(mbs_sess->start_time, &info->has_back_off, &info->back_off)) {
+            info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_STARTED;
+            if (!mbs_sess->location_dependent)
+                info->service_area = mbs_sess->mbs_service_area;
+            ogs_warn("[%s:%d] MBS Session[%d]: join with the PDU session establishment REJECTED, the session starts at %s",
+                    smf_ue->supi, sess->psi, mbs_sess->index, mbs_sess->start_time);
+            continue;
+        }
+
+        smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
+        /* with a QoS flow dedicated for multicast for each of its QoS flows. Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+        smf_mbs_assoc_flows_join(sess, &info->tmgi, &mbs_sess->mbs_qos_flow_list);
+        /* the Join Accept names the area of a session that has one, and the accepted join subscribes the Area Of Interest at the AMF.
+         * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+        if (!mbs_sess->location_dependent)
+            info->service_area = mbs_sess->mbs_service_area;
+        smf_mbs_aoi_joined(sess, mbs_sess);
+        ogs_info("[%s:%d] MBS Session[%d]: joined with the PDU session establishment (authorized)",
+                smf_ue->supi, sess->psi, mbs_sess->index);
+    }
+}
+
+void gsm_take_pdu_session_establishment_mbs_container(
+        smf_sess_t *sess,
+        ogs_nas_5gs_pdu_session_establishment_request_t *
+            pdu_session_establishment_request)
+{
+    smf_ue_t *smf_ue = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(pdu_session_establishment_request);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_assert(smf_ue);
+
+    /* The UE joins with the establishment of the PDU session, the entries wait for the ACCEPT that answers them.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    smf_mbs_nas_session_info_list_free(&sess->mbs_join_request_list);
+    ogs_list_init(&sess->mbs_join_request_list);
+    sess->mbs_join_decided = false;
+    if (pdu_session_establishment_request->presencemask &
+        OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT) {
+        int n = smf_mbs_nas_parse_requested_mbs_container(
+                &pdu_session_establishment_request->requested_mbs_container,
+                &sess->mbs_join_request_list);
+
+        ogs_info("[%s:%d] PDU session establishment with a Requested MBS container: %d multicast MBS session information "
+                "entries", smf_ue->supi, sess->psi, n);
+    }
+
+    /* A multicast MBS session this process holds no context of may be one of another MB-SMF: the SMF discovers it and subscribes to
+     * the context, and the ACCEPT that answers the join waits for it. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    sess->mbs_cons_wait = 0;
+    sess->mbs_establishment_parked = false;
+    smf_mbs_ctx_cons_start_for_establishment(sess);
+}
 
 int gsm_handle_pdu_session_establishment_request(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
@@ -88,6 +289,8 @@ int gsm_handle_pdu_session_establishment_request(
     if (pdu_session_establishment_request->presencemask &
         OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_REQUEST_SSC_MODE_PRESENT)
         sess->ue_ssc_mode = ssc_mode->value;
+
+    gsm_take_pdu_session_establishment_mbs_container(sess, pdu_session_establishment_request);
 
     if (pdu_session_establishment_request->presencemask &
         OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_REQUEST_EXTENDED_PROTOCOL_CONFIGURATION_OPTIONS_PRESENT) {
@@ -630,23 +833,37 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
             continue;
         mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&info->tmgi,
                 info->has_area_session_id, info->area_session_id);
-        if (!mbs_sess)
+        if (!mbs_sess) {
+            /* a session of another MB-SMF: the SMF holds the context it subscribed to (mbs-ctxcons.h) */
+            smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(&info->tmgi);
+
+            if (!cons || !smf_mbs_ctx_cons_is_ready(cons))
+                continue;
+            if (info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
+                smf_mbs_ctx_cons_add_joined_ue(cons, sess->id);
+                /* as for a session of this SMF, with the areas that the MB-SMF reported.
+                 * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+                smf_mbs_aoi_joined_context(sess, cons);
+                ogs_info("[%s:%d] MBS Session of another MB-SMF: joined (authorized)", smf_ue->supi, sess->psi);
+            } else {
+                /* the subscription ends first: the context goes with its last UE */
+                smf_mbs_aoi_left(sess, &info->tmgi);
+                smf_mbs_ctx_cons_remove_joined_ue(cons, sess->id);
+                ogs_info("[%s:%d] MBS Session of another MB-SMF: left", smf_ue->supi, sess->psi);
+            }
             continue;
+        }
         if (info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
+            /* the charging of the PDU session is told of the join by smf_mbs_sess_add_joined_ue() (mbs-join.c) */
             smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
-            /* Why: a join of a multicast MBS session is a chargeable event of the PDU session.
-             * Basis: 3GPP TS 32.255 V19.7.0, clause 5.1.3. */
-            smf_pdu_chf_joined(sess, mbs_sess);
             /* the SMF subscribes at the AMF to the UE moving in or out of the MBS service area(s) of the session.
              * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
             smf_mbs_aoi_joined(sess, mbs_sess);
             ogs_info("[%s:%d] MBS Session[%d]: joined (authorized)",
                     smf_ue->supi, sess->psi, mbs_sess->index);
         } else {
+            /* the charging of the PDU session is told of the leave by smf_mbs_sess_remove_joined_ue() (mbs-join.c) */
             smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
-            /* Why: a leave of a multicast MBS session is a chargeable event of the PDU session.
-             * Basis: 3GPP TS 32.255 V19.7.0, clause 5.1.3. */
-            smf_pdu_chf_left(sess, mbs_sess);
             smf_mbs_aoi_left(sess, mbs_sess->tmgi);
             ogs_info("[%s:%d] MBS Session[%d]: left",
                     smf_ue->supi, sess->psi, mbs_sess->index);
@@ -654,6 +871,44 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
     }
 
     smf_mbs_nas_session_info_list_free(mbs_list);
+}
+
+/* A request that has the Requested MBS container and QoS operations is answered once the UPF has taken the QoS operations, with one
+ * message for both (gsm_build_pdu_session_modification_command_with_mbs()): the QoS flows dedicated for multicast of the joins and of
+ * the leaves that the SMF accepted are made then, with the answer, so that a request that is refused or that the UPF refuses leaves the
+ * PDU session with the flows it had. Call it before the messages are built and smf_mbs_assoc_flows_confirm() after they are sent.
+ * A request that deletes a QoS rule is answered with the release of its QoS flow, whose N2 SM information has no place for them. Basis:
+ * 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+void gsm_mbs_assoc_flows_apply(smf_sess_t *sess, ogs_list_t *mbs_list)
+{
+    smf_mbs_nas_session_info_t *info = NULL;
+
+    if (!mbs_list)
+        return;
+
+    ogs_list_for_each(mbs_list, info) {
+        smf_mbs_sess_t *mbs_sess = NULL;
+
+        if (!info->accepted)
+            continue;
+        mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&info->tmgi, info->has_area_session_id, info->area_session_id);
+        if (!mbs_sess) {
+            /* a session of another MB-SMF: the SMF holds the context it subscribed to (mbs-ctxcons.h) */
+            smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(&info->tmgi);
+
+            if (!cons || !smf_mbs_ctx_cons_is_ready(cons))
+                continue;
+            if (info->operation == SMF_MBS_NAS_OPERATION_JOIN)
+                smf_mbs_assoc_flows_join_cons(sess, &info->tmgi, &cons->flow_list);
+            else
+                smf_mbs_assoc_flows_leave(sess, &info->tmgi);
+            continue;
+        }
+        if (info->operation == SMF_MBS_NAS_OPERATION_JOIN)
+            smf_mbs_assoc_flows_join(sess, &info->tmgi, &mbs_sess->mbs_qos_flow_list);
+        else
+            smf_mbs_assoc_flows_leave(sess, &info->tmgi);
+    }
 }
 
 int gsm_handle_pdu_session_modification_request(
@@ -681,17 +936,10 @@ int gsm_handle_pdu_session_modification_request(
      * initialized in that case. */
     bool has_mbs_container = false;
     ogs_list_t mbs_nas_session_info_list;
+    /* the request has a Requested MBS container and no QoS rules or QoS flow descriptions: it is answered with the MBS decisions only */
+    bool mbs_only;
     /* the Requested MBS container, NULL without one */
     ogs_list_t *mbs_list = NULL;
-
-    /* Set when any recognized, correlated JOIN entry in this same Requested
-     * MBS container fails TS 23.247 V18.8.0 cl.7.2.1.3 step 4's own
-     * authorization check (smf_ue_mbs_join_authorized(), mbs-join.h) --
-     * consulted by the MBS-only response branch below to decide whether to
-     * reject the whole PDU Session Modification Request. See that branch's
-     * own comment for why a whole-message reject was chosen over a
-     * per-entry silent drop. */
-    bool any_join_unauthorized = false;
     /* MBS sessions the PDU session has joined, and those it joins */
     unsigned int num_joined = 0;
 
@@ -704,6 +952,14 @@ int gsm_handle_pdu_session_modification_request(
     ogs_list_init(&sess->qos_flow_to_modify_list);
 
     ignore_syntactically_incorrect_qos_ies(smf_ue, sess, pdu_session_modification_request);
+
+    /* after the IEs that are not correct are taken as not present */
+    mbs_only = (pdu_session_modification_request->presencemask &
+            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT) &&
+        !(pdu_session_modification_request->presencemask &
+            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT) &&
+        !(pdu_session_modification_request->presencemask &
+            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT);
 
     if (pdu_session_modification_request->presencemask &
         OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_5GSM_CAUSE_PRESENT) {
@@ -746,7 +1002,8 @@ int gsm_handle_pdu_session_modification_request(
             return OGS_OK;
         }
 
-        num_joined = smf_mbs_num_sessions_joined_by(sess->id);
+        num_joined = smf_mbs_num_sessions_joined_by(sess->id) +
+                smf_mbs_ctx_cons_num_joined_by(sess->id);
 
         ogs_list_for_each(&mbs_nas_session_info_list, mbs_nas_session_info) {
             if (mbs_nas_session_info->has_ssm) {
@@ -781,6 +1038,59 @@ int gsm_handle_pdu_session_modification_request(
                 ogs_free(mcc);
                 ogs_free(mnc);
 
+                if (!smf_mbs_sess_find_by_tmgi(&mbs_nas_session_info->tmgi) &&
+                        smf_mbs_ctx_cons_is_ready(smf_mbs_ctx_cons_find_by_tmgi(&mbs_nas_session_info->tmgi))) {
+                    /* The session is one of another MB-SMF: the SMF holds the context it subscribed to (mbs-ctxcons.h),
+                     * and the join is authorized with what that MB-SMF reported (the Any UE indication). Basis: 3GPP
+                     * TS 23.247 V19.3.0, clause 7.2.1.3. */
+                    smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(&mbs_nas_session_info->tmgi);
+
+                    mbs_nas_session_info->mbs_sess_found = true;
+                    if (mbs_nas_session_info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
+                        bool authorized = smf_ue_mbs_join_authorized(smf_ue, &mbs_nas_session_info->tmgi, NULL,
+                                cons->has_any_ue_ind && cons->any_ue_ind);
+                        bool joined = smf_mbs_ctx_cons_has_joined_ue(cons, sess->id);
+                        /* a UE outside the area(s) that the MB-SMF reported is refused, as for a session of this SMF.
+                         * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+                        smf_mbs_cons_place_e place = smf_mbs_cons_locate_ue(cons, &sess->nr_tai, &sess->nr_cgi,
+                                &mbs_nas_session_info->has_area_session_id, &mbs_nas_session_info->area_session_id,
+                                &mbs_nas_session_info->service_area_copy);
+
+                        if (place == SMF_MBS_CONS_PLACE_OUTSIDE) {
+                            mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA;
+                            mbs_nas_session_info->service_area = mbs_nas_session_info->service_area_copy;
+                            ogs_warn("[%s:%d] MBS Session of another MB-SMF: join REJECTED, the UE is outside of its MBS service area(s)",
+                                    smf_ue->supi, sess->psi);
+                        } else if (authorized && !joined && num_joined >= NGAP_maxnoofMBSSessions) {
+                            mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_INSUFFICIENT_RESOURCES;
+                            ogs_warn("[%s:%d] MBS Session of another MB-SMF: join REJECTED, the PDU session has joined %d MBS "
+                                    "sessions", smf_ue->supi, sess->psi, NGAP_maxnoofMBSSessions);
+                        } else if (authorized && !joined && smf_mbs_timer_early_join_rejected(cons->start_time,
+                                    &mbs_nas_session_info->has_back_off, &mbs_nas_session_info->back_off)) {
+                            /* it starts later than the operator's limit: the UE is told, with the back-off timer if there is one */
+                            mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_STARTED;
+                            mbs_nas_session_info->service_area = mbs_nas_session_info->service_area_copy;
+                            ogs_warn("[%s:%d] MBS Session of another MB-SMF: join REJECTED, the session starts at %s",
+                                    smf_ue->supi, sess->psi, cons->start_time);
+                        } else if (authorized) {
+                            if (!joined)
+                                num_joined++;
+                            mbs_nas_session_info->accepted = true;
+                            mbs_nas_session_info->service_area = mbs_nas_session_info->service_area_copy;
+                            if (mbs_only)
+                                smf_mbs_assoc_flows_join_cons(sess, &mbs_nas_session_info->tmgi, &cons->flow_list);
+                        } else {
+                            mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED;
+                            ogs_warn("[%s:%d] MBS Session of another MB-SMF: join REJECTED, not authorized",
+                                    smf_ue->supi, sess->psi);
+                        }
+                    } else {
+                        mbs_nas_session_info->accepted = smf_mbs_ctx_cons_has_joined_ue(cons, sess->id);
+                        if (mbs_nas_session_info->accepted && mbs_only)
+                            smf_mbs_assoc_flows_leave(sess, &mbs_nas_session_info->tmgi);
+                    }
+                    continue;
+                }
                 mbs_sess = smf_mbs_sess_find_by_tmgi(
                         &mbs_nas_session_info->tmgi);
                 /* [Implementation-defined] Jaime (UPV): Only a multicast MBS
@@ -899,10 +1209,23 @@ int gsm_handle_pdu_session_modification_request(
                                 "PDU session has joined %d MBS sessions",
                                 smf_ue->supi, sess->psi, mbs_sess->index,
                                 NGAP_maxnoofMBSSessions);
+                    } else if (authorized && !joined && smf_mbs_timer_early_join_rejected(mbs_sess->start_time,
+                                &mbs_nas_session_info->has_back_off, &mbs_nas_session_info->back_off)) {
+                        /* The session starts later than the operator's limit: the UE is told so, with the MBS service area (it knows
+                         * where to join once the session has started) and the back-off timer if there is one. The UE that is not
+                         * authorized is not told the area. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+                        mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_STARTED;
+                        if (!mbs_sess->location_dependent)
+                            mbs_nas_session_info->service_area = mbs_sess->mbs_service_area;
+                        ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the session starts at %s",
+                                smf_ue->supi, sess->psi, mbs_sess->index, mbs_sess->start_time);
                     } else if (authorized) {
                         if (!joined)
                             num_joined++;
                         mbs_nas_session_info->accepted = true;
+                        /* with a QoS flow dedicated for multicast for each of its QoS flows. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+                        if (mbs_only)
+                            smf_mbs_assoc_flows_join(sess, &mbs_nas_session_info->tmgi, &mbs_sess->mbs_qos_flow_list);
                         /* TS 24.501 V19.8.0 clause 6.3.2.2: "For an
                          * multicast MBS session that has multiple MBS service
                          * areas, the MBS service areas are indicated to the UE
@@ -913,11 +1236,9 @@ int gsm_handle_pdu_session_modification_request(
                             mbs_nas_session_info->service_area =
                                 mbs_sess->mbs_service_area;
                     } else {
-                        /* Do not add this UE as joined. Whether the whole
-                         * PDU Session Modification Request is rejected (not
-                         * just this one entry) is decided at the MBS-only
-                         * response branch below -- see its own comment. */
-                        any_join_unauthorized = true;
+                        /* Do not add this UE as joined: its entry of the
+                         * Received MBS container says so, with the cause.
+                         * Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
                         mbs_nas_session_info->rejection_cause =
                             SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED;
                         ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, "
@@ -929,6 +1250,9 @@ int gsm_handle_pdu_session_modification_request(
                     /* NG-RAN releases only a session the PDU session joined */
                     mbs_nas_session_info->accepted =
                         smf_mbs_sess_has_joined_ue(mbs_sess, sess->id);
+                    /* its QoS flows dedicated for multicast go. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+                    if (mbs_nas_session_info->accepted && mbs_only)
+                        smf_mbs_assoc_flows_leave(sess, &mbs_nas_session_info->tmgi);
                 }
             } else {
                 ogs_warn("[%s:%d] Requested MBS container: skipped an "
@@ -938,9 +1262,9 @@ int gsm_handle_pdu_session_modification_request(
             }
         }
 
-        /* mbs_nas_session_info_list is freed below, once it is known whether
-         * the MBS-only response branch needs it first -- not here, since
-         * that branch (immediately following this block) still reads it. */
+        /* mbs_nas_session_info_list is applied and freed by
+         * gsm_mbs_joins_and_leaves_apply() once the request is decided --
+         * not here, since the response branches below still read it. */
     }
 
     /* The joins and the leaves of the Requested MBS container are applied
@@ -975,11 +1299,7 @@ int gsm_handle_pdu_session_modification_request(
         }
     }
 
-    if (has_mbs_container &&
-        !(pdu_session_modification_request->presencemask &
-            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT) &&
-        !(pdu_session_modification_request->presencemask &
-            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT)) {
+    if (has_mbs_container && mbs_only) {
         /* MBS-only request: the Requested MBS container was present and
          * carried no QoS rules/flow descriptions at all. The existing
          * QoS/PFCP path below requires exactly one qos_flow_to_modify_list
@@ -999,71 +1319,31 @@ int gsm_handle_pdu_session_modification_request(
          * tracked, but no MBS content is relayed to the gNB for it in this
          * pass.
          *
-         * TS 23.247 cl.7.2.1.3 step 4 describes rejecting a single MBS
-         * Session ID's own join, via a PDU Session Modification Reject --
-         * a whole-transaction response, not a per-entry one. The primary
-         * text does not explicitly say what happens when one NAS message
-         * carries several session IDs and only one fails authorization.
-         * Design choice made here, not derived from a clause: if ANY
-         * recognized, correlated JOIN entry in this message is
-         * unauthorized, this whole PDU Session Modification Request is
-         * rejected -- no entry in it is accepted, even one that
-         * individually authorized successfully -- rather than silently
-         * dropping just the unauthorized entry and accepting the rest.
-         * This matches the existing structure immediately below, which
-         * already builds exactly one response for the whole message (a
-         * single N1/N2 pair), and avoids inventing a partial-accept shape
-         * this branch did not have before. A per-entry silent drop is
-         * equally defensible and was not chosen only because the existing
-         * code has no notion of "accept some entries, drop others" to
-         * extend. */
-        ogs_pkbuf_t *n2smbuf;
-
-        if (any_join_unauthorized) {
-            n1smbuf = gsm_build_pdu_session_modification_reject(sess,
-                OGS_5GSM_CAUSE_USER_AUTHENTICATION_OR_AUTHORIZATION_FAILED);
-            ogs_assert(n1smbuf);
-
-            gsm_mbs_joins_and_leaves_apply(sess, mbs_list, false);
-
-            /* TS 29.502's own SmContextUpdateError does not carry a 5GSM-
-             * cause-specific status code table this SMF's reading found;
-             * OGS_SBI_HTTP_STATUS_FORBIDDEN is used here (403), not the
-             * existing cleanup: label's 400 BAD_REQUEST (that one is for
-             * structurally invalid NAS content, a different failure kind)
-             * -- matching this same SMF's own existing convention for a
-             * subscription-based denial: smf_nudm_sdm_handle_get()'s own
-             * DNN-not-allowed rejection (src/smf/nudm-handler.c) also uses
-             * 403, not 400. */
-            smf_sbi_send_sm_context_update_error_n1_n2_message(
-                    stream, OGS_SBI_HTTP_STATUS_FORBIDDEN,
-                    n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
-
-            /* The request is answered and the PDU session is left as it is.
-             * Any other return value makes the state machine (SMF_EVT_5GSM_
-             * MESSAGE in gsm-sm.c) enter smf_gsm_state_exception, which
-             * clears the PDU session without a PDU SESSION RELEASE COMMAND,
-             * so that the UE (which keeps its PDU session after a PDU
-             * SESSION MODIFICATION REJECT) and the SMF no longer agree.
-             * The other refusal of a request in this function (below, no
-             * QoS flow of the request exists) returns OGS_OK for the same
-             * reason. No clause of TS 24.501 V19.8.0, TS 23.247 V18.8.0 or
-             * TS 23.502 V19.9.0 says what a refused join does to the PDU
-             * session: labelled choice, not a clause. */
-            return OGS_OK;
-        }
+         * The answer is a PDU SESSION MODIFICATION COMMAND with the Received
+         * MBS container, in which each entry has its decision: a join that
+         * is refused has the decision "MBS join is rejected" and its cause,
+         * and the N2 SM information goes with it only when an entry is
+         * for the NG-RAN node.
+         * Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+        ogs_pkbuf_t *n2smbuf = NULL;
 
         n1smbuf = gsm_build_pdu_session_modification_command_mbs(
                 sess, &mbs_nas_session_info_list);
         ogs_assert(n1smbuf);
 
-        n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(
-                sess, false, &mbs_nas_session_info_list);
-        ogs_assert(n2smbuf);
+        /* A join that is rejected has no N2 SM information. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+        if (smf_mbs_nas_names_session_to_ngran(&mbs_nas_session_info_list)) {
+            n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(
+                    sess, false, &mbs_nas_session_info_list);
+            ogs_assert(n2smbuf);
+        }
 
         smf_sbi_send_sm_context_updated_data_n1_n2_message(
                 sess, stream, n1smbuf,
-                OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ, n2smbuf);
+                n2smbuf ? OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ : OpenAPI_n2_sm_info_type_NULL, n2smbuf);
+
+        /* the UE and the NG-RAN node have the QoS flows dedicated for multicast that the messages give, and have lost those they take */
+        smf_mbs_assoc_flows_confirm(sess);
 
         gsm_mbs_joins_and_leaves_apply(sess, mbs_list, true);
 

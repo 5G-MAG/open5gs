@@ -28,6 +28,8 @@
 #include "pfcp-path.h"
 #include "sbi-path.h"
 #include "mbs-nrf.h"
+#include "mbs-n19mb.h"
+#include "mbs-security.h"
 #include "mbs-upf-nrf.h"
 #include "mbs-restore.h"
 #include "mbs-retained.h"
@@ -37,6 +39,14 @@
 #include "mbs-http.h"
 #include "pdu-chf.h"
 #include "mbs-pcf.h"
+#include "mbs-ctxsubsc.h"
+#include "mbs-ctxcons.h"
+#include "mbs-aoi-delivery.h"
+#include "mbs-activity.h"
+#include "mbs-timer.h"
+#include "mbs-indiv.h"
+#include "mbs-removal.h"
+#include "mbs-qosflow.h"
 #include "mbs-pcc.h"
 #include "mbs-update.h"
 #include "mbs-session-id.h"
@@ -172,6 +182,8 @@ void smf_context_init(void)
     ogs_pool_init(&smf_mbs_sess_pool, ogs_global_conf()->max.mbs.mbs_sessions);
     ogs_list_init(&self.smf_mbs_sess_list);
     ogs_list_init(&self.mbs_fsa_id_list);
+    smf_mbs_ctx_cons_init();
+    smf_mbs_aoi_delivery_init();
 
     self.supi_hash = ogs_hash_make();
     ogs_assert(self.supi_hash);
@@ -236,6 +248,8 @@ void smf_context_final(void)
     ogs_hash_destroy(self.n1n2message_hash);
     smf_mbs_sess_list_hash_destroy(self.smf_mbs_sessions_by_ssm);
     smf_mbs_sess_list_hash_destroy(self.smf_mbs_sessions_by_tmgi);
+    smf_mbs_ctx_cons_final();
+    smf_mbs_removal_final();
 
     ogs_pool_final(&smf_ue_pool);
     ogs_pool_final(&smf_bearer_pool);
@@ -1248,6 +1262,16 @@ int smf_context_parse_config(void)
                     }
                     self.has_mbs_max_response_time = true;
                     self.mbs_max_response_time = (int)seconds;
+                } else if (!strcmp(smf_key, "mbsN19mbTransport")) {
+                    /* The transport that the MB-UPF uses towards the UPFs of PDU sessions that receive a multicast MBS session
+                     * individually is the choice of the deployment: multicast (the MB-UPF's address) or unicast (a tunnel of the UPF).
+                     * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.5.1. */
+                    const char *value = ogs_yaml_iter_value(&smf_iter);
+
+                    if (!smf_mbs_n19mb_transport_configure(value)) {
+                        ogs_error("`smf.mbsN19mbTransport` [%s] is not multicast or unicast", value ? value : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "mbsFsaIds")) {
                     /* TS 23.247 V18.8.0 cl. 7.1.1.2 step 11: "if no MBS FSA ID(s) have been received, the MB-SMF
                      * selects MBS FSA ID(s) for the Broadcast MBS session based on local configuration." The
@@ -1404,6 +1428,47 @@ int smf_context_parse_config(void)
                             /* Why: a PFCP peer has no NF instance ID, which the charging data names the MB-UPF by.
                              * Basis: 3GPP TS 32.291 V19.7.0, clause 6.1.6.2.14.3. */
                             mb_upf_id = ogs_yaml_iter_value(&charging_iter);
+                        } else if (!strcmp(charging_key, "upfIds")) {
+                            /* Why: a PFCP peer has no NF instance ID, which the uPFIDs of the charging data name a UPF that has an
+                             * N19mb tunnel with the MB-UPF by.
+                             * Basis: 3GPP TS 32.291 V19.7.0, clause 6.1.6.2.14.7. */
+                            ogs_yaml_iter_t upf_array, upf_iter;
+
+                            smf_mbs_chf_clear_upf_ids();
+                            ogs_yaml_iter_recurse(&charging_iter, &upf_array);
+                            do {
+                                const char *upf_address = NULL, *upf_id = NULL;
+
+                                if (ogs_yaml_iter_type(&upf_array) == YAML_MAPPING_NODE) {
+                                    memcpy(&upf_iter, &upf_array, sizeof(ogs_yaml_iter_t));
+                                } else if (ogs_yaml_iter_type(&upf_array) == YAML_SEQUENCE_NODE) {
+                                    if (!ogs_yaml_iter_next(&upf_array))
+                                        break;
+                                    ogs_yaml_iter_recurse(&upf_array, &upf_iter);
+                                } else if (ogs_yaml_iter_type(&upf_array) == YAML_SCALAR_NODE) {
+                                    break;
+                                } else
+                                    ogs_assert_if_reached();
+
+                                while (ogs_yaml_iter_next(&upf_iter)) {
+                                    const char *upf_key = ogs_yaml_iter_key(&upf_iter);
+                                    ogs_assert(upf_key);
+                                    if (!strcmp(upf_key, "address")) {
+                                        upf_address = ogs_yaml_iter_value(&upf_iter);
+                                    } else if (!strcmp(upf_key, "id")) {
+                                        upf_id = ogs_yaml_iter_value(&upf_iter);
+                                    } else {
+                                        ogs_error("unknown key `smf.mbsCharging.upfIds.%s`", upf_key);
+                                        return OGS_ERROR;
+                                    }
+                                }
+                                if (!smf_mbs_chf_add_upf_id(upf_address, upf_id)) {
+                                    ogs_error("`smf.mbsCharging.upfIds` [address: %s, id: %s] is not acceptable: the PFCP "
+                                            "address of the UPF and its NF instance ID (a UUID)",
+                                            upf_address ? upf_address : "", upf_id ? upf_id : "");
+                                    return OGS_ERROR;
+                                }
+                            } while (ogs_yaml_iter_type(&upf_array) == YAML_SEQUENCE_NODE);
                         } else if (!strcmp(charging_key, "chf")) {
                             ogs_yaml_iter_t chf_iter;
 
@@ -1595,6 +1660,74 @@ int smf_context_parse_config(void)
                     }
                     self.has_mbs_outside_area_grace = true;
                     self.mbs_outside_area_grace = (int)seconds;
+                } else if (!strcmp(smf_key, "mbsUserPlaneInactivityTimer")) {
+                    /* TS 29.244 V19.6.0 cl. 5.34.2.4: at the (re)activation of a multicast MBS session the MB-SMF may
+                     * provision "a User Plane Inactivity Timer IE ... to request the MB-UPF to report user plane
+                     * inactivity, if the deactivation of the MBS session is to be triggered upon user plane inactivity
+                     * report from the MB-UPF." No clause names the time (rule 12): it is the operator's, in seconds, and
+                     * with none configured the MB-SMF does not provision it. */
+                    const char *value = ogs_yaml_iter_value(&smf_iter);
+
+                    if (!smf_mbs_up_inactivity_configure(value ? value : "")) {
+                        ogs_error("`smf.mbsUserPlaneInactivityTimer` [%s] is not a positive number of seconds (at most "
+                                "4294967295)", value ? value : "");
+                        return OGS_ERROR;
+                    }
+                } else if (!strcmp(smf_key, "mbsJoinBeforeStart")) {
+                    /* The SMF may accept a join before the start time of the session or reject it, and no clause names what decides
+                     * it (rule 12): it is the operator's. With none configured the join is accepted and the UE told the start time.
+                     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3; 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+                    ogs_yaml_iter_t join_iter;
+                    const char *reject_earlier_than = NULL, *back_off_timer = NULL;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &join_iter);
+                    while (ogs_yaml_iter_next(&join_iter)) {
+                        const char *join_key = ogs_yaml_iter_key(&join_iter);
+
+                        ogs_assert(join_key);
+                        if (!strcmp(join_key, "rejectEarlierThan"))
+                            reject_earlier_than = ogs_yaml_iter_value(&join_iter);
+                        else if (!strcmp(join_key, "backOffTimer"))
+                            back_off_timer = ogs_yaml_iter_value(&join_iter);
+                        else
+                            ogs_warn("unknown key `smf.mbsJoinBeforeStart.%s`", join_key);
+                    }
+                    if (!smf_mbs_timer_early_join_configure(reject_earlier_than, back_off_timer)) {
+                        ogs_error("`smf.mbsJoinBeforeStart` [rejectEarlierThan: %s, backOffTimer: %s] needs `rejectEarlierThan`, a number "
+                                "of seconds, and for `backOffTimer` a positive number of seconds that a GPRS timer 3 can code (a multiple "
+                                "of 2 seconds up to 62, of 30 seconds up to 930, and so on)",
+                                reject_earlier_than ? reject_earlier_than : "", back_off_timer ? back_off_timer : "none");
+                        return OGS_ERROR;
+                    }
+                } else if (!strcmp(smf_key, "mbsMaxPacketLossRate")) {
+                    /* The Maximum Packet Loss Rate of a GBR QoS flow is optional and no clause names a value per 5QI (rule 12): it is
+                     * the operator's, in tenth of percent per 5QI, and a flow whose 5QI is not in the table has none.
+                     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.7.2.8. */
+                    ogs_yaml_iter_t loss_iter;
+
+                    smf_mbs_packet_loss_rate_reset();
+                    ogs_yaml_iter_recurse(&smf_iter, &loss_iter);
+                    while (ogs_yaml_iter_next(&loss_iter)) {
+                        const char *five_qi = ogs_yaml_iter_key(&loss_iter);
+                        const char *rate = ogs_yaml_iter_value(&loss_iter);
+
+                        if (!smf_mbs_packet_loss_rate_configure(five_qi, rate)) {
+                            ogs_error("`smf.mbsMaxPacketLossRate` [%s: %s] needs a 5QI from 1 to 255 and a rate from 0 to 1000 (tenth "
+                                    "of percent)", five_qi ? five_qi : "", rate ? rate : "");
+                            return OGS_ERROR;
+                        }
+                    }
+                } else if (!strcmp(smf_key, "mbsDeleteFteidsOnDeactivation")) {
+                    /* The MB-SMF may ask the MB-UPF to delete the DL N3mb and N19mb F-TEIDs it stores when the session is deactivated,
+                     * and no clause names what decides it (rule 12): it is the operator's, and with none the MB-UPF keeps them.
+                     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.2.4. */
+                    smf_mbs_activity_delete_fteids_configure(ogs_yaml_iter_bool(&smf_iter));
+                } else if (!strcmp(smf_key, "mbsIndividualKeepOnDeactivation")) {
+                    /* TS 29.244 V19.6.0 cl. 5.34.3.2: the DL PDRs are removed at the deactivation of the MBS session "unless the SMF
+                     * decides to keep the UPF receiving MBS Session data from N19mb, in which case the PDR shall be associated with a
+                     * FAR set to drop packets." No clause names what decides it (rule 12): it is the operator's, and with none the PDRs
+                     * are removed. */
+                    smf_mbs_indiv_keep_configure(ogs_yaml_iter_bool(&smf_iter));
                 } else if (!strcmp(smf_key, "mbsUpfDiscovery")) {
                     /* Off unless `enabled: true`; the period of the discovery (seconds) is the operator's and required with it.
                      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.3. */
@@ -1767,6 +1900,7 @@ int smf_context_parse_config(void)
                                 "separated by commas or blanks", value ? value : "");
                         return OGS_ERROR;
                     }
+
                 } else if (!strcmp(smf_key, "mbsServiceArea")) {
                     /* TS 29.532 V18.6.0 cl.5.3.2.2.1/5.3.2.3.1 step 2b: this MB-SMF instance's own
                      * configured coverage, used by smf_mbs_service_area_reduce(). No clause,
@@ -2644,6 +2778,11 @@ smf_sess_t *smf_sess_add_by_gtp2_message(ogs_gtp2_message_t *message)
             return NULL;
     }
 
+    /* The UE attaches in E-UTRAN: its PDU sessions in 5GC are out of the multicast MBS sessions they joined (the AMF releases them later).
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.4.1. */
+    if (req->rat_type.u8 == OGS_GTP2_RAT_TYPE_EUTRAN)
+        smf_ue_leave_mbs_sessions_of_5gs_sessions(smf_ue);
+
     sess = smf_sess_find_by_apn(smf_ue, apn, req->rat_type.u8);
     if (sess) {
         ogs_info("OLD Session Will Release [IMSI:%s,APN:%s]",
@@ -3006,6 +3145,39 @@ void smf_sess_set_paging_n1n2message_location(
             sess);
 }
 
+/* The UE is removed from the multicast MBS sessions it joined with the PDU session: the PDU session goes (TS 24.501), or the UE moved to EPS
+ * (TS 23.247).
+ * Basis: 3GPP TS 24.501 V19.8.0, clause 5.6.1.4.1; 3GPP TS 23.247 V19.3.0, clause 7.4.1. */
+void smf_sess_leave_mbs_sessions(smf_sess_t *sess)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess) {
+        if (smf_mbs_sess_has_joined_ue(mbs_sess, sess->id))
+            smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
+    }
+    /* and from those of another MB-SMF, of which the SMF is the consumer of the context */
+    smf_mbs_ctx_cons_remove_joined_ue_everywhere(sess->id);
+    /* and it is not to be told of a release when its user plane is activated */
+    smf_mbs_removal_forget(sess->id);
+    /* and it has no Area Of Interest of a session it is no longer in */
+    smf_mbs_aoi_sess_removed(sess);
+}
+
+/* The UE that attaches in E-UTRAN without N26 is removed from the multicast MBS sessions its PDU sessions in 5GC joined: the SMF+PGW-C sees the
+ * UE in EPS by the Create Session Request of the attach (TS 23.502 clause 4.11.2.4.1), and the PDU sessions stay until the AMF releases them.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.4.1. */
+void smf_ue_leave_mbs_sessions_of_5gs_sessions(smf_ue_t *smf_ue)
+{
+    smf_sess_t *sess = NULL;
+
+    ogs_assert(smf_ue);
+
+    ogs_list_for_each(&smf_ue->sess_list, sess)
+        if (!sess->epc)
+            smf_sess_leave_mbs_sessions(sess);
+}
+
 void smf_sess_remove(smf_sess_t *sess)
 {
     int i;
@@ -3029,6 +3201,9 @@ void smf_sess_remove(smf_sess_t *sess)
     smf_pdu_chf_sess_release(sess);
 
     ogs_list_remove(&smf_ue->sess_list, sess);
+
+    smf_sess_leave_mbs_sessions(sess);
+    smf_mbs_nas_session_info_list_free(&sess->mbs_join_request_list);
 
     memset(&e, 0, sizeof(e));
     e.sess_id = sess->id;
@@ -3192,6 +3367,7 @@ void smf_sess_remove(smf_sess_t *sess)
     smf_sess_delete_cp_up_data_forwarding(sess);
 
     ogs_pfcp_pool_final(&sess->pfcp);
+    smf_mbs_assoc_flows_remove_all(sess);
     smf_qfi_pool_final(sess);
     smf_pf_precedence_pool_final(sess);
 
@@ -5850,6 +6026,36 @@ bool smf_mbs_service_area_covers(const ogs_mbs_service_area_t *area, const ogs_5
     return false;
 }
 
+static bool tai_is_one_of(const ogs_plmn_id_t *plmn_id, char *tac, const ogs_5gs_tai_t *tais, int num)
+{
+    int i;
+
+    if (!tac)
+        return false;
+    for (i = 0; i < num; i++)
+        if (memcmp(plmn_id, &tais[i].plmn_id, OGS_PLMN_ID_LEN) == 0 && ogs_uint24_from_string_hexadecimal(tac).v == tais[i].tac.v)
+            return true;
+    return false;
+}
+
+bool smf_mbs_service_area_concerns_tais(const ogs_mbs_service_area_t *area, const ogs_5gs_tai_t *tais, int num)
+{
+    ogs_tai_t *area_tai = NULL;
+    ogs_ncgi_tai_t *ncgi_tai = NULL;
+
+    if (!area)
+        return false;
+    if (area->tai_list)
+        ogs_list_for_each(area->tai_list, area_tai)
+            if (tai_is_one_of(&area_tai->plmn_id, area_tai->tac, tais, num))
+                return true;
+    if (area->ncgi_tai_list)
+        ogs_list_for_each(area->ncgi_tai_list, ncgi_tai)
+            if (tai_is_one_of(&ncgi_tai->tai.plmn_id, ncgi_tai->tai.tac, tais, num))
+                return true;
+    return area->intended_area_list && !ogs_list_empty(area->intended_area_list);
+}
+
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const ogs_5gs_tai_t *tai,
         const ogs_nr_cgi_t *cgi)
 {
@@ -5899,6 +6105,7 @@ static smf_mbs_sess_t *smf_mbs_sess_add(void)
     // TS 23.247 cl.7.2.1.3 join-state tracking (mbs-join.h) -- empty until a UE joins.
     ogs_list_init(&smf_mbs_sess->joined_sess_list);
     ogs_list_init(&smf_mbs_sess->shared_node_list);
+    ogs_list_init(&smf_mbs_sess->n19mb_upf_list);
     ogs_list_init(&smf_mbs_sess->leg_list);
 
     // Set mbsSessionRef
@@ -5934,7 +6141,10 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
     /* the MB-UPFs of the session besides its own, and the SEIDs of their N4mb sessions */
     smf_mbs_sess_legs_final(smf_mbs_sess);
 
-    /* the subscriptions of the session end with it */
+    /* The subscriptions of the session end with it; the subscribers to its multicast context are told once, with the
+     * last part, if no release did.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.11.1. */
+    smf_mbs_ctx_report_release(smf_mbs_sess);
     smf_mbs_subsc_remove_all(smf_mbs_sess);
 
     if (smf_mbs_sess->mbs_session_ref)
@@ -5961,6 +6171,17 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
             smf_mbs_sess_shared_node_remove(smf_mbs_sess, node);
     }
 
+    {
+        smf_mbs_n19mb_upf_t *upf = NULL, *next_upf = NULL;
+
+        ogs_list_for_each_safe(&smf_mbs_sess->n19mb_upf_list, next_upf, upf) {
+            ogs_list_remove(&smf_mbs_sess->n19mb_upf_list, upf);
+            ogs_free(upf);
+        }
+    }
+
+    smf_mbs_sess_set_security_context(smf_mbs_sess, NULL);
+
     if (smf_mbs_sess->service_type)
         ogs_free(smf_mbs_sess->service_type);
 
@@ -5976,6 +6197,7 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
     smf_mbs_pcf_sess_clear(smf_mbs_sess);
     smf_mbs_pcc_free(smf_mbs_sess);
     smf_mbs_chf_sess_clear(smf_mbs_sess);
+    smf_mbs_pcc_free(smf_mbs_sess);
 
     if (smf_mbs_sess->mbs_serv_info_json)
         ogs_free(smf_mbs_sess->mbs_serv_info_json);
@@ -6351,6 +6573,47 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_id(ogs_pool_id_t id)
     return ogs_pool_find_by_id(&smf_mbs_sess_pool, id);
 }
 
+smf_mbs_sess_t *smf_mbs_sess_stand_in_add(ogs_pool_id_t cons_id)
+{
+    smf_mbs_sess_t *stand_in = NULL;
+
+    ogs_assert(cons_id);
+
+    ogs_pool_id_calloc(&smf_mbs_sess_pool, &stand_in);
+    if (!stand_in) {
+        ogs_error("Maximum number of MBS Sessions[%" PRIu64 "] reached", ogs_global_conf()->max.mbs.mbs_sessions);
+        return NULL;
+    }
+    stand_in->index = ogs_pool_index(&smf_mbs_sess_pool, stand_in);
+    stand_in->cons_id = cons_id;
+    ogs_list_init(&stand_in->joined_sess_list);
+    ogs_list_init(&stand_in->n19mb_upf_list);
+    ogs_list_init(&stand_in->mbs_qos_flow_list);
+    stand_in->service_type = ogs_strdup("MULTICAST");
+    ogs_assert(stand_in->service_type);
+    stand_in->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    return stand_in;
+}
+
+void smf_mbs_sess_stand_in_remove(smf_mbs_sess_t *stand_in)
+{
+    smf_mbs_join_t *join = NULL, *next_join = NULL;
+    smf_mbs_n19mb_upf_t *upf = NULL, *next_upf = NULL;
+    smf_mbs_qos_flow_t *flow = NULL, *next_flow = NULL;
+
+    ogs_assert(stand_in);
+    ogs_assert(stand_in->cons_id);
+
+    ogs_list_for_each_safe(&stand_in->joined_sess_list, next_join, join)
+        ogs_free(join);
+    ogs_list_for_each_safe(&stand_in->n19mb_upf_list, next_upf, upf)
+        ogs_free(upf);
+    ogs_list_for_each_safe(&stand_in->mbs_qos_flow_list, next_flow, flow)
+        ogs_free(flow);
+    ogs_free(stand_in->service_type);
+    ogs_pool_id_free(&smf_mbs_sess_pool, stand_in);
+}
+
 smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_ref(char *mbs_session_ref)
 {
     ogs_assert(mbs_session_ref);
@@ -6687,7 +6950,6 @@ static ogs_pfcp_node_t *selected_mbs_upf_node(ogs_pfcp_node_t *current, smf_mbs_
  * serves any area. No clause says how an MBS service area maps onto that configuration, nor does TS 29.510 give an MB-UPF an area
  * (MbUpfInfo), so the TACs and the NR cells of the node are taken, as for the UPF of a PDU session. A service area that no single MB-UPF
  * serves is given to the node that the other criteria pick.
- * pick.
  */
 void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
 {
@@ -7852,7 +8114,8 @@ static bool smf_ncgi_equal(const ogs_ncgi_t *a, const ogs_ncgi_t *b)
 
 /* ---- the status subscriptions of MBS sessions ---- */
 
-bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri)
+/* The SBI client of a notification URI (found or added); false when the URI is not one to notify */
+static bool mbs_notify_client_of(const char *notify_uri, ogs_sbi_client_t **client_out)
 {
     OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
     char *fqdn = NULL;
@@ -7861,8 +8124,8 @@ bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri
     ogs_sbi_client_t *client = NULL;
     bool rc;
 
-    ogs_assert(subsc);
     ogs_assert(notify_uri);
+    ogs_assert(client_out);
 
     rc = ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)notify_uri);
     if (rc == false || scheme == OpenAPI_uri_scheme_NULL) {
@@ -7876,11 +8139,7 @@ bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri
             ogs_error("ogs_sbi_client_add() failed for the notification URI [%s]", notify_uri);
             rc = false;
         } else {
-            /* the client holds the address only; the target of a notification is the whole URI */
-            if (subsc->notify_uri)
-                ogs_free(subsc->notify_uri);
-            subsc->notify_uri = ogs_strdup(notify_uri);
-            subsc->client = client;
+            *client_out = client;
             rc = true;
         }
     }
@@ -7890,6 +8149,24 @@ bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri
     ogs_freeaddrinfo(addr6);
 
     return rc;
+}
+
+bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri)
+{
+    ogs_sbi_client_t *client = NULL;
+
+    ogs_assert(subsc);
+    ogs_assert(notify_uri);
+
+    if (!mbs_notify_client_of(notify_uri, &client))
+        return false;
+    /* the client holds the address only; the target of a notification is the whole URI */
+    if (subsc->notify_uri)
+        ogs_free(subsc->notify_uri);
+    subsc->notify_uri = ogs_strdup(notify_uri);
+    subsc->client = client;
+
+    return true;
 }
 
 smf_mbs_subsc_t *smf_mbs_subsc_add(smf_mbs_sess_t *mbs_sess, uint32_t events, const char *notify_uri,
@@ -7974,4 +8251,128 @@ bool smf_mbs_subsc_is_expired(const smf_mbs_subsc_t *subsc)
         return false;
 
     return expiry <= ogs_time_now();
+}
+
+/* ---- the subscriptions to the events of multicast MBS session contexts ---- */
+
+bool smf_mbs_ctx_subsc_set_notify_uri(smf_mbs_ctx_subsc_t *subsc, const char *notify_uri)
+{
+    ogs_sbi_client_t *client = NULL;
+
+    ogs_assert(subsc);
+    ogs_assert(notify_uri);
+
+    if (!mbs_notify_client_of(notify_uri, &client))
+        return false;
+    if (subsc->notify_uri)
+        ogs_free(subsc->notify_uri);
+    subsc->notify_uri = ogs_strdup(notify_uri);
+    subsc->client = client;
+
+    return true;
+}
+
+smf_mbs_ctx_subsc_t *smf_mbs_ctx_subsc_add(const ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm, uint32_t events,
+        uint32_t one_time, const char *notify_uri, const char *notify_correlation_id, const char *expiry_time,
+        const char *nf_instance_id)
+{
+    smf_mbs_ctx_subsc_t *subsc = NULL;
+
+    ogs_assert(tmgi || ssm);
+    ogs_assert(notify_uri);
+
+    subsc = ogs_calloc(1, sizeof(*subsc));
+    ogs_assert(subsc);
+    subsc->id = ogs_msprintf("%u", ++self.next_mbs_ctx_subsc_id);
+    if (tmgi && tmgi->mbs_service_id) {
+        subsc->has_tmgi = true;
+        subsc->tmgi = *tmgi;
+        subsc->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    }
+    if (ssm) {
+        subsc->has_ssm = true;
+        subsc->ssm = *ssm;
+        memset(&subsc->ssm.lnode, 0, sizeof(subsc->ssm.lnode));
+    }
+    subsc->events = events;
+    subsc->one_time = one_time & events;
+    if (!smf_mbs_ctx_subsc_set_notify_uri(subsc, notify_uri)) {
+        if (subsc->has_tmgi)
+            ogs_free(subsc->tmgi.mbs_service_id);
+        ogs_free(subsc->id);
+        ogs_free(subsc);
+        return NULL;
+    }
+    if (notify_correlation_id)
+        subsc->notify_correlation_id = ogs_strdup(notify_correlation_id);
+    if (expiry_time)
+        subsc->expiry_time = ogs_strdup(expiry_time);
+    if (nf_instance_id)
+        subsc->nf_instance_id = ogs_strdup(nf_instance_id);
+    ogs_list_add(&self.smf_mbs_ctx_subsc_list, subsc);
+
+    return subsc;
+}
+
+smf_mbs_ctx_subsc_t *smf_mbs_ctx_subsc_find_by_id(const char *id)
+{
+    smf_mbs_ctx_subsc_t *subsc = NULL;
+
+    if (!id)
+        return NULL;
+    ogs_list_for_each(&self.smf_mbs_ctx_subsc_list, subsc)
+        if (strcmp(subsc->id, id) == 0)
+            return subsc;
+
+    return NULL;
+}
+
+void smf_mbs_ctx_subsc_remove(smf_mbs_ctx_subsc_t *subsc)
+{
+    ogs_assert(subsc);
+
+    ogs_list_remove(&self.smf_mbs_ctx_subsc_list, subsc);
+    ogs_free(subsc->id);
+    if (subsc->has_tmgi && subsc->tmgi.mbs_service_id)
+        ogs_free(subsc->tmgi.mbs_service_id);
+    if (subsc->notify_uri)
+        ogs_free(subsc->notify_uri);
+    if (subsc->notify_correlation_id)
+        ogs_free(subsc->notify_correlation_id);
+    if (subsc->expiry_time)
+        ogs_free(subsc->expiry_time);
+    if (subsc->nf_instance_id)
+        ogs_free(subsc->nf_instance_id);
+    ogs_free(subsc);
+}
+
+bool smf_mbs_ctx_subsc_is_expired(const smf_mbs_ctx_subsc_t *subsc)
+{
+    ogs_time_t expiry;
+
+    ogs_assert(subsc);
+
+    if (!subsc->expiry_time)
+        return false;
+    if (ogs_sbi_time_from_string(&expiry, subsc->expiry_time) == false)
+        return false;
+
+    return expiry <= ogs_time_now();
+}
+
+bool smf_mbs_ctx_subsc_is_about(const smf_mbs_ctx_subsc_t *subsc, const smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(subsc);
+    ogs_assert(mbs_sess);
+
+    if (subsc->has_tmgi && mbs_sess->tmgi && mbs_sess->tmgi->mbs_service_id &&
+            strcasecmp(mbs_sess->tmgi->mbs_service_id, subsc->tmgi.mbs_service_id) == 0 &&
+            ogs_plmn_id_mcc(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mcc(&subsc->tmgi.plmn_id) &&
+            ogs_plmn_id_mnc(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mnc(&subsc->tmgi.plmn_id) &&
+            ogs_plmn_id_mnc_len(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mnc_len(&subsc->tmgi.plmn_id))
+        return true;
+    if (subsc->has_ssm && mbs_sess->ssm && ogs_ssm_equal(mbs_sess->ssm, &subsc->ssm))
+        return true;
+
+    return false;
 }

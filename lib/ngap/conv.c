@@ -142,25 +142,6 @@ void ogs_ngap_ASN_to_nr_cgi(NGAP_NR_CGI_t *nR_CGI, ogs_nr_cgi_t *nr_cgi)
         (ogs_buffer_to_uint64(nR_CGI->nRCellIdentity.buf, 5) >> 4);
 }
 
-void ogs_ngap_5gs_tai_to_ASN(ogs_5gs_tai_t *tai, NGAP_TAI_t *tAI)
-{
-    ogs_assert(tai);
-    ogs_assert(tAI);
-
-    ogs_asn_buffer_to_OCTET_STRING(
-            &tai->plmn_id, OGS_PLMN_ID_LEN, &tAI->pLMNIdentity);
-    ogs_asn_uint24_to_OCTET_STRING(tai->tac, &tAI->tAC);
-}
-
-void ogs_ngap_ASN_to_5gs_tai(NGAP_TAI_t *tAI, ogs_5gs_tai_t *tai)
-{
-    ogs_assert(tai);
-    ogs_assert(tAI);
-
-    memcpy(&tai->plmn_id, tAI->pLMNIdentity.buf, OGS_PLMN_ID_LEN);
-    ogs_asn_OCTET_STRING_to_uint24(&tAI->tAC, &tai->tac);
-}
-
 /*
  * The MBS Session ID IE: the TMGI and, for an MBS session in an SNPN, the NID, a BIT STRING of 44 bits. \p nid is the Nid of
  * TS 29.571, 11 hexadecimal digits of either case, or NULL for none; the first digit is the first four bits of the bit string, and
@@ -228,6 +209,25 @@ char *ogs_ngap_ASN_to_mbs_session_nid(const NGAP_MBS_SessionID_t *id)
     nid[OGS_MAX_NID_LEN] = '\0';
 
     return ogs_strdup(nid);
+}
+
+void ogs_ngap_5gs_tai_to_ASN(ogs_5gs_tai_t *tai, NGAP_TAI_t *tAI)
+{
+    ogs_assert(tai);
+    ogs_assert(tAI);
+
+    ogs_asn_buffer_to_OCTET_STRING(
+            &tai->plmn_id, OGS_PLMN_ID_LEN, &tAI->pLMNIdentity);
+    ogs_asn_uint24_to_OCTET_STRING(tai->tac, &tAI->tAC);
+}
+
+void ogs_ngap_ASN_to_5gs_tai(NGAP_TAI_t *tAI, ogs_5gs_tai_t *tai)
+{
+    ogs_assert(tai);
+    ogs_assert(tAI);
+
+    memcpy(&tai->plmn_id, tAI->pLMNIdentity.buf, OGS_PLMN_ID_LEN);
+    ogs_asn_OCTET_STRING_to_uint24(&tAI->tAC, &tai->tac);
 }
 
 // mbs_service_id is parsed with ogs_ascii_to_hex() (lib/core/ogs-conv.c), the general-purpose

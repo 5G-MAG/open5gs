@@ -22,6 +22,7 @@
 
 #include "test-only-mbs-join.h"
 #include "mbs-join.h"
+#include "mbs-ctxcons.h"
 #include "namf-build.h"
 
 /*
@@ -50,6 +51,41 @@ smf_ue_t *smf_ue_find_by_id(ogs_pool_id_t id)
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi(ogs_tmgi_t *tmgi_to_find)
 {
     return NULL;
+}
+/* ngap-build.c and mbs-assistance.c, linked whole too, look up the sessions that the SMF holds (by SSM) and the contexts of the sessions of
+ * another MB-SMF that it consumes: none here */
+smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm)
+{
+    return NULL;
+}
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_first(void)
+{
+    return NULL;
+}
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_find_by_tmgi(const ogs_tmgi_t *tmgi)
+{
+    return NULL;
+}
+/* mbs-join.c tells the charging of the PDU session, if there is one, of the joins and the leaves: it looks the PDU session up */
+smf_sess_t *smf_sess_find_by_id(ogs_pool_id_t id)
+{
+    return NULL;
+}
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_next(const smf_mbs_ctx_cons_t *cons)
+{
+    return NULL;
+}
+bool smf_mbs_ctx_cons_joined_area(const ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id, uint16_t *area_session_id)
+{
+    return false;
+}
+bool smf_mbs_ctx_cons_is_ready(const smf_mbs_ctx_cons_t *cons)
+{
+    return false;
+}
+bool smf_mbs_ctx_cons_has_joined_ue(const smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess_id)
+{
+    return false;
 }
 ogs_pkbuf_t *gsm_build_pdu_session_modification_command(
         smf_sess_t *sess,

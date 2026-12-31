@@ -847,6 +847,33 @@ static bool removes_qer_with_id(const ogs_pfcp_session_modification_request_t *r
     "},\"authMbsSessAmbr\":\"5 Mbps\"}"
 #define E2F4_ONE_FLOW_SERVICE_INFO "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}"
 
+/* A decision of the rules rule-\p first to rule-\p last (and the removal of rule-\p removed, when it is not 0), each bound to a flow of its own
+ * (rule-N, qos-N): the 5QIs 6 to 9 and the ARP priority levels differ, so that no two rules have the same binding parameters. The text is
+ * at most \p size octets. The tests of the capacity of the PFCP session take the number of the rules from OGS_MAX_NUM_OF_QER. */
+static void decision_of_rule_range(char *text, int size, int first, int last, int removed)
+{
+    int i, len = 0;
+
+    len += snprintf(text + len, size - len, "{\"mbsPccRules\":{");
+    if (removed)
+        len += snprintf(text + len, size - len, "\"rule-%d\":null", removed);
+    for (i = first; i <= last; i++)
+        len += snprintf(text + len, size - len,
+                "%s\"rule-%d\":{\"mbsPccRuleId\":\"rule-%d\",\"precedence\":%d,\"refMbsQosDec\":[\"qos-%d\"]}",
+                (removed || i > first) ? "," : "", i, i, i, i);
+    len += snprintf(text + len, size - len, "},\"mbsQosDecs\":{");
+    for (i = first; i <= last; i++)
+        len += snprintf(text + len, size - len,
+                "%s\"qos-%d\":{\"mbsQosId\":\"qos-%d\",\"5qi\":%d,\"arp\":{\"priorityLevel\":%d,\"preemptCap\":\"NOT_PREEMPT\","
+                "\"preemptVuln\":\"NOT_PREEMPTABLE\"}}", i > first ? "," : "", i, i, 6 + i % 4, 1 + i / 4);
+    snprintf(text + len, size - len, "}}");
+}
+
+static void decision_of_rules(char *text, int size, int num_rules)
+{
+    decision_of_rule_range(text, size, 1, num_rules, 0);
+}
+
 /* Case e2f40498578b: the MBS Session-AMBR of two or more non-GBR flows is the Maximum Bitrate of one QER that the PDRs of all
  * of them name next to the QER of their own flow (and of the only non-GBR flow, on the QER of the flow); the QER is created,
  * updated and removed as the flows and the Session-AMBR come, change and go.
@@ -866,8 +893,7 @@ static void test_e2f40498578b_the_session_ambr_of_several_flows_is_one_qer_that_
     uint16_t pdr1_id;
     long long uplink = -1;
     int i;
-    char text[2048];
-    int len = 0;
+    char text[8192], last_rule[16], kept_rule[16];
 
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
@@ -1001,31 +1027,29 @@ static void test_e2f40498578b_the_session_ambr_of_several_flows_is_one_qer_that_
     smf_mbs_pcc_result_clear(&result);
     smf_mbs_sess_release(mbs_sess);
 
-    /* the QER of the Session-AMBR is one of the QERs of the session: with it three flows are all that fit, and the rule of
-     * the flow that does not fit is reported; without a Session-AMBR the four flows fit */
+    /* the QER of the Session-AMBR is one of the QERs of the session: with it one flow less than the session has QERs fits, and the rule of
+     * the flow that does not fit is reported; without a Session-AMBR all the flows that the session has QERs for fit */
     mbs_sess = make_session(serv_info_2_text, area_1_text);
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
     mbs_sess->upf_n4mb_seid = 0;
-    len += snprintf(text + len, sizeof(text) - len, "{\"mbsPccRules\":{");
-    for (i = 1; i <= 4; i++)
-        len += snprintf(text + len, sizeof(text) - len,
-                "%s\"rule-%d\":{\"mbsPccRuleId\":\"rule-%d\",\"precedence\":%d,\"refMbsQosDec\":[\"qos-%d\"]}",
-                i > 1 ? "," : "", i, i, i, i);
-    len += snprintf(text + len, sizeof(text) - len, "},\"mbsQosDecs\":{");
-    for (i = 1; i <= 4; i++)
-        len += snprintf(text + len, sizeof(text) - len, "%s\"qos-%d\":{\"mbsQosId\":\"qos-%d\",\"5qi\":%d}",
-                i > 1 ? "," : "", i, i, 5 + i);
-    snprintf(text + len, sizeof(text) - len, "},\"authMbsSessAmbr\":\"5 Mbps\"}");
+    decision_of_rules(text, sizeof(text), OGS_MAX_NUM_OF_QER);
+    {
+        char *end = strrchr(text, '}');
+
+        if (end) strcpy(end, ",\"authMbsSessAmbr\":\"5 Mbps\"}");
+    }
+    snprintf(last_rule, sizeof(last_rule), "rule-%d", OGS_MAX_NUM_OF_QER);
+    snprintf(kept_rule, sizeof(kept_rule), "rule-%d", OGS_MAX_NUM_OF_QER - 1);
     CHECK(install(mbs_sess, text, &result));
-    CHECK(count_flows(mbs_sess) == 3 && mbs_sess->shared_qer != NULL);
-    CHECK(flow_of_rule(mbs_sess, "rule-3") != NULL && flow_of_rule(mbs_sess, "rule-4") == NULL);
+    CHECK(count_flows(mbs_sess) == OGS_MAX_NUM_OF_QER - 1 && mbs_sess->shared_qer != NULL);
+    CHECK(flow_of_rule(mbs_sess, kept_rule) != NULL && flow_of_rule(mbs_sess, last_rule) == NULL);
     CHECK(ogs_list_count(&mbs_sess->pfcp.qer_list) == OGS_MAX_NUM_OF_QER);
     {
         cJSON *report = report_of(&result);
         cJSON *entry = report ? mbs_report(report, 0) : NULL;
 
-        CHECK(entry && report_has_rule(entry, "rule-4") && !report_has_rule(entry, "rule-3"));
+        CHECK(entry && report_has_rule(entry, last_rule) && !report_has_rule(entry, kept_rule));
         CHECK(entry && json_text(entry, "failureCode") &&
                 strcmp(json_text(entry, "failureCode"), "NF_RESOURCES_UNAVAILABLE") == 0);
         if (report) cJSON_Delete(report);
@@ -1033,18 +1057,14 @@ static void test_e2f40498578b_the_session_ambr_of_several_flows_is_one_qer_that_
     smf_mbs_pcc_result_clear(&result);
     smf_mbs_sess_release(mbs_sess);
 
-    /* no Session-AMBR: no shared QER, four flows */
+    /* no Session-AMBR: no shared QER, as many flows as QERs */
     mbs_sess = make_session(serv_info_2_text, area_1_text);
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
     mbs_sess->upf_n4mb_seid = 0;
-    {
-        char *cut = strstr(text, ",\"authMbsSessAmbr\"");
-
-        if (cut) strcpy(cut, "}");
-    }
+    decision_of_rules(text, sizeof(text), OGS_MAX_NUM_OF_QER);
     CHECK(install(mbs_sess, text, &result));
-    CHECK(count_flows(mbs_sess) == 4 && mbs_sess->shared_qer == NULL);
+    CHECK(count_flows(mbs_sess) == OGS_MAX_NUM_OF_QER && mbs_sess->shared_qer == NULL);
     smf_mbs_pcc_result_clear(&result);
     smf_mbs_sess_release(mbs_sess);
 }
@@ -1172,34 +1192,25 @@ static void test_bc62c162de69_the_rules_of_flows_that_cannot_be_kept_are_reporte
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_mbs_pcc_result_t result;
     cJSON *report;
-    char text[2048];
-    int i, len = 0;
+    char text[8192], last_rule[16];
 
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
-    /* one flow for each of six 5QIs: the session has the user plane rules for OGS_MAX_NUM_OF_QER of them */
-    len += snprintf(text + len, sizeof(text) - len, "{\"mbsPccRules\":{");
-    for (i = 1; i <= 6; i++)
-        len += snprintf(text + len, sizeof(text) - len,
-                "%s\"rule-%d\":{\"mbsPccRuleId\":\"rule-%d\",\"precedence\":%d,\"refMbsQosDec\":[\"qos-%d\"]}",
-                i > 1 ? "," : "", i, i, i, i);
-    len += snprintf(text + len, sizeof(text) - len, "},\"mbsQosDecs\":{");
-    for (i = 1; i <= 6; i++)
-        len += snprintf(text + len, sizeof(text) - len, "%s\"qos-%d\":{\"mbsQosId\":\"qos-%d\",\"5qi\":%d}",
-                i > 1 ? "," : "", i, i, 5 + i);
-    snprintf(text + len, sizeof(text) - len, "}}");
+    /* two flows more than the session has user plane rules for (OGS_MAX_NUM_OF_QER), one for each rule */
+    decision_of_rules(text, sizeof(text), OGS_MAX_NUM_OF_QER + 2);
+    snprintf(last_rule, sizeof(last_rule), "rule-%d", OGS_MAX_NUM_OF_QER + 2);
 
     /* at the creation of the session: the MB-UPF does not know the flows of the service information, which go first */
     mbs_sess->upf_n4mb_seid = 0;
     CHECK(install(mbs_sess, text, &result));
     CHECK(count_flows(mbs_sess) == OGS_MAX_NUM_OF_QER);
-    CHECK(flow_of_rule(mbs_sess, "rule-1") != NULL && flow_of_rule(mbs_sess, "rule-6") == NULL);
+    CHECK(flow_of_rule(mbs_sess, "rule-1") != NULL && flow_of_rule(mbs_sess, last_rule) == NULL);
     report = report_of(&result);
     CHECK(report != NULL);
     if (report) {
         cJSON *entry = mbs_report(report, 0);
 
-        CHECK(entry && report_has_rule(entry, "rule-6") && !report_has_rule(entry, "rule-1"));
+        CHECK(entry && report_has_rule(entry, last_rule) && !report_has_rule(entry, "rule-1"));
         CHECK(entry && json_text(entry, "mbsPccRuleStatus") && strcmp(json_text(entry, "mbsPccRuleStatus"), "INACTIVE") == 0);
         CHECK(entry && json_text(entry, "failureCode") &&
                 strcmp(json_text(entry, "failureCode"), "NF_RESOURCES_UNAVAILABLE") == 0);
@@ -1208,21 +1219,18 @@ static void test_bc62c162de69_the_rules_of_flows_that_cannot_be_kept_are_reporte
     smf_mbs_pcc_result_clear(&result);
     smf_mbs_sess_release(mbs_sess);
 
-    /* a session that the MB-UPF holds, with two flows: three rules of three flows would need the QERs of five at once, which one
-     * message does not hold, so the decision is made in two: the two flows go and the three come */
+    /* a session that the MB-UPF holds, with two flows: the rules of OGS_MAX_NUM_OF_QER - 1 flows would need the QERs of OGS_MAX_NUM_OF_QER + 1
+     * at once, which one message does not hold, so the decision is made in two: the two flows go and the others come */
     mbs_sess = make_session(serv_info_2_text, area_1_text);
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
-    CHECK(install(mbs_sess,
-                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"precedence\":1,\"refMbsQosDec\":[\"qos-1\"]},"
-                "\"rule-2\":{\"mbsPccRuleId\":\"rule-2\",\"precedence\":2,\"refMbsQosDec\":[\"qos-2\"]},"
-                "\"rule-3\":{\"mbsPccRuleId\":\"rule-3\",\"precedence\":3,\"refMbsQosDec\":[\"qos-3\"]}},"
-                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":6},\"qos-2\":{\"mbsQosId\":\"qos-2\",\"5qi\":7},"
-                "\"qos-3\":{\"mbsQosId\":\"qos-3\",\"5qi\":8}}}", &result));
+    decision_of_rules(text, sizeof(text), OGS_MAX_NUM_OF_QER - 1);
+    snprintf(last_rule, sizeof(last_rule), "rule-%d", OGS_MAX_NUM_OF_QER - 1);
+    CHECK(install(mbs_sess, text, &result));
     CHECK(result.has_flow_change_first && result.flow_change_first.num_removed == 2 && result.flow_change_first.num_added == 0);
-    CHECK(result.flow_change.num_added == 3 && result.flow_change.num_removed == 0);
-    CHECK(count_flows(mbs_sess) == 3 && flow_of_rule(mbs_sess, "rule-1") && flow_of_rule(mbs_sess, "rule-2") &&
-            flow_of_rule(mbs_sess, "rule-3"));
+    CHECK(result.flow_change.num_added == OGS_MAX_NUM_OF_QER - 1 && result.flow_change.num_removed == 0);
+    CHECK(count_flows(mbs_sess) == OGS_MAX_NUM_OF_QER - 1 && flow_of_rule(mbs_sess, "rule-1") && flow_of_rule(mbs_sess, "rule-2") &&
+            flow_of_rule(mbs_sess, last_rule));
     report = report_of(&result);
     CHECK(report == NULL);
     if (report)
@@ -1232,7 +1240,7 @@ static void test_bc62c162de69_the_rules_of_flows_that_cannot_be_kept_are_reporte
 }
 
 /* Case df607e5111ab: the removal of a rule is done with the other rules of its decision, of which those that the PFCP session cannot hold
- * (four QERs, those of the rules with the lowest precedence are left out) are reported; the flows that stay keep their QFIs.
+ * (OGS_MAX_NUM_OF_QER QERs, those of the rules with the lowest precedence are left out) are reported; the flows that stay keep their QFIs.
  * TS 29.537 V19.4.0 clause 5.2.4.1: “the removal of MBS PCC rule(s) shall not fail. The NF service consumer (MB-SMF) shall retain the MBS PCC rule(s) removal request and perform the related necessary actions/procedures in the network when it is possible.” */
 static void test_df607e5111ab_the_removal_of_a_rule_is_done_with_the_rules_that_the_session_cannot_hold(void)
 {
@@ -1241,19 +1249,16 @@ static void test_df607e5111ab_the_removal_of_a_rule_is_done_with_the_rules_that_
     smf_mbs_qos_flow_t *flow;
     uint8_t qfi_2 = 0, qfi_3 = 0;
     cJSON *report;
+    char text[8192], rule_a[16], rule_b[16], rule_c[16];
 
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
-    /* three flows, installed before the MB-UPF holds the session */
+    /* the flows of all the rules but one that the session has QERs for, installed before the MB-UPF holds the session */
     mbs_sess->upf_n4mb_seid = 0;
-    CHECK(install(mbs_sess,
-                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"precedence\":1,\"refMbsQosDec\":[\"qos-1\"]},"
-                "\"rule-2\":{\"mbsPccRuleId\":\"rule-2\",\"precedence\":2,\"refMbsQosDec\":[\"qos-2\"]},"
-                "\"rule-3\":{\"mbsPccRuleId\":\"rule-3\",\"precedence\":3,\"refMbsQosDec\":[\"qos-3\"]}},"
-                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":6},\"qos-2\":{\"mbsQosId\":\"qos-2\",\"5qi\":7},"
-                "\"qos-3\":{\"mbsQosId\":\"qos-3\",\"5qi\":8}}}", &result));
+    decision_of_rules(text, sizeof(text), OGS_MAX_NUM_OF_QER - 1);
+    CHECK(install(mbs_sess, text, &result));
     smf_mbs_pcc_result_clear(&result);
-    CHECK(count_flows(mbs_sess) == 3);
+    CHECK(count_flows(mbs_sess) == OGS_MAX_NUM_OF_QER - 1);
     flow = flow_of_rule(mbs_sess, "rule-2");
     CHECK(flow != NULL);
     qfi_2 = flow ? flow->qfi : 0;
@@ -1263,26 +1268,22 @@ static void test_df607e5111ab_the_removal_of_a_rule_is_done_with_the_rules_that_
     CHECK(flow_of_rule(mbs_sess, "rule-1") != NULL && qfi_2 != qfi_3);
     mbs_sess->upf_n4mb_seid = 1;
 
-    /* the removal of rule-1 with three rules of three flows more: the four QERs of the PFCP session hold the flows of rule-2, rule-3, rule-4
-     * and rule-5, and rule-6 is the one that does not fit */
-    CHECK(install(mbs_sess,
-                "{\"mbsPccRules\":{\"rule-1\":null,"
-                "\"rule-4\":{\"mbsPccRuleId\":\"rule-4\",\"precedence\":4,\"refMbsQosDec\":[\"qos-4\"]},"
-                "\"rule-5\":{\"mbsPccRuleId\":\"rule-5\",\"precedence\":5,\"refMbsQosDec\":[\"qos-5\"]},"
-                "\"rule-6\":{\"mbsPccRuleId\":\"rule-6\",\"precedence\":6,\"refMbsQosDec\":[\"qos-6\"]}},"
-                "\"mbsQosDecs\":{\"qos-4\":{\"mbsQosId\":\"qos-4\",\"5qi\":9},\"qos-5\":{\"mbsQosId\":\"qos-5\",\"5qi\":5},"
-                "\"qos-6\":{\"mbsQosId\":\"qos-6\",\"5qi\":6}}}",
-                &result));
+    /* the removal of rule-1 with three rules of three flows more: the QERs of the PFCP session hold the flows of the rules that stay and of
+     * two of the new ones, and the last of the new rules is the one that does not fit */
+    snprintf(rule_a, sizeof(rule_a), "rule-%d", OGS_MAX_NUM_OF_QER);
+    snprintf(rule_b, sizeof(rule_b), "rule-%d", OGS_MAX_NUM_OF_QER + 1);
+    snprintf(rule_c, sizeof(rule_c), "rule-%d", OGS_MAX_NUM_OF_QER + 2);
+    decision_of_rule_range(text, sizeof(text), OGS_MAX_NUM_OF_QER, OGS_MAX_NUM_OF_QER + 2, 1);
+    CHECK(install(mbs_sess, text, &result));
     CHECK(result.decision_applied);
-    CHECK(count_flows(mbs_sess) == 4);
+    CHECK(count_flows(mbs_sess) == OGS_MAX_NUM_OF_QER);
     CHECK(flow_of_rule(mbs_sess, "rule-1") == NULL);
     /* the flows of the two other rules are those that were there */
     flow = flow_of_rule(mbs_sess, "rule-2");
     CHECK(flow && flow->qfi == qfi_2);
     flow = flow_of_rule(mbs_sess, "rule-3");
     CHECK(flow && flow->qfi == qfi_3);
-    CHECK(flow_of_rule(mbs_sess, "rule-4") != NULL && flow_of_rule(mbs_sess, "rule-5") != NULL &&
-            flow_of_rule(mbs_sess, "rule-6") == NULL);
+    CHECK(flow_of_rule(mbs_sess, rule_a) != NULL && flow_of_rule(mbs_sess, rule_b) != NULL && flow_of_rule(mbs_sess, rule_c) == NULL);
     CHECK(result.has_flow_change_first && result.flow_change_first.num_removed == 1 && result.flow_change_first.num_added == 0);
     CHECK(result.flow_change.num_removed == 0 && result.flow_change.num_added == 2);
     report = report_of(&result);
@@ -1290,7 +1291,7 @@ static void test_df607e5111ab_the_removal_of_a_rule_is_done_with_the_rules_that_
     if (report) {
         cJSON *entry = mbs_report(report, 0);
 
-        CHECK(entry && report_has_rule(entry, "rule-6") && !report_has_rule(entry, "rule-4") && !report_has_rule(entry, "rule-1"));
+        CHECK(entry && report_has_rule(entry, rule_c) && !report_has_rule(entry, rule_a) && !report_has_rule(entry, "rule-1"));
         CHECK(entry && json_text(entry, "failureCode") &&
                 strcmp(json_text(entry, "failureCode"), "NF_RESOURCES_UNAVAILABLE") == 0);
         cJSON_Delete(report);
@@ -1309,45 +1310,40 @@ static void test_df607e5111ab_a_change_that_does_not_fit_one_message_is_made_in_
     smf_mbs_pcc_result_t result;
     smf_mbs_qos_flow_t *flow;
     uint8_t qfi_2 = 0, qfi_3 = 0;
+    char text[8192], rule_a[16], rule_b[16];
 
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
-    /* three flows, installed before the MB-UPF holds the session */
+    /* the flows of all the rules but one that the session has QERs for, installed before the MB-UPF holds the session */
     mbs_sess->upf_n4mb_seid = 0;
-    CHECK(install(mbs_sess,
-                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"precedence\":1,\"refMbsQosDec\":[\"qos-1\"]},"
-                "\"rule-2\":{\"mbsPccRuleId\":\"rule-2\",\"precedence\":2,\"refMbsQosDec\":[\"qos-2\"]},"
-                "\"rule-3\":{\"mbsPccRuleId\":\"rule-3\",\"precedence\":3,\"refMbsQosDec\":[\"qos-3\"]}},"
-                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":6},\"qos-2\":{\"mbsQosId\":\"qos-2\",\"5qi\":7},"
-                "\"qos-3\":{\"mbsQosId\":\"qos-3\",\"5qi\":8}}}", &result));
+    decision_of_rules(text, sizeof(text), OGS_MAX_NUM_OF_QER - 1);
+    CHECK(install(mbs_sess, text, &result));
     smf_mbs_pcc_result_clear(&result);
     flow = flow_of_rule(mbs_sess, "rule-2");
     qfi_2 = flow ? flow->qfi : 0;
     flow = flow_of_rule(mbs_sess, "rule-3");
     qfi_3 = flow ? flow->qfi : 0;
-    CHECK(count_flows(mbs_sess) == 3 && qfi_2 && qfi_3);
+    CHECK(count_flows(mbs_sess) == OGS_MAX_NUM_OF_QER - 1 && qfi_2 && qfi_3);
     mbs_sess->upf_n4mb_seid = 1;
 
-    /* the removal of rule-1 with two rules more: three flows stay and come together with the one that goes in five QERs, and
-     * four QERs alone */
-    CHECK(install(mbs_sess,
-                "{\"mbsPccRules\":{\"rule-1\":null,"
-                "\"rule-4\":{\"mbsPccRuleId\":\"rule-4\",\"precedence\":4,\"refMbsQosDec\":[\"qos-4\"]},"
-                "\"rule-5\":{\"mbsPccRuleId\":\"rule-5\",\"precedence\":5,\"refMbsQosDec\":[\"qos-5\"]}},"
-                "\"mbsQosDecs\":{\"qos-4\":{\"mbsQosId\":\"qos-4\",\"5qi\":9},\"qos-5\":{\"mbsQosId\":\"qos-5\",\"5qi\":5}}}",
-                &result));
+    /* the removal of rule-1 with two rules more: the flows that stay come together with the one that goes and the two that come in
+     * OGS_MAX_NUM_OF_QER + 1 QERs, and OGS_MAX_NUM_OF_QER QERs alone */
+    snprintf(rule_a, sizeof(rule_a), "rule-%d", OGS_MAX_NUM_OF_QER);
+    snprintf(rule_b, sizeof(rule_b), "rule-%d", OGS_MAX_NUM_OF_QER + 1);
+    decision_of_rule_range(text, sizeof(text), OGS_MAX_NUM_OF_QER, OGS_MAX_NUM_OF_QER + 1, 1);
+    CHECK(install(mbs_sess, text, &result));
     CHECK(result.decision_applied);
     CHECK(result.has_flow_change_first);
     CHECK(result.flow_change_first.num_removed == 1 && result.flow_change_first.num_added == 0);
     CHECK(result.flow_change.num_removed == 0 && result.flow_change.num_added == 2);
     CHECK(ogs_list_first(&result.failures) == NULL);
-    CHECK(count_flows(mbs_sess) == 4);
+    CHECK(count_flows(mbs_sess) == OGS_MAX_NUM_OF_QER);
     CHECK(flow_of_rule(mbs_sess, "rule-1") == NULL);
     flow = flow_of_rule(mbs_sess, "rule-2");
     CHECK(flow && flow->qfi == qfi_2);
     flow = flow_of_rule(mbs_sess, "rule-3");
     CHECK(flow && flow->qfi == qfi_3);
-    CHECK(flow_of_rule(mbs_sess, "rule-4") != NULL && flow_of_rule(mbs_sess, "rule-5") != NULL);
+    CHECK(flow_of_rule(mbs_sess, rule_a) != NULL && flow_of_rule(mbs_sess, rule_b) != NULL);
     smf_mbs_pcc_result_clear(&result);
     smf_mbs_sess_release(mbs_sess);
 }
@@ -1358,38 +1354,41 @@ static void test_df607e5111ab_a_change_that_does_not_fit_one_message_is_made_in_
  * TS 29.537 V19.4.0 clause 5.2.4.1: “the removal of MBS PCC rule(s) shall not fail. The NF service consumer (MB-SMF) shall retain the MBS PCC rule(s) removal request and perform the related necessary actions/procedures in the network when it is possible.” */
 static void test_df607e5111ab_the_removal_of_all_the_rules_is_retained_when_the_service_information_does_not_fit(void)
 {
-    static const char five_comps[] =
-        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":5}},"
-        "\"3\":{\"mbsMedCompNum\":3,\"mbsQoSReq\":{\"5qi\":6}},\"4\":{\"mbsMedCompNum\":4,\"mbsQoSReq\":{\"5qi\":7}},"
-        "\"5\":{\"mbsMedCompNum\":5,\"mbsQoSReq\":{\"5qi\":8}}}}";
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_mbs_pcc_result_t result;
     cJSON *report;
+    char text[8192], comps[8192], last_comp[16];
+    int i, len = 0;
 
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
     mbs_sess->upf_n4mb_seid = 0;
-    CHECK(install(mbs_sess,
-                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"precedence\":1,\"refMbsQosDec\":[\"qos-1\"]},"
-                "\"rule-2\":{\"mbsPccRuleId\":\"rule-2\",\"precedence\":2,\"refMbsQosDec\":[\"qos-2\"]},"
-                "\"rule-3\":{\"mbsPccRuleId\":\"rule-3\",\"precedence\":3,\"refMbsQosDec\":[\"qos-3\"]}},"
-                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":6},\"qos-2\":{\"mbsQosId\":\"qos-2\",\"5qi\":7},"
-                "\"qos-3\":{\"mbsQosId\":\"qos-3\",\"5qi\":8}}}", &result));
+    decision_of_rules(text, sizeof(text), OGS_MAX_NUM_OF_QER - 1);
+    CHECK(install(mbs_sess, text, &result));
     smf_mbs_pcc_result_clear(&result);
-    CHECK(count_flows(mbs_sess) == 3);
+    CHECK(count_flows(mbs_sess) == OGS_MAX_NUM_OF_QER - 1);
     mbs_sess->upf_n4mb_seid = 1;
-    /* the service information that an AF gave meanwhile has five flows */
+    /* the service information that an AF gave meanwhile has a flow more than the QERs of the session: the 5QIs 5 to 9 and the ARP priority
+     * levels differ, so that no two components have the same binding parameters */
+    len += snprintf(comps + len, sizeof(comps) - len, "{\"mbsMediaComps\":{");
+    for (i = 1; i <= OGS_MAX_NUM_OF_QER + 1; i++)
+        len += snprintf(comps + len, sizeof(comps) - len,
+                "%s\"%d\":{\"mbsMedCompNum\":%d,\"mbsQoSReq\":{\"5qi\":%d,\"arp\":{\"priorityLevel\":%d,\"preemptCap\":\"NOT_PREEMPT\","
+                "\"preemptVuln\":\"NOT_PREEMPTABLE\"}}}", i > 1 ? "," : "", i, i, 5 + i % 5, 1 + i / 5);
+    snprintf(comps + len, sizeof(comps) - len, "}}");
     ogs_free(mbs_sess->mbs_serv_info_json);
-    mbs_sess->mbs_serv_info_json = ogs_strdup(five_comps);
+    mbs_sess->mbs_serv_info_json = ogs_strdup(comps);
+    snprintf(last_comp, sizeof(last_comp), "%d", OGS_MAX_NUM_OF_QER + 1);
 
     CHECK(install(mbs_sess, "{\"mbsPccRules\":null}", &result));
     CHECK(result.decision_applied);
     CHECK(!smf_mbs_pcc_active(mbs_sess));
-    CHECK(result.has_flow_change_first && result.flow_change_first.num_removed == 3 && result.flow_change_first.num_added == 0);
-    CHECK(result.flow_change.num_added == 4 && result.flow_change.num_removed == 0);
-    CHECK(count_flows(mbs_sess) == 4);
+    CHECK(result.has_flow_change_first && result.flow_change_first.num_removed == OGS_MAX_NUM_OF_QER - 1 &&
+            result.flow_change_first.num_added == 0);
+    CHECK(result.flow_change.num_added == OGS_MAX_NUM_OF_QER && result.flow_change.num_removed == 0);
+    CHECK(count_flows(mbs_sess) == OGS_MAX_NUM_OF_QER);
     CHECK(flow_of(mbs_sess, "1") && flow_of(mbs_sess, "2") && flow_of(mbs_sess, "3") && flow_of(mbs_sess, "4") &&
-            !flow_of(mbs_sess, "5"));
+            !flow_of(mbs_sess, last_comp));
     report = report_of(&result);
     CHECK(report != NULL);
     if (report) {
@@ -1467,6 +1466,7 @@ static void test_9d2b69e5b349_7350a8b8bac5_856907465d78_the_triggers_of_the_pcf_
     CHECK(smf_mbs_pcc_trigger_armed(mbs_sess, OpenAPI_mbs_pcrt_MBS_SESSION_UPDATE));
     smf_mbs_sess_release(mbs_sess);
 }
+
 
 /* The Maximum Bitrate and Guaranteed Bitrate IEs of the Update QER of the QER qer_id in the N4mb Session Modification Request
  * of the flow change: 1 when the QER has an Update QER, with the length of each IE (-1 when it is not there). */

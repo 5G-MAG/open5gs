@@ -240,7 +240,7 @@ static ogs_tmgi_t make_tmgi(const char *service_id)
 /* The node \p gnb has established the shared delivery of the multicast session (what the AMF stores locally of it) */
 static void shared_delivery(const ogs_tmgi_t *tmgi, amf_gnb_t *gnb)
 {
-    amf_mbs_multicast_gnb_context_t *ctx = amf_mbs_multicast_gnb_context_create(tmgi, false, 0, gnb);
+    amf_mbs_multicast_gnb_context_t *ctx = amf_mbs_multicast_gnb_context_create(tmgi, NULL, false, 0, gnb);
 
     ogs_assert(ctx);
     ctx->established = true;
@@ -445,7 +445,7 @@ static void test_bf7032a4e072_07e52ed6c2e5_416bc3c4865b_58150871d588_fe9853b2402
             memcmp(handed[0].container, n2_container, sizeof(n2_container)) == 0);
     CHECK(stream->open);
 
-    CHECK(amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL) == false);
+    CHECK(amf_namf_mbs_comm_ran_answered(gnb, &tmgi, NULL, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL) == false);
     CHECK(!stream->open && stream->status == OGS_SBI_HTTP_STATUS_OK);
     CHECK(stream->content_type && strncmp(stream->content_type, OGS_SBI_CONTENT_JSON_TYPE, strlen(OGS_SBI_CONTENT_JSON_TYPE)) == 0);
     body = stream->content ? cJSON_Parse(stream->content) : NULL;
@@ -458,7 +458,7 @@ static void test_bf7032a4e072_07e52ed6c2e5_416bc3c4865b_58150871d588_fe9853b2402
     }
 
     reset();
-    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, gnb);
+    amf_mbs_multicast_gnb_context_release(&tmgi, NULL, false, 0, gnb);
 }
 
 /*
@@ -492,7 +492,7 @@ static void test_82b62e32ce50_a_method_other_than_the_post_of_the_custom_operati
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
 
     reset();
-    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, gnb);
+    amf_mbs_multicast_gnb_context_release(&tmgi, NULL, false, 0, gnb);
 }
 
 /*
@@ -553,7 +553,7 @@ static void test_3d647ca34277_c2dc694837be_a_failed_transfer_is_answered_with_th
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
 
     reset();
-    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, gnb);
+    amf_mbs_multicast_gnb_context_release(&tmgi, NULL, false, 0, gnb);
 }
 
 /*
@@ -593,7 +593,7 @@ static void test_4c9ecabc1651_the_amf_posts_the_failure_of_a_node_to_the_notify_
     memset(&cause, 0, sizeof(cause));
     cause.present = NGAP_Cause_PR_radioNetwork;
     cause.choice.radioNetwork = NGAP_CauseRadioNetwork_unspecified;
-    CHECK(amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, &cause) == true);
+    CHECK(amf_namf_mbs_comm_ran_answered(gnb, &tmgi, NULL, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, &cause) == true);
 
     CHECK(num_notified == 1);
     CHECK(strcmp(notify_uri, uri) == 0);
@@ -615,7 +615,7 @@ static void test_4c9ecabc1651_the_amf_posts_the_failure_of_a_node_to_the_notify_
     }
 
     reset();
-    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, gnb);
+    amf_mbs_multicast_gnb_context_release(&tmgi, NULL, false, 0, gnb);
 }
 
 int main(void)

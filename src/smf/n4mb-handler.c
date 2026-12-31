@@ -22,6 +22,7 @@
 #include "n4mb-handler.h"
 #include "mbs-session-id.h"
 #include "mbs-subsc.h"
+#include "mbs-ctxsubsc.h"
 #include "mbs-features.h"
 #include "pfcp-path.h"
 
@@ -33,7 +34,9 @@
 #include "mbs-charging.h"
 #include "mbs-chf.h"
 #include "mbs-n3mb.h"
+#include "mbs-indiv.h"
 #include "mbs-nrf.h"
+#include "mbs-activity.h"
 #include "mbs-pcf.h"
 #include "mbs-pcc.h"
 
@@ -675,7 +678,7 @@ uint8_t smf_n4mb_handle_node_report_request(
     return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 }
 
-bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs_tlv_octet_t *octet)
+static bool take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs_tlv_octet_t *octet)
 {
     ogs_pfcp_multicast_transport_information_t mti;
 
@@ -719,6 +722,32 @@ bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs
     if (mti.c_teid)
         mbs_sess->c_teid = be32toh(mti.c_teid);
     return true;
+}
+
+bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs_tlv_octet_t *octet)
+{
+    ogs_ssm_t old_ll_ssm;
+    uint32_t old_c_teid;
+    bool had, taken, changed;
+
+    ogs_assert(mbs_sess);
+
+    had = mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6;
+    old_ll_ssm = mbs_sess->ll_ssm;
+    old_c_teid = mbs_sess->c_teid;
+    taken = take_multicast_transport_information(mbs_sess, octet);
+
+    /* A new N19mb multicast transport address is reported (MULT_TRANS_ADD_CHANGE); the first one is not a change.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.3.4. */
+    changed = taken && had && (mbs_sess->c_teid != old_c_teid ||
+            memcmp(&old_ll_ssm.dest_ip_addr, &mbs_sess->ll_ssm.dest_ip_addr, sizeof(old_ll_ssm.dest_ip_addr)) != 0 ||
+            memcmp(&old_ll_ssm.src_ip_addr, &mbs_sess->ll_ssm.src_ip_addr, sizeof(old_ll_ssm.src_ip_addr)) != 0);
+    if (changed) {
+        smf_mbs_ctx_report_event(mbs_sess, OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE, NULL);
+        smf_mbs_indiv_transport_changed(mbs_sess);
+    }
+
+    return taken;
 }
 
 uint8_t smf_n4mb_handle_session_restoration_response(
@@ -894,6 +923,7 @@ uint8_t smf_n4mb_handle_session_report_request(
         smf_mbs_sess_t *mbs_sess, ogs_pfcp_session_report_request_t *req, uint16_t *offending_ie)
 {
     ogs_pfcp_report_type_t type;
+    bool activated = false;
 
     ogs_assert(mbs_sess);
     ogs_assert(req);
@@ -924,10 +954,10 @@ uint8_t smf_n4mb_handle_session_report_request(
             *offending_ie = OGS_PFCP_PDR_ID_TYPE;
             return OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
         }
-        ogs_warn("MBS Session mbsSessionRef[%s]: downlink data arrived for PDR [%u] at the MB-UPF, which buffers it "
-                "and notifies; no action (the MB-SMF asked for nothing of the kind of a %s session)",
-                mbs_sess->mbs_session_ref, req->downlink_data_report.pdr_id.u16,
-                mbs_sess->service_type ? mbs_sess->service_type : "(unknown)");
+        /* TS 29.244 V19.6.0 clause 5.34.2.4: the multicast MBS session that the MB-UPF deactivated and asked to report the
+         * receipt of subsequent DL data is activated by this report; TS 23.247 V19.3.0 clause 7.2.5.2 step 1: "the MB-UPF
+         * sends N4mb Notification (N4 Session ID) to the MB-SMF for indicating the arrival of DL MBS data." */
+        activated = smf_mbs_sess_dl_data_reported(mbs_sess, req->downlink_data_report.pdr_id.u16);
     }
 
     /* TS 29.244 V18.10.0 clause 5.34.2.5: the MB-UPF "shall measure and report the requested MBS data usage as defined in
@@ -947,10 +977,11 @@ uint8_t smf_n4mb_handle_session_report_request(
             return cause;
     }
 
-    if (type.user_plane_inactivity_report)
-        ogs_warn("MBS Session mbsSessionRef[%s]: the MB-UPF reports user plane inactivity; no action (the MB-SMF "
-                "deactivates only multicast MBS sessions, which this MB-SMF does not handle)",
-                mbs_sess->mbs_session_ref);
+    /* TS 29.244 V19.6.0 clause 5.34.2.4: "At deactivation of a Multicast MBS Session, e.g. triggered by receiving an user
+     * plane inactivity report from the MB-UPF ... the MB-SMF shall send a PFCP Session Modification Request message".
+     * A report that comes with DL data that activated the session in the same message is out of date. */
+    if (type.user_plane_inactivity_report && !activated)
+        smf_mbs_sess_up_inactivity_reported(mbs_sess);
 
     if (!type.downlink_data_report && !type.user_plane_inactivity_report && !type.usage_report)
         ogs_info("MBS Session mbsSessionRef[%s]: Session Report of type [0x%02x] needs no action of the MB-SMF",

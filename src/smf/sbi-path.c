@@ -1251,6 +1251,14 @@ static int mbs_status_notify_cb(
 
     ogs_assert(response);
 
+    /* the notification of a context status subscription is not tracked: there is no subscription to tell of the answer */
+    if (!notify) {
+        if (response->status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
+            ogs_error("MBS Session context StatusNotify failed [%d]", response->status);
+        ogs_sbi_response_free(response);
+        return OGS_OK;
+    }
+
     if (mbs_status_notify_redirect(notify, response)) {
         ogs_sbi_response_free(response);
         return OGS_OK;
@@ -1460,6 +1468,24 @@ bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *r
     ogs_expect(rc == true);
     if (!rc)
         mbs_notify_free(notify);
+
+    return rc;
+}
+
+bool smf_sbi_send_mbs_context_status_notify(smf_mbs_ctx_subsc_t *subsc, ogs_sbi_request_t *request)
+{
+    bool rc;
+
+    ogs_assert(subsc);
+    ogs_assert(request);
+
+    if (!subsc->client) {
+        ogs_error("The subscription [%s] has no client to notify", subsc->id);
+        return false;
+    }
+
+    rc = ogs_sbi_send_request_to_client(subsc->client, mbs_status_notify_cb, request, NULL);
+    ogs_expect(rc == true);
 
     return rc;
 }

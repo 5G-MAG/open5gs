@@ -113,6 +113,9 @@ typedef struct join_s {
     char *id;                       /* the MbsSessionId as JSON text */
     smf_pdu_chf_delivery_e method;
     ogs_time_t since;               /* the start of the current counts */
+    uint64_t downlink_volume;       /* the octets of the individual delivery since the counts started */
+    bool usage_awaited;             /* the UPF is asked to end the individual delivery: the last usage comes with its answer */
+    bool leaving;                   /* the UE left, and the leave is reported with that usage */
 } join_t;
 
 typedef struct container_s {
@@ -123,6 +126,8 @@ typedef struct container_s {
     uint32_t seq;
     char *id;
     smf_pdu_chf_delivery_e method;
+    bool has_volume;                /* the container is of the individual delivery: its volume is the usage of the PDU session */
+    uint64_t downlink_volume;
 } container_t;
 
 typedef struct pdu_chf_s {
@@ -274,6 +279,12 @@ static void close_counts(pdu_chf_t *chf, join_t *join, OpenAPI_trigger_type_e tr
     c->seq = chf->next_local_seq++;
     c->id = ogs_strdup(join->id);
     c->method = join->method;
+    /* Why: the amount of multicast data that reached the UE by its PDU session is the usage of the individual delivery, which the
+     * SMF includes in the charging information.
+     * Basis: 3GPP TS 32.255 V19.7.0, clause 5.1.3. */
+    c->has_volume = join->method == SMF_PDU_CHF_DELIVERY_INDIVIDUAL;
+    c->downlink_volume = join->downlink_volume;
+    join->downlink_volume = 0;
     ogs_list_add(&chf->containers, c);
     join->since = timestamp;
 }
@@ -329,6 +340,8 @@ static cJSON *build_usage(pdu_chf_t *chf, bool with_mbs)
         cJSON_AddStringToObject(item, "triggerTimestamp", timestamp);
         ogs_free(timestamp);
         cJSON_AddNumberToObject(item, "time", c->seconds);
+        if (c->has_volume)
+            cJSON_AddNumberToObject(item, "downlinkVolume", (double)c->downlink_volume);
         cJSON_AddNumberToObject(item, "localSequenceNumber", c->seq);
         if (with_mbs) {
             cJSON *info = cJSON_AddObjectToObject(item, "pDUContainerInformation");
@@ -581,6 +594,19 @@ void smf_pdu_chf_joined(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
     send_next(sess, chf);
 }
 
+/* The UE left: the counts of the session close with the leave trigger and the join goes */
+static void finish_leave(smf_sess_t *sess, pdu_chf_t *chf, join_t *join)
+{
+    if (chf->active || chf->pending) {
+        close_counts(chf, join, trigger_type[TRIG_LEAVE], now());
+        want_update(chf, TRIG_LEAVE);
+    }
+    ogs_list_remove(&chf->joins, join);
+    ogs_free(join->id);
+    ogs_free(join);
+    send_next(sess, chf);
+}
+
 void smf_pdu_chf_left(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
 {
     pdu_chf_t *chf = chf_find(sess->id);
@@ -595,14 +621,64 @@ void smf_pdu_chf_left(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
         ogs_free(id);
     if (!join)
         return;
-    if (chf->active || chf->pending) {
-        close_counts(chf, join, trigger_type[TRIG_LEAVE], now());
-        want_update(chf, TRIG_LEAVE);
+    /* the usage of the individual delivery that the UPF has counted since its last report comes with its answer to the end of the
+     * delivery: the leave is reported then, with that usage in its container */
+    if (join->usage_awaited) {
+        join->leaving = true;
+        return;
     }
-    ogs_list_remove(&chf->joins, join);
-    ogs_free(join->id);
-    ogs_free(join);
-    send_next(sess, chf);
+    finish_leave(sess, chf, join);
+}
+
+void smf_pdu_chf_usage_awaited(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    pdu_chf_t *chf = chf_find(sess->id);
+    join_t *join;
+    char *id;
+
+    if (!conf.on || !chf)
+        return;
+    id = mbs_session_id_text(mbs_sess);
+    join = id ? join_find(chf, id) : NULL;
+    if (id)
+        ogs_free(id);
+    if (join && join->method == SMF_PDU_CHF_DELIVERY_INDIVIDUAL)
+        join->usage_awaited = true;
+}
+
+void smf_pdu_chf_usage(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, uint64_t downlink_octets)
+{
+    pdu_chf_t *chf = chf_find(sess->id);
+    join_t *join;
+    char *id;
+
+    if (!conf.on || !chf)
+        return;
+    id = mbs_session_id_text(mbs_sess);
+    join = id ? join_find(chf, id) : NULL;
+    if (id)
+        ogs_free(id);
+    if (join)
+        join->downlink_volume += downlink_octets;
+}
+
+void smf_pdu_chf_usage_settled(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    pdu_chf_t *chf = chf_find(sess->id);
+    join_t *join;
+    char *id;
+
+    if (!conf.on || !chf)
+        return;
+    id = mbs_session_id_text(mbs_sess);
+    join = id ? join_find(chf, id) : NULL;
+    if (id)
+        ogs_free(id);
+    if (!join)
+        return;
+    join->usage_awaited = false;
+    if (join->leaving)
+        finish_leave(sess, chf, join);
 }
 
 void smf_pdu_chf_delivery_changed(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, smf_pdu_chf_delivery_e method)
@@ -617,7 +693,7 @@ void smf_pdu_chf_delivery_changed(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, sm
     join = id ? join_find(chf, id) : NULL;
     if (id)
         ogs_free(id);
-    if (!join || join->method == method)
+    if (!join || join->method == method || join->leaving)
         return;
     if (chf->active || chf->pending) {
         close_counts(chf, join, trigger_type[TRIG_METHOD], now());

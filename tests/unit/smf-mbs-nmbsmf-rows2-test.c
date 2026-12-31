@@ -1793,7 +1793,7 @@ static void test_852ae49f8f1c_9b18fe24aad6_620d6892f17e_4b56fc23639c_1adae972d61
         }
         CHECK(part_header_has(&parts[1], "application/vnd.3gpp.ngap"));
         /* the type says MBS Distribution Setup Response Transfer: the data is that transfer of this session */
-        expected = ngap_build_distribution_setup_response_transfer(mbs_sess);
+        expected = ngap_build_distribution_setup_response_transfer(mbs_sess, false);
         CHECK(expected != NULL && expected->len > 0);
         CHECK(expected != NULL && parts[1].data_len == expected->len && memcmp(parts[1].data, expected->data, expected->len) == 0);
         if (expected) ogs_pkbuf_free(expected);

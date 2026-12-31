@@ -37,6 +37,7 @@
 #include "fd-path.h"
 #include "local-path.h"
 #include "test-only-mbs-join.h"
+#include "mbs-ctxcons.h"
 
 static uint8_t gtp_cause_from_diameter(uint8_t gtp_version,
         const uint32_t dia_err, const uint32_t *dia_exp_err)
@@ -763,11 +764,49 @@ void smf_gsm_state_wait_5gc_sm_policy_association(ogs_fsm_t *s, smf_event_t *e)
 }
 
 
+/* The PDU SESSION ESTABLISHMENT ACCEPT of a PDU session of the 5GC that is not roaming, sent with the N2 request that sets the
+ * resources up. Returns false when it cannot be sent (the PDU session is rejected). */
+static bool send_pdu_session_establishment_accept(ogs_fsm_t *s, smf_sess_t *sess)
+{
+    smf_n1_n2_message_transfer_param_t param;
+
+    memset(&param, 0, sizeof(param));
+    param.state = SMF_UE_REQUESTED_PDU_SESSION_ESTABLISHMENT;
+    param.n1smbuf =
+        gsm_build_pdu_session_establishment_accept(sess);
+    if (!param.n1smbuf) {
+        ogs_error(
+                "gsm_build_pdu_session_establishment_accept() "
+                "failed");
+        OGS_FSM_TRAN(s, smf_gsm_state_5gc_n1_n2_reject);
+        return false;
+    }
+    param.n2smbuf =
+        ngap_build_pdu_session_resource_setup_request_transfer(
+                sess);
+    ogs_assert(param.n2smbuf);
+    smf_namf_comm_send_n1_n2_message_transfer(
+            sess, NULL, &param);
+
+    /* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h). Hook point: the moment a 5GC PDU
+     * session establishment is confirmed successful (PFCP session establishment accepted just above and
+     * the real PDU Session Establishment Accept plus its N2 resource setup request just handed to
+     * smf_namf_comm_send_n1_n2_message_transfer()): the "a UE now has an active PDU session"
+     * precondition TS 23.247 clause 7.2.1.3 step 1 assumes before a join. Guarded so it fires at most once
+     * per PDU session, whatever the outcome, since this state can be re-entered by unrelated later events
+     * (see smf_sess_t.test_only_mbs_join_fired, context.h). */
+    if (!sess->test_only_mbs_join_fired) {
+        sess->test_only_mbs_join_fired = true;
+        test_only_mbs_join_trigger(sess);
+    }
+
+    return true;
+}
+
 void smf_gsm_state_wait_pfcp_establishment(ogs_fsm_t *s, smf_event_t *e)
 {
     smf_sess_t *sess = NULL;
     uint8_t pfcp_cause, gtp_cause;
-    smf_n1_n2_message_transfer_param_t param;
 
     ogs_pfcp_xact_t *pfcp_xact = NULL;
     ogs_pfcp_message_t *pfcp_message = NULL;
@@ -875,36 +914,14 @@ void smf_gsm_state_wait_pfcp_establishment(ogs_fsm_t *s, smf_event_t *e)
                             NULL);
                     ogs_expect(r == OGS_OK);
                     ogs_assert(r != OGS_ERROR);
+                } else if (smf_mbs_ctx_cons_establishment_waits(sess)) {
+                    /* The PDU session joins multicast MBS sessions of another MB-SMF, the contexts of which are being got:
+                     * the ACCEPT that answers the joins is sent when they are there (SMF_EVT_MBS_CONS_READY).
+                     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+                    return;
                 } else {
-                    memset(&param, 0, sizeof(param));
-                    param.state = SMF_UE_REQUESTED_PDU_SESSION_ESTABLISHMENT;
-                    param.n1smbuf =
-                        gsm_build_pdu_session_establishment_accept(sess);
-                    if (!param.n1smbuf) {
-                        ogs_error(
-                                "gsm_build_pdu_session_establishment_accept() "
-                                "failed");
-                        OGS_FSM_TRAN(s, smf_gsm_state_5gc_n1_n2_reject);
+                    if (!send_pdu_session_establishment_accept(s, sess))
                         return;
-                    }
-                    param.n2smbuf =
-                        ngap_build_pdu_session_resource_setup_request_transfer(
-                                sess);
-                    ogs_assert(param.n2smbuf);
-                    smf_namf_comm_send_n1_n2_message_transfer(
-                            sess, NULL, &param);
-
-                    /* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h). Hook point: the moment a 5GC PDU
-                     * session establishment is confirmed successful (PFCP session establishment accepted just above and
-                     * the real PDU Session Establishment Accept plus its N2 resource setup request just handed to
-                     * smf_namf_comm_send_n1_n2_message_transfer()): the "a UE now has an active PDU session"
-                     * precondition TS 23.247 clause 7.2.1.3 step 1 assumes before a join. Guarded so it fires at most once
-                     * per PDU session, whatever the outcome, since this state can be re-entered by unrelated later events
-                     * (see smf_sess_t.test_only_mbs_join_fired, context.h). */
-                    if (!sess->test_only_mbs_join_fired) {
-                        sess->test_only_mbs_join_fired = true;
-                        test_only_mbs_join_trigger(sess);
-                    }
                 }
             }
 
@@ -915,6 +932,14 @@ void smf_gsm_state_wait_pfcp_establishment(ogs_fsm_t *s, smf_event_t *e)
             ogs_error("cannot handle PFCP message type[%d]",
                     pfcp_message->h.type);
         }
+        break;
+
+    case SMF_EVT_MBS_CONS_READY:
+        /* the contexts the joins of the PDU session waited for are decided: the ACCEPT goes out now */
+        sess->mbs_establishment_parked = false;
+        if (!send_pdu_session_establishment_accept(s, sess))
+            return;
+        OGS_FSM_TRAN(s, smf_gsm_state_operational);
         break;
 
     case SMF_EVT_N4_TIMER:

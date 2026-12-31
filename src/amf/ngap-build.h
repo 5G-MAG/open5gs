@@ -67,6 +67,9 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_release_command(
     amf_sess_t *sess, ogs_pkbuf_t *gmmbuf, ogs_pkbuf_t *n2smbuf);
 
 ogs_pkbuf_t *ngap_build_paging(amf_ue_t *amf_ue);
+/* A Paging of \p amf_ue with the TAIs \p tais (at most 16) as the TAI List for Paging instead of the TAI it was last seen in, and
+ * the Paging Priority \p paging_priority (1 to 8) when it is not 0 */
+ogs_pkbuf_t *ngap_build_paging_to_tais(amf_ue_t *amf_ue, ogs_5gs_tai_t *tais, int num_of_tai, int paging_priority);
 
 ogs_pkbuf_t *ngap_build_downlink_ran_configuration_transfer(
     NGAP_SONConfigurationTransfer_t *transfer);
@@ -108,14 +111,14 @@ ogs_pkbuf_t *ngap_build_broadcast_session_transport_failure(
  * ngap_build_broadcast_session_modification_request()'s own OCTET-STRING-embedding pattern exactly.
  */
 ogs_pkbuf_t *ngap_build_multicast_session_activation_request(
-    ogs_tmgi_t *tmgi, ogs_pkbuf_t *pkbuf);
+    ogs_tmgi_t *tmgi, const char *nid, ogs_pkbuf_t *pkbuf);
 ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request(
-    ogs_tmgi_t *tmgi, ogs_pkbuf_t *pkbuf);
+    ogs_tmgi_t *tmgi, const char *nid, ogs_pkbuf_t *pkbuf);
 /* has_area_session_id/area_session_id: TS 38.413's own MulticastSessionUpdateRequestIEs marks
  * MBS-AreaSessionID Optional -- location-dependent multicast sessions carry it, non-location-dependent
  * ones omit it. */
 ogs_pkbuf_t *ngap_build_multicast_session_update_request(
-    ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, ogs_pkbuf_t *pkbuf);
+    ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id, ogs_pkbuf_t *pkbuf);
 
 /*
  * TS 38.413 V18.10.0 cl.8.18.1 (Distribution Setup): NG-RAN-initiated. This AMF has no
@@ -123,7 +126,7 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request(
  * the procedure -- an honest failure, not a fabricated success, per RULES.md S11.
  */
 ogs_pkbuf_t *ngap_build_distribution_setup_failure(
-    ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+    ogs_tmgi_t *tmgi, const char *nid, NGAP_Cause_PR group, long cause);
 
 /*
  * BUG FIX: an earlier version of this comment read the MBS Distribution Setup Response Transfer IE as
@@ -136,7 +139,7 @@ ogs_pkbuf_t *ngap_build_distribution_setup_failure(
  * handle_context_update()'s own extraction from the received multipart body.
  */
 ogs_pkbuf_t *ngap_build_distribution_setup_response(
-    ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+    ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
     ogs_pkbuf_t *transfer_pkbuf);
 
 /*
@@ -146,11 +149,29 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response(
  * built yet -- releasing nothing it never tracked is not a fabrication, it is vacuously correct).
  */
 ogs_pkbuf_t *ngap_build_distribution_release_response(
-        ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id);
+        ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id);
 
-/* MULTICAST GROUP PAGING (TS 38.413 cl.8.5.2); see the definition for what is and is not built. */
+/* One UE of the paging area of a MULTICAST GROUP PAGING: its UE Identity Index Value and the TAIs of the paging area that its
+ * registration area contributes, as indexes into the TAI list of the message */
+typedef struct ngap_group_paging_ue_s {
+    uint16_t ue_id;             /* 5G-S-TMSI mod 1024 */
+    const uint16_t *tai_index;
+    int num_of_tai_index;
+} ngap_group_paging_ue_t;
+
+/* What the MULTICAST GROUP PAGING gives besides the TMGI and the TAIs: the UEs (UE Paging List of the area items they are in) and the
+ * MBS service area of the session (MBS Service Area IE: the one area of mbsServiceArea, or the Area Session ID of each area of
+ * mbsServiceAreaInfoList when \p location_dependent). None of them: NULL, or zero UEs and no area items. */
+typedef struct ngap_group_paging_info_s {
+    const ngap_group_paging_ue_t *ues;
+    int num_of_ue;
+    bool location_dependent;
+    ogs_list_t *area_items;     /* of amf_mbs_area_item_t */
+} ngap_group_paging_info_t;
+
+/* MULTICAST GROUP PAGING (TS 38.413 cl.8.5.2); see the definition for what is and is not built. \p info may be NULL. */
 ogs_pkbuf_t *ngap_build_multicast_group_paging(
-    ogs_tmgi_t *tmgi, ogs_5gs_tai_t *tai_list, int num_of_tai);
+    ogs_tmgi_t *tmgi, ogs_5gs_tai_t *tai_list, int num_of_tai, const ngap_group_paging_info_t *info);
 
 #ifdef __cplusplus
 }

@@ -26,11 +26,22 @@
 extern "C" {
 #endif
 
+/* The hooks that smf_mbs_nas_build_received_mbs_container() calls with its list before it builds the container, so that the entries
+ * of the joins it accepts get their security_container and their start time from the MBS sessions this SMF holds. Each is added
+ * where the first thing it gives is stored (a security context, a start time), so that this file needs nothing of the SMF context
+ * (a unit test links it alone); one that is added again is called once. */
+#define SMF_MBS_NAS_MAX_CONTAINER_HOOKS 4
+typedef void (*smf_mbs_nas_container_hook_f)(ogs_list_t *list);
+void smf_mbs_nas_set_container_hook(smf_mbs_nas_container_hook_f hook);
+
 /* TS 24.501 clause 9.11.4.30, "MBS operation" field of one multicast MBS
  * session information entry. */
 typedef enum {
     SMF_MBS_NAS_OPERATION_JOIN = 1,
     SMF_MBS_NAS_OPERATION_LEAVE = 2,
+    /* Not an operation of a UE: the network gives the UE the updated security information of a multicast MBS session
+     * it joined (the Received MBS information with the decision "MBS security information update"). */
+    SMF_MBS_NAS_OPERATION_SECURITY_UPDATE = 3,
 } smf_mbs_nas_operation_e;
 
 /* Rejection cause "Insufficient resources" of a Received MBS information
@@ -38,6 +49,8 @@ typedef enum {
 #define SMF_MBS_NAS_CAUSE_INSUFFICIENT_RESOURCES 0x1
 /* "User is not authorized to use MBS service" */
 #define SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED 0x2
+/* "multicast MBS session has not started or will not start soon" */
+#define SMF_MBS_NAS_CAUSE_NOT_STARTED 0x3
 /* "User is outside of local MBS service area" */
 #define SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA 0x4
 
@@ -63,6 +76,30 @@ typedef struct smf_mbs_nas_session_info_s {
                                            * convention as
                                            * ogs_ngap_ASN_to_5gs_tmgi() */
 
+    /* The MBS security container of the Received MBS information of this entry (TS 24.501 V19.9.0 clause 9.11.4.31): the
+     * number of MBS security keys sets and the sets. It follows the TMGI and sets MSCI. The hook of
+     * smf_mbs_nas_set_container_hook() gives it to a join that is accepted, and the caller that tells the UE the security
+     * information update (SMF_MBS_NAS_OPERATION_SECURITY_UPDATE, decision "MBS security information update") sets it.
+     * NULL, with length 0, for none; freed, after it is overwritten, with the entry. */
+    uint8_t *security_container;
+    uint16_t security_container_len;
+
+    /* The MBS start time of the Received MBS information of this entry: the six octets of the Time Zone and Time information
+     * element without its time zone (TS 24.501 V19.9.0 clause 9.11.4.31). Set by a hook for a join that is accepted before the
+     * session starts; it sets the MBS timer indication and follows the TMGI. */
+    bool has_start_time;
+    uint8_t start_time[6];
+
+    /* Set by the caller for a join of a session found that it refuses: the
+     * Rejection cause of its Received MBS information (TS 24.501 V19.9.0
+     * clause 9.11.4.31; 0: none, the join is accepted). */
+    uint8_t rejection_cause;
+
+    /* Set by the caller with the cause SMF_MBS_NAS_CAUSE_NOT_STARTED: the MBS back-off timer value of the Received MBS information, the
+     * octet of the GPRS timer 3 (TS 24.501 V19.9.0 clause 9.11.4.31; it sets the MBS timer indication and follows the MBS service area). */
+    bool has_back_off;
+    uint8_t back_off;
+
     /* Set by the caller's own correlation step (gsm_handle_pdu_session_
      * modification_request(), src/smf/gsm-handler.c), NOT by
      * smf_mbs_nas_parse_requested_mbs_container() itself -- this parser has
@@ -83,12 +120,12 @@ typedef struct smf_mbs_nas_session_info_s {
      * PDU session joined. Applied only once the request is accepted, and the
      * only entries the N2 SM information names. */
     bool accepted;
-    /* Set by the caller for a join of a session found that it rejects: the
-     * Rejection cause of its Received MBS information (0: none). */
-    uint8_t rejection_cause;
-    /* Set by the caller for an accepted join: the MBS service area given to
-     * the UE (NULL: none). */
+    /* Set by the caller for an accepted join, and for one that is rejected because the session has not started: the MBS service area
+     * given to the UE (NULL: none). */
     const ogs_mbs_service_area_t *service_area;
+    /* Set by the caller for a session of another MB-SMF, whose MBS service area it holds as the text that the MB-SMF reported: the area that
+     * \p service_area names, which the entry owns (freed with the list). */
+    ogs_mbs_service_area_t *service_area_copy;
     /* Set by the caller for an entry of a location dependent MBS session:
      * the Area Session ID of the part the UE joins or leaves. */
     bool has_area_session_id;
@@ -114,6 +151,10 @@ void smf_mbs_nas_session_info_set_tmgi(smf_mbs_nas_session_info_t *info,
         const ogs_tmgi_t *tmgi);
 
 void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
+
+/* Whether the N2 SM information that goes with the answer to the entries names an MBS session: a join that the SMF accepts, or a leave,
+ * of an MBS session it holds. A request none of whose entries is one (the joins are all rejected) has no N2 SM information. */
+bool smf_mbs_nas_names_session_to_ngran(ogs_list_t *list);
 
 /*
  * Build the contents of the Received MBS container IE (TS 24.501 V19.8.0

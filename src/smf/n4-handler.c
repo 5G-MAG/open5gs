@@ -22,12 +22,16 @@
 #include "pfcp-path.h"
 #include "gtp-path.h"
 #include "n4-handler.h"
+#include "mbs-indiv.h"
+#include "mbs-mobility.h"
+#include "mbs-removal.h"
 #include "binding.h"
 #include "sbi-path.h"
 #include "ngap-path.h"
 #include "fd-path.h"
 #include "gsm-handler.h"
 #include "mbs-nas.h"
+#include "mbs-qosflow.h"
 
 uint8_t gtp_cause_from_pfcp(uint8_t pfcp_cause, uint8_t gtp_version)
 {
@@ -196,6 +200,9 @@ uint8_t smf_5gc_n4_handle_session_establishment_response(
     }
 
     ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
+        /* the DL PDRs of an MBS session's data are not the PDU session's own tunnels */
+        if (pdr->mbs.presence)
+            continue;
         far = pdr->far;
         ogs_assert(far);
 
@@ -337,6 +344,41 @@ void smf_5gc_n4_handle_session_modification_response(
             if (qos_flow)
                 ogs_list_add(&sess->qos_flow_to_modify_list, &qos_flow->to_modify_node);
         }
+    }
+
+    /* The DL PDRs of an MBS session's data get the FAR that drops, or the FAR of the N3 tunnel again: the answer only tells whether it was done */
+    if (flags & (OGS_PFCP_MODIFY_MBS_SUSPEND | OGS_PFCP_MODIFY_MBS_RESUME)) {
+        uint8_t cause = rsp->cause.presence ? rsp->cause.u8 : OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
+
+        ogs_pfcp_xact_commit(xact);
+        if (!sess) {
+            ogs_error("No Context");
+            return;
+        }
+        smf_mbs_indiv_handle_keep_response(sess, OGS_POINTER_TO_UINT(xact->data), (flags & OGS_PFCP_MODIFY_MBS_RESUME) != 0, cause);
+        return;
+    }
+
+    /* The association of the PDU session with a multicast MBS session, or its end: the answer tells of the N19mb DL tunnel of the UPF */
+    if (flags & (OGS_PFCP_MODIFY_MBS_ASSOCIATE | OGS_PFCP_MODIFY_MBS_DISSOCIATE | OGS_PFCP_MODIFY_MBS_TRANSPORT)) {
+        uint8_t cause = rsp->cause.presence ? rsp->cause.u8 : OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
+
+        ogs_pfcp_xact_commit(xact);
+        if (!sess) {
+            ogs_error("No Context");
+            return;
+        }
+        if (cause == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+            smf_mbs_indiv_handle_response_informations(sess, rsp->mbs_session_n4_information);
+            /* the dissociation took the URR of the MBS charging away: its last usage comes with the answer */
+            smf_mbs_indiv_take_usage_reports_of_modification_response(sess,
+                    smf_mbs_sess_find_by_id(OGS_POINTER_TO_UINT(xact->data)), rsp);
+        }
+        if (flags & OGS_PFCP_MODIFY_MBS_TRANSPORT)
+            smf_mbs_indiv_handle_transport_response(sess, OGS_POINTER_TO_UINT(xact->data), cause);
+        else
+            smf_mbs_indiv_handle_response(sess, OGS_POINTER_TO_UINT(xact->data), (flags & OGS_PFCP_MODIFY_MBS_ASSOCIATE) != 0, cause);
+        return;
     }
 
     /* The rules of the IPTV service were replaced: the old ones leave the session when the UPF accepted the request, the new ones when it did not */
@@ -958,6 +1000,7 @@ void smf_5gc_n4_handle_session_modification_response(
 
             smf_sbi_send_sm_context_updated_data_n2smbuf(sess, stream,
                 OpenAPI_n2_sm_info_type_PATH_SWITCH_REQ_ACK, n2smbuf);
+            smf_mbs_mobility_path_switch_acknowledged(sess);
         } else if (flags & OGS_PFCP_MODIFY_N2_HANDOVER) {
 
             if (smf_sess_have_indirect_data_forwarding(sess) == true) {
@@ -975,6 +1018,8 @@ void smf_5gc_n4_handle_session_modification_response(
                 sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
                 smf_sbi_send_sm_context_updated_data_up_cnx_state(
                         sess, stream, OpenAPI_up_cnx_state_ACTIVATED);
+                /* the UE that was removed from an MBS session while its user plane was not activated is told now */
+                smf_mbs_removal_up_activated(sess);
             } else {
                 r = smf_sbi_discover_and_send(
                         OpenAPI_service_name_nudm_uecm, NULL,
@@ -1218,6 +1263,11 @@ void smf_5gc_n4_handle_session_modification_response(
             ogs_assert(stream);
 
             ogs_assert(flags & OGS_PFCP_MODIFY_SESSION);
+
+            /* The UPF has taken the QoS operations: the PDU session is given the QoS flows dedicated for multicast of its joins and
+             * loses those of its leaves, and the one message has them with the decisions. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+            gsm_mbs_assoc_flows_apply(sess, &sess->mbs_request_list);
+
             n1smbuf = gsm_build_pdu_session_modification_command_with_mbs(
                     sess, qos_rule_code, qos_flow_description_code,
                     &sess->mbs_request_list);
@@ -1231,6 +1281,10 @@ void smf_5gc_n4_handle_session_modification_response(
 
             smf_sbi_send_sm_context_updated_data_n1_n2_message(sess, stream,
                     n1smbuf, OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ, n2smbuf);
+
+            /* the UE and the NG-RAN node have the QoS flows dedicated for multicast that the messages give, and have lost those they take */
+            smf_mbs_assoc_flows_confirm(sess);
+
             gsm_mbs_joins_and_leaves_apply(sess, &sess->mbs_request_list, true);
         } else {
             ogs_fatal("Unknown flags [0x%llx]", (long long)flags);
@@ -1253,6 +1307,13 @@ int smf_5gc_n4_handle_session_deletion_response(
     status = OGS_SBI_HTTP_STATUS_OK;
 
     ogs_assert(sess);
+
+    /* The UPF tells whether the N19mb DL tunnel of an MBS session goes with the PFCP session. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+    if (rsp->cause.presence && rsp->cause.u8 == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+        smf_mbs_indiv_handle_response_informations(sess, rsp->mbs_session_n4_information);
+        /* the usage of the URRs of the MBS charging of the PDU session, as the UPF has it when the PFCP session ends */
+        smf_mbs_indiv_take_usage_reports_of_deletion_response(sess, rsp);
+    }
 
     if (rsp->cause.presence) {
         if (rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
@@ -1935,6 +1996,9 @@ uint8_t smf_n4_handle_session_report_request(
             if (um_usage_report(sess, urr_id, &use_rep->volume_measurement,
                         use_rep->duration_measurement.presence ?
                             use_rep->duration_measurement.u32 : 0, false))
+                continue;
+            /* the report of a URR of the MBS charging of the PDU session is the usage of its MBS data, not of the Gy charging */
+            if (smf_mbs_indiv_take_usage_report_of_report_request(sess, use_rep))
                 continue;
             if (!bearer || !bearer->urr || bearer->urr->id != urr_id)
                 continue;

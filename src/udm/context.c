@@ -44,6 +44,7 @@ void udm_context_init(void)
 
     ogs_pool_init(&udm_ue_pool, ogs_global_conf()->max.ue);
     ogs_pool_init(&udm_sess_pool, ogs_app()->pool.sess);
+    udm_mbs_group_init();
 #define MAX_NUM_OF_UDM_SDM_SUBSCRIPTIONS_PER_UE 4
     max_num_of_udm_sdm_subscriptions = ogs_global_conf()->max.ue *
             MAX_NUM_OF_UDM_SDM_SUBSCRIPTIONS_PER_UE;
@@ -78,6 +79,7 @@ void udm_context_final(void)
 
     ogs_pool_final(&udm_ue_pool);
     ogs_pool_final(&udm_sess_pool);
+    udm_mbs_group_final();
     ogs_pool_final(&udm_sdm_subscription_pool);
 
     context_initialized = 0;
@@ -177,6 +179,9 @@ int udm_context_parse_config(void)
                     }
                 } else if (!strcmp(udm_key, "hnet")) {
                     rv = ogs_sbi_context_parse_hnet_config(&udm_iter);
+                    if (rv != OGS_OK) return rv;
+                } else if (!strcmp(udm_key, "mbs_group")) {
+                    rv = udm_mbs_group_config_parse(&udm_iter);
                     if (rv != OGS_OK) return rv;
                 } else
                     ogs_warn("unknown key `%s`", udm_key);

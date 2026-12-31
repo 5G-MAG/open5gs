@@ -192,6 +192,8 @@ typedef struct smf_context_s {
     ogs_list_t      smf_mbs_sess_list; /* list of smf_mbs_sess_t */
     ogs_list_t      smf_mbs_subsc_list; /* list of smf_mbs_subsc_t, the status subscriptions of MBS sessions */
     uint32_t        next_mbs_subsc_id;
+    ogs_list_t      smf_mbs_ctx_subsc_list; /* list of smf_mbs_ctx_subsc_t, the subscriptions to the events of multicast MBS session contexts */
+    uint32_t        next_mbs_ctx_subsc_id;
 
     /* This MB-SMF instance's own configured coverage (smf.yaml mbs.serviceArea.taiList), TAI-list
      * only -- see smf_mbs_service_area_reduce()'s own scope note. NULL (the default) means
@@ -876,6 +878,10 @@ typedef struct smf_sess_s {
         /* what the target NG-RAN node said of PDU Set based Handling in the Handover Request Acknowledge: applied when the handover completes */
         bool pdu_set_known;
         bool pdu_set_ran_supported;
+        /* the same for the MBS Support Indicator (TS 38.413 V19.4.0 clause 8.4.2.2), which decides 5GC Individual MBS traffic delivery */
+        bool mbs_known;
+        bool mbs_ngran_supported;
+        bool mbs_ngran_rrc_inactive;
         bool data_forwarding_not_possible;
         bool indirect_data_forwarding;
 
@@ -971,7 +977,41 @@ typedef struct smf_sess_s {
      * path. false (the default) for every session while this bridge is
      * unconfigured. */
     bool test_only_mbs_join_fired;
+
+    /* The multicast MBS session information entries of the Requested MBS container of the PDU SESSION ESTABLISHMENT REQUEST
+     * (smf_mbs_nas_session_info_t, mbs-nas.h), kept until the PDU SESSION ESTABLISHMENT ACCEPT answers them: the UE that joins
+     * multicast MBS sessions together with the establishment of the PDU session gets the decision per session in the Received
+     * MBS container of the ACCEPT. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    ogs_list_t mbs_join_request_list;
+    bool mbs_join_decided;
+
+    /* The QoS flows of this PDU session that are dedicated for multicast (smf_mbs_assoc_flow_t, mbs-qosflow.h): one for each QoS flow of a
+     * multicast MBS session that the PDU session joined. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    ogs_list_t mbs_assoc_flow_list;
+
+    /* The multicast MBS sessions of the join requests that this process holds no session of and whose context of another MB-SMF is
+     * still being got (mbs-ctxcons.h): how many are pending, and whether the PDU SESSION ESTABLISHMENT ACCEPT is put off for them.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    int mbs_cons_wait;
+    bool mbs_establishment_parked;
+
+    /* What the NG-RAN node of the PDU session said of its support of MBS in its last PDU session resource response (MBS Support
+     * Indicator, smf_mbs_ngran_support_e of mbs-indiv.h): the MBS session data of a joined multicast MBS session is delivered
+     * individually, over the N3 tunnel of the PDU session, when it does not. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    int mbs_ngran_support;
+
+    /* The Path Switch Request of an Xn handover came from a target NG-RAN node that supports MBS while the source node did not: the
+     * modification of the PDU session at the target node is sent once the Path Switch Request Acknowledge is (mbs-mobility.h). */
+    bool mbs_path_switch_pending;
+
+    /* Whether the NG-RAN node of the PDU session said, in the MBS Support Indicator, that it supports multicast reception in RRC_INACTIVE
+     * state (the value of the indicator is multicast_supported_with_reception_in_RRC_inactive). Basis: 3GPP TS 23.247 V19.3.0, clause 6.17. */
+    bool mbs_ngran_rrc_inactive;
 } smf_sess_t;
+
+/* The Priority Level of the ARP of an MBS QoS flow that the AF gave none for: the NG-RAN node is told this one (ngap-build.c) and so
+ * is an NF Service Consumer of the context (mbs-ctxsubsc.c); the flow can pre-empt none and is not pre-emptable. */
+#define SMF_MBS_DEFAULT_ARP_PRIORITY_LEVEL 8
 
 /* TS 29.571 MbsQoSReq, as carried per media component in TS 29.532's MbsSession.mbsServInfo.mbsMediaComps
  * (MBS Session Create/Update request). qfi is not part of that schema -- it is locally assigned, one per
@@ -1104,6 +1144,18 @@ typedef struct smf_mbs_dl_tunnel_s {
     uint16_t unicast_params_id; /* MBS Unicast Parameters ID, from 1 */
 } smf_mbs_dl_tunnel_t;
 
+/* The N19mb DL tunnel of a UPF that receives the data of a multicast MBS session for the PDU sessions it serves (5GC Individual MBS
+ * traffic delivery): the one tunnel per UPF that the UPF allocated and the SMF gave to the MB-SMF. The UPF is named by its PFCP node,
+ * a pointer that is only compared. */
+typedef struct smf_mbs_n19mb_upf_s {
+    ogs_lnode_t lnode;
+
+    const ogs_pfcp_node_t *node;
+    ogs_ip_t addr;
+    uint32_t teid;
+    bool started;               /* the MB-SMF was asked to send the MBS session data to it */
+} smf_mbs_n19mb_upf_t;
+
 /* The most AMF instances of one multicast MBS session that are sent a request at once */
 #define SMF_MBS_MAX_SHARED_AMFS 16
 
@@ -1134,6 +1186,28 @@ typedef struct smf_mbs_subsc_s {
     ogs_sbi_client_t *client;       /* of the notification URI */
     int not_found_answers;          /* the 404 answers without a cause that tells the subscription is gone, in a row */
 } smf_mbs_subsc_t;
+
+/* A subscription to the events of a multicast MBS session context (ContextStatusSubscribe), the resource
+ * /mbs-sessions/contexts/subscriptions/{subscriptionId}. It is about the MBS session (its TMGI or SSM), so for a location
+ * dependent session it covers all its parts.
+ * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.9.2. */
+#define SMF_MBS_CTX_EVENT(type) ((uint32_t)1 << (type))
+typedef struct smf_mbs_ctx_subsc_s {
+    ogs_lnode_t lnode;
+
+    char *id;                       /* subscriptionId */
+    bool has_tmgi;
+    ogs_tmgi_t tmgi;                /* mbs_service_id is a copy */
+    bool has_ssm;
+    ogs_ssm_t ssm;
+    uint32_t events;                /* SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_e) of the events subscribed */
+    uint32_t one_time;              /* the events of that mask subscribed with the ONE_TIME reporting mode */
+    char *notify_uri;
+    char *notify_correlation_id;
+    char *expiry_time;              /* DateTime, NULL for none */
+    char *nf_instance_id;           /* of the subscribing NF */
+    ogs_sbi_client_t *client;       /* of the notification URI */
+} smf_mbs_ctx_subsc_t;
 
 /* What the N3mb DL tunnels of an MBS session changed by, for the MB-UPF to be told (one entry for each NG-RAN node
  * whose tunnel came, went or changed). */
@@ -1240,8 +1314,24 @@ typedef struct smf_mbs_sess_s {
     ogs_list_t dl_tunnel_list;
     uint16_t next_dl_tunnel_id;
 
+    /* the N19mb DL tunnels of the UPFs that receive the session for the PDU sessions that joined it (list of smf_mbs_n19mb_upf_t) */
+    ogs_list_t n19mb_upf_list;
+
+    /* the security context of a multicast MBS session (MSK, MTK and their identifiers), as the MBSF gave it; NULL for none */
+    OpenAPI_mbs_security_context_t *security_context;
+
     // Multicast specific
     OpenAPI_mbs_session_activity_status_e activity_status;
+    /* The multicast MBS session is inactive because the MB-UPF reported user plane inactivity: its FARs buffer with NOCP,
+     * and the MB-UPF's DL data report activates it again (TS 29.244 V19.6.0 clause 5.34.2.4). False for one that the AF
+     * deactivated, whose FARs drop. */
+    bool dl_data_activation;
+    /* The MB-SMF told the MB-UPF to delete the DL N3mb and N19mb F-TEIDs it holds at the deactivation (the DETEID flag); the stored
+     * tunnels (dl_tunnel_list) are provisioned again at the activation (TS 29.244 V19.6.0 clause 5.34.2.4). */
+    bool dl_fteids_deleted;
+    /* The last SMF that was subscribed to the context of the multicast MBS session unsubscribed, and the session uses multicast transport
+     * over N6mb: the MB-UPF was told to stop forwarding its data until an SMF subscribes again (TS 23.247 V19.3.0 clause 7.2.2.2 step 12). */
+    bool no_smf_subscribed;
     const char *state;
 
     ogs_pfcp_sess_t pfcp;   /* PFCP session context */
@@ -1404,6 +1494,11 @@ typedef struct smf_mbs_sess_s {
     /* the N3mb DL tunnel changes that came while the restoration was pending, for the MB-UPF to be given once the
      * PFCP session is restored (smf_mbs_sess_send_tunnel_changes()) */
     smf_mbs_tunnel_changes_t deferred_tunnel_changes;
+
+    /* Not 0: the session is the stand-in of the context of a multicast MBS session that another MB-SMF holds (smf_mbs_ctx_cons_t, its
+     * pool ID is this): it is in no list and no hash table of this SMF, and has what the 5GC Individual MBS traffic delivery works on
+     * (mbs-indiv.h): the TMGI, the multicast QoS flows, the transport address, the PDU sessions that joined, the UPFs' tunnels. */
+    ogs_pool_id_t cons_id;
 } smf_mbs_sess_t;
 
 // NOTE (borieher): Not defined in the specs, default to 2 extra hours
@@ -1441,6 +1536,10 @@ void smf_sess_set_paging_n1n2message_location(
         smf_sess_t *sess, char *n1n2message_location);
 
 void smf_sess_remove(smf_sess_t *sess);
+/* The UE is removed from the multicast MBS sessions that the PDU session joined (the PDU session stays) */
+void smf_sess_leave_mbs_sessions(smf_sess_t *sess);
+/* The UE attached in E-UTRAN: its PDU sessions in 5GC leave the multicast MBS sessions (they stay) */
+void smf_ue_leave_mbs_sessions_of_5gs_sessions(smf_ue_t *smf_ue);
 void smf_sess_remove_all(smf_ue_t *smf_ue);
 
 smf_sess_t *smf_sess_find(uint32_t index);
@@ -1604,13 +1703,15 @@ void smf_mbs_sess_release(smf_mbs_sess_t *smf_mbs_sess);
 void smf_mbs_sess_keep_tmgi(smf_mbs_sess_t *smf_mbs_sess);
 
 smf_mbs_sess_t *smf_mbs_sess_find_by_id(ogs_pool_id_t id);
+/* The stand-in of the context of another MB-SMF (cons_id of the session), and its end */
+smf_mbs_sess_t *smf_mbs_sess_stand_in_add(ogs_pool_id_t cons_id);
+void smf_mbs_sess_stand_in_remove(smf_mbs_sess_t *stand_in);
 smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_ref(char *mbs_session_ref);
 smf_mbs_sess_t *smf_mbs_sess_find_by_seid(uint64_t seid);
 /* A SEID of the SMF for another N4mb session of \p mbs_sess (the session of a leg, mbs-legs.h): found by smf_mbs_sess_find_by_seid() */
 uint64_t smf_mbs_sess_seid_new(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t **node, uint64_t *key);
 void smf_mbs_sess_seid_free(ogs_pool_id_t *node, uint64_t seid);
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi(ogs_tmgi_t *tmgi_to_find);
-smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm);
 smf_mbs_amf_t *smf_mbs_sess_amf_add(smf_mbs_sess_t *mbs_sess);
 smf_mbs_amf_t *smf_mbs_sess_amf_find(smf_mbs_sess_t *mbs_sess, uint32_t id);
 void smf_mbs_sess_amf_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
@@ -1761,6 +1862,20 @@ void smf_mbs_subsc_remove_all(smf_mbs_sess_t *mbs_sess);
 bool smf_mbs_subsc_is_expired(const smf_mbs_subsc_t *subsc);
 /* Sets the notification URI (and its client); false if it is not a URI a client can be made for */
 bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri);
+
+/* The subscriptions to the events of a multicast MBS session context. \p tmgi or \p ssm, whichever the request gave,
+ * names the MBS session (the TMGI is copied). Returns NULL, with nothing added, when \p notify_uri is not a URI to notify. */
+smf_mbs_ctx_subsc_t *smf_mbs_ctx_subsc_add(const ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm, uint32_t events,
+        uint32_t one_time, const char *notify_uri, const char *notify_correlation_id, const char *expiry_time,
+        const char *nf_instance_id);
+smf_mbs_ctx_subsc_t *smf_mbs_ctx_subsc_find_by_id(const char *id);
+void smf_mbs_ctx_subsc_remove(smf_mbs_ctx_subsc_t *subsc);
+bool smf_mbs_ctx_subsc_is_expired(const smf_mbs_ctx_subsc_t *subsc);
+bool smf_mbs_ctx_subsc_set_notify_uri(smf_mbs_ctx_subsc_t *subsc, const char *notify_uri);
+/* Whether \p mbs_sess is (a part of) the MBS session the subscription is about */
+bool smf_mbs_ctx_subsc_is_about(const smf_mbs_ctx_subsc_t *subsc, const smf_mbs_sess_t *mbs_sess);
+/* The MBS session of the SSM \p ssm (the first part of it for a location dependent one), NULL when none */
+smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm);
 /* Provisions the user plane of the session: a PDR, a FAR and a QER for each MBS QoS flow. Returns false, with
  * nothing provisioned, when there are more flows than the QERs of a PFCP session (OGS_MAX_NUM_OF_QER). */
 bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess);
@@ -1818,6 +1933,10 @@ bool smf_context_have_matching_mbs_session_id(smf_mbs_sess_t *mbs_session);
 
 /* Whether \p area names no TAI and no cell */
 bool smf_mbs_service_area_is_empty(const ogs_mbs_service_area_t *area);
+/* Whether \p area concerns an NG-RAN node that supports MBS in the \p num tracking areas \p tais: a TAI of the area, or the TAI of
+ * a cell it names, is one of them. An area that is an NR NTN intended service area only is not told apart by the MB-SMF
+ * (TS 29.571 clause 5.9.4.4: it is transferred transparently), so it concerns every node. */
+bool smf_mbs_service_area_concerns_tais(const ogs_mbs_service_area_t *area, const ogs_5gs_tai_t *tais, int num);
 /* A copy of the MB-SMF service area (smf.yaml mbsServiceArea.taiList), NULL when none is configured */
 ogs_mbs_service_area_t *smf_mbs_own_service_area(void);
 bool smf_mbs_service_area_reduce(

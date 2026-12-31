@@ -327,6 +327,61 @@ bool smf_mbs_sess_restoring_any(const smf_mbs_sess_t *mbs_sess)
     return false;
 }
 
+/* One of the TAIs of the leg is served by the profile of an AMF or an SMF, whose TAIs are named: a profile that names none can be selected
+ * for any TAI (TS 29.510), which says nothing of the area that the NF serves, so it is not one that a leg is chosen by. */
+static bool consumer_serves_leg(ogs_sbi_nf_instance_t *nf_instance, const smf_mbs_leg_t *leg)
+{
+    ogs_sbi_nf_info_t *nf_info = NULL;
+    int i;
+
+    ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
+        for (i = 0; i < leg->num_tai; i++) {
+            ogs_5gs_tai_t tai = leg->tai[i];
+
+            if (nf_info->nf_type == OpenAPI_nf_type_AMF && (nf_info->amf.num_of_nr_tai || nf_info->amf.num_of_nr_tai_range) &&
+                    ogs_sbi_check_amf_info_tai(&nf_info->amf, &tai))
+                return true;
+            if (nf_info->nf_type == OpenAPI_nf_type_SMF && (nf_info->smf.num_of_nr_tai || nf_info->smf.num_of_nr_tai_range) &&
+                    ogs_sbi_check_smf_info_tai(&nf_info->smf, &tai))
+                return true;
+        }
+    }
+    return false;
+}
+
+smf_mbs_leg_t *smf_mbs_sess_leg_of_consumer(const smf_mbs_sess_t *mbs_sess, const char *nf_instance_id)
+{
+    ogs_sbi_nf_instance_t *nf_instance = NULL;
+    smf_mbs_leg_t *leg = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (!nf_instance_id)
+        return NULL;
+    nf_instance = ogs_sbi_nf_instance_find((char *)nf_instance_id);
+    if (!nf_instance)
+        return NULL;
+
+    ogs_list_for_each(&mbs_sess->leg_list, leg)
+        if (consumer_serves_leg(nf_instance, leg))
+            return leg;
+    return NULL;
+}
+
+smf_mbs_leg_t *smf_mbs_sess_leg_enter_for_consumer(smf_mbs_sess_t *mbs_sess, const char *nf_instance_id)
+{
+    smf_mbs_leg_t *leg = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (mbs_sess->leg)
+        return NULL;
+    leg = smf_mbs_sess_leg_of_consumer(mbs_sess, nf_instance_id);
+    if (leg)
+        smf_mbs_sess_leg_enter(mbs_sess, leg);
+    return leg;
+}
+
 void smf_mbs_sess_n4mb_foreach(smf_mbs_sess_t *mbs_sess, bool established_only, smf_mbs_n4mb_fn fn, void *data)
 {
     smf_mbs_leg_t *current = NULL, *leg = NULL, *next = NULL;

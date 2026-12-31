@@ -320,6 +320,7 @@ bool smf_sbi_send_mbs_data_unsubscribe(ogs_sbi_client_t *client, const char *res
 
 /* A StatusNotify request to the notification URI of a status subscription */
 bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request);
+bool smf_sbi_send_mbs_context_status_notify(smf_mbs_ctx_subsc_t *subsc, ogs_sbi_request_t *request);
 
 /* The Create of the Namf_EventExposure subscription of the Area Of Interest \p aoi of \p sess (a smf_mbs_aoi_t, mbs-aoi.h), at the AMF
  * that serves the UE; the answer comes as the SBI response event of the transaction. */

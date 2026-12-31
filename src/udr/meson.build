@@ -30,6 +30,13 @@ libudr_sources = files('''
     udr-sm.c
 
     init.c
+
+    mbs-group.c
+    mbs-group-dbi.c
+    mbs-subscription.c
+    pp-data.c
+    pp-data-dbi.c
+    json-patch.c
 '''.split())
 
 libudr = static_library('udr',

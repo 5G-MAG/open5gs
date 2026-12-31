@@ -21,6 +21,7 @@
 #define SMF_MBS_AOI_H
 
 #include "context.h"
+#include "mbs-ctxcons.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -37,6 +38,8 @@ typedef enum smf_mbs_aoi_presence_e {
 typedef struct smf_mbs_aoi_area_s {
     uint16_t area_session_id;   /* of the part of the location dependent MBS session; 0 for the area of a local one */
     smf_mbs_aoi_presence_e presence;
+    ogs_mbs_service_area_t *service_area;   /* of a session of another MB-SMF, as it reported it (owned here); NULL for a session of this SMF,
+                                             * whose parts hold their areas */
 } smf_mbs_aoi_area_t;
 
 /* The Area Of Interest of one PDU session for one multicast MBS session (a TMGI): the MBS service areas of the MBS session
@@ -48,6 +51,7 @@ struct smf_mbs_aoi_s {
     ogs_plmn_id_t plmn_id;      /* the TMGI */
     char *service_id;
     bool location_dependent;    /* the areas are the parts of a location dependent MBS session */
+    bool context;               /* the session is one of another MB-SMF, of which the SMF holds the context (mbs-ctxcons.h) */
     char *resource_uri;         /* the subscription at the AMF; NULL until the AMF created it */
     ogs_sbi_client_t *client;   /* of the AMF that holds it */
     bool pending;               /* the Create of the subscription is out */
@@ -91,6 +95,20 @@ bool smf_mbs_sess_is_local(const smf_mbs_sess_t *mbs_sess);
 /* Whether the TAI \p tai or the NR cell \p cgi of the UE is in the MBS service area of the MBS session */
 bool smf_mbs_sess_covers_location(const smf_mbs_sess_t *mbs_sess, const ogs_5gs_tai_t *tai, const ogs_nr_cgi_t *cgi);
 
+/* Where the UE is against the MBS service area(s) that the MB-SMF reported for a session of which this SMF holds the context */
+typedef enum {
+    SMF_MBS_CONS_PLACE_ANYWHERE = 0,    /* no area was reported: the session is available everywhere */
+    SMF_MBS_CONS_PLACE_INSIDE,          /* the UE is in the area (of a local session) or in one of the areas (of a location dependent one) */
+    SMF_MBS_CONS_PLACE_OUTSIDE,         /* the UE is outside the area, or outside all areas */
+} smf_mbs_cons_place_e;
+
+/* The place of the UE at \p tai and \p cgi against the area(s) of the context \p cons, by comparing the User Location Information with what the
+ * MB-SMF reported. For a UE inside an area of a location dependent session *\p has_area_session_id is set and *\p area_session_id is the Area
+ * Session ID of that area; for a local session *\p local_area is a copy of its area (the caller frees it), whatever the place, NULL for any
+ * other. Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+smf_mbs_cons_place_e smf_mbs_cons_locate_ue(const smf_mbs_ctx_cons_t *cons, const ogs_5gs_tai_t *tai, const ogs_nr_cgi_t *cgi,
+        bool *has_area_session_id, uint16_t *area_session_id, ogs_mbs_service_area_t **local_area);
+
 /* The MBS service area of the multicast MBS session \p mbs_sess changed: the Area Of Interest of each PDU session that joined the session
  * (any part of its TMGI) takes the areas that the session has now, the presence of the UE in them is taken from its location, and the
  * subscription at the AMF is updated with them; a session that has no area any more has no Area Of Interest, one that gets an area has it for
@@ -106,6 +124,21 @@ void smf_mbs_aoi_update_answered(ogs_pool_id_t sess_id, uint32_t serial, ogs_sbi
  * recorded, and the SMF subscribes at the AMF to the UE moving in or out of it. A session that is neither local nor location
  * dependent has no Area Of Interest. Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
 void smf_mbs_aoi_joined(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+
+/* The same for a PDU session that has joined a multicast MBS session of another MB-SMF, of which the SMF holds the context \p cons: the
+ * areas are those that the MB-SMF reported (the MBS service area of a local session, the list of areas of a location dependent one).
+ * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+void smf_mbs_aoi_joined_context(smf_sess_t *sess, smf_mbs_ctx_cons_t *cons);
+
+/* The MBS service area of the multicast MBS session \p mbs_sess (a part of a location dependent one) was updated: the Area Of Interest of each
+ * PDU session that joined it is made again from the areas the session has now, and the location of the UE that the SMF holds (sess->nr_tai, the
+ * last that the AMF gave, which may be stale) is compared with them. A UE that was inside and is outside now is one that left the areas (the
+ * policy smf.mbsOutsideAreaGraceTimer removes it, 0 at once); one that was outside and is inside is back in. Basis: 3GPP TS 23.247 V19.3.0,
+ * clause 7.2.6. */
+void smf_mbs_aoi_area_updated(smf_mbs_sess_t *mbs_sess);
+
+/* The same for the context of a session of another MB-SMF, whose MBS service area(s) it reported (cons->service_area_json is the new one) */
+void smf_mbs_aoi_area_updated_context(smf_mbs_ctx_cons_t *cons);
 
 /* The PDU session has left the multicast MBS session of the TMGI (or is removed from it): the subscription at the AMF ends */
 void smf_mbs_aoi_left(smf_sess_t *sess, const ogs_tmgi_t *tmgi);

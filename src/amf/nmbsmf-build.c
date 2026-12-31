@@ -31,6 +31,9 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     OpenAPI_mbs_session_id_t *MbsSessionId = NULL;
     OpenAPI_tmgi_t *Tmgi = NULL;
     OpenAPI_global_ran_node_id_t *ran_node_id = NULL;
+    OpenAPI_nmbsmf_n2_mbs_sm_info_t *N2MbsSmInfo = NULL;
+    OpenAPI_ref_to_binary_data_t *n2_ngap_data = NULL;
+    int i;
 
     ogs_assert(mc_ctx);
     ogs_assert(mc_ctx->tmgi.mbs_service_id);
@@ -48,7 +51,9 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     Tmgi = ogs_sbi_build_tmgi(&mc_ctx->tmgi);
     ogs_assert(Tmgi);
 
-    MbsSessionId = OpenAPI_mbs_session_id_create(Tmgi, NULL /* ssm */, NULL /* nid */);
+    /* the NID goes with the TMGI to identify an MBS session in an SNPN
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.1. */
+    MbsSessionId = OpenAPI_mbs_session_id_create(Tmgi, NULL /* ssm */, mc_ctx->nid ? ogs_strdup(mc_ctx->nid) : NULL);
     ogs_assert(MbsSessionId);
 
     memset(&ContextUpdateReqData, 0, sizeof(ContextUpdateReqData));
@@ -56,17 +61,43 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     ContextUpdateReqData.mbs_session_id = MbsSessionId;
     ContextUpdateReqData.is_area_session_id = mc_ctx->has_area_session_id;
     ContextUpdateReqData.area_session_id = mc_ctx->area_session_id;
-    /* leaveInd, TS 29.532 V19.3.0 table 6.2.6.2.5-1: "true: the AMF does not control any more NG-RAN node for the
-     * multicast MBS session." No requestedAction, which the same table leaves to the SMF. */
+    /*
+     * TS 29.532 V19.3.0 clause 5.3.2.5.1: "if the NF Service Consumer is the AMF: - RAN Node ID; - N2 MBS Session
+     * Management Container (see MBS Distribution Setup Request Transfer IE and MBS Distribution Release Request Transfer
+     * IE specified in clauses 9.3.5.7 and 9.3.5.10 of 3GPP TS 38.413 [20]), if an N2 MBS Session Management Container has
+     * been received from the NG-RAN; - a Leave Indication, if it is the last NG-RAN controlled by the AMF serving the
+     * multicast MBS session."
+     *
+     * leaveInd, table 6.2.6.2.5-1: "true: the AMF does not control any more NG-RAN node for the multicast MBS session."
+     * requestedAction is set by the SMF ("This IE shall be set by an SMF."), so the release has none.
+     */
     if (mc_ctx->leaving) {
-        ContextUpdateReqData.is_leave_ind = true;
-        ContextUpdateReqData.leave_ind = 1;
+        if (mc_ctx->leave_ind) {
+            ContextUpdateReqData.is_leave_ind = true;
+            ContextUpdateReqData.leave_ind = 1;
+        }
+    }
+    if (mc_ctx->n2_transfer) {
+        /* The container of the node, relayed as received: its MBS Distribution Release Request Transfer for a release,
+         * its MBS Distribution Setup Request Transfer for a setup. */
+        n2_ngap_data = OpenAPI_ref_to_binary_data_create(ogs_strdup(OGS_SBI_CONTENT_NGAP_SM_ID));
+        ogs_assert(n2_ngap_data);
+        N2MbsSmInfo = OpenAPI_nmbsmf_n2_mbs_sm_info_create(
+                mc_ctx->leaving ? OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ : OpenAPI_ngap_ie_type_MBS_DIS_SETUP_REQ,
+                n2_ngap_data);
+        ogs_assert(N2MbsSmInfo);
+        ContextUpdateReqData.n2_mbs_sm_info = N2MbsSmInfo;
+        message.part[message.num_of_part].pkbuf = ogs_pkbuf_copy(mc_ctx->n2_transfer);
+        ogs_assert(message.part[message.num_of_part].pkbuf);
+        message.part[message.num_of_part].content_id = (char *)OGS_SBI_CONTENT_NGAP_SM_ID;
+        message.part[message.num_of_part].content_type = (char *)OGS_SBI_CONTENT_NGAP_TYPE;
+        message.num_of_part++;
     }
     /*
      * TS 29.532 V19.3.0 table 6.2.6.2.5-1, ranNodeId: "This IE shall be included by the AMF. When present, it shall
      * indicate the RAN Node ID of the RAN having sent the N2 information." The node is the one of this entry.
      *
-     * dl_tunnel_info, n2_mbs_sm_info: not populated here, both optional per TS 29.532's own schema.
+     * dl_tunnel_info: not populated here, optional per TS 29.532's own schema.
      */
     ran_node_id = amf_namf_build_ran_node_id(&mc_ctx->ran_plmn_id, mc_ctx->ran_gnb_id_buf,
             sizeof(mc_ctx->ran_gnb_id_buf), mc_ctx->ran_gnb_id_bit_length);
@@ -85,6 +116,10 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     OpenAPI_mbs_session_id_free(MbsSessionId);
     if (ran_node_id)
         OpenAPI_global_ran_node_id_free(ran_node_id);
+    if (N2MbsSmInfo)
+        OpenAPI_nmbsmf_n2_mbs_sm_info_free(N2MbsSmInfo);
+    for (i = 0; i < message.num_of_part; i++)
+        ogs_pkbuf_free(message.part[i].pkbuf);
 
     return request;
 }

@@ -293,9 +293,10 @@ typedef struct ogs_pfcp_pdr_s {
     ogs_pfcp_qer_t          *qer;
     /* The QERs of the PDR after the first: the PDR is associated with a list of QERs, qer and then qer_more in the order of the QER ID IEs
      * (the QER of the Session-AMBR, which all the PDRs of the non-GBR QoS flows share, is one of them). The clause sets no number; a PDR
-     * names the QERs of its session at most, so the list is as long as the QERs that the session holds. TS 29.244 V19.6.0, clause 7.5.2.2. */
+     * names the QERs of its session at most, and the message that carries the list holds OGS_MAX_NUM_OF_QER_IN_PDR QER ID IEs, so the
+     * list is as long as that. TS 29.244 V19.6.0, clause 7.5.2.2. */
     int                     num_of_qer_more;
-    ogs_pfcp_qer_t          *qer_more[OGS_MAX_NUM_OF_QER];
+    ogs_pfcp_qer_t          *qer_more[OGS_MAX_NUM_OF_QER_IN_PDR - 1];
 
     int                     num_of_flow;
     struct {

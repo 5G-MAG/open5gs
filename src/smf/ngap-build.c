@@ -19,7 +19,10 @@
 
 #include "ngap-build.h"
 #include "mbs-nas.h"
+#include "mbs-assistance.h"
+#include "mbs-ctxcons.h"
 #include "mbs-join.h"
+#include "mbs-qosflow.h"
 
 /**
  * Fill common QoS flow level parameters: 5QI, ARP, and optional GBR/MBR.
@@ -105,6 +108,35 @@ static void fill_qos_level_parameters(
             (long long)qos->mbr.downlink, (long long)qos->mbr.uplink);
         ogs_error("    GBR[DL:%lld,UL:%lld]",
             (long long)qos->gbr.downlink, (long long)qos->gbr.uplink);
+    }
+}
+
+
+/*
+ * The QoS Flow Level QoS Parameters of a QoS flow dedicated for multicast: those of the multicast QoS flow, which has no uplink. A GBR flow has
+ * the GBR QoS Information with the GFBR and the MFBR of the multicast QoS flow in the downlink and 0 in the uplink.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 6.6.
+ */
+static void fill_assoc_qos_level_parameters(NGAP_QosFlowLevelQosParameters_t *params, const smf_mbs_assoc_flow_t *flow)
+{
+    NGAP_GBR_QosInformation_t *gbr = NULL;
+
+    fill_qos_level_parameters(params, &flow->qos, false);
+    if (!smf_mbs_assoc_flow_is_gbr(flow))
+        return;
+
+    ogs_assert(flow->qos.mbr.downlink <= OGS_MAX_BITRATE_NGAP);
+    ogs_assert(flow->qos.gbr.downlink <= OGS_MAX_BITRATE_NGAP);
+    gbr = params->gBR_QosInformation = CALLOC(1, sizeof(*gbr));
+    ogs_assert(gbr);
+    asn_uint642INTEGER(&gbr->maximumFlowBitRateDL, flow->qos.mbr.downlink);
+    asn_uint642INTEGER(&gbr->maximumFlowBitRateUL, 0);
+    asn_uint642INTEGER(&gbr->guaranteedFlowBitRateDL, flow->qos.gbr.downlink);
+    asn_uint642INTEGER(&gbr->guaranteedFlowBitRateUL, 0);
+    if (flow->has_max_packet_loss_rate_dl) {
+        gbr->maximumPacketLossRateDL = CALLOC(1, sizeof(*gbr->maximumPacketLossRateDL));
+        ogs_assert(gbr->maximumPacketLossRateDL);
+        *gbr->maximumPacketLossRateDL = flow->max_packet_loss_rate_dl;
     }
 }
 
@@ -349,15 +381,73 @@ static void l4s_modify_item_ext(NGAP_QosFlowAddOrModifyRequestItem_t *item, smf_
     item->iE_Extensions = (struct NGAP_ProtocolExtensionContainer *)container;
 }
 
+/* The Associated MBS QoS Flow Setup Request List of the item of an MBS session \p tmgi: each of its MBS QoS flows that the PDU session has a QoS
+ * flow dedicated for multicast for, with that flow (the flows that are to be deleted are not named, nor those that the setup leaves out,
+ * smf_mbs_assoc_flow_held_back()). The same for the Associated MBS QoS Flow
+ * Setup or Modify Request List. Basis: 3GPP TS 38.413 V19.4.0, clauses 9.3.1.211 and 9.3.1.212. */
+static void associated_mbs_qos_flows_setup(NGAP_MBSSessionSetupRequestItem_t *mbs_item, smf_sess_t *sess, const ogs_tmgi_t *tmgi)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+    NGAP_AssociatedMBSQosFlowSetupRequestList_t *list = NULL;
+
+    ogs_list_for_each(&sess->mbs_assoc_flow_list, flow) {
+        NGAP_AssociatedMBSQosFlowSetupRequestItem_t *item = NULL;
+
+        if (flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE || !smf_mbs_tmgi_equal(&flow->tmgi, tmgi) || smf_mbs_assoc_flow_held_back(sess, flow))
+            continue;
+
+        if (!list) {
+            list = CALLOC(1, sizeof(*list));
+            ogs_assert(list);
+            mbs_item->associatedMBSQosFlowSetupRequestList = list;
+        }
+        item = CALLOC(1, sizeof(*item));
+        ogs_assert(item);
+        item->mBS_QosFlowIdentifier = flow->mbs_qfi;
+        item->associatedUnicastQosFlowIdentifier = flow->qfi;
+        ASN_SEQUENCE_ADD(&list->list, item);
+    }
+}
+
+static void associated_mbs_qos_flows_setup_or_modify(
+        NGAP_MBSSessionSetuporModifyRequestItem_t *mbs_item, smf_sess_t *sess, const ogs_tmgi_t *tmgi)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+    NGAP_AssociatedMBSQosFlowSetuporModifyRequestList_t *list = NULL;
+
+    ogs_list_for_each(&sess->mbs_assoc_flow_list, flow) {
+        NGAP_AssociatedMBSQosFlowSetuporModifyRequestItem_t *item = NULL;
+
+        if (flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE || !smf_mbs_tmgi_equal(&flow->tmgi, tmgi))
+            continue;
+
+        if (!list) {
+            list = CALLOC(1, sizeof(*list));
+            ogs_assert(list);
+            mbs_item->associatedMBSQosFlowSetuporModifyRequestList = list;
+        }
+        item = CALLOC(1, sizeof(*item));
+        ogs_assert(item);
+        item->mBS_QosFlowIdentifier = flow->mbs_qfi;
+        item->associatedUnicastQosFlowIdentifier = flow->qfi;
+        ASN_SEQUENCE_ADD(&list->list, item);
+    }
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.8: "When the service request procedure is executed, the SMF provides the MBS session
  * information indicating that the UE joined the MBS session to the NG-RAN within N2 SM container for the associated PDU
  * Session." The MBS Session Setup Request List (TS 38.413 V19.4.0 clause 9.3.1.211) names the MBS sessions that the PDU
- * session joined; without any, the IE is left out. */
+ * session joined, each with the mapping between its MBS QoS flows and the associated QoS flows of the PDU session; without
+ * any, the IE is left out. A session of another MB-SMF has no MBS Session Context here and is named by the QoS flows that
+ * the PDU session has for it. */
 static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_t *message, smf_sess_t *sess)
 {
     NGAP_PDUSessionResourceSetupRequestTransferIEs_t *ie = NULL;
     NGAP_MBSSessionSetupRequestList_t *list = NULL;
     smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_ctx_cons_t *cons = NULL;
+    smf_mbs_assoc_flow_t *flow = NULL;
+    uint16_t area_session_id = 0;
 
     ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
         NGAP_MBSSessionSetupRequestItem_t *item = NULL;
@@ -387,7 +477,10 @@ static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_
 
         item->mBS_SessionID = CALLOC(1, sizeof(*item->mBS_SessionID));
         ogs_assert(item->mBS_SessionID);
+        /* the MBS assistance information of the UE for the session, when it has some (mbs-assistance.h) */
+        smf_mbs_assistance_to_setup_item(item, sess, mbs_sess->tmgi);
         ogs_ngap_5gs_tmgi_to_ASN(mbs_sess->tmgi, &item->mBS_SessionID->tMGI);
+        associated_mbs_qos_flows_setup(item, sess, mbs_sess->tmgi);
 
         /* MBS Area Session ID (O, TS 38.413 V19.4.0 clause 9.3.1.211) of the part of a location dependent session */
         if (mbs_sess->location_dependent) {
@@ -396,12 +489,103 @@ static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_
             *item->mBS_AreaSessionID = mbs_sess->area_session_id;
         }
     }
+
+    ogs_list_for_each(&sess->mbs_assoc_flow_list, flow) {
+        NGAP_MBSSessionSetupRequestItem_t *item = NULL;
+        smf_mbs_assoc_flow_t *earlier = NULL;
+        bool seen = false;
+
+        if (flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE || smf_mbs_sess_find_by_tmgi(&flow->tmgi))
+            continue;
+        /* the first flow of the session of another MB-SMF gives the item, the other flows of it are in that item */
+        ogs_list_for_each(&sess->mbs_assoc_flow_list, earlier) {
+            if (earlier == flow)
+                break;
+            if (earlier->state != SMF_MBS_ASSOC_FLOW_TO_DELETE && smf_mbs_tmgi_equal(&earlier->tmgi, &flow->tmgi))
+                seen = true;
+        }
+        if (seen)
+            continue;
+        if (list && list->list.count == NGAP_maxnoofMBSSessions)
+            break;
+
+        if (!list) {
+            ie = CALLOC(1, sizeof(NGAP_PDUSessionResourceSetupRequestTransferIEs_t));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+
+            ie->id = NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestList;
+            ie->criticality = NGAP_Criticality_ignore;
+            ie->value.present = NGAP_PDUSessionResourceSetupRequestTransferIEs__value_PR_MBSSessionSetupRequestList;
+
+            list = CALLOC(1, sizeof(*list));
+            ogs_assert(list);
+            ie->value.choice.MBSSessionSetupRequestList = list;
+        }
+
+        item = CALLOC(1, sizeof(*item));
+        ogs_assert(item);
+        ASN_SEQUENCE_ADD(&list->list, item);
+
+        item->mBS_SessionID = CALLOC(1, sizeof(*item->mBS_SessionID));
+        ogs_assert(item->mBS_SessionID);
+        smf_mbs_assistance_to_setup_item(item, sess, &flow->tmgi);
+        ogs_ngap_5gs_tmgi_to_ASN(&flow->tmgi, &item->mBS_SessionID->tMGI);
+        associated_mbs_qos_flows_setup(item, sess, &flow->tmgi);
+    }
+
+    /* the session of another MB-SMF that the PDU session joined and has no QoS flow for yet is named, without any flow */
+    for (cons = smf_mbs_ctx_cons_first(); cons; cons = smf_mbs_ctx_cons_next(cons)) {
+        NGAP_MBSSessionSetupRequestItem_t *item = NULL;
+        bool has_flow = false;
+
+        if (!smf_mbs_ctx_cons_is_ready(cons) || !smf_mbs_ctx_cons_has_joined_ue(cons, sess->id))
+            continue;
+        ogs_list_for_each(&sess->mbs_assoc_flow_list, flow)
+            if (flow->state != SMF_MBS_ASSOC_FLOW_TO_DELETE && smf_mbs_tmgi_equal(&flow->tmgi, &cons->tmgi))
+                has_flow = true;
+        if (has_flow)
+            continue;
+        if (list && list->list.count == NGAP_maxnoofMBSSessions)
+            break;
+
+        if (!list) {
+            ie = CALLOC(1, sizeof(NGAP_PDUSessionResourceSetupRequestTransferIEs_t));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+
+            ie->id = NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestList;
+            ie->criticality = NGAP_Criticality_ignore;
+            ie->value.present = NGAP_PDUSessionResourceSetupRequestTransferIEs__value_PR_MBSSessionSetupRequestList;
+
+            list = CALLOC(1, sizeof(*list));
+            ogs_assert(list);
+            ie->value.choice.MBSSessionSetupRequestList = list;
+        }
+
+        item = CALLOC(1, sizeof(*item));
+        ogs_assert(item);
+        ASN_SEQUENCE_ADD(&list->list, item);
+
+        item->mBS_SessionID = CALLOC(1, sizeof(*item->mBS_SessionID));
+        ogs_assert(item->mBS_SessionID);
+        smf_mbs_assistance_to_setup_item(item, sess, &cons->tmgi);
+        ogs_ngap_5gs_tmgi_to_ASN(&cons->tmgi, &item->mBS_SessionID->tMGI);
+
+        /* MBS Area Session ID (O, TS 38.413 V19.4.0 clause 9.3.1.211) of the area that the UE is in, for a location dependent session */
+        if (smf_mbs_ctx_cons_joined_area(&cons->tmgi, sess->id, &area_session_id)) {
+            item->mBS_AreaSessionID = CALLOC(1, sizeof(*item->mBS_AreaSessionID));
+            ogs_assert(item->mBS_AreaSessionID);
+            *item->mBS_AreaSessionID = area_session_id;
+        }
+    }
 }
 
 ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(
         smf_sess_t *sess)
 {
     smf_bearer_t *qos_flow = NULL;
+    smf_mbs_assoc_flow_t *assoc_flow = NULL;
     ogs_ip_t upf_n3_ip;
 
     NGAP_PDUSessionResourceSetupRequestTransfer_t message;
@@ -703,6 +887,31 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(
             qos_flow_alt_and_pdu_set(QosFlowSetupRequestItem->qosFlowLevelQosParameters, qos_flow);
             l4s_setup_item_ext(QosFlowSetupRequestItem, qos_flow);
         }
+
+        /* The QoS flows dedicated for multicast are set up with the others. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+        ogs_list_for_each(&sess->mbs_assoc_flow_list, assoc_flow) {
+            if (assoc_flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE)
+                continue;
+
+            /* The unicast QoS flow associated with an inactive MBS session is not established in an NG-RAN node that does not support MBS;
+             * the N2 SM information that activates the session gives it. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.8. */
+            assoc_flow->ngran_missing = smf_mbs_assoc_flow_held_back(sess, assoc_flow);
+            if (assoc_flow->ngran_missing)
+                continue;
+
+            QosFlowSetupRequestItem =
+                CALLOC(1, sizeof(struct NGAP_QosFlowSetupRequestItem));
+            ogs_assert(QosFlowSetupRequestItem);
+            ASN_SEQUENCE_ADD(&QosFlowSetupRequestList->list,
+                QosFlowSetupRequestItem);
+
+            QosFlowSetupRequestItem->qosFlowIdentifier = assoc_flow->qfi;
+            QosFlowSetupRequestItem->qosFlowLevelQosParameters =
+                CALLOC(1, sizeof(*QosFlowSetupRequestItem->qosFlowLevelQosParameters));
+            ogs_assert(QosFlowSetupRequestItem->qosFlowLevelQosParameters);
+
+            fill_assoc_qos_level_parameters(QosFlowSetupRequestItem->qosFlowLevelQosParameters, assoc_flow);
+        }
     }
 
     joined_mbs_sessions_add(&message, sess);
@@ -712,15 +921,15 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(
 }
 
 /* The MBS sessions that a Requested MBS container joins and leaves, in a PDU Session Resource Modify Request Transfer */
-static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t *message,
+static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t *message, smf_sess_t *sess,
         ogs_list_t *mbs_nas_session_info_list)
 {
     /*
      * MBS Session Setup or Modify Request List (O, TS 38.413 clause 9.3.1.212), criticality ignore in the module ("{ ID
      * id-MBSSessionSetuporModifyRequestList CRITICALITY ignore TYPE MBSSessionSetuporModifyRequestList PRESENCE optional }").
      * The MBS Session ID of each recognized JOIN is filled, and the MBS Area Session ID of a location dependent session (TS 23.247
-     * V19.3.0 clause 7.2.4.2.1); the QoS flow mapping and the MBS assistance information have no source in this SMF yet and stay
-     * absent.
+     * V19.3.0 clause 7.2.4.2.1), the mapping between its MBS QoS flows and the QoS flows dedicated for multicast of the PDU
+     * session, and the MBS assistance information of the UE when it has some.
      */
     if (mbs_nas_session_info_list) {
         NGAP_PDUSessionResourceModifyRequestTransferIEs_t *mbs_ie = NULL;
@@ -763,8 +972,15 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
             MBSSessionSetuporModifyRequestItem->mBS_SessionID =
                 CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestItem->mBS_SessionID));
             ogs_assert(MBSSessionSetuporModifyRequestItem->mBS_SessionID);
+            /* the MBS assistance information of the UE for the session, when it has some (mbs-assistance.h) */
+            smf_mbs_assistance_to_setup_or_modify_item(
+                    MBSSessionSetuporModifyRequestItem, sess, &mbs_nas_session_info->tmgi);
             ogs_ngap_5gs_tmgi_to_ASN(&mbs_nas_session_info->tmgi,
                     &MBSSessionSetuporModifyRequestItem->mBS_SessionID->tMGI);
+
+            /* the mapping between its MBS QoS flows and the QoS flows dedicated for multicast of the PDU session */
+            associated_mbs_qos_flows_setup_or_modify(
+                    MBSSessionSetuporModifyRequestItem, sess, &mbs_nas_session_info->tmgi);
 
             if (mbs_nas_session_info->has_area_session_id) {
                 MBSSessionSetuporModifyRequestItem->mBS_AreaSessionID =
@@ -845,6 +1061,18 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
                 NGAP_CauseNas_normal_release;
         }
     }
+}
+
+/* The flows dedicated for multicast that are to be deleted and that the NG-RAN node has (it was not given one that the setup left out) */
+static int assoc_flows_to_release(smf_sess_t *sess)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+    int count = 0;
+
+    ogs_list_for_each(&sess->mbs_assoc_flow_list, flow)
+        if (flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE && !flow->ngran_missing)
+            count++;
+    return count;
 }
 
 ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
@@ -1007,7 +1235,89 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
         }
     }
 
-    mbs_session_lists_add(&message, mbs_nas_session_info_list);
+    /*
+     * The QoS flows dedicated for multicast: those that are new are added to the PDU session resource, those that go are released.
+     * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.1.3 and 7.2.2.2.
+     */
+    if (!HOME_ROUTED_ROAMING_IN_VSMF(sess) &&
+            (smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_CREATE) || smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_MODIFY) ||
+             smf_mbs_assoc_flows_count_missing(sess))) {
+        smf_mbs_assoc_flow_t *assoc_flow = NULL;
+
+        if (!QosFlowAddOrModifyRequestList) {
+            ie = CALLOC(1, sizeof(NGAP_PDUSessionResourceModifyRequestTransferIEs_t));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(message.protocolIEs, ie);
+
+            ie->id = NGAP_ProtocolIE_ID_id_QosFlowAddOrModifyRequestList;
+            ie->criticality = NGAP_Criticality_reject;
+            ie->value.present = NGAP_PDUSessionResourceModifyRequestTransferIEs__value_PR_QosFlowAddOrModifyRequestList;
+
+            QosFlowAddOrModifyRequestList = CALLOC(1, sizeof(*QosFlowAddOrModifyRequestList));
+            ogs_assert(QosFlowAddOrModifyRequestList);
+            ie->value.choice.QosFlowAddOrModifyRequestList = QosFlowAddOrModifyRequestList;
+        }
+
+        ogs_list_for_each(&sess->mbs_assoc_flow_list, assoc_flow) {
+            /* a flow that the setup left out while its multicast MBS session was inactive is given now that the session is not (7.2.5.2 step 8b) */
+            bool missing = assoc_flow->ngran_missing && assoc_flow->state != SMF_MBS_ASSOC_FLOW_TO_DELETE &&
+                !smf_mbs_assoc_flow_held_back(sess, assoc_flow);
+
+            if (assoc_flow->state != SMF_MBS_ASSOC_FLOW_TO_CREATE && assoc_flow->state != SMF_MBS_ASSOC_FLOW_TO_MODIFY && !missing)
+                continue;
+            /* a flow that is still held back is not given, whatever the update of the others is (it has its state for the UE) */
+            if (assoc_flow->ngran_missing && smf_mbs_assoc_flow_held_back(sess, assoc_flow))
+                continue;
+            assoc_flow->ngran_missing = false;
+
+            QosFlowAddOrModifyRequestItem = CALLOC(1, sizeof(*QosFlowAddOrModifyRequestItem));
+            ogs_assert(QosFlowAddOrModifyRequestItem);
+            ASN_SEQUENCE_ADD(&QosFlowAddOrModifyRequestList->list, QosFlowAddOrModifyRequestItem);
+            QosFlowAddOrModifyRequestItem->qosFlowIdentifier = assoc_flow->qfi;
+            QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters =
+                CALLOC(1, sizeof(NGAP_QosFlowLevelQosParameters_t));
+            ogs_assert(QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters);
+            fill_assoc_qos_level_parameters(QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters, assoc_flow);
+        }
+    }
+
+    if (!HOME_ROUTED_ROAMING_IN_VSMF(sess) && assoc_flows_to_release(sess)) {
+        smf_mbs_assoc_flow_t *assoc_flow = NULL;
+        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *release_ie = NULL;
+        NGAP_QosFlowListWithCause_t *QosFlowListWithCause = NULL;
+
+        release_ie = CALLOC(1, sizeof(NGAP_PDUSessionResourceModifyRequestTransferIEs_t));
+        ogs_assert(release_ie);
+        ASN_SEQUENCE_ADD(message.protocolIEs, release_ie);
+
+        release_ie->id = NGAP_ProtocolIE_ID_id_QosFlowToReleaseList;
+        release_ie->criticality = NGAP_Criticality_reject;
+        release_ie->value.present = NGAP_PDUSessionResourceModifyRequestTransferIEs__value_PR_QosFlowListWithCause;
+
+        QosFlowListWithCause = CALLOC(1, sizeof(*QosFlowListWithCause));
+        ogs_assert(QosFlowListWithCause);
+        release_ie->value.choice.QosFlowListWithCause = QosFlowListWithCause;
+
+        ogs_list_for_each(&sess->mbs_assoc_flow_list, assoc_flow) {
+            NGAP_QosFlowWithCauseItem_t *QosFlowWithCauseItem = NULL;
+
+            if (assoc_flow->state != SMF_MBS_ASSOC_FLOW_TO_DELETE || assoc_flow->ngran_missing)
+                continue;
+
+            QosFlowWithCauseItem = CALLOC(1, sizeof(*QosFlowWithCauseItem));
+            ogs_assert(QosFlowWithCauseItem);
+            ASN_SEQUENCE_ADD(&QosFlowListWithCause->list, QosFlowWithCauseItem);
+            QosFlowWithCauseItem->qosFlowIdentifier = assoc_flow->qfi;
+            QosFlowWithCauseItem->cause = CALLOC(1, sizeof(*QosFlowWithCauseItem->cause));
+            ogs_assert(QosFlowWithCauseItem->cause);
+            /* the cause of the release of the MBS session below: the leave is a normal release */
+            QosFlowWithCauseItem->cause->present = NGAP_Cause_PR_nas;
+            QosFlowWithCauseItem->cause->choice.nas = NGAP_CauseNas_normal_release;
+        }
+    }
+
+
+    mbs_session_lists_add(&message, sess, mbs_nas_session_info_list);
 
     return ogs_asn_encode(
             &asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
@@ -1095,7 +1405,7 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_release_request_transfer(
         }
     }
 
-    mbs_session_lists_add(&message, mbs_nas_session_info_list);
+    mbs_session_lists_add(&message, sess, mbs_nas_session_info_list);
 
     return ogs_asn_encode(
             &asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
@@ -1287,6 +1597,7 @@ static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const
     NGAP_QosFlowLevelQosParameters_t *params = NULL;
     NGAP_AllocationAndRetentionPriority_t *arp = NULL;
     NGAP_NonDynamic5QIDescriptor_t *nonDynamic5QI = NULL;
+    uint16_t loss_rate = 0;
 
     params = CALLOC(1, sizeof(*params));
     ogs_assert(params);
@@ -1304,7 +1615,7 @@ static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const
     arp = CALLOC(1, sizeof(*arp));
     ogs_assert(arp);
     params->allocationAndRetentionPriority = arp;
-    arp->priorityLevelARP = qos_flow->arp_present ? qos_flow->arp_priority_level : 8;
+    arp->priorityLevelARP = qos_flow->arp_present ? qos_flow->arp_priority_level : SMF_MBS_DEFAULT_ARP_PRIORITY_LEVEL;
     arp->pre_emptionCapability = qos_flow->arp_present && qos_flow->arp_may_preempt ?
         NGAP_Pre_emptionCapability_may_trigger_pre_emption : NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption;
     arp->pre_emptionVulnerability = qos_flow->arp_present && qos_flow->arp_preemptable ?
@@ -1320,6 +1631,13 @@ static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const
         asn_uint642INTEGER(&gbr->maximumFlowBitRateUL, 0);
         asn_uint642INTEGER(&gbr->guaranteedFlowBitRateDL, qos_flow->gfbr);
         asn_uint642INTEGER(&gbr->guaranteedFlowBitRateUL, 0);
+        /* the Maximum Packet Loss Rate in the downlink is the operator's for the 5QI, if there is one.
+         * Basis: 3GPP TS 38.413 V19.4.0, clause 9.3.1.10. */
+        if (smf_mbs_packet_loss_rate_of(qos_flow->five_qi, &loss_rate)) {
+            gbr->maximumPacketLossRateDL = CALLOC(1, sizeof(*gbr->maximumPacketLossRateDL));
+            ogs_assert(gbr->maximumPacketLossRateDL);
+            *gbr->maximumPacketLossRateDL = loss_rate;
+        }
     }
 
     mbs_qos_flow_characteristics(params, qos_flow);
@@ -1800,7 +2118,8 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
 
 /* The MBS Service Area of the Distribution Setup Response of a part of a location dependent session: the Area Session ID and the
  * MBS service area of every part of the session with its TMGI, a part that is being released left out. NULL when no part has an area. */
-static NGAP_MBS_ServiceArea_t *distribution_setup_response_service_area(smf_mbs_sess_t *mbs_sess)
+static NGAP_MBS_ServiceArea_t *distribution_setup_response_service_area(
+        smf_mbs_sess_t *mbs_sess, const ogs_5gs_tai_t *node_tais, int num_node_tais)
 {
     NGAP_MBS_ServiceArea_t *area;
     NGAP_MBS_ServiceAreaInformationList_t *list;
@@ -1814,6 +2133,9 @@ static NGAP_MBS_ServiceArea_t *distribution_setup_response_service_area(smf_mbs_
 
         if (!part->location_dependent || part->release_triggered || !part->mbs_service_area ||
                 smf_mbs_service_area_is_empty(part->mbs_service_area) || !smf_mbs_sess_has_tmgi(part, mbs_sess->tmgi))
+            continue;
+        /* the node told the tracking areas in which it supports MBS: the areas that do not concern it are left out */
+        if (num_node_tais > 0 && !smf_mbs_service_area_concerns_tais(part->mbs_service_area, node_tais, num_node_tais))
             continue;
         item = CALLOC(1, sizeof(*item));
         info = CALLOC(1, sizeof(*info));
@@ -1836,7 +2158,13 @@ static NGAP_MBS_ServiceArea_t *distribution_setup_response_service_area(smf_mbs_
     return area;
 }
 
-ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs_sess)
+ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs_sess, bool unicast_tunnel)
+{
+    return ngap_build_distribution_setup_response_transfer_for_tais(mbs_sess, unicast_tunnel, NULL, 0);
+}
+
+ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer_for_tais(
+        smf_mbs_sess_t *mbs_sess, bool unicast_tunnel, const ogs_5gs_tai_t *node_tais, int num_node_tais)
 {
     /*
     maxnoofMBSQoSFlows - Maximum no. of QoS Flows allowed within one MBS session. Value is 64.
@@ -1890,29 +2218,26 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
     }
 
     /*
-     * Shared NG-U Multicast TNL Information (O, 9.3.2.16), the IP multicast address, the source address and the GTP-TEID
-     * at the 5GC. TS 38.413 V19.4.0 clause 8.18.1.2: "If the Shared NG-U Unicast TNL Information IE is not included in
-     * the MBS Distribution Setup Request Transfer IE in the DISTRIBUTION SETUP REQUEST message, the MB-SMF shall
-     * interpret that the IP multicast is used for this shared NG-U transport, and include the Shared NG-U Multicast TNL
-     * Information IE in the MBS Distribution Setup Response Transfer IE in the DISTRIBUTION SETUP RESPONSE message."
-     * This MB-SMF only has the multicast transport (ll_ssm and c_teid, as the Broadcast transfer above relays them); it
-     * does not read the request transfer, so the IE is included for every session. A request that carries the Shared
-     * NG-U Unicast TNL Information, which the clause says the MB-SMF shall use as the downlink termination point, is
-     * not handled: that is not implemented.
+     * Shared NG-U Multicast TNL Information (O, 9.3.2.16): the IP multicast address, the source address and the GTP-TEID
+     * at the 5GC (ll_ssm and c_teid, as the Broadcast transfer above relays them), left out when the NG-RAN node gave
+     * its own unicast tunnel (the request transfer carried the Shared NG-U Unicast TNL Information).
+     * Basis: 3GPP TS 38.413 V19.4.0, clause 8.18.1.2.
      */
-    sharedNGU_MulticastTNLInformation =
-        CALLOC(1, sizeof(NGAP_SharedNGU_MulticastTNLInformation_t));
-    ogs_assert(sharedNGU_MulticastTNLInformation);
-    message.sharedNGU_MulticastTNLInformation = sharedNGU_MulticastTNLInformation;
+    if (!unicast_tunnel) {
+        sharedNGU_MulticastTNLInformation =
+            CALLOC(1, sizeof(NGAP_SharedNGU_MulticastTNLInformation_t));
+        ogs_assert(sharedNGU_MulticastTNLInformation);
+        message.sharedNGU_MulticastTNLInformation = sharedNGU_MulticastTNLInformation;
 
-    iP_MulticastAddress = &sharedNGU_MulticastTNLInformation->iP_MulticastAddress;
-    ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.dest_ip_addr, iP_MulticastAddress);
+        iP_MulticastAddress = &sharedNGU_MulticastTNLInformation->iP_MulticastAddress;
+        ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.dest_ip_addr, iP_MulticastAddress);
 
-    iP_SourceAddress = &sharedNGU_MulticastTNLInformation->iP_SourceAddress;
-    ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.src_ip_addr, iP_SourceAddress);
+        iP_SourceAddress = &sharedNGU_MulticastTNLInformation->iP_SourceAddress;
+        ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.src_ip_addr, iP_SourceAddress);
 
-    gTP_TEID = &sharedNGU_MulticastTNLInformation->gTP_TEID;
-    ogs_asn_uint32_to_OCTET_STRING(mbs_sess->c_teid, gTP_TEID);
+        gTP_TEID = &sharedNGU_MulticastTNLInformation->gTP_TEID;
+        ogs_asn_uint32_to_OCTET_STRING(mbs_sess->c_teid, gTP_TEID);
+    }
 
     // MBS QoS Flows To Be Setup List (M) -- 9.3.1.236, as in the broadcast transfer above
     mBS_QoSFlowsToBeSetupList = CALLOC(1, sizeof(*mBS_QoSFlowsToBeSetupList));
@@ -1945,10 +2270,12 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
         message.mBSSessionStatus = NGAP_MBSSessionStatus_deactivated;
     }
 
-    /* The NG-RAN gets the areas of every part of a location dependent session, one of the two ways that the clause allows.
+    /* The NG-RAN gets the areas of every part of a location dependent session, or, when it gave the tracking areas in which it
+     * supports MBS, those that concern it: the two ways that the clause allows. Why: the TAI MBS Support List is how the MB-SMF
+     * knows which areas concern the node.
      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.4.2.1. */
     if (mbs_sess->location_dependent)
-        message.mBS_ServiceArea = distribution_setup_response_service_area(mbs_sess);
+        message.mBS_ServiceArea = distribution_setup_response_service_area(mbs_sess, node_tais, num_node_tais);
 
     return ogs_asn_encode(
             &asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &message);

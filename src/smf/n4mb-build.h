@@ -45,7 +45,11 @@ typedef struct smf_n4mb_modification_s {
     const smf_mbs_tunnel_change_t *tunnel;      /* Update FAR: Add and Remove MBS Unicast Parameters */
     bool takeover;                              /* this MB-SMF takes over the PFCP session: its Node ID and its CP F-SEID */
     bool update_apply_action;                   /* the Update FARs carry the Apply Action (with a tunnel change or alone) */
+    bool provision_inactivity_timer;            /* the User Plane Inactivity Timer (TS 29.244 clause 5.34.2.4: at the (re)activation) */
     bool query_all_urrs;                        /* the QAURR flag of the PFCPSMReq-Flags: the MB-UPF reports the usage of every URR */
+    bool delete_dl_fteids;                      /* the DETEID flag: the MB-UPF deletes the DL N3mb and N19mb F-TEIDs (TS 29.244 clause 5.34.2.4) */
+    bool provision_dl_tunnels;                  /* the Update FAR has the stored DL tunnels in Add MBS Unicast Parameters (clause 5.34.2.4) ... */
+    int tunnels_skip;                           /* ... after the first tunnels_skip of them, which earlier requests gave */
     uint64_t modify_flags;                      /* OGS_PFCP_MODIFY_MBS_*: kept in the PFCP transaction for the answer */
 } smf_n4mb_modification_t;
 

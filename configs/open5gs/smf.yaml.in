@@ -45,6 +45,33 @@ smf:
 #    # 6.1.3.3.3.1, the GET) after an update or an error report that the PCF did not answer in time, and put the policy decision of
 #    # the answer in force; no clause says when an MB-SMF retrieves it. false is the default.
 #    retrieveAfterTimeout: true
+#  # Deactivation of a multicast MBS session on user plane inactivity (TS 29.244 clause 5.34.2.4): with a number of seconds,
+#  # the MB-SMF provisions the User Plane Inactivity Timer at the MB-UPF; on the inactivity report it deactivates the session
+#  # and has the MB-UPF report the next downlink data, which activates it again. Absent: the MB-SMF does not provision it and
+#  # the AF alone deactivates the session. No default.
+#  mbsUserPlaneInactivityTimer: 300
+#  # A UE that joins a multicast MBS session before its start time (TS 23.247 clause 7.2.1.3): the SMF accepts the join and tells the UE
+#  # the start time (the default), or rejects it. With rejectEarlierThan (seconds), a join that comes more than that before the start time
+#  # is rejected with the cause "multicast MBS session has not started or will not start soon" (0: every join before the start time),
+#  # with the MBS service area of the session if it has one; backOffTimer (seconds, optional) is the MBS back-off timer value that the UE
+#  # waits before it joins the session again (a multiple of 2 seconds up to 62, of 30 seconds up to 930, and so on; T3587 of TS 24.501).
+#  mbsJoinBeforeStart:
+#    rejectEarlierThan: 3600
+#    backOffTimer: 300
+#  # The Maximum Packet Loss Rate of a GBR QoS flow of an MBS session (TS 23.501 clause 5.7.2.8, optional; TS 38.413 clause 9.3.1.10),
+#  # by 5QI, in tenth of percent (0 to 1000). A GBR flow whose 5QI is not listed has none, and with none listed (the default) no flow has
+#  # one. It goes in the GBR QoS Information of the NG-RAN, in the QoS information that the MB-SMF reports and in the QoS flow that the
+#  # PDU session gets for the flow. TS 23.501 allows it for GBR flows of voice media only (5QI 1 is the one of conversational voice).
+#  mbsMaxPacketLossRate:
+#    1: 10
+#  # Deactivation of a multicast MBS session (TS 29.244 clause 5.34.2.4): true has the MB-SMF ask the MB-UPF to delete the DL N3mb and N19mb
+#  # F-TEIDs that it stores (the DETEID flag of the PFCPSMReq-Flags) and provision them again at the activation; false (the default) has
+#  # the MB-UPF keep them.
+#  mbsDeleteFteidsOnDeactivation: true
+#  # 5GC Individual MBS traffic delivery (TS 29.244 clause 5.34.3.2): when a multicast MBS session is deactivated, true keeps the UPF
+#  # receiving its data over N19mb (the DL PDRs of the PDU sessions drop it until the session is activated again); false (the
+#  # default) removes the DL PDRs, and the UPF stops receiving the data when no PDU session is left.
+#  mbsIndividualKeepOnDeactivation: true
 #  # MBS charging (TS 29.244 clause 5.34.2.5, "MBS charging is optional"): with enabled, the MB-SMF provisions a URR for
 #  # the volume of MBS data of each MBS session in an MB-UPF that sets the MBSCH feature (volume measurement only, no
 #  # quota). Off when absent. volumeThreshold (octets of MBS data) and period (seconds) are the reporting triggers
@@ -60,6 +87,12 @@ smf:
 #    # mbUpfId (optional): the NF instance ID (a UUID) of the MB-UPF, which the charging data names it by (mBUPFID of the used
 #    # units, TS 32.291 clause 6.1.6.2.14.3). A PFCP peer has none, so without it the MB-UPF is not named.
 #    mbUpfId: 7c1e2f30-4a5b-4c6d-9e7f-8091a2b3c4d5
+#    # upfIds (optional): the NF instance IDs (UUIDs) of the UPFs by their PFCP address. The charging data of a multicast MBS
+#    # session lists, as the uPFIDs of its service area (TS 32.291 clause 6.1.6.2.14.7), the UPFs that have established an N19mb
+#    # tunnel with the MB-UPF (TS 32.279 clause 5.1.3), by these IDs; a UPF that is not listed here is not named.
+#    upfIds:
+#      - address: 127.0.0.8
+#        id: 2d4a6f80-1b3c-4e5f-8a9b-0c1d2e3f4a5b
 #    # Converged charging of the MBS sessions at a CHF (TS 32.279 clause 5.2.1.1, the service Nchf_ConvergedCharging of
 #    # TS 32.291): off when `chf` is absent, and needs `enabled: true`. All four keys are required, no clause names a value.
 #    # selection: how the CHF is selected (TS 32.279 clause 5.1.5), nrf (discovery at the NRF), local (the apiRoot in uri) or

@@ -343,6 +343,47 @@ int amf_sess_sbi_discover_and_send(
     return OGS_OK;
 }
 
+/*
+ * The MB-SMF of the session is looked for by the MBS Session ID of the entry and, when the NG-RAN node sent one, by its Area
+ * Session ID, so that the NRF answers with the MB-SMF that serves them and not with any MB-SMF.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.2.
+ */
+ogs_sbi_discovery_option_t *amf_mbs_multicast_gnb_context_discovery_option(
+        const amf_mbs_multicast_gnb_context_t *mc_ctx)
+{
+    ogs_sbi_discovery_option_t *discovery_option = NULL;
+    OpenAPI_mbs_session_id_t *mbs_session_id = NULL;
+    OpenAPI_tmgi_t *tmgi = NULL;
+    bool ok;
+
+    ogs_assert(mc_ctx);
+
+    tmgi = ogs_sbi_build_tmgi((ogs_tmgi_t *)&mc_ctx->tmgi);
+    if (!tmgi)
+        return NULL;
+    mbs_session_id = OpenAPI_mbs_session_id_create(tmgi, NULL, mc_ctx->nid ? ogs_strdup(mc_ctx->nid) : NULL);
+    if (!mbs_session_id) {
+        OpenAPI_tmgi_free(tmgi);
+        return NULL;
+    }
+
+    discovery_option = ogs_sbi_discovery_option_new();
+    ogs_assert(discovery_option);
+    /* what ogs_sbi_xact_add() sets when it makes the option itself */
+    OGS_SBI_FEATURES_SET(discovery_option->requester_features, OGS_SBI_NNRF_DISC_SERVICE_MAP);
+
+    ok = ogs_sbi_discovery_option_set_mbs_session_id(discovery_option, mbs_session_id);
+    OpenAPI_mbs_session_id_free(mbs_session_id);
+    if (!ok) {
+        ogs_sbi_discovery_option_free(discovery_option);
+        return NULL;
+    }
+    if (mc_ctx->has_area_session_id)
+        ogs_sbi_discovery_option_set_area_session_id(discovery_option, mc_ctx->area_session_id);
+
+    return discovery_option;
+}
+
 int amf_mbs_multicast_gnb_context_sbi_discover_and_send(
         OpenAPI_service_name_e service_name,
         ogs_sbi_discovery_option_t *discovery_option,
@@ -747,6 +788,9 @@ void amf_sbi_send_deactivate_session(
 
     ogs_assert(sess);
 
+    /* the user plane resources of the PDU session over 3GPP access are released with the deactivation */
+    sess->ma.up_3gpp = false;
+
     memset(&param, 0, sizeof(param));
     param.upCnxState = OpenAPI_up_cnx_state_DEACTIVATED;
     param.ngApCause.group = group;
@@ -758,6 +802,46 @@ void amf_sbi_send_deactivate_session(
             OpenAPI_service_name_nsmf_pdusession, NULL,
             amf_nsmf_pdusession_build_update_sm_context,
             ran_ue, sess, state, &param);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+}
+
+void amf_sbi_send_ma_release_3gpp(ran_ue_t *ran_ue, amf_sess_t *sess)
+{
+    amf_nsmf_pdusession_sm_context_param_t param;
+    int r;
+
+    ogs_assert(sess);
+
+    memset(&param, 0, sizeof(param));
+    param.ma_release_ind = OpenAPI_ma_release_indication_REL_MAPDU_OVER_3GPP;
+    param.ue_location = true;
+    param.ue_timezone = true;
+
+    r = amf_sess_sbi_discover_and_send(
+            OpenAPI_service_name_nsmf_pdusession, NULL,
+            amf_nsmf_pdusession_build_update_sm_context,
+            ran_ue, sess, AMF_UPDATE_SM_CONTEXT_MA_RELEASED, &param);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+}
+
+void amf_sbi_send_ma_release_non_3gpp(ran_ue_t *ran_ue, amf_sess_t *sess)
+{
+    amf_nsmf_pdusession_sm_context_param_t param;
+    int r;
+
+    ogs_assert(sess);
+
+    memset(&param, 0, sizeof(param));
+    param.ma_release_ind = OpenAPI_ma_release_indication_REL_MAPDU_OVER_N3GPP;
+    param.ue_location = true;
+    param.ue_timezone = true;
+
+    r = amf_sess_sbi_discover_and_send(
+            OpenAPI_service_name_nsmf_pdusession, NULL,
+            amf_nsmf_pdusession_build_update_sm_context,
+            ran_ue, sess, AMF_UPDATE_SM_CONTEXT_MA_RELEASED, &param);
     ogs_expect(r == OGS_OK);
     ogs_assert(r != OGS_ERROR);
 }

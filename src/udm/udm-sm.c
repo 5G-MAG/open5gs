@@ -311,6 +311,29 @@ void udm_state_operational(ogs_fsm_t *s, udm_event_t *e)
             END
             break;
 
+        case OpenAPI_service_name_nudm_pp:
+            SWITCH(message.h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP)
+                udm_nudm_pp_handle_mbs_group(stream, request, &message);
+                break;
+
+            DEFAULT
+                /* .../nudm-pp/v1/{ueId}/pp-data: the first component is the ueId */
+                if (message.h.resource.component[1] &&
+                        !strcmp(message.h.resource.component[1], OGS_SBI_RESOURCE_NAME_PP_DATA)) {
+                    udm_nudm_pp_handle_pp_data(stream, request, &message);
+                    break;
+                }
+                ogs_error("Invalid resource name [%s]",
+                        message.h.resource.component[0]);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &message,
+                        "Unknown resource name",
+                        message.h.resource.component[0], NULL));
+            END
+            break;
+
         default:
             ogs_error("Invalid API name [%s]", message.h.service.name);
             ogs_assert(true ==
@@ -487,6 +510,19 @@ void udm_state_operational(ogs_fsm_t *s, udm_event_t *e)
         case OpenAPI_service_name_nudr_dr:
             SWITCH(message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_SUBSCRIPTION_DATA)
+                /*
+                 * the group-data resources (5G MBS Groups) are not the data of a UE; the pp-data of a UE is updated by
+                 * the UDM for the Nudm_PP request of its NF service consumer (src/udm/mbs-group-handler.c)
+                 */
+                if ((message.h.resource.component[1] &&
+                        !strcmp(message.h.resource.component[1], "group-data")) ||
+                    (message.h.resource.component[2] &&
+                        !strcmp(message.h.resource.component[2], OGS_SBI_RESOURCE_NAME_PP_DATA))) {
+                    udm_nudr_dr_handle_mbs_group_response(
+                            OGS_POINTER_TO_UINT(e->h.sbi.data), response);
+                    break;
+                }
+
                 SWITCH(message.h.resource.component[3])
                 CASE(OGS_SBI_RESOURCE_NAME_SMF_REGISTRATIONS)
                     sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);

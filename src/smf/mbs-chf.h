@@ -82,6 +82,14 @@ bool smf_mbs_chf_configure(const char *selection, const char *uri, const char *r
  * NfInstanceId (a UUID). */
 bool smf_mbs_chf_set_mb_upf_id(const char *id);
 
+/* The NF instance IDs of the UPFs that receive a multicast MBS session by 5GC individual MBS traffic delivery (smf.mbsCharging.upfIds),
+ * by the PFCP address of the UPF: the charging data lists the UPFs that have established tunnels with the MB-UPF by them (the
+ * uPFIDs of its service area, TS 32.279 clause 5.1.3), and no clause says how the MB-SMF learns the ID, which a PFCP peer has
+ * none of. An address that is not one, and an ID that is no NfInstanceId (a UUID), are refused (false, nothing added);
+ * smf_mbs_chf_clear_upf_ids() forgets the list. */
+bool smf_mbs_chf_add_upf_id(const char *address, const char *id);
+void smf_mbs_chf_clear_upf_ids(void);
+
 /* Whether the MB-SMF is to do converged charging; the rating group of the used units */
 bool smf_mbs_chf_enabled(uint32_t *rating_group);
 

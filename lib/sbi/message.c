@@ -27,6 +27,7 @@ static OGS_POOL(request_pool, ogs_sbi_request_t);
 static OGS_POOL(response_pool, ogs_sbi_response_t);
 
 static char *build_json(ogs_sbi_message_t *message);
+static void mbs_gbr_flow_info_uplink(cJSON *node, bool add);
 static int parse_json(ogs_sbi_message_t *message,
         char *content_type, char *json);
 
@@ -130,6 +131,8 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_smf_registration_free(message->SmfRegistration);
     if (message->ProvisionedDataSets)
         OpenAPI_provisioned_data_sets_free(message->ProvisionedDataSets);
+    if (message->SubscriptionDataSets)
+        OpenAPI_subscription_data_sets_free(message->SubscriptionDataSets);
     if (message->Nssai)
         OpenAPI_nssai_free(message->Nssai);
     if (message->AccessAndMobilitySubscriptionData)
@@ -301,6 +304,14 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_mbs_session_subscription_free(message->MbsSessionSubscription);
     if (message->StatusNotifyReqData)
         OpenAPI_status_notify_req_data_free(message->StatusNotifyReqData);
+    if (message->ContextStatusSubscribeReqData)
+        OpenAPI_context_status_subscribe_req_data_free(message->ContextStatusSubscribeReqData);
+    if (message->ContextStatusSubscribeRspData)
+        OpenAPI_context_status_subscribe_rsp_data_free(message->ContextStatusSubscribeRspData);
+    if (message->ContextStatusSubscription)
+        OpenAPI_context_status_subscription_free(message->ContextStatusSubscription);
+    if (message->ContextStatusNotifyReqData)
+        OpenAPI_context_status_notify_req_data_free(message->ContextStatusNotifyReqData);
     if (message->ContextCreateReqData)
         OpenAPI_context_create_req_data_free(message->ContextCreateReqData);
         // ContextCreateRspData is parsed on every 201-Created Namf_MBSBroadcast ContextCreate response and needs
@@ -1806,6 +1817,37 @@ int ogs_sbi_parse_request(
                 }
                 discovery_option_presence = true;
             }
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_REQUIRED_PFCP_FEATURES)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v && !discovery_option->required_pfcp_features) {
+                ogs_sbi_discovery_option_set_required_pfcp_features(
+                        discovery_option, v);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_MBSMF_SERVING_AREA)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v && !discovery_option->mbsmf_serving_area) {
+                ogs_sbi_discovery_option_set_mbsmf_serving_area(
+                        discovery_option, v);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_MBS_SESSION_ID_LIST)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v && !discovery_option->mbs_session_id_list &&
+                    ogs_sbi_discovery_option_set_mbs_session_id_list(
+                        discovery_option, v))
+                discovery_option_presence = true;
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_AREA_SESSION_ID)) {
+            char *v = ogs_hash_this_val(hi);
+
+            if (v && v[0] != '\0' &&
+                    ogs_sbi_discovery_option_parse_area_session_id(
+                        discovery_option, v) == OGS_OK)
+                discovery_option_presence = true;
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PREFERRED_NF_INSTANCES)) {
             char *v = ogs_hash_this_val(hi);
             if (v && *v && !discovery_option->preferred_nf_instances) {
@@ -2518,6 +2560,32 @@ void ogs_sbi_http_hash_free(ogs_hash_t *hash)
     ogs_hash_destroy(hash);
 }
 
+/* Why: the GbrQosFlowInformation of an MBS QoS flow has the downlink rates only, the generated model has the uplink ones as well and
+ * mandatory, so the uplink members are taken out of what is sent and put back, as 0 bps, in what is received.
+ * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.2.22. */
+static void mbs_gbr_flow_info_uplink(cJSON *node, bool add)
+{
+    static const char *const members[] = { "maxFbrUl", "guaFbrUl" };
+    cJSON *child = NULL, *gbr = NULL;
+    int i;
+
+    if (!node)
+        return;
+    gbr = cJSON_IsObject(node) ? cJSON_GetObjectItemCaseSensitive(node, "gbrQosFlowInfo") : NULL;
+    if (cJSON_IsObject(gbr)) {
+        for (i = 0; i < 2; i++) {
+            cJSON *member = cJSON_GetObjectItemCaseSensitive(gbr, members[i]);
+
+            if (add && !member)
+                cJSON_AddStringToObject(gbr, members[i], "0 bps");
+            else if (!add && cJSON_IsString(member) && !strcmp(member->valuestring, "0 bps"))
+                cJSON_DeleteItemFromObjectCaseSensitive(gbr, members[i]);
+        }
+    }
+    for (child = node->child; child; child = child->next)
+        mbs_gbr_flow_info_uplink(child, add);
+}
+
 static char *build_json(ogs_sbi_message_t *message)
 {
     char *content = NULL;
@@ -2609,6 +2677,10 @@ static char *build_json(ogs_sbi_message_t *message)
     } else if (message->ProvisionedDataSets) {
         item = OpenAPI_provisioned_data_sets_convertToJSON(
                 message->ProvisionedDataSets);
+        ogs_assert(item);
+    } else if (message->SubscriptionDataSets) {
+        item = OpenAPI_subscription_data_sets_convertToJSON(
+                message->SubscriptionDataSets);
         ogs_assert(item);
     } else if (message->Nssai) {
         item = OpenAPI_nssai_convertToJSON(message->Nssai);
@@ -2906,6 +2978,23 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_status_notify_req_data_convertToJSON(
                 message->StatusNotifyReqData);
         ogs_assert(item);
+    } else if (message->ContextStatusSubscribeReqData) {
+        item = OpenAPI_context_status_subscribe_req_data_convertToJSON(
+                message->ContextStatusSubscribeReqData);
+        ogs_assert(item);
+    } else if (message->ContextStatusSubscribeRspData) {
+        item = OpenAPI_context_status_subscribe_rsp_data_convertToJSON(
+                message->ContextStatusSubscribeRspData);
+        ogs_assert(item);
+    } else if (message->ContextStatusSubscription) {
+        item = OpenAPI_context_status_subscription_convertToJSON(
+                message->ContextStatusSubscription);
+        ogs_assert(item);
+    } else if (message->ContextStatusNotifyReqData) {
+        item = OpenAPI_context_status_notify_req_data_convertToJSON(
+                message->ContextStatusNotifyReqData);
+        ogs_assert(item);
+        mbs_gbr_flow_info_uplink(item, false);
     } else if (message->ContextCreateReqData) {
         item = OpenAPI_context_create_req_data_convertToJSON(
                 message->ContextCreateReqData);
@@ -3616,6 +3705,10 @@ static int parse_json(ogs_sbi_message_t *message,
                         ogs_error("Unknown resource name [%s]",
                                 message->h.resource.component[3]);
                     END
+                    break;
+
+                CASE(OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP)
+                    /* the 5G MBS Group data (TS 29.505 clause 5.2.55): the UDR reads the body as it came */
                     break;
 
                 DEFAULT
@@ -4678,6 +4771,21 @@ static int parse_json(ogs_sbi_message_t *message,
 
         case OGS_SBI_SERVICE_NAME_ID_NSMF_CALLBACK:
             SWITCH(message->h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_CONTEXT_STATUS_NOTIFY)
+                /* The ContextStatusNotify request that the MB-SMF sends to the notification URI of the SMF (the consumer of the
+                 * context of a multicast MBS session); its response, "204 No Content", has no body to parse.
+                 * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.11.1. */
+                if (message->res_status == 0) {
+                    mbs_gbr_flow_info_uplink(item, true);
+                    message->ContextStatusNotifyReqData =
+                        OpenAPI_context_status_notify_req_data_parseFromJSON(item);
+                    if (!message->ContextStatusNotifyReqData) {
+                        rv = OGS_ERROR;
+                        ogs_error("JSON parse error");
+                    }
+                }
+                break;
+
             CASE(OGS_SBI_RESOURCE_NAME_N1_N2_FAILURE_NOTIFY)
                 if (message->res_status < 300) {
                     message->N1N2MsgTxfrFailureNotification =
@@ -4791,6 +4899,48 @@ static int parse_json(ogs_sbi_message_t *message,
                 /* POST /mbs-sessions/contexts/update (ContextUpdate) is a distinct sub-resource of /mbs-sessions, not the
                  * bare collection Create uses: component[1] tells them apart before the method-level switch below. Its
                  * models carry their own names (see the Nmbsmf_MBSSession YAML), not those of Namf_MBSBroadcast. */
+                if (message->h.resource.component[1] &&
+                        !strcmp(message->h.resource.component[1],
+                            OGS_SBI_RESOURCE_NAME_CONTEXTS) &&
+                        message->h.resource.component[2] &&
+                        !strcmp(message->h.resource.component[2],
+                            OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS)) {
+                    /* The subscriptions to the events of a multicast MBS session context (TS 29.532 V19.3.0 cl.
+                     * 6.2.3.6 and 6.2.3.7): POST /mbs-sessions/contexts/subscriptions (ContextStatusSubscribeReqData,
+                     * the 201 answer ContextStatusSubscribeRspData) and PATCH
+                     * /mbs-sessions/contexts/subscriptions/{subscriptionId} (the patch is parsed above, the 200 answer
+                     * is the ContextStatusSubscription). */
+                    if (!strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {
+                        if (message->res_status == 0) {
+                            message->ContextStatusSubscribeReqData =
+                                OpenAPI_context_status_subscribe_req_data_parseFromJSON(item);
+                            if (!message->ContextStatusSubscribeReqData) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        } else if (message->res_status ==
+                                OGS_SBI_HTTP_STATUS_CREATED) {
+                            message->ContextStatusSubscribeRspData =
+                                OpenAPI_context_status_subscribe_rsp_data_parseFromJSON(item);
+                            if (!message->ContextStatusSubscribeRspData) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        }
+                    } else if (!strcmp(message->h.method,
+                                OGS_SBI_HTTP_METHOD_PATCH)) {
+                        if (message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+                            message->ContextStatusSubscription =
+                                OpenAPI_context_status_subscription_parseFromJSON(item);
+                            if (!message->ContextStatusSubscription) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        }
+                    }
+                    break;
+                }
+
                 if (message->h.resource.component[1] &&
                         !strcmp(message->h.resource.component[1],
                             OGS_SBI_RESOURCE_NAME_CONTEXTS)) {
@@ -5255,6 +5405,23 @@ static int parse_json(ogs_sbi_message_t *message,
                 break;
 
             DEFAULT
+                rv = OGS_ERROR;
+                ogs_error("Unknown resource name [%s]",
+                        message->h.resource.component[0]);
+            END
+            break;
+
+        case OpenAPI_service_name_nudm_pp:
+            SWITCH(message->h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP)
+                /* the 5G MBS Group of Nudm_ParameterProvision (TS 29.503 clause 6.5.3.5): the UDM reads the body as it came */
+                break;
+
+            DEFAULT
+                /* .../nudm-pp/v1/{ueId}/pp-data (TS 29.503 clause 6.5.3.2): the UDM reads the body as it came */
+                if (message->h.resource.component[1] &&
+                        !strcmp(message->h.resource.component[1], OGS_SBI_RESOURCE_NAME_PP_DATA))
+                    break;
                 rv = OGS_ERROR;
                 ogs_error("Unknown resource name [%s]",
                         message->h.resource.component[0]);

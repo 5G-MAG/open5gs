@@ -19,6 +19,13 @@
 
 #include "mbs-join.h"
 
+/*
+ * The charging of the PDU session (src/smf/pdu-chf.c) is of the broadcast branch. These are weak references, so that this branch is
+ * complete without it and the two branches meet when they are merged: the charging is told the join and the leave of the PDU session.
+ */
+extern void smf_pdu_chf_joined(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess) __attribute__((weak));
+extern void smf_pdu_chf_left(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess) __attribute__((weak));
+
 static smf_mbs_join_t *smf_mbs_join_find(
         smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id)
 {
@@ -55,7 +62,26 @@ bool smf_mbs_sess_add_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id)
 
     ogs_list_add(&mbs_sess->joined_sess_list, &join->lnode);
 
+    /*
+     * Why: the join of a multicast MBS session is a chargeable event of the PDU session, and the charging has to know the join before the
+     * delivery method of it is told (it ignores the method of a join that it does not know); a join starts as shared.
+     * Basis: 3GPP TS 32.255 V19.7.0, clause 5.1.3.
+     */
+    if (smf_pdu_chf_joined) {
+        smf_sess_t *sess = smf_sess_find_by_id(sess_id);
+
+        if (sess)
+            smf_pdu_chf_joined(sess, mbs_sess);
+    }
+
     return true;
+}
+
+static smf_mbs_join_leave_f leave_callback;
+
+void smf_mbs_join_set_leave_callback(smf_mbs_join_leave_f callback)
+{
+    leave_callback = callback;
 }
 
 bool smf_mbs_sess_remove_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id)
@@ -77,10 +103,33 @@ bool smf_mbs_sess_remove_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_
         return false;
     }
 
+    /* The UE leaves, so the DL PDRs that receive the MBS session data come out of the PFCP session of its PDU session.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+    if (leave_callback)
+        leave_callback(mbs_sess, join);
+
     ogs_list_remove(&mbs_sess->joined_sess_list, &join->lnode);
     ogs_free(join);
 
+    /*
+     * Why: the leave of a multicast MBS session is a chargeable event of the PDU session.
+     * Basis: 3GPP TS 32.255 V19.7.0, clause 5.1.3.
+     */
+    if (smf_pdu_chf_left) {
+        smf_sess_t *sess = smf_sess_find_by_id(sess_id);
+
+        if (sess)
+            smf_pdu_chf_left(sess, mbs_sess);
+    }
+
     return true;
+}
+
+smf_mbs_join_t *smf_mbs_sess_find_join(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id)
+{
+    ogs_assert(mbs_sess);
+
+    return smf_mbs_join_find(mbs_sess, sess_id);
 }
 
 unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess)

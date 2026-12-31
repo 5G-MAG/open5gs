@@ -23,6 +23,8 @@ libudm_sources = files('''
     nudm-handler.c
     nudm-pp.c
 
+    mbs-group.c
+    mbs-group-handler.c
     nudr-build.c
     identity.c
     nudr-handler.c
@@ -33,6 +35,9 @@ libudm_sources = files('''
     udm-sm.c
 
     init.c
+
+    subscription-data-sets.c
+    pp-data.c
 '''.split())
 
 libudm = static_library('udm',

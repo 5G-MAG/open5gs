@@ -26,6 +26,9 @@
 #include "gsm-handler.h"
 #include "nudm-handler.h"
 #include "nsmf-handler.h"
+#include "mbs-indiv.h"
+#include "mbs-qosflow.h"
+#include "mbs-mobility.h"
 #include "mbs-aoi.h"
 
 bool smf_nsmf_handle_create_sm_context(
@@ -694,6 +697,17 @@ bool smf_nsmf_handle_update_sm_context(
         SmContextUpdateData->_5g_mm_cause_value;
     sess->nsmf_param.cause = SmContextUpdateData->cause;
 
+    /*
+     * The AMF has the user plane resources of the PDU session over 3GPP access released locally (a registration or a notification response
+     * of the UE shows that they are not there): the PDU session is no longer reached over 3GPP access, so the UE is removed from the
+     * multicast MBS sessions it joined with it, and the QoS flows dedicated for multicast go.
+     * Basis: 3GPP TS 24.501 V19.9.0, clauses 5.5.1.3.4 and 5.6.3.3.
+     */
+    if (SmContextUpdateData->ma_release_ind == OpenAPI_ma_release_indication_REL_MAPDU_OVER_3GPP) {
+        smf_sess_leave_mbs_sessions(sess);
+        smf_mbs_assoc_flows_remove_all(sess);
+    }
+
     if (SmContextUpdateData->s_nssai) {
         update_s_nssai(sess, SmContextUpdateData->s_nssai);
 
@@ -1040,6 +1054,8 @@ bool smf_nsmf_handle_update_sm_context(
                 smf_pdu_set_marking_update(sess);
             }
 
+            smf_mbs_mobility_handover_completed(sess);
+
             ogs_list_for_each(&sess->bearer_list, qos_flow) {
                 ogs_pfcp_far_t *dl_far = qos_flow->dl_far;
                 ogs_assert(dl_far);
@@ -1093,6 +1109,7 @@ bool smf_nsmf_handle_update_sm_context(
 
             sess->handover.prepared = false;
             sess->handover.pdu_set_known = false;
+            sess->handover.mbs_known = false;
 
             ogs_list_for_each(&sess->bearer_list, qos_flow) {
                 ogs_pfcp_far_t *dl_far = qos_flow->dl_far;
@@ -1187,6 +1204,13 @@ bool smf_nsmf_handle_update_sm_context(
         sess->amf_nf_id = ogs_strdup(SmContextUpdateData->serving_nf_id);
         ogs_assert(sess->amf_nf_id);
 
+        memset(&sendmsg, 0, sizeof(sendmsg));
+        response = ogs_sbi_build_response(
+            &sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+    } else if (SmContextUpdateData->ma_release_ind) {
+        /* the release of one access of an MA PDU session has nothing more for this SMF, which has no MA PDU session: the AMF is answered */
         memset(&sendmsg, 0, sizeof(sendmsg));
         response = ogs_sbi_build_response(
             &sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);

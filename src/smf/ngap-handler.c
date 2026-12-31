@@ -18,9 +18,13 @@
  */
 
 #include "ngap-handler.h"
+#include "mbs-qosflow.h"
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "ngap-path.h"
+#include "mbs-indiv.h"
+#include "mbs-mobility.h"
+#include "mbs-removal.h"
 
 /*
  * TS 38.413 V19.1.0 clause 9.3.1.267: the NG-RAN node tells per QoS flow whether the ECN marking or congestion information reporting
@@ -221,6 +225,26 @@ static void handle_pdu_set_indicator_handover(smf_sess_t *sess, struct NGAP_Prot
     }
 }
 
+/*
+ * The QoS flows that the NG-RAN node rejected (it failed to set them up or to add them): the SMF releases those that are dedicated for
+ * multicast, and tells the UE once the answer is handled (smf_mbs_removal_release_flows()). The DL PDRs of the MBS session's data that went
+ * over such a flow are given the default QoS flow by the next sync of the PDU session with the MBS session (smf_mbs_indiv_ngran_support()).
+ * Basis: 3GPP TS 23.502 V19.10.0, clauses 4.3.2.2.1 and 4.3.3.2.
+ */
+static bool release_rejected_assoc_flows(smf_sess_t *sess, NGAP_QosFlowListWithCause_t *list)
+{
+    bool released = false;
+    int i;
+
+    for (i = 0; list && i < OGS_ASN_LIST_COUNT(list); i++) {
+        NGAP_QosFlowWithCauseItem_t *item = OGS_ASN_LIST_GET(list, i);
+
+        if (item && smf_mbs_assoc_flow_rejected(sess, item->qosFlowIdentifier))
+            released = true;
+    }
+    return released;
+}
+
 int ngap_handle_pdu_session_resource_setup_response_transfer(
         smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_pkbuf_t *pkbuf)
 {
@@ -234,6 +258,7 @@ int ngap_handle_pdu_session_resource_setup_response_transfer(
 
     bool far_update = false;
     int num_of_qos_flow_modified = 0;
+    bool assoc_released = false;
 
     NGAP_PDUSessionResourceSetupResponseTransfer_t message;
 
@@ -269,6 +294,9 @@ int ngap_handle_pdu_session_resource_setup_response_transfer(
 
     handle_l4s_status_ext(sess, message.iE_Extensions, true);
     handle_pdu_set_indicator_ext(sess, message.iE_Extensions, true);
+    assoc_released = release_rejected_assoc_flows(sess, message.qosFlowFailedToSetupList);
+    smf_mbs_indiv_ngran_support_level(sess, smf_mbs_ngran_support_level_in_extensions(
+                message.iE_Extensions, SMF_MBS_SUPPORT_SETUP_RESPONSE));
 
     rv = OGS_ERROR;
 
@@ -519,6 +547,8 @@ int ngap_handle_pdu_session_resource_setup_response_transfer(
 
     rv = OGS_OK;
 cleanup:
+    if (assoc_released && rv == OGS_OK)
+        smf_mbs_removal_release_flows(sess);
     ogs_asn_free(
             &asn_DEF_NGAP_PDUSessionResourceSetupResponseTransfer, &message);
     return rv;
@@ -765,7 +795,8 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
 {
     smf_ue_t *smf_ue = NULL;
     smf_bearer_t *qos_flow = NULL;
-    int rv, i;
+    int rv, i, num_of_assoc = 0;
+    bool assoc_released = false;
 
     ogs_pfcp_far_t *dl_far = NULL;
 
@@ -796,6 +827,9 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
 
     handle_l4s_status_ext(sess, message.iE_Extensions, false);
     handle_pdu_set_indicator_ext(sess, message.iE_Extensions, false);
+    assoc_released = release_rejected_assoc_flows(sess, message.qosFlowFailedToAddOrModifyList);
+    smf_mbs_indiv_ngran_support_level(sess, smf_mbs_ngran_support_level_in_extensions(
+                message.iE_Extensions, SMF_MBS_SUPPORT_MODIFY_RESPONSE));
 
     rv = OGS_ERROR;
 
@@ -859,6 +893,11 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
             if (qosFlowAddOrModifyResponseItem) {
                 qos_flow = smf_qos_flow_find_by_qfi(sess,
                         qosFlowAddOrModifyResponseItem->qosFlowIdentifier);
+                /* a QoS flow dedicated for multicast has no QoS flow of the PDU session to report: it is the NG-RAN node's answer to the join */
+                if (!qos_flow && smf_mbs_assoc_flow_find_by_qfi(sess, qosFlowAddOrModifyResponseItem->qosFlowIdentifier)) {
+                    num_of_assoc++;
+                    continue;
+                }
                 if (qos_flow) {
                     qos_flow->alt_current = current_set_index(
                             (NGAP_ProtocolExtensionContainer_14713P340_t *)qosFlowAddOrModifyResponseItem->iE_Extensions);
@@ -885,8 +924,9 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
          * Late response: the QoS flows were released after the request
          * was sent, nothing is left to activate. Not an error of the session.
          */
-        ogs_warn("[%s:%d] The QoS flows of the response no longer exist",
-                smf_ue->supi, sess->psi);
+        if (!num_of_assoc)
+            ogs_warn("[%s:%d] The QoS flows of the response no longer exist",
+                    smf_ue->supi, sess->psi);
         ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
         rv = OGS_OK;
         goto cleanup;
@@ -914,6 +954,8 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
     rv = OGS_OK;
 
 cleanup:
+    if (assoc_released && rv == OGS_OK)
+        smf_mbs_removal_release_flows(sess);
     ogs_asn_free(
             &asn_DEF_NGAP_PDUSessionResourceModifyResponseTransfer, &message);
     return rv;
@@ -961,6 +1003,8 @@ int ngap_handle_path_switch_request_transfer(
     }
 
     handle_pdu_set_indicator_handover(sess, message.iE_Extensions, true);
+    smf_mbs_mobility_path_switch_support(sess, smf_mbs_ngran_support_level_in_extensions(
+                message.iE_Extensions, SMF_MBS_SUPPORT_PATH_SWITCH_REQUEST));
 
     rv = OGS_ERROR;
 
@@ -1134,6 +1178,7 @@ int ngap_handle_path_switch_request_transfer(
 
             smf_sbi_send_sm_context_updated_data_n2smbuf(sess, stream,
                 OpenAPI_n2_sm_info_type_PATH_SWITCH_REQ_ACK, n2smbuf);
+            smf_mbs_mobility_path_switch_acknowledged(sess);
         }
     }
 
@@ -1232,6 +1277,8 @@ int ngap_handle_handover_request_ack(
     }
 
     handle_pdu_set_indicator_handover(sess, message.iE_Extensions, false);
+    /* the target NG-RAN node's support applies when the handover completes (nsmf-handler.c) */
+    smf_mbs_mobility_handover_target(sess, message.iE_Extensions);
 
     rv = OGS_ERROR;
 

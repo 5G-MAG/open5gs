@@ -99,17 +99,12 @@ int ngap_send_ng_reset_ack(
         NGAP_UE_associatedLogicalNG_connectionList_t *partOfNG_Interface);
 
 int ngap_send_distribution_setup_failure(
-        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, const char *nid, NGAP_Cause_PR group, long cause);
 int ngap_send_distribution_setup_response(
-        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         ogs_pkbuf_t *transfer_pkbuf);
 int ngap_send_distribution_release_response(
-        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id);
-
-/* MULTICAST GROUP PAGING to every gNB whose declared TAs intersect the paging area (TS 23.247
- * cl.7.2.5.2 step 5). Returns OGS_NOTFOUND when no gNB is in it. */
-int ngap_send_multicast_group_paging(
-        ogs_tmgi_t *tmgi, ogs_5gs_tai_t *tai_list, int num_of_tai);
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id);
 
 #ifdef __cplusplus
 }

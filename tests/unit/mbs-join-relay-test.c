@@ -72,6 +72,10 @@ bool smf_mbs_service_area_is_empty(const ogs_mbs_service_area_t *area)
 {
     return true;
 }
+bool smf_mbs_service_area_concerns_tais(const ogs_mbs_service_area_t *area, const ogs_5gs_tai_t *tais, int num)
+{
+    return false;
+}
 bool smf_mbs_sess_has_tmgi(smf_mbs_sess_t *mbs_sess, ogs_tmgi_t *tmgi)
 {
     return false;

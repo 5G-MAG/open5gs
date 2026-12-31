@@ -4222,7 +4222,7 @@ static ogs_tmgi_t multicast_tmgi(const char *service_id)
 /* The node \p gnb has established the shared delivery of the multicast session (what the AMF stores locally of it) */
 static void shared_delivery(const ogs_tmgi_t *tmgi, bool has_area, uint16_t area, amf_gnb_t *gnb)
 {
-    amf_mbs_multicast_gnb_context_t *ctx = amf_mbs_multicast_gnb_context_create(tmgi, has_area, area, gnb);
+    amf_mbs_multicast_gnb_context_t *ctx = amf_mbs_multicast_gnb_context_create(tmgi, NULL, has_area, area, gnb);
 
     ogs_assert(ctx);
     ctx->established = true;
@@ -4408,8 +4408,8 @@ static void test_0cd6839c5f3e_63a40dc21f65_65d78adba80f_abcc1abe035d_307fae749dd
     CHECK(num_notified == 0);
 
     reset();
-    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, a);
-    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, b);
+    amf_mbs_multicast_gnb_context_release(&tmgi, NULL, false, 0, a);
+    amf_mbs_multicast_gnb_context_release(&tmgi, NULL, false, 0, b);
 }
 
 /*
@@ -4475,9 +4475,9 @@ static void test_2c70c6f962a7_3862f694a30e_436b54cfc8ee_3586c61664dd_01ac4ea740b
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
 
     reset();
-    amf_mbs_multicast_gnb_context_release(&tmgi, true, 5, a);
-    amf_mbs_multicast_gnb_context_release(&tmgi, true, 6, b);
-    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, c);
+    amf_mbs_multicast_gnb_context_release(&tmgi, NULL, true, 5, a);
+    amf_mbs_multicast_gnb_context_release(&tmgi, NULL, true, 6, b);
+    amf_mbs_multicast_gnb_context_release(&tmgi, NULL, false, 0, c);
 }
 
 /*
@@ -4548,7 +4548,7 @@ static void test_307fae749dd4_524c13a45e24_65d78adba80f_abcc1abe035d_0cd6839c5f3
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
 
     reset();
-    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, a);
+    amf_mbs_multicast_gnb_context_release(&tmgi, NULL, false, 0, a);
 }
 
 /*
@@ -4647,7 +4647,7 @@ static void test_f3a838c0cc0c_bf5893da4238_1fcf7575d802_fe94fbfb96b2_544b7390d61
     CHECK(num_notified == 1);
 
     reset();
-    amf_mbs_multicast_gnb_context_release(&tmgi, true, 5, b);
+    amf_mbs_multicast_gnb_context_release(&tmgi, NULL, true, 5, b);
 }
 
 /* A UE that the AMF has registered, in the TAC \p tac, CM-CONNECTED, or CM-IDLE if \p idle (its NG connection released) */
@@ -4834,7 +4834,7 @@ static void test_ad3948f80ae7_a8027e94f3a3_c42b662810b6_the_nodes_are_answered_f
     b = add_gnb(tacs, 1);
 
     /* the setup of the area session 7 of a succeeds: the response names the session and the area, and holds the container */
-    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, true, 7, a);
+    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, NULL, true, 7, a);
     CHECK(ctx != NULL && !ctx->established);
     mb_smf_answers_the_distribution(ctx, OGS_SBI_HTTP_STATUS_OK, true, transfer, sizeof(transfer));
     CHECK(ctx->established);
@@ -4844,32 +4844,32 @@ static void test_ad3948f80ae7_a8027e94f3a3_c42b662810b6_the_nodes_are_answered_f
     CHECK(sent[0].container_len == sizeof(transfer) && memcmp(sent[0].container, transfer, sizeof(transfer)) == 0);
 
     /* the setup of b without area fails at the MB-SMF: the failure carries a cause, and no record of b stays */
-    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, b);
+    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, NULL, false, 0, b);
     CHECK(ctx != NULL);
     mb_smf_answers_the_distribution(ctx, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, false, transfer, sizeof(transfer));
     CHECK(take_sent(b, sent) == 1 && sent[0].unsuccessful && sent[0].procedure == NGAP_ProcedureCode_id_DistributionSetup);
     CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "00A008") == 0);
     CHECK(sent[0].cause_group == NGAP_Cause_PR_misc && sent[0].cause == NGAP_CauseMisc_unspecified);
-    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, false, 0, b) == NULL);
+    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, NULL, false, 0, b) == NULL);
 
     /* a 200 OK without the container cannot make the response (the transfer IE is mandatory): a failure too */
-    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, b);
+    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, NULL, false, 0, b);
     mb_smf_answers_the_distribution(ctx, OGS_SBI_HTTP_STATUS_OK, false, transfer, sizeof(transfer));
     CHECK(take_sent(b, sent) == 1 && sent[0].unsuccessful && sent[0].procedure == NGAP_ProcedureCode_id_DistributionSetup);
-    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, false, 0, b) == NULL);
+    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, NULL, false, 0, b) == NULL);
 
     /* no MB-SMF to ask: the node is answered with the failure all the same */
-    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, b);
+    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, NULL, false, 0, b);
     amf_mbs_multicast_gnb_context_fail_update(ctx);
     CHECK(take_sent(b, sent) == 1 && sent[0].unsuccessful && sent[0].procedure == NGAP_ProcedureCode_id_DistributionSetup);
     CHECK(sent[0].cause_group == NGAP_Cause_PR_misc);
-    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, false, 0, b) == NULL);
+    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, NULL, false, 0, b) == NULL);
 
     /* b holds the session without area too: the release of a (area 7) is not the last of its area session, nor the last of
      * the session; it is answered with the area of the request, and the record of a is gone */
     shared_delivery(&tmgi, false, 0, b);
     shared_delivery(&tmgi, true, 7, b);
-    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, true, 7, a) != NULL);
+    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, NULL, true, 7, a) != NULL);
     {
         ogs_ngap_message_t pdu;
         NGAP_InitiatingMessage_t *initiating;
@@ -4904,12 +4904,12 @@ static void test_ad3948f80ae7_a8027e94f3a3_c42b662810b6_the_nodes_are_answered_f
     CHECK(take_sent(a, sent) == 1 && sent[0].successful && sent[0].procedure == NGAP_ProcedureCode_id_DistributionRelease);
     CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "00A008") == 0);
     CHECK(sent[0].has_area_session_id && sent[0].area_session_id == 7);
-    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, true, 7, a) == NULL);
-    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, true, 7, b) != NULL);
+    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, NULL, true, 7, a) == NULL);
+    CHECK(amf_mbs_multicast_gnb_context_find(&tmgi, NULL, true, 7, b) != NULL);
 
     reset();
-    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, b);
-    amf_mbs_multicast_gnb_context_release(&tmgi, true, 7, b);
+    amf_mbs_multicast_gnb_context_release(&tmgi, NULL, false, 0, b);
+    amf_mbs_multicast_gnb_context_release(&tmgi, NULL, true, 7, b);
 }
 
 /*
@@ -4963,7 +4963,7 @@ static void test_the_digits_of_the_mbs_service_id_of_a_request_are_of_either_cas
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_pending_list));
 
     reset();
-    amf_mbs_multicast_gnb_context_release(&tmgi, false, 0, a);
+    amf_mbs_multicast_gnb_context_release(&tmgi, NULL, false, 0, a);
 }
 
 /*

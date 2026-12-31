@@ -25,6 +25,7 @@
 #include "nsmf-handler.h"
 
 #include "nas-path.h"
+#include "ngap-build.h"
 #include "gmm-handler.h"
 #include "ngap-path.h"
 #include "sbi-path.h"
@@ -33,6 +34,9 @@
 
 static bool amf_namf_parse_tai(ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool amf_namf_parse_ncgi(ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
+static void note_unreachable(amf_mbs_comm_result_t *result, const char *notify_uri, OpenAPI_global_ran_node_id_t *ran_id);
+static void notify_unreachable(amf_mbs_comm_result_t *result, const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id,
+        uint16_t area_session_id, const char *notify_uri, const char *notify_correlation_id);
 
 int amf_namf_comm_handle_n1_n2_message_transfer(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
@@ -175,6 +179,9 @@ int amf_namf_comm_handle_n1_n2_message_transfer(
             ogs_error("[%s] No N2 SM Content", amf_ue->supi);
             return OGS_ERROR;
         }
+
+        /* the user plane resources of the PDU session over 3GPP access are being established */
+        sess->ma.up_3gpp = true;
 
         if (n1buf) {
             gmmbuf = gmm_build_dl_nas_transport(sess,
@@ -4962,7 +4969,7 @@ static void transfer_await(amf_mbs_comm_transfer_t *transfer, const amf_gnb_t *g
     transfer->awaited[transfer->num_of_awaited++] = gnb->id;
 }
 
-static void distribute_to(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+static void distribute_to(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         const char *notify_uri, const char *notify_correlation_id, ogs_pkbuf_t *pdu, amf_mbs_comm_result_t *result,
         amf_mbs_comm_transfer_t *transfer)
 {
@@ -4971,21 +4978,23 @@ static void distribute_to(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area_
     if (!copy) {
         ogs_error("ogs_pkbuf_copy() failed");
         result->send_failed++;
+        note_unreachable(result, notify_uri, amf_namf_build_gnb_ran_id(gnb));
         return;
     }
     if (mbs_comm_ngap_sender(gnb, copy) != OGS_OK) {
         ogs_error("N2MessageTransfer: the N2 message could not be sent to the gNB [%d]", gnb->gnb_id);
         result->send_failed++;
+        note_unreachable(result, notify_uri, amf_namf_build_gnb_ran_id(gnb));
         return;
     }
     result->sent++;
     if (notify_uri)
-        amf_mbs_comm_pending_set(tmgi, has_area_session_id, area_session_id, gnb, notify_uri, notify_correlation_id);
+        amf_mbs_comm_pending_set(tmgi, nid, has_area_session_id, area_session_id, gnb, notify_uri, notify_correlation_id);
     if (transfer)
         transfer_await(transfer, gnb);
 }
 
-void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         OpenAPI_list_t *ran_node_id_list, const char *notify_uri, const char *notify_correlation_id, ogs_pkbuf_t *pdu,
         amf_mbs_comm_result_t *result, amf_mbs_comm_transfer_t *transfer)
 {
@@ -5002,6 +5011,7 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
         OpenAPI_lnode_t *node = NULL;
 
         result->known = true;
+        result->listed = true;
         OpenAPI_list_for_each(ran_node_id_list, node) {
             OpenAPI_global_ran_node_id_t *ran_id = node->data;
 
@@ -5009,11 +5019,27 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
             ogs_list_for_each(&amf_self()->gnb_list, gnb)
                 if (amf_namf_ran_id_is_gnb(gnb, ran_id))
                     break;
-            if (!gnb)
+            if (!gnb) {
                 result->not_connected++;
-            else
-                distribute_to(gnb, tmgi, has_area_session_id, area_session_id, notify_uri, notify_correlation_id,
+                note_unreachable(result, notify_uri, OpenAPI_global_ran_node_id_copy(NULL, ran_id));
+            } else
+                distribute_to(gnb, tmgi, nid, has_area_session_id, area_session_id, notify_uri, notify_correlation_id,
                         pdu, result, transfer);
+        }
+        /* The failures of the nodes the AMF cannot reach are the failureList of the 200 OK when it is configured so, and the
+         * answer is still to come; else a Notify request carries them.
+         * Basis: 3GPP TS 29.518 V19.8.0, clause 5.7.2.2. */
+        if (transfer && amf_self()->mbs_n2_failure_list_in_response && result->failures) {
+            OpenAPI_lnode_t *failure_node = NULL;
+
+            if (!transfer->failures)
+                transfer->failures = OpenAPI_list_create();
+            OpenAPI_list_for_each(result->failures, failure_node)
+                OpenAPI_list_add(transfer->failures, failure_node->data);
+            OpenAPI_list_free(result->failures);
+            result->failures = NULL;
+        } else {
+            notify_unreachable(result, tmgi, nid, has_area_session_id, area_session_id, notify_uri, notify_correlation_id);
         }
         return;
     }
@@ -5022,6 +5048,7 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
         if (!ctx->established || !ctx->tmgi.mbs_service_id || !tmgi->mbs_service_id ||
                 ogs_strcasecmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0 ||
                 memcmp(&ctx->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0 ||
+                !amf_mbs_nid_same(ctx->nid, nid) ||
                 ctx->has_area_session_id != has_area_session_id ||
                 (has_area_session_id && ctx->area_session_id != area_session_id))
             continue;
@@ -5030,7 +5057,7 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
         if (!gnb)
             result->not_connected++;
         else
-            distribute_to(gnb, tmgi, has_area_session_id, area_session_id, notify_uri, notify_correlation_id, pdu,
+            distribute_to(gnb, tmgi, nid, has_area_session_id, area_session_id, notify_uri, notify_correlation_id, pdu,
                     result, transfer);
     }
 }
@@ -5042,31 +5069,93 @@ static int send_notify_to_uri(const char *notify_uri, ogs_sbi_request_t *request
 
 static int (*mbs_comm_notify_sender)(const char *, ogs_sbi_request_t *) = send_notify_to_uri;
 
+/* A node of the list of the MB-SMF that the AMF could not reach is a failure to notify, when the request has a notification URI
+ * to be told of failures. \p ran_id is taken over. */
+static void note_unreachable(amf_mbs_comm_result_t *result, const char *notify_uri, OpenAPI_global_ran_node_id_t *ran_id)
+{
+    if (!ran_id)
+        return;
+    if (!result->listed || !notify_uri) {
+        OpenAPI_global_ran_node_id_free(ran_id);
+        return;
+    }
+    /* The AMF reports a node it cannot reach, which no NG-RAN answer will tell the MB-SMF; there is no NGAP cause to give.
+     * Basis: 3GPP TS 29.518 V19.8.0, clause 6.6.6.2.6. */
+    if (!result->failures)
+        result->failures = OpenAPI_list_create();
+    OpenAPI_list_add(result->failures,
+            OpenAPI_ran_failure_create(ran_id, NULL, OpenAPI_ran_failure_indication_NG_RAN_NOT_REACHABLE));
+}
+
+/* One Notify request with the failures collected for the nodes of the list, then they are freed */
+static void notify_unreachable(amf_mbs_comm_result_t *result, const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id,
+        uint16_t area_session_id, const char *notify_uri, const char *notify_correlation_id)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!result->failures)
+        return;
+
+    if (notify_uri) {
+        ogs_sbi_request_t *request = amf_namf_build_mbs_comm_notify_failures(tmgi, nid, has_area_session_id,
+                area_session_id, notify_uri, notify_correlation_id, result->failures);
+
+        if (request) {
+            ogs_warn("N2MessageTransfer: %d NG-RAN node(s) of the list could not be reached for the MBS session TMGI[%s], "
+                    "notified to the MB-SMF", (int)result->failures->count, tmgi->mbs_service_id);
+            if (mbs_comm_notify_sender(notify_uri, request) != OGS_OK)
+                ogs_error("N2MessageTransfer: the notification of the unreachable NG-RAN node(s) could not be sent");
+        }
+    }
+
+    OpenAPI_list_for_each(result->failures, node)
+        OpenAPI_ran_failure_free(node->data);
+    OpenAPI_list_free(result->failures);
+    result->failures = NULL;
+}
+
 void amf_namf_mbs_comm_set_notify_sender(int (*sender)(const char *notify_uri, ogs_sbi_request_t *request))
 {
     mbs_comm_notify_sender = sender ? sender : send_notify_to_uri;
 }
 
 static amf_mbs_comm_transfer_t *transfer_awaiting(
-        const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
+        const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
 static void transfer_answered(amf_mbs_comm_transfer_t *transfer, ogs_pool_id_t gnb_id, bool success);
 
-bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
+bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid,
         OpenAPI_mbs_ngap_ie_type_e ngap_ie_type, const NGAP_Cause_t *cause)
 {
     amf_mbs_comm_pending_t *pending = NULL;
     amf_mbs_comm_transfer_t *transfer = NULL;
     ogs_sbi_request_t *request = NULL;
     bool sent = false;
+    const bool failed = cause != NULL;
 
     ogs_assert(gnb);
     ogs_assert(tmgi);
 
-    transfer = transfer_awaiting(gnb, tmgi, ngap_ie_type);
-    if (transfer)
-        transfer_answered(transfer, gnb->id, cause == NULL);
+    transfer = transfer_awaiting(gnb, tmgi, nid, ngap_ie_type);
+    pending = amf_mbs_comm_pending_find(tmgi, nid, gnb);
 
-    pending = amf_mbs_comm_pending_find(tmgi, gnb);
+    /* A failure that comes before the 200 OK is sent is a failure of that response, when it is configured so.
+     * Basis: 3GPP TS 29.518 V19.8.0, clause 5.7.2.2. */
+    if (transfer && pending && cause && !transfer->responded && amf_self()->mbs_n2_failure_list_in_response) {
+        OpenAPI_ran_failure_t *ran_failure = amf_namf_build_ran_failure(gnb, cause);
+
+        if (ran_failure) {
+            if (!transfer->failures)
+                transfer->failures = OpenAPI_list_create();
+            OpenAPI_list_add(transfer->failures, ran_failure);
+            ogs_warn("N2MessageTransfer: the gNB [%d] failed the N2 message of the MBS session TMGI[%s], reported in the response "
+                    "to the MB-SMF", gnb->gnb_id, tmgi->mbs_service_id);
+            cause = NULL;
+        }
+    }
+
+    if (transfer)
+        transfer_answered(transfer, gnb->id, !failed);
+
     if (!pending)
         return false;
 
@@ -5107,7 +5196,8 @@ static uint64_t distribute_request(const OpenAPI_mbs_n2_message_transfer_req_dat
      * such attributes "shall only be sent and such procedures shall only be applied if the corresponding feature is
      * supported." */
     features = amf_namf_mbs_comm_negotiate_features(request->supported_features);
-    amf_namf_mbs_comm_distribute(tmgi, request->is_area_session_id, (uint16_t)request->area_session_id,
+    amf_namf_mbs_comm_distribute(tmgi, request->mbs_session_id ? request->mbs_session_id->nid : NULL,
+            request->is_area_session_id, (uint16_t)request->area_session_id,
             OGS_SBI_FEATURES_IS_SET(features, AMF_NAMF_MBS_COMM_FEATURE_RAN_ID_LIST) ? request->ran_node_id_list : NULL,
             OGS_SBI_FEATURES_IS_SET(features, AMF_NAMF_MBS_COMM_FEATURE_RAN_ID_LIST) ? request->notify_uri : NULL,
             request->notify_correlation_id, pdu, result, transfer);
@@ -5121,7 +5211,7 @@ uint64_t amf_namf_mbs_comm_distribute_request(const OpenAPI_mbs_n2_message_trans
 }
 
 static void send_transfer_response(ogs_pool_id_t stream_id, int status,
-        OpenAPI_n2_information_transfer_result_e result, uint64_t features)
+        OpenAPI_n2_information_transfer_result_e result, uint64_t features, OpenAPI_list_t *failures)
 {
     ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(stream_id);
     ogs_sbi_message_t sendmsg;
@@ -5150,9 +5240,11 @@ static void send_transfer_response(ogs_pool_id_t stream_id, int status,
     // TS 29.518 V19.8.0 clause 5.7.2.2 step 2a: "On success, the AMF shall respond with a "200 OK" status code with
     // MbsN2MessageTransferRspData data structure." and TS 29.500 V19.7.1 clause 6.6.2: "The server shall include the
     // attribute of the SupportedFeatures data type defined in TS 29.571 [13] indicating those features in the
-    // successful response to the custom operation or notification." No failureList: the failures of the NG-RAN nodes
-    // and the nodes of the list that cannot be reached are not reported in this response.
+    // successful response to the custom operation or notification." The failureList is given when the AMF is configured
+    // to report in the response (amf.mbs.n2_failure_list_in_response) and it has failures when it answers.
     MbsN2MessageTransferRspData.result = result;
+    if (failures && failures->count > 0)
+        MbsN2MessageTransferRspData.failure_list = failures;
     if (features)
         MbsN2MessageTransferRspData.supported_features = ogs_uint64_to_string(features);
 
@@ -5167,11 +5259,11 @@ static void send_transfer_response(ogs_pool_id_t stream_id, int status,
         ogs_free(MbsN2MessageTransferRspData.supported_features);
 }
 
-static void (*mbs_comm_transfer_responder)(ogs_pool_id_t, int, OpenAPI_n2_information_transfer_result_e, uint64_t) =
-    send_transfer_response;
+static void (*mbs_comm_transfer_responder)(ogs_pool_id_t, int, OpenAPI_n2_information_transfer_result_e, uint64_t,
+        OpenAPI_list_t *) = send_transfer_response;
 
 void amf_namf_mbs_comm_set_transfer_responder(void (*responder)(ogs_pool_id_t stream_id, int status,
-            OpenAPI_n2_information_transfer_result_e result, uint64_t features))
+            OpenAPI_n2_information_transfer_result_e result, uint64_t features, OpenAPI_list_t *failures))
 {
     mbs_comm_transfer_responder = responder ? responder : send_transfer_response;
 }
@@ -5186,7 +5278,8 @@ void amf_namf_mbs_comm_transfer(ogs_pool_id_t stream_id, const OpenAPI_mbs_n2_me
     ogs_assert(request->n2_mbs_sm_info);
     ogs_assert(tmgi);
 
-    transfer = amf_mbs_comm_transfer_add(stream_id, tmgi, request->n2_mbs_sm_info->ngap_ie_type);
+    transfer = amf_mbs_comm_transfer_add(stream_id, tmgi, request->mbs_session_id ? request->mbs_session_id->nid : NULL,
+            request->n2_mbs_sm_info->ngap_ie_type);
     transfer->features = distribute_request(request, tmgi, pdu, &result, transfer);
     transfer->result = amf_namf_mbs_comm_result_code(&result);
 
@@ -5195,7 +5288,7 @@ void amf_namf_mbs_comm_transfer(ogs_pool_id_t stream_id, const OpenAPI_mbs_n2_me
         ogs_warn("N2MessageTransfer: no NG-RAN node of the MBS session TMGI[%s] is named or stored, nothing was sent",
                 tmgi->mbs_service_id);
         mbs_comm_transfer_responder(stream_id, OGS_SBI_HTTP_STATUS_NOT_FOUND,
-                OpenAPI_n2_information_transfer_result_NULL, transfer->features);
+                OpenAPI_n2_information_transfer_result_NULL, transfer->features, NULL);
         amf_mbs_comm_transfer_remove(transfer);
         return;
     }
@@ -5207,14 +5300,14 @@ void amf_namf_mbs_comm_transfer(ogs_pool_id_t stream_id, const OpenAPI_mbs_n2_me
     // node, the transfer was not initiated: a failure, as when every node fails.
     if (transfer->num_of_awaited == 0) {
         mbs_comm_transfer_responder(stream_id, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
-                OpenAPI_n2_information_transfer_result_NULL, transfer->features);
+                OpenAPI_n2_information_transfer_result_NULL, transfer->features, NULL);
         amf_mbs_comm_transfer_remove(transfer);
     }
 }
 
 /* The oldest transfer of the session for \p ngap_ie_type that waits for \p gnb, NULL for none */
 static amf_mbs_comm_transfer_t *transfer_awaiting(
-        const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
+        const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
 {
     amf_mbs_comm_transfer_t *transfer = NULL;
     int i;
@@ -5222,7 +5315,8 @@ static amf_mbs_comm_transfer_t *transfer_awaiting(
     ogs_list_for_each(&amf_self()->amf_mbs_comm_transfer_list, transfer) {
         if (transfer->ngap_ie_type != ngap_ie_type || !tmgi->mbs_service_id ||
                 ogs_strcasecmp(transfer->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0 ||
-                memcmp(&transfer->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0)
+                memcmp(&transfer->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0 ||
+                !amf_mbs_nid_same(transfer->nid, nid))
             continue;
         for (i = 0; i < transfer->num_of_awaited; i++)
             if (transfer->awaited[i] == gnb->id)
@@ -5250,7 +5344,8 @@ static void transfer_answered(amf_mbs_comm_transfer_t *transfer, ogs_pool_id_t g
     transfer->awaited[i] = transfer->awaited[--transfer->num_of_awaited];
 
     if (success && !transfer->responded) {
-        mbs_comm_transfer_responder(transfer->stream_id, OGS_SBI_HTTP_STATUS_OK, transfer->result, transfer->features);
+        mbs_comm_transfer_responder(transfer->stream_id, OGS_SBI_HTTP_STATUS_OK, transfer->result, transfer->features,
+                transfer->failures);
         transfer->responded = true;
     }
     if (transfer->num_of_awaited > 0)
@@ -5260,7 +5355,7 @@ static void transfer_answered(amf_mbs_comm_transfer_t *transfer, ogs_pool_id_t g
         ogs_warn("N2MessageTransfer: MBS session TMGI[%s] ngapIeType[%s]: every NG-RAN node failed the N2 message",
                 transfer->tmgi.mbs_service_id, OpenAPI_mbs_ngap_ie_type_ToString(transfer->ngap_ie_type));
         mbs_comm_transfer_responder(transfer->stream_id, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
-                OpenAPI_n2_information_transfer_result_NULL, transfer->features);
+                OpenAPI_n2_information_transfer_result_NULL, transfer->features, NULL);
     }
     amf_mbs_comm_transfer_remove(transfer);
 }
@@ -5297,6 +5392,7 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
     OpenAPI_ref_to_binary_data_t *n2_mbs_sm_info = NULL;
     ogs_pkbuf_t *n2mbssmbuf = NULL;
     ogs_pkbuf_t *n2msgreq = NULL;
+    const char *nid = NULL;
 
     ogs_tmgi_t tmgi;
 
@@ -5321,6 +5417,16 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
             recvmsg, "Bad Request",
             "Requested N2MessageTransfer failed, no mbsSessionId", NULL);
+        return OGS_ERROR;
+    }
+
+    /* the NID that goes with the TMGI to identify an MBS session in an SNPN is 11 hexadecimal digits
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.4.2. */
+    if (!amf_namf_nid_is_valid(MbsN2MessageTransferReqData->mbs_session_id->nid)) {
+        ogs_error("N2MessageTransfer: the nid of mbsSessionId is not 11 hexadecimal digits");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+            recvmsg, "Bad Request",
+            "Requested N2MessageTransfer failed, the nid of mbsSessionId is not valid", NULL);
         return OGS_ERROR;
     }
 
@@ -5353,16 +5459,17 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
     }
 
     ogs_sbi_parse_tmgi(&tmgi, MbsN2MessageTransferReqData->mbs_session_id->tmgi);
+    nid = MbsN2MessageTransferReqData->mbs_session_id->nid;
 
     switch (MbsN2MessageTransferReqData->n2_mbs_sm_info->ngap_ie_type) {
     case OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ:
-        n2msgreq = ngap_build_multicast_session_activation_request(&tmgi, n2mbssmbuf);
+        n2msgreq = ngap_build_multicast_session_activation_request(&tmgi, nid, n2mbssmbuf);
         break;
     case OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ:
-        n2msgreq = ngap_build_multicast_session_deactivation_request(&tmgi, n2mbssmbuf);
+        n2msgreq = ngap_build_multicast_session_deactivation_request(&tmgi, nid, n2mbssmbuf);
         break;
     case OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ:
-        n2msgreq = ngap_build_multicast_session_update_request(&tmgi,
+        n2msgreq = ngap_build_multicast_session_update_request(&tmgi, nid,
                 MbsN2MessageTransferReqData->is_area_session_id,
                 (uint16_t)MbsN2MessageTransferReqData->area_session_id, n2mbssmbuf);
         break;
@@ -5558,6 +5665,464 @@ void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_t
  * UE stops being CM-IDLE. Without the URI nothing is recorded: the attribute is optional, and an AMF
  * with nowhere to report to has nothing to remember.
  */
+struct amf_mt_paging_s {
+    ogs_5gs_tai_t *tai;
+    int num;
+    int max;
+    ogs_list_t areas;   /* ogs_mbs_service_area_t of the request that name TAIs, joined by their lnode */
+
+    /* The MBS service area as the MULTICAST GROUP PAGING gives it: the areas of \p areas, each with its Area Session ID when the
+     * request is location dependent (the shells are the paging's, the areas are those of \p areas) */
+    ogs_list_t area_items;
+    bool location_dependent;
+
+    /* The paging strategy of the session (amf.mbs.paging_strategy) for the 5QI and the ARP of the request, NULL for none */
+    const amf_mbs_paging_strategy_t *strategy;
+
+    /* The CM-IDLE UEs that were added, as the UE Paging List and the per-UE Paging need them */
+    struct amf_mt_paging_ue_s {
+        ogs_pool_id_t amf_ue_id;
+        ngap_group_paging_ue_t ue;
+        uint16_t *tai_index;
+    } *ues;
+    int num_of_ue;
+    int max_of_ue;
+};
+
+static void amf_namf_mt_paging_add_area_item(amf_mt_paging_t *paging, uint16_t area_session_id, ogs_mbs_service_area_t *area)
+{
+    amf_mbs_area_item_t *item = ogs_calloc(1, sizeof(*item));
+
+    ogs_assert(item);
+    item->area_session_id = area_session_id;
+    item->area = area;
+    ogs_list_add(&paging->area_items, item);
+}
+
+/* The shells only: the areas belong to \p areas */
+static void amf_namf_mt_paging_free_area_items(amf_mt_paging_t *paging)
+{
+    amf_mbs_area_item_t *item = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&paging->area_items, next, item) {
+        ogs_list_remove(&paging->area_items, item);
+        ogs_free(item);
+    }
+}
+
+amf_mt_paging_t *amf_namf_mt_paging_create(const OpenAPI_enable_group_reachability_req_data_t *request, int max)
+{
+    amf_mt_paging_t *paging = ogs_calloc(1, sizeof(*paging));
+    OpenAPI_list_t *info_list = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    ogs_mbs_service_area_t *area = NULL;
+
+    ogs_assert(paging);
+    ogs_assert(request);
+    ogs_assert(max > 0);
+
+    paging->tai = ogs_calloc(max, sizeof(*paging->tai));
+    ogs_assert(paging->tai);
+    paging->strategy = amf_mbs_paging_strategy_find(request->is__5qi, request->_5qi, request->arp != NULL,
+            request->arp ? request->arp->priority_level : 0);
+    paging->max = max;
+    ogs_list_init(&paging->areas);
+    ogs_list_init(&paging->area_items);
+
+    /* The paging stays within the MBS service area of the request: mbsServiceArea, or the union of mbsServiceAreaInfoList.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.5.2. */
+    if (request->mbs_service_area) {
+        area = NULL;
+        amf_namf_parse_mbs_service_area(&area, request->mbs_service_area);
+        if (area && amf_namf_area_names_tais(area)) {
+            ogs_list_add(&paging->areas, area);
+            amf_namf_mt_paging_add_area_item(paging, 0, area);
+        } else if (area)
+            ogs_mbs_service_area_free(area);
+    }
+    info_list = request->mbs_service_area_info_list;
+    if (info_list) {
+        OpenAPI_list_for_each(info_list, node) {
+            OpenAPI_mbs_service_area_info_t *info = node->data;
+
+            if (!info || !info->mbs_service_area)
+                continue;
+            area = NULL;
+            amf_namf_parse_mbs_service_area(&area, info->mbs_service_area);
+            if (area && amf_namf_area_names_tais(area)) {
+                ogs_list_add(&paging->areas, area);
+                /* the areas of a location dependent session are given with their Area Session IDs, the one area of a
+                 * session that is not location dependent without */
+                if (!paging->location_dependent) {
+                    amf_namf_mt_paging_free_area_items(paging);
+                    paging->location_dependent = true;
+                }
+                amf_namf_mt_paging_add_area_item(paging, info->area_session_id, area);
+            } else if (area)
+                ogs_mbs_service_area_free(area);
+        }
+    }
+
+    return paging;
+}
+
+/* Whether the TAI \p tai is inside one of the areas of the request, or the request has no area to stay within */
+static bool amf_namf_mt_paging_inside(const amf_mt_paging_t *paging, const ogs_5gs_tai_t *tai)
+{
+    ogs_mbs_service_area_t *area = NULL;
+    ogs_tai_t other;
+    char tac[8];
+
+    if (ogs_list_empty(&paging->areas))
+        return true;
+
+    memset(&other, 0, sizeof(other));
+    other.plmn_id = tai->plmn_id;
+    snprintf(tac, sizeof(tac), "%06X", tai->tac.v);
+    other.tac = tac;
+    ogs_list_for_each(&paging->areas, area)
+        if (amf_namf_area_has_tai(area, &other))
+            return true;
+    return false;
+}
+
+bool amf_namf_mt_paging_add_ue(amf_mt_paging_t *paging, const ogs_5gs_tai_t *ue_tai, uint32_t m_tmsi,
+        ogs_pool_id_t amf_ue_id)
+{
+    ogs_5gs_tai_t *area = NULL;
+    struct amf_mt_paging_ue_s *record = NULL;
+    uint16_t *index = NULL;
+    int count, i, j, num_of_index = 0;
+    bool fits = true;
+
+    ogs_assert(paging);
+    ogs_assert(ue_tai);
+
+    /* The paging area covers the registration areas of the CM-IDLE UEs, not only the TAI they were last seen in.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.5.2. */
+    area = ogs_calloc(paging->max + 1, sizeof(*area));
+    ogs_assert(area);
+    index = ogs_calloc(paging->max + 1, sizeof(*index));
+    ogs_assert(index);
+    count = amf_registration_area_tais(ue_tai, area, paging->max + 1);
+    if (count < 0) {
+        area[0] = *ue_tai;
+        count = 1;
+    }
+
+    for (i = 0; i < count; i++) {
+        int found = -1;
+
+        if (!amf_namf_mt_paging_inside(paging, &area[i]))
+            continue;
+        for (j = 0; j < paging->num; j++) {
+            if (memcmp(&paging->tai[j], &area[i], sizeof(ogs_5gs_tai_t)) == 0) {
+                found = j;
+                break;
+            }
+        }
+        if (found < 0) {
+            if (paging->num >= paging->max) {
+                fits = false;
+                continue;
+            }
+            found = paging->num;
+            paging->tai[paging->num++] = area[i];
+        }
+        index[num_of_index++] = found;
+    }
+    ogs_free(area);
+
+    /* The UE is listed for the paging areas that hold a TAI of its registration area; one with none inside is not paged. */
+    if (!num_of_index) {
+        ogs_free(index);
+        return fits;
+    }
+    if (paging->num_of_ue >= paging->max_of_ue) {
+        paging->max_of_ue = paging->max_of_ue ? paging->max_of_ue * 2 : 16;
+        paging->ues = ogs_realloc(paging->ues, paging->max_of_ue * sizeof(*paging->ues));
+        ogs_assert(paging->ues);
+    }
+    record = &paging->ues[paging->num_of_ue++];
+    memset(record, 0, sizeof(*record));
+    record->amf_ue_id = amf_ue_id;
+    /* UE_ID of the paging formulas of TS 38.304: the least significant bits of the 5G-S-TMSI, which end in the 5G-TMSI.
+     * Basis: 3GPP TS 38.304 V19.3.0, clause 7.1. */
+    record->ue.ue_id = m_tmsi % 1024;
+    record->tai_index = index;
+    record->ue.tai_index = index;
+    record->ue.num_of_tai_index = num_of_index;
+
+    return fits;
+}
+
+ogs_5gs_tai_t *amf_namf_mt_paging_tais(const amf_mt_paging_t *paging, int *num)
+{
+    ogs_assert(paging);
+    ogs_assert(num);
+
+    *num = paging->num;
+    return paging->tai;
+}
+
+ogs_pkbuf_t *amf_namf_mt_paging_group_message(const ogs_tmgi_t *tmgi, const amf_mt_paging_t *paging)
+{
+    ngap_group_paging_info_t info;
+    ngap_group_paging_ue_t *ues = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    int i;
+
+    ogs_assert(tmgi);
+    ogs_assert(paging);
+
+    memset(&info, 0, sizeof(info));
+    if (paging->num_of_ue) {
+        ues = ogs_calloc(paging->num_of_ue, sizeof(*ues));
+        ogs_assert(ues);
+        for (i = 0; i < paging->num_of_ue; i++)
+            ues[i] = paging->ues[i].ue;
+        info.ues = ues;
+        info.num_of_ue = paging->num_of_ue;
+    }
+    info.location_dependent = paging->location_dependent;
+    info.area_items = (ogs_list_t *)&paging->area_items;
+
+    pkbuf = ngap_build_multicast_group_paging((ogs_tmgi_t *)tmgi, paging->tai, paging->num, &info);
+    ogs_free(ues);
+    return pkbuf;
+}
+
+/* Whether one of the TAs that \p gnb declared at NG Setup is one of the \p num TAIs of \p tais, PLMN and TAC together */
+static bool gnb_serves_one_of(const amf_gnb_t *gnb, const ogs_5gs_tai_t *tais, int num)
+{
+    int i, j, k;
+
+    for (i = 0; i < gnb->num_of_supported_ta_list; i++)
+        for (j = 0; j < gnb->supported_ta_list[i].num_of_bplmn_list; j++)
+            for (k = 0; k < num; k++)
+                if (memcmp(&gnb->supported_ta_list[i].bplmn_list[j].plmn_id, &tais[k].plmn_id, OGS_PLMN_ID_LEN) == 0 &&
+                        gnb->supported_ta_list[i].tac.v == tais[k].tac.v)
+                    return true;
+    return false;
+}
+
+/*
+ * The Paging of one UE to \p gnb, a node that does not support MBS: the TAIs of the paging area of the UE are its TAI list.
+ * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.3.3.
+ */
+static bool page_ue_of_node_without_mbs(amf_gnb_t *gnb, const amf_mt_paging_t *paging, const struct amf_mt_paging_ue_s *record)
+{
+    ogs_5gs_tai_t tais[NGAP_maxnoofTAIforPaging];
+    amf_ue_t *amf_ue = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    int i, num_of_tai = 0;
+
+    amf_ue = amf_ue_find_by_id(record->amf_ue_id);
+    if (!amf_ue)
+        return false;
+
+    for (i = 0; i < record->ue.num_of_tai_index && num_of_tai < NGAP_maxnoofTAIforPaging; i++)
+        tais[num_of_tai++] = paging->tai[record->tai_index[i]];
+    if (!gnb_serves_one_of(gnb, tais, num_of_tai))
+        return false;
+
+    pkbuf = ngap_build_paging_to_tais(amf_ue, tais, num_of_tai, paging->strategy ? paging->strategy->paging_priority : 0);
+    if (!pkbuf) {
+        ogs_error("ngap_build_paging_to_tais() failed");
+        return false;
+    }
+    amf_metrics_inst_global_inc(AMF_METR_GLOB_CTR_MM_PAGING_5G_REQ);
+    if (mbs_comm_ngap_sender(gnb, pkbuf) != OGS_OK) {
+        ogs_error("Multicast Group Paging: the Paging of [%s] could not be sent to the gNB [%d]", amf_ue->supi, gnb->gnb_id);
+        return false;
+    }
+    return true;
+}
+
+/*
+ * A node of the paging area gets the Multicast Group Paging, or a Paging of each UE if the configuration says it has no MBS.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.5.2.
+ */
+int amf_namf_mt_page(const ogs_tmgi_t *tmgi, const amf_mt_paging_t *paging)
+{
+    ogs_pkbuf_t *group = NULL;
+    amf_gnb_t *gnb = NULL;
+    int sent = 0, i;
+
+    ogs_assert(tmgi);
+    ogs_assert(paging);
+
+    group = amf_namf_mt_paging_group_message(tmgi, paging);
+    if (!group) {
+        ogs_error("ngap_build_multicast_group_paging() failed");
+        return OGS_ERROR;
+    }
+
+    ogs_list_for_each(&amf_self()->gnb_list, gnb) {
+        ogs_pkbuf_t *copy = NULL;
+
+        if (!gnb_serves_one_of(gnb, paging->tai, paging->num))
+            continue;
+
+        if (amf_gnb_without_mbs(gnb)) {
+            bool paged = false;
+
+            for (i = 0; i < paging->num_of_ue; i++)
+                paged |= page_ue_of_node_without_mbs(gnb, paging, &paging->ues[i]);
+            if (paged)
+                sent++;
+            continue;
+        }
+
+        /* the sender takes the buffer it is given, so each gNB needs its own copy; the message itself is freed once */
+        copy = ogs_pkbuf_copy(group);
+        if (!copy) {
+            ogs_error("ogs_pkbuf_copy() failed");
+            break;
+        }
+        if (mbs_comm_ngap_sender(gnb, copy) != OGS_OK) {
+            ogs_error("Multicast Group Paging: the message could not be sent to the gNB [%d]", gnb->gnb_id);
+            continue;
+        }
+        sent++;
+    }
+
+    ogs_pkbuf_free(group);
+
+    if (!sent) {
+        ogs_warn("Multicast Group Paging: no gNB in the paging area");
+        return OGS_NOTFOUND;
+    }
+    return OGS_OK;
+}
+
+/*
+ * A paging that its strategy repeats: the paging with the TMGI, the pagings still to be sent and the timer of the next one.
+ * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.3.3.
+ */
+typedef struct amf_mt_paging_retry_s {
+    ogs_lnode_t lnode;
+    uint32_t id;
+    ogs_tmgi_t tmgi;
+    amf_mt_paging_t *paging;
+    uint32_t remaining;
+    ogs_timer_t *timer;
+} amf_mt_paging_retry_t;
+
+static OGS_LIST(amf_mt_paging_retry_list);
+static uint32_t amf_mt_paging_retry_id;
+
+static void amf_mt_paging_retry_remove(amf_mt_paging_retry_t *retry)
+{
+    ogs_list_remove(&amf_mt_paging_retry_list, retry);
+    if (retry->timer)
+        ogs_timer_delete(retry->timer);
+    amf_namf_mt_paging_free(retry->paging);
+    ogs_free(retry->tmgi.mbs_service_id);
+    ogs_free(retry);
+}
+
+void amf_namf_mt_paging_retry_remove_all(void)
+{
+    amf_mt_paging_retry_t *retry = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&amf_mt_paging_retry_list, next, retry)
+        amf_mt_paging_retry_remove(retry);
+}
+
+uint32_t amf_namf_mt_paging_retry_start(const ogs_tmgi_t *tmgi, amf_mt_paging_t *paging)
+{
+    amf_mt_paging_retry_t *retry = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(paging);
+
+    if (!paging->strategy || !paging->strategy->retransmissions || !paging->num_of_ue)
+        return 0;
+
+    retry = ogs_calloc(1, sizeof(*retry));
+    ogs_assert(retry);
+    if (++amf_mt_paging_retry_id == 0)
+        amf_mt_paging_retry_id = 1;
+    retry->id = amf_mt_paging_retry_id;
+    retry->tmgi = *tmgi;
+    retry->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    retry->tmgi.expiration_time = NULL;
+    retry->paging = paging;
+    retry->remaining = paging->strategy->retransmissions;
+    retry->timer = ogs_timer_add(ogs_app()->timer_mgr, amf_timer_mbs_paging_expire, OGS_UINT_TO_POINTER(retry->id));
+    ogs_assert(retry->timer);
+    ogs_list_add(&amf_mt_paging_retry_list, retry);
+    ogs_timer_start(retry->timer, ogs_time_from_sec(paging->strategy->interval));
+    return retry->id;
+}
+
+/* The UEs of \p paging that are no longer CM-IDLE (or are gone) are not paged again */
+static void amf_namf_mt_paging_drop_reached(amf_mt_paging_t *paging)
+{
+    int i = 0;
+
+    while (i < paging->num_of_ue) {
+        struct amf_mt_paging_ue_s *record = &paging->ues[i];
+        amf_ue_t *amf_ue = record->amf_ue_id ? amf_ue_find_by_id(record->amf_ue_id) : NULL;
+
+        if (record->amf_ue_id && (!amf_ue || !CM_IDLE(amf_ue))) {
+            ogs_free(record->tai_index);
+            memmove(record, record + 1, (paging->num_of_ue - i - 1) * sizeof(*record));
+            paging->num_of_ue--;
+            continue;
+        }
+        /* the UE pointer of the list that the message is built from points at the record that moved */
+        record->ue.tai_index = record->tai_index;
+        i++;
+    }
+}
+
+void amf_namf_mt_paging_retry_expire(uint32_t id)
+{
+    amf_mt_paging_retry_t *retry = NULL;
+
+    ogs_list_for_each(&amf_mt_paging_retry_list, retry)
+        if (retry->id == id)
+            break;
+    if (!retry) {
+        ogs_debug("Multicast Group Paging: the repeated paging [%u] is gone", id);
+        return;
+    }
+
+    amf_namf_mt_paging_drop_reached(retry->paging);
+    if (!retry->paging->num_of_ue || !retry->remaining) {
+        amf_mt_paging_retry_remove(retry);
+        return;
+    }
+
+    if (amf_namf_mt_page(&retry->tmgi, retry->paging) == OGS_ERROR)
+        ogs_error("the Multicast Group Paging failed");
+    if (--retry->remaining)
+        ogs_timer_start(retry->timer, ogs_time_from_sec(retry->paging->strategy->interval));
+    else
+        amf_mt_paging_retry_remove(retry);
+}
+
+void amf_namf_mt_paging_free(amf_mt_paging_t *paging)
+{
+    ogs_mbs_service_area_t *area = NULL, *next = NULL;
+    int i;
+
+    if (!paging)
+        return;
+    for (i = 0; i < paging->num_of_ue; i++)
+        ogs_free(paging->ues[i].tai_index);
+    ogs_free(paging->ues);
+    amf_namf_mt_paging_free_area_items(paging);
+    ogs_list_for_each_safe(&paging->areas, next, area) {
+        ogs_list_remove(&paging->areas, area);
+        ogs_mbs_service_area_free(area);
+    }
+    ogs_free(paging->tai);
+    ogs_free(paging);
+}
+
 int amf_namf_mt_handle_enable_group_reachability(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -5570,7 +6135,7 @@ int amf_namf_mt_handle_enable_group_reachability(
     ogs_sbi_response_t *response = NULL;
 
     ogs_tmgi_t tmgi;
-    ogs_5gs_tai_t *idle_tai = NULL;
+    amf_mt_paging_t *paging = NULL;
     int num_of_idle_tai = 0;
 
     /* The paging area cannot carry more TAIs than the NGAP message can: TS 38.413 cl.9.2.4.2's range
@@ -5604,8 +6169,8 @@ int amf_namf_mt_handle_enable_group_reachability(
     ue_connected_list = OpenAPI_list_create();
     ogs_assert(ue_connected_list);
 
-    idle_tai = ogs_calloc(max_idle_tai, sizeof(ogs_5gs_tai_t));
-    ogs_assert(idle_tai);
+    paging = amf_namf_mt_paging_create(EnableGroupReachabilityReqData, max_idle_tai);
+    ogs_assert(paging);
 
     OpenAPI_list_for_each(EnableGroupReachabilityReqData->ue_info_list, node) {
         OpenAPI_ue_info_t *ue_info = node->data;
@@ -5644,38 +6209,11 @@ int amf_namf_mt_handle_enable_group_reachability(
                         EnableGroupReachabilityReqData->reachability_notify_uri);
             }
 
-            /* CM-IDLE: its last known TAI joins the paging area. One entry per distinct TAI, since
-             * the area is a set of TAIs and not a list of UEs.
-             *
-             * Known limitation. TS 23.247 cl.7.2.5.2 step 5 puts the paging area at the union of the
-             * registration areas of the CM-IDLE UEs. This AMF keeps no registration area per UE,
-             * only nr_tai, so the area built here is narrower: a UE that moved within its
-             * registration area since going idle may not be paged. */
-            {
-                int t;
-                bool already = false;
-
-                for (t = 0; t < num_of_idle_tai; t++) {
-                    if (memcmp(&idle_tai[t], &amf_ue->nr_tai,
-                                sizeof(ogs_5gs_tai_t)) == 0) {
-                        already = true;
-                        break;
-                    }
-                }
-                if (already)
-                    continue;
-
-                if (num_of_idle_tai >= max_idle_tai) {
-                    ogs_error("EnableGroupReachability: paging area already "
-                            "holds %d TAIs, UE [%s] not paged",
-                            max_idle_tai, supi);
-                    continue;
-                }
-
-                memcpy(&idle_tai[num_of_idle_tai], &amf_ue->nr_tai,
-                        sizeof(ogs_5gs_tai_t));
-                num_of_idle_tai++;
-            }
+            /* CM-IDLE: the registration area of the UE joins the paging area, within the MBS service area if the request
+             * has one. One entry per distinct TAI, since the area is a set of TAIs and not a list of UEs. */
+            if (!amf_namf_mt_paging_add_ue(paging, &amf_ue->nr_tai, amf_ue->current.guti.m_tmsi, amf_ue->id))
+                ogs_error("EnableGroupReachability: paging area already holds %d TAIs, UE [%s] not paged "
+                        "everywhere", max_idle_tai, supi);
         }
     }
 
@@ -5696,6 +6234,7 @@ int amf_namf_mt_handle_enable_group_reachability(
         ogs_free(node->data);
     OpenAPI_list_free(ue_connected_list);
 
+    amf_namf_mt_paging_tais(paging, &num_of_idle_tai);
     if (num_of_idle_tai) {
         /* ogs_sbi_parse_tmgi() aliases the request's strings rather than copying them, and recvmsg
          * outlives this call, so tmgi stays valid for the send below and owns nothing to free. */
@@ -5703,14 +6242,17 @@ int amf_namf_mt_handle_enable_group_reachability(
         ogs_sbi_parse_tmgi(&tmgi, EnableGroupReachabilityReqData->tmgi);
 
         /* OGS_NOTFOUND here means no gNB declared a TA in the area, which is a deployment fact
-         * rather than a failure of this handler; ngap_send_multicast_group_paging() has already
+         * rather than a failure of this handler; amf_namf_mt_page() has already
          * warned. Either way the response above has been sent and stands. */
-        if (ngap_send_multicast_group_paging(
-                    &tmgi, idle_tai, num_of_idle_tai) == OGS_ERROR)
-            ogs_error("ngap_send_multicast_group_paging() failed");
+        if (amf_namf_mt_page(&tmgi, paging) == OGS_ERROR)
+            ogs_error("the Multicast Group Paging failed");
+
+        /* a strategy that repeats the paging keeps it, and frees it with the last one */
+        if (amf_namf_mt_paging_retry_start(&tmgi, paging))
+            paging = NULL;
     }
 
-    ogs_free(idle_tai);
+    amf_namf_mt_paging_free(paging);
 
     return OGS_OK;
 }

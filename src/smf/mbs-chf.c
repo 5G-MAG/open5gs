@@ -66,6 +66,15 @@ static struct {
     char *mb_upf_id;                /* the NF instance ID of the MB-UPF (smf.mbsCharging.mbUpfId), NULL when not known */
 } conf;
 
+/* The NF instance ID of a UPF, by the PFCP address of the UPF (smf.mbsCharging.upfIds) */
+typedef struct upf_id_s {
+    ogs_lnode_t lnode;
+    ogs_sockaddr_t *addr;
+    char *id;
+} upf_id_t;
+
+static OGS_LIST(upf_id_list);
+
 static smf_mbs_chf_sender_f sender;
 
 static bool parse_selection(const char *text, smf_mbs_chf_selection_e *out, int *num)
@@ -188,6 +197,71 @@ bool smf_mbs_chf_set_mb_upf_id(const char *id)
     if (id)
         conf.mb_upf_id = ogs_strdup(id);
     return true;
+}
+
+void smf_mbs_chf_clear_upf_ids(void)
+{
+    upf_id_t *entry, *next;
+
+    ogs_list_for_each_safe(&upf_id_list, next, entry) {
+        ogs_list_remove(&upf_id_list, entry);
+        ogs_freeaddrinfo(entry->addr);
+        ogs_free(entry->id);
+        ogs_free(entry);
+    }
+}
+
+bool smf_mbs_chf_add_upf_id(const char *address, const char *id)
+{
+    upf_id_t *entry;
+    ogs_sockaddr_t *addr = NULL;
+
+    if (!address || !id || !is_nf_instance_id(id))
+        return false;
+    if (ogs_addaddrinfo(&addr, AF_UNSPEC, address, 0, 0) != OGS_OK || !addr)
+        return false;
+    entry = ogs_calloc(1, sizeof(*entry));
+    ogs_assert(entry);
+    entry->addr = addr;
+    entry->id = ogs_strdup(id);
+    ogs_list_add(&upf_id_list, entry);
+    return true;
+}
+
+/* The NF instance IDs of the UPFs that have an N19mb DL tunnel of the session (the UPFs of the PDU sessions that joined it and
+ * receive it by 5GC individual MBS traffic delivery), each once, as far as the configuration gives one for the PFCP address of
+ * the UPF. NULL when there is none. */
+static OpenAPI_list_t *build_upf_ids(smf_mbs_sess_t *mbs_sess)
+{
+    OpenAPI_list_t *ids = NULL;
+    smf_mbs_n19mb_upf_t *upf;
+
+    ogs_list_for_each(&mbs_sess->n19mb_upf_list, upf) {
+        upf_id_t *entry;
+        ogs_sockaddr_t *addr;
+
+        if (!upf->node)
+            continue;
+        ogs_list_for_each(&upf_id_list, entry) {
+            OpenAPI_lnode_t *seen;
+            bool found = false, known = false;
+
+            for (addr = upf->node->addr_list; addr && !found; addr = addr->next)
+                found = ogs_sockaddr_is_equal_addr(addr, entry->addr);
+            if (!found)
+                continue;
+            if (ids)
+                OpenAPI_list_for_each(ids, seen)
+                    if (!strcmp(seen->data, entry->id))
+                        known = true;
+            if (known)
+                continue;
+            if (!ids)
+                ids = OpenAPI_list_create();
+            OpenAPI_list_add(ids, ogs_strdup(entry->id));
+        }
+    }
+    return ids;
 }
 
 /* The state of the charging of a session */
@@ -482,7 +556,7 @@ static OpenAPI_mbs_session_charging_information_t *build_mbs_info(smf_mbs_sess_t
     OpenAPI_mbs_session_id_t *id = build_mbs_session_id(mbs_sess);
     OpenAPI_service_area_t *service_area = NULL;
     OpenAPI_mbs_service_area_t *area = NULL;
-    OpenAPI_list_t *ran_ids;
+    OpenAPI_list_t *upf_ids = NULL, *ran_ids;
     OpenAPI_mbs_session_activity_status_e status = OpenAPI_mbs_session_activity_status_NULL;
     char *start = NULL, *stop = NULL;
 
@@ -500,12 +574,13 @@ static OpenAPI_mbs_session_charging_information_t *build_mbs_info(smf_mbs_sess_t
      * Basis: 3GPP TS 32.279 V19.0.0, clause 5.1.3. */
     if (mbs_sess->mbs_service_area)
         area = ogs_sbi_build_mbs_service_area(mbs_sess->mbs_service_area);
-    /* Why: the service area lists the gNBs and the UPFs that have established tunnels with the MB-UPF, not the MB-UPF itself; a
-     * broadcast MBS session has tunnels with gNBs only (the N3mb DL tunnels), so it lists no UPF.
+    /* Why: the service area lists the UPFs and the NG-RAN nodes that have established tunnels with the MB-UPF, not the MB-UPF itself;
+     * a broadcast MBS session has tunnels with NG-RAN nodes only (the N3mb DL tunnels), so it lists no UPF.
      * Basis: 3GPP TS 32.279 V19.0.0, clause 5.1.3. */
+    upf_ids = build_upf_ids(mbs_sess);
     ran_ids = build_ran_node_ids(mbs_sess);
-    if (area || ran_ids)
-        service_area = OpenAPI_service_area_create(false, area, NULL, ran_ids);
+    if (area || upf_ids || ran_ids)
+        service_area = OpenAPI_service_area_create(false, area, upf_ids, ran_ids);
     return OpenAPI_mbs_session_charging_information_create(id, service_type_of(mbs_sess), service_area, start, stop,
             status, build_serving_nf(mbs_sess));
 }

@@ -21,6 +21,7 @@
 #define UDM_SBI_PATH_H
 
 #include "nudr-build.h"
+#include "mbs-group.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,6 +42,11 @@ int udm_ue_sbi_discover_and_send(
         ogs_sbi_discovery_option_t *discovery_option,
         ogs_sbi_request_t *(*build)(udm_ue_t *udm_ue, void *data),
         udm_ue_t *udm_ue, ogs_sbi_stream_t *stream, int state, void *data);
+int udm_mbs_group_sbi_discover_and_send(
+        OpenAPI_service_name_e service_name,
+        ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(udm_mbs_group_t *group, void *data),
+        udm_mbs_group_t *group, ogs_sbi_stream_t *stream, int state, void *data);
 int udm_sess_sbi_discover_and_send(
         OpenAPI_service_name_e service_name,
         ogs_sbi_discovery_option_t *discovery_option,

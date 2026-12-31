@@ -26,6 +26,8 @@
 #include "mbs-update.h"
 #include "mbs-restore.h"
 #include "namf-build.h"
+#include "nmbsmf-handler.h"
+#include "mbs-ctxsubsc.h"
 #include "asn1c/util/conv.h"
 #include "asn_internal.h"
 
@@ -1349,6 +1351,276 @@ static void test_7ba40fb27217_a_context_update_has_the_transfer_of_the_mb_upf_of
     nodes_remove();
 }
 
+/*
+ * Case 7ba40fb27217, the legs, the multicast context: the multicast transport that a consumer of the context is given (the low layer SSM and
+ * the common TEID, and the multicast tunnel of the MBS Distribution Setup Response Transfer an AMF relays to its NG-RAN node) is that of the
+ * MB-UPF that serves the tracking areas of the consumer, which its NF profile names. The ContextUpdate carries no TAI, the NF profile is the
+ * only place that the MB-SMF can read the area of the AMF or of the SMF from.
+ *
+ * TS 23.247 V19.3.0 clause 6.2.3: "different MB-UPF may be assigned for different MBS service areas within the same MB-SMF Service Area for an MBS session."
+ * TS 29.532 V19.3.0 clause 6.2.6.2.6: "When present, it shall contain the Low Layer Source Specific Multicast Address allocated by the MB-UPF."
+ */
+static ogs_sbi_nf_instance_t *consumer_add(const char *id, OpenAPI_nf_type_e type, uint32_t tac)
+{
+    ogs_sbi_nf_instance_t *nf = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_info_t *info = NULL;
+    ogs_5gs_tai_t *tai = NULL;
+
+    ogs_sbi_nf_instance_set_id(nf, (char *)id);
+    ogs_sbi_nf_instance_set_type(nf, type);
+    info = ogs_sbi_nf_info_add(&nf->nf_info_list, type);
+    if (tac) {
+        if (type == OpenAPI_nf_type_AMF) {
+            info->amf.num_of_nr_tai = 1;
+            tai = &info->amf.nr_tai[0];
+        } else {
+            info->smf.num_of_nr_tai = 1;
+            tai = &info->smf.nr_tai[0];
+        }
+        ogs_plmn_id_build(&tai->plmn_id, 1, 1, 2);
+        tai->tac.v = tac;
+    }
+    return nf;
+}
+
+/* The ContextUpdate of the consumer \p nf_id for the session: an AMF names an NG-RAN node, an SMF the action START and no DL tunnel */
+static bool context_update_of(smf_mbs_sess_t *s, const char *nf_id, bool smf)
+{
+    OpenAPI_nmbsmf_context_update_req_data_t *request;
+    OpenAPI_global_ran_node_id_t *ran = NULL;
+    ogs_sbi_message_t message;
+    cJSON *json;
+    bool rv;
+
+    if (!smf) {
+        json = cJSON_Parse("{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}");
+        ran = OpenAPI_global_ran_node_id_parseFromJSON(json);
+        cJSON_Delete(json);
+    }
+    request = OpenAPI_nmbsmf_context_update_req_data_create(ogs_strdup(nf_id),
+            OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(s->tmgi), NULL, NULL), false, 0,
+            smf ? OpenAPI_context_update_action_START : OpenAPI_context_update_action_NULL, NULL, NULL, ran, false, 0);
+    memset(&message, 0, sizeof(message));
+    message.h.service.name = (char *)"nmbsmf-mbssession";
+    message.h.api.version = (char *)"v1";
+    message.h.resource.component[0] = (char *)"mbs-sessions";
+    message.h.resource.component[1] = (char *)"contexts";
+    message.NmbsmfContextUpdateReqData = request;
+
+    answer_clear();
+    num_ips = 0;
+    rv = smf_nmbsmf_handle_mbs_session_context_update((ogs_sbi_stream_t *)&fake_stream, &message);
+    OpenAPI_nmbsmf_context_update_req_data_free(request);
+    return rv;
+}
+
+static void ssm_set(ogs_ssm_t *ssm, const char *group, const char *source)
+{
+    memset(ssm, 0, sizeof(*ssm));
+    ssm->dest_ip_addr.ipv4 = 1; ssm->dest_ip_addr.len = 4; ssm->dest_ip_addr.addr = inet_addr(group);
+    ssm->src_ip_addr.ipv4 = 1; ssm->src_ip_addr.len = 4; ssm->src_ip_addr.addr = inet_addr(source);
+}
+
+/* The answer has the low layer SSM and the common TEID of the MB-UPF whose group is \p group, and not the other's */
+static bool answer_is_of(const char *group, const char *other_group, int c_teid)
+{
+    char teid[32];
+
+    snprintf(teid, sizeof(teid), "\"cTeid\":%d", c_teid);
+    return answer.status == 200 && count_in(answer.content, group) >= 1 && count_in(answer.content, other_group) == 0 &&
+            count_in(answer.content, teid) == 1;
+}
+
+static void test_7ba40fb27217_a_multicast_context_update_has_the_transport_of_the_mb_upf_of_the_consumer(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    smf_mbs_qos_flow_t *flow;
+    ogs_sbi_nf_instance_t *amf_leg, *amf_own, *amf_any, *smf_leg, *smf_own;
+    ogs_5gs_tai_t t;
+    uint32_t leg_tac = 0, own_tac = 0;
+    int i, own_ips, other_ips;
+
+    nodes_add();
+    s = new_session();
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    leg = first_leg(s);
+    CHECK(leg != NULL);
+    if (!leg) { smf_mbs_sess_release(s); nodes_remove(); return; }
+
+    flow = ogs_calloc(1, sizeof(*flow));
+    flow->qfi = 1;
+    flow->five_qi = 9;
+    ogs_list_add(&s->mbs_qos_flow_list, flow);
+
+    /* what each MB-UPF gave: 239.1.1.1 and the common TEID 0x1001 the session's own, 239.2.2.2 and 0x2002 the leg's */
+    ssm_set(&s->ll_ssm, "239.1.1.1", "10.1.1.1");
+    s->c_teid = 0x1001;
+    ssm_set(&leg->ll_ssm, "239.2.2.2", "10.2.2.2");
+    leg->c_teid = 0x2002;
+
+    leg_tac = leg->tai[0].tac.v;
+    memset(&t, 0, sizeof(t));
+    ogs_plmn_id_build(&t.plmn_id, 1, 1, 2);
+    for (i = 1; i <= 3 && !own_tac; i++) {
+        t.tac.v = i;
+        if (smf_mbs_sess_leg_of_tai(s, &t) == NULL)
+            own_tac = i;
+    }
+    CHECK(leg_tac != 0 && own_tac != 0);
+
+    amf_leg = consumer_add("amf-of-leg", OpenAPI_nf_type_AMF, leg_tac);
+    amf_own = consumer_add("amf-of-own", OpenAPI_nf_type_AMF, own_tac);
+    amf_any = consumer_add("amf-without-tai", OpenAPI_nf_type_AMF, 0);
+    smf_leg = consumer_add("smf-of-leg", OpenAPI_nf_type_SMF, leg_tac);
+    smf_own = consumer_add("smf-of-own", OpenAPI_nf_type_SMF, own_tac);
+
+    /* the AMF of a tracking area of the leg: the transport of the leg, in the answer and in the N2 transfer the AMF relays */
+    CHECK(context_update_of(s, "amf-of-leg", false));
+    CHECK(answer_is_of("239.2.2.2", "239.1.1.1", 0x2002));
+    own_ips = other_ips = 0;
+    for (i = 0; i < num_ips; i++) {
+        if (ips[i] == inet_addr("239.2.2.2")) other_ips++;
+        if (ips[i] == inet_addr("239.1.1.1")) own_ips++;
+    }
+    CHECK(other_ips >= 1 && own_ips == 0);
+    /* the session is as it was: its own transport, no leg in hand */
+    CHECK(s->leg == NULL && s->c_teid == 0x1001 && s->ll_ssm.dest_ip_addr.addr == inet_addr("239.1.1.1"));
+    CHECK(leg->c_teid == 0x2002 && leg->ll_ssm.dest_ip_addr.addr == inet_addr("239.2.2.2"));
+
+    /* the AMF of a tracking area of the session's own MB-UPF, an AMF whose profile names no tracking area, and an AMF that is not known:
+     * the session's own */
+    CHECK(context_update_of(s, "amf-of-own", false));
+    CHECK(answer_is_of("239.1.1.1", "239.2.2.2", 0x1001));
+    own_ips = other_ips = 0;
+    for (i = 0; i < num_ips; i++) {
+        if (ips[i] == inet_addr("239.2.2.2")) other_ips++;
+        if (ips[i] == inet_addr("239.1.1.1")) own_ips++;
+    }
+    CHECK(own_ips >= 1 && other_ips == 0);
+    CHECK(context_update_of(s, "amf-without-tai", false));
+    CHECK(answer_is_of("239.1.1.1", "239.2.2.2", 0x1001));
+    CHECK(context_update_of(s, "amf-not-known", false));
+    CHECK(answer_is_of("239.1.1.1", "239.2.2.2", 0x1001));
+
+    /* the SMF that starts the reception by multicast transport is answered the same way */
+    CHECK(context_update_of(s, "smf-of-leg", true));
+    CHECK(answer_is_of("239.2.2.2", "239.1.1.1", 0x2002));
+    CHECK(context_update_of(s, "smf-of-own", true));
+    CHECK(answer_is_of("239.1.1.1", "239.2.2.2", 0x1001));
+    CHECK(context_update_of(s, "smf-not-known", true));
+    CHECK(answer_is_of("239.1.1.1", "239.2.2.2", 0x1001));
+    CHECK(s->leg == NULL && s->c_teid == 0x1001);
+
+    ogs_sbi_nf_instance_remove(amf_leg);
+    ogs_sbi_nf_instance_remove(amf_own);
+    ogs_sbi_nf_instance_remove(amf_any);
+    ogs_sbi_nf_instance_remove(smf_leg);
+    ogs_sbi_nf_instance_remove(smf_own);
+    smf_mbs_sess_release(s);
+    nodes_remove();
+}
+
+/* The subscription of the consumer \p nf_id to the change of the multicast transport, as the MB-SMF is asked for it */
+static bool subscribe_of(smf_mbs_sess_t *s, const char *nf_id)
+{
+    OpenAPI_context_status_subscribe_req_data_t *request;
+    OpenAPI_list_t *events = OpenAPI_list_create();
+    ogs_sbi_message_t message;
+    bool rv;
+
+    OpenAPI_list_add(events, OpenAPI_context_status_event_create(OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE, false, 0,
+            OpenAPI_reporting_mode_CONTINUOUS));
+    request = OpenAPI_context_status_subscribe_req_data_create(OpenAPI_context_status_subscription_create(ogs_strdup(nf_id),
+            OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(s->tmgi), NULL, NULL), events, ogs_strdup("http://127.0.0.1:9/notify"),
+            ogs_strdup("c1"), NULL));
+    memset(&message, 0, sizeof(message));
+    message.h.service.name = (char *)"nmbsmf-mbssession";
+    message.h.api.version = (char *)"v1";
+    message.h.resource.component[0] = (char *)"mbs-sessions";
+    message.h.resource.component[1] = (char *)"contexts";
+    message.h.resource.component[2] = (char *)"subscriptions";
+    message.ContextStatusSubscribeReqData = request;
+
+    answer_clear();
+    rv = smf_nmbsmf_handle_context_status_subscribe((ogs_sbi_stream_t *)&fake_stream, &message);
+    OpenAPI_context_status_subscribe_req_data_free(request);
+    return rv;
+}
+
+static void subscriptions_remove(void)
+{
+    smf_mbs_ctx_subsc_t *subsc = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&smf_self()->smf_mbs_ctx_subsc_list, next, subsc)
+        smf_mbs_ctx_subsc_remove(subsc);
+}
+
+/* The context of the session that a subscriber is told, in the answer of its subscription and in the report of a change of the multicast
+ * transport, has the transport of the MB-UPF of its tracking areas.
+ * TS 29.532 V19.3.0 clause 6.2.6.2.6: "When present, it shall contain the Low Layer Source Specific Multicast Address allocated by the MB-UPF." */
+static void test_7ba40fb27217_a_context_subscriber_has_the_transport_of_the_mb_upf_of_its_tracking_areas(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    ogs_sbi_nf_instance_t *amf_leg, *smf_own;
+    ogs_5gs_tai_t t;
+    OpenAPI_context_status_event_report_t *report;
+    uint32_t leg_tac = 0, own_tac = 0;
+    int i;
+
+    nodes_add();
+    s = new_session();
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    leg = first_leg(s);
+    CHECK(leg != NULL);
+    if (!leg) { smf_mbs_sess_release(s); nodes_remove(); return; }
+
+    ssm_set(&s->ll_ssm, "239.1.1.1", "10.1.1.1");
+    s->c_teid = 0x1001;
+    ssm_set(&leg->ll_ssm, "239.2.2.2", "10.2.2.2");
+    leg->c_teid = 0x2002;
+
+    leg_tac = leg->tai[0].tac.v;
+    memset(&t, 0, sizeof(t));
+    ogs_plmn_id_build(&t.plmn_id, 1, 1, 2);
+    for (i = 1; i <= 3 && !own_tac; i++) {
+        t.tac.v = i;
+        if (smf_mbs_sess_leg_of_tai(s, &t) == NULL)
+            own_tac = i;
+    }
+    amf_leg = consumer_add("amf-of-leg", OpenAPI_nf_type_AMF, leg_tac);
+    smf_own = consumer_add("smf-of-own", OpenAPI_nf_type_SMF, own_tac);
+
+    /* the answer of the subscription */
+    CHECK(subscribe_of(s, "amf-of-leg"));
+    CHECK(answer.status == 201 && count_in(answer.content, "239.2.2.2") >= 1 && count_in(answer.content, "239.1.1.1") == 0);
+    subscriptions_remove();
+    CHECK(subscribe_of(s, "smf-of-own"));
+    CHECK(answer.status == 201 && count_in(answer.content, "239.1.1.1") >= 1 && count_in(answer.content, "239.2.2.2") == 0);
+    subscriptions_remove();
+
+    /* the report of the change of the transport, for each subscriber */
+    report = smf_mbs_ctx_event_report_build_for(s, OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE, NULL, "amf-of-leg");
+    CHECK(report && report->multicast_trans_add_info && report->multicast_trans_add_info->c_teid == 0x2002 &&
+            report->multicast_trans_add_info->ll_ssm && report->multicast_trans_add_info->ll_ssm->dest_ip_addr &&
+            strcmp(report->multicast_trans_add_info->ll_ssm->dest_ip_addr->ipv4_addr, "239.2.2.2") == 0);
+    if (report) OpenAPI_context_status_event_report_free(report);
+    report = smf_mbs_ctx_event_report_build_for(s, OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE, NULL, "smf-of-own");
+    CHECK(report && report->multicast_trans_add_info && report->multicast_trans_add_info->c_teid == 0x1001 &&
+            report->multicast_trans_add_info->ll_ssm && report->multicast_trans_add_info->ll_ssm->dest_ip_addr &&
+            strcmp(report->multicast_trans_add_info->ll_ssm->dest_ip_addr->ipv4_addr, "239.1.1.1") == 0);
+    if (report) OpenAPI_context_status_event_report_free(report);
+    CHECK(s->leg == NULL && s->c_teid == 0x1001);
+
+    ogs_sbi_nf_instance_remove(amf_leg);
+    ogs_sbi_nf_instance_remove(smf_own);
+    smf_mbs_sess_release(s);
+    nodes_remove();
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -1367,6 +1639,8 @@ int main(void)
     test_7ba40fb27217_the_pfcp_session_of_a_leg_goes_to_an_alternative_mb_upf_when_its_mb_upf_fails();
     test_7ba40fb27217_an_n3mb_path_failure_is_of_the_mb_upf_that_sends_to_the_ng_ran();
     test_7ba40fb27217_a_context_update_has_the_transfer_of_the_mb_upf_of_the_amf();
+    test_7ba40fb27217_a_multicast_context_update_has_the_transport_of_the_mb_upf_of_the_consumer();
+    test_7ba40fb27217_a_context_subscriber_has_the_transport_of_the_mb_upf_of_its_tracking_areas();
 
     answer_clear();
     printf("smf-mbs-legs: %d checks, %d failed\n", checks, failures);

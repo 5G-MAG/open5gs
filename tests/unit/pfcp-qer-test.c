@@ -764,8 +764,11 @@ static void pfcp_pdr_several_qer_ids(abts_case *tc, void *data)
     ABTS_PTR_EQUAL(tc, pdr, out);
     ABTS_INT_EQUAL(tc, 1, pdr->num_of_qer_more);
 
-    /* a QER that the session has no room for is refused for want of resources: that is the capacity of the session, the list has no limit */
-    create.qer_id[2].u32 = fourth->id + 1;
+    /* a QER that the session has no room for is refused for want of resources: that is the capacity of the session, the list has no limit
+     * (the session is full when it holds OGS_MAX_NUM_OF_QER of them) */
+    while (ogs_list_count(&sess.qer_list) < OGS_MAX_NUM_OF_QER)
+        ABTS_PTR_NOTNULL(tc, ogs_pfcp_qer_add(&sess));
+    create.qer_id[2].u32 = OGS_MAX_NUM_OF_QER + 1;
     out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
     ABTS_PTR_EQUAL(tc, NULL, out);
     ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE, cause);

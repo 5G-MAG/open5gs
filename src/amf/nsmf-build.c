@@ -363,6 +363,7 @@ ogs_sbi_request_t *amf_nsmf_pdusession_build_update_sm_context(
     }
 
     SmContextUpdateData.up_cnx_state = param->upCnxState;
+    SmContextUpdateData.ma_release_ind = param->ma_release_ind;
 
     SmContextUpdateData.ho_state = param->hoState;
 

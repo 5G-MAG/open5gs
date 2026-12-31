@@ -19,6 +19,9 @@
 
 #include "context.h"
 #include "n4-build.h"
+#include "n4mb-build.h"
+#include "n4mb-ids.h"
+#include "mbs-indiv.h"
 
 ogs_pkbuf_t *smf_n4_build_session_establishment_request(
         uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
@@ -88,6 +91,9 @@ ogs_pkbuf_t *smf_n4_build_session_establishment_request(
     /* Create PDR */
     i = 0;
     ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
+        /* The DL PDRs of an MBS session's data go with the MBS Session N4 Control Information, which an association sends. */
+        if (pdr->mbs.presence)
+            continue;
         ogs_pfcp_build_create_pdr(&req->create_pdr[i], i, pdr);
         i++;
     }
@@ -1028,6 +1034,234 @@ ogs_pkbuf_t *smf_n4_build_l4s_request(
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
     ogs_pfcp_pdrbuf_clear();
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+/*
+ * The PDU session is associated with a multicast MBS session, or dissociated from it (5GC Individual MBS traffic delivery): the
+ * MBS Session N4 Control Information and the DL PDRs for the data of the session; or the removal of these PDRs. The MBS session is the one
+ * of the transaction's data, the operation its modify flag.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2.
+ */
+ogs_pkbuf_t *smf_n4_build_mbs_association_request(
+        uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
+    ogs_pfcp_urr_t *urr = NULL;
+    ogs_pfcp_far_t *far = NULL;
+    ogs_pfcp_mbs_session_n4_ctrl_t ctrl;
+    bool associate, transport;
+    int i, k, n;
+
+    ogs_assert(sess);
+    ogs_assert(xact);
+
+    associate = (xact->modify_flags & OGS_PFCP_MODIFY_MBS_ASSOCIATE) != 0;
+    transport = (xact->modify_flags & OGS_PFCP_MODIFY_MBS_TRANSPORT) != 0;
+    mbs_sess = smf_mbs_sess_find_by_id(OGS_POINTER_TO_UINT(xact->data));
+    if (!mbs_sess) {
+        ogs_error("No MBS session for the PFCP request that associates the PDU session with it");
+        return NULL;
+    }
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_modification_request;
+
+    if (transport) {
+        /* The UPF is told to use the new Low Layer Source Specific Multicast address and C-TEID that the MB-UPF allocated: the DL PDRs are
+         * there already, and only the control information goes. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+        n = smf_mbs_indiv_find_pdrs(sess, mbs_sess, pdrs, OGS_ARRAY_SIZE(pdrs));
+        if (n <= 0) {
+            ogs_error("The DL PDRs for the data of MBS session[%d] are not in the PFCP session", mbs_sess->index);
+            ogs_free(pfcp_message);
+            return NULL;
+        }
+        memset(&ctrl, 0, sizeof(ctrl));
+        ctrl.id_len = pdrs[0]->mbs.id_len;
+        memcpy(ctrl.id, pdrs[0]->mbs.id, ctrl.id_len);
+        if (pdrs[0]->mbs.area_session_id_presence) {
+            ctrl.area_session_id_presence = true;
+            ctrl.area_session_id[0] = pdrs[0]->mbs.area_session_id >> 8;
+            ctrl.area_session_id[1] = pdrs[0]->mbs.area_session_id & 0xff;
+        }
+        ctrl.multicast_transport_information_presence = true;
+        smf_n4mb_fill_multicast_transport_information(mbs_sess, &ctrl.multicast_transport_information);
+        ogs_pfcp_pdrbuf_init();
+        ogs_pfcp_build_mbs_session_n4_control_information(&req->mbs_session_n4_control_information[0], &ctrl);
+    } else if (associate) {
+        n = smf_mbs_indiv_create_pdrs(sess, mbs_sess, pdrs,
+                ogs_min(OGS_ARRAY_SIZE(pdrs), OGS_ARRAY_SIZE(req->create_pdr)));
+        if (n <= 0) {
+            ogs_error("The DL PDRs for the data of MBS session[%d] could not be created", mbs_sess->index);
+            ogs_free(pfcp_message);
+            return NULL;
+        }
+
+        memset(&ctrl, 0, sizeof(ctrl));
+        ctrl.id_len = pdrs[0]->mbs.id_len;
+        memcpy(ctrl.id, pdrs[0]->mbs.id, ctrl.id_len);
+        if (pdrs[0]->mbs.area_session_id_presence) {
+            ctrl.area_session_id_presence = true;
+            ctrl.area_session_id[0] = pdrs[0]->mbs.area_session_id >> 8;
+            ctrl.area_session_id[1] = pdrs[0]->mbs.area_session_id & 0xff;
+        }
+        /* The UPF is given the LL SSM and the C-TEID when the data comes by multicast transport */
+        if (smf_mbs_indiv_multicast_transport(mbs_sess)) {
+            ctrl.multicast_transport_information_presence = true;
+            smf_n4mb_fill_multicast_transport_information(mbs_sess, &ctrl.multicast_transport_information);
+        }
+
+        ogs_pfcp_pdrbuf_init();
+        for (i = 0; i < n; i++)
+            ogs_pfcp_build_create_pdr(&req->create_pdr[i], i, pdrs[i]);
+        /* The QER of each associated QoS flow, the one with its QFI that the DL PDR of the multicast QoS flow has.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+        for (i = 0, k = 0; i < n; i++) {
+            ogs_pfcp_qer_t *qer = smf_mbs_indiv_own_qer(sess, pdrs[i]);
+
+            if (qer && k < OGS_ARRAY_SIZE(req->create_qer)) {
+                ogs_pfcp_build_create_qer(&req->create_qer[k], k, qer);
+                k++;
+            }
+        }
+        ogs_pfcp_build_mbs_session_n4_control_information(&req->mbs_session_n4_control_information[0], &ctrl);
+
+        /* The URR of the MBS charging, when the DL PDRs have one. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.4. */
+        urr = smf_mbs_indiv_charging_urr(sess, mbs_sess);
+        if (urr)
+            ogs_pfcp_build_create_urr(&req->create_urr[0], 0, urr);
+    } else {
+        n = smf_mbs_indiv_find_pdrs(sess, mbs_sess, pdrs, ogs_min(OGS_ARRAY_SIZE(pdrs), OGS_ARRAY_SIZE(req->remove_pdr)));
+        for (i = 0; i < n; i++) {
+            req->remove_pdr[i].presence = 1;
+            req->remove_pdr[i].pdr_id.presence = 1;
+            req->remove_pdr[i].pdr_id.u16 = pdrs[i]->id;
+        }
+
+        /* The URR of the MBS charging goes with the PDRs, and the UPF reports the usage it has of it in the response.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.2.2.3.1. */
+        urr = smf_mbs_indiv_charging_urr(sess, mbs_sess);
+        if (urr) {
+            req->remove_urr[0].presence = 1;
+            req->remove_urr[0].urr_id.presence = 1;
+            req->remove_urr[0].urr_id.u32 = urr->id;
+        }
+        /* and the QER of each associated QoS flow */
+        for (i = 0, k = 0; i < n; i++) {
+            ogs_pfcp_qer_t *qer = smf_mbs_indiv_own_qer(sess, pdrs[i]);
+
+            if (qer && k < OGS_ARRAY_SIZE(req->remove_qer)) {
+                req->remove_qer[k].presence = 1;
+                req->remove_qer[k].qer_id.presence = 1;
+                req->remove_qer[k].qer_id.u32 = qer->id;
+                k++;
+            }
+        }
+        /* and the FAR that drops, when the DL PDRs were kept with it (smf_mbs_indiv_keep_wanted()) */
+        far = smf_mbs_indiv_drop_far(sess, mbs_sess);
+        if (far) {
+            req->remove_far[0].presence = 1;
+            req->remove_far[0].far_id.presence = 1;
+            req->remove_far[0].far_id.u32 = far->id;
+        }
+        for (i = 0; i < n; i++)
+            smf_mbs_indiv_pdr_remove(sess, pdrs[i]);
+        if (urr)
+            smf_mbs_indiv_charging_urr_drop(sess, mbs_sess);
+        if (far)
+            smf_mbs_indiv_drop_far_remove(sess, mbs_sess);
+    }
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+    if (associate || transport)
+        ogs_pfcp_pdrbuf_clear();
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+/*
+ * The DL PDRs of an MBS session's data are kept in the PFCP session of the PDU session while the MBS session is deactivated, so that the
+ * UPF goes on receiving its data over N19mb: a new FAR with the Apply Action set to "Drop", and the PDRs associated with it (suspend);
+ * and, when the MBS session is activated again, the PDRs associated with the FAR of the N3 DL F-TEID, and the FAR that drops removed
+ * (resume). The SMF changes its own PDRs when the UPF has accepted the request (smf_mbs_indiv_handle_keep_response()).
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2.
+ */
+ogs_pkbuf_t *smf_n4_build_mbs_suspension_request(
+        uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    smf_bearer_t *bearer = NULL;
+    ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
+    ogs_pfcp_far_t *far = NULL, *drop = NULL;
+    bool resume;
+    int i, n;
+
+    ogs_assert(sess);
+    ogs_assert(xact);
+
+    resume = (xact->modify_flags & OGS_PFCP_MODIFY_MBS_RESUME) != 0;
+    mbs_sess = smf_mbs_sess_find_by_id(OGS_POINTER_TO_UINT(xact->data));
+    bearer = smf_default_bearer_in_sess(sess);
+    if (!mbs_sess || !bearer || !bearer->dl_far) {
+        ogs_error("No MBS session or no N3 FAR for the PFCP request that keeps the DL PDRs of the MBS session's data");
+        return NULL;
+    }
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_modification_request;
+
+    n = smf_mbs_indiv_find_pdrs(sess, mbs_sess, pdrs, ogs_min(OGS_ARRAY_SIZE(pdrs), OGS_ARRAY_SIZE(req->update_pdr)));
+    drop = resume ? smf_mbs_indiv_drop_far(sess, mbs_sess) : NULL;
+    if (n <= 0 || (resume && !drop)) {
+        ogs_error("MBS session[%d]: no DL PDRs in the PFCP session to keep, or no FAR that drops to take away", mbs_sess->index);
+        ogs_free(pfcp_message);
+        return NULL;
+    }
+
+    if (resume) {
+        far = bearer->dl_far;
+        req->remove_far[0].presence = 1;
+        req->remove_far[0].far_id.presence = 1;
+        req->remove_far[0].far_id.u32 = drop->id;
+    } else {
+        far = smf_mbs_indiv_drop_far_create(sess, mbs_sess);
+        if (!far) {
+            ogs_free(pfcp_message);
+            return NULL;
+        }
+        ogs_pfcp_build_create_far(&req->create_far[0], 0, far);
+    }
+    for (i = 0; i < n; i++) {
+        req->update_pdr[i].presence = 1;
+        req->update_pdr[i].pdr_id.presence = 1;
+        req->update_pdr[i].pdr_id.u16 = pdrs[i]->id;
+        req->update_pdr[i].far_id.presence = 1;
+        req->update_pdr[i].far_id.u32 = far->id;
+    }
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
     ogs_free(pfcp_message);
 
     return pkbuf;

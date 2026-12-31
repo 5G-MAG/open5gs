@@ -84,11 +84,21 @@ libsmf_sources = files('''
     mbs-upf-nrf.h
     mbs-update.h
     mbs-subsc.h
+    mbs-ctxcons.h
+    mbs-ctxsubsc.h
     mbs-redirect.h
     mbs-features.h
     mbs-http.h
     mbs-legs.h
     mbs-n3mb.h
+    mbs-n19mb.h
+    mbs-indiv.h
+    mbs-mobility.h
+    mbs-assistance.h
+    mbs-security.h
+    mbs-removal.h
+    mbs-timer.h
+    n4mb-ids.h
     mbs-restore.h
     mbs-retained.h
     mbs-tmgi.h
@@ -99,8 +109,11 @@ libsmf_sources = files('''
     n4mb-build.h
     n4mb-handler.h
     mbs-nas.h
+    mbs-qosflow.h
+    mbs-activity.h
     mbs-join.h
     mbs-aoi.h
+    mbs-aoi-delivery.h
     test-only-mbs-join.h
 
     init.c
@@ -159,11 +172,21 @@ libsmf_sources = files('''
     mbs-upf-nrf.c
     mbs-update.c
     mbs-subsc.c
+    mbs-ctxcons.c
+    mbs-ctxsubsc.c
     mbs-redirect.c
     mbs-features.c
     mbs-http.c
     mbs-legs.c
     mbs-n3mb.c
+    mbs-n19mb.c
+    mbs-indiv.c
+    mbs-mobility.c
+    mbs-assistance.c
+    mbs-security.c
+    mbs-removal.c
+    mbs-timer.c
+    n4mb-ids.c
     mbs-restore.c
     mbs-retained.c
     mbs-tmgi.c
@@ -177,7 +200,10 @@ libsmf_sources = files('''
     n4mb-handler.c
     mbs-nas.c
     mbs-join.c
+    mbs-qosflow.c
+    mbs-activity.c
     mbs-aoi.c
+    mbs-aoi-delivery.c
     test-only-mbs-join.c
 '''.split())
 

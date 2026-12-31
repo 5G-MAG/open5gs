@@ -18,10 +18,12 @@
  */
 
 #include "gsm-build.h"
+#include "gsm-handler.h"
 #include "mbs-nas.h"
+#include "mbs-qosflow.h"
 
 static ogs_pkbuf_t *build_modification_command_mbs(
-        smf_sess_t *sess, uint8_t pti, uint8_t *buffer, uint16_t length);
+        smf_sess_t *sess, uint8_t pti, uint8_t *buffer, uint16_t length, bool with_assoc_flows);
 
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __gsm_log_domain
@@ -69,6 +71,73 @@ static uint8_t *gsm_decode_base64(const char *src, int *out_len)
     return buf;
 }
 
+/* The Authorized QoS flow descriptions of the QoS flows dedicated for multicast: the operation "Create new QoS flow description" with the 5QI
+ * for each flow that the UE is to have, "Modify existing QoS flow description" for each that it has with another QoS, and "Delete existing QoS
+ * flow description" for each flow that is to go. In the answer to the
+ * establishment of the PDU session (\p establishment) the UE is given all its flows and none goes. No QoS rule goes with a description: the
+ * data of the multicast MBS session is received, not sent. Returns the number of descriptions put at \p description.
+ * Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+static int gsm_encode_mbs_assoc_qos_flow_descriptions(
+        smf_sess_t *sess, ogs_nas_qos_flow_description_t *description, int max, bool establishment)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+    int num = 0;
+
+    ogs_list_for_each(&sess->mbs_assoc_flow_list, flow) {
+        ogs_nas_qos_flow_description_t *d = NULL;
+
+        if (num >= max)
+            break;
+        if (establishment ? flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE : flow->state == SMF_MBS_ASSOC_FLOW_ACTIVE)
+            continue;
+
+        d = &description[num++];
+        memset(d, 0, sizeof(*d));
+        d->identifier = flow->qfi;
+        if (flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE) {
+            d->code = OGS_NAS_DELETE_NEW_QOS_FLOW_DESCRIPTION;
+            continue;
+        }
+        /* the UE has the flow already: it is given the QoS that replaces the one it has, all of its parameters. The ACCEPT of the establishment
+         * gives all flows as new ones. Basis: 3GPP TS 24.501 V19.9.0, clause 9.11.4.12. */
+        d->code = !establishment && flow->state == SMF_MBS_ASSOC_FLOW_TO_MODIFY ? OGS_NAS_MODIFY_NEW_QOS_FLOW_DESCRIPTION :
+            OGS_NAS_CREATE_NEW_QOS_FLOW_DESCRIPTION;
+        d->E_bit = 1;
+        d->param[0].identifier = OGS_NAX_QOS_FLOW_PARAMETER_ID_5QI;
+        d->param[0].len = sizeof(d->param[0].qos_index);
+        d->param[0].qos_index = flow->qos.index;
+        d->num_of_parameter = 1;
+
+        /* A GBR flow has all four rates: the GFBR and the MFBR of the multicast QoS flow in the downlink and 0 in the uplink, which the flow does
+         * not have (a rate of 0 is value 0 of the unit 1 kbps, ogs_nas_bitrate_from_uint64() has no code for it).
+         * Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+        if (smf_mbs_assoc_flow_is_gbr(flow)) {
+            static const struct { uint8_t identifier; bool downlink; bool gfbr; } rate[] = {
+                { OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_UPLINK, false, true },
+                { OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_DOWNLINK, true, true },
+                { OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_UPLINK, false, false },
+                { OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_DOWNLINK, true, false },
+            };
+            size_t i;
+
+            for (i = 0; i < sizeof(rate) / sizeof(rate[0]); i++) {
+                ogs_nas_qos_flow_parameter_t *param = &d->param[d->num_of_parameter++];
+                uint64_t bitrate = !rate[i].downlink ? 0 : rate[i].gfbr ? flow->qos.gbr.downlink : flow->qos.mbr.downlink;
+
+                param->identifier = rate[i].identifier;
+                param->len = sizeof(param->br);
+                if (bitrate)
+                    ogs_nas_bitrate_from_uint64(&param->br, bitrate);
+                else {
+                    param->br.unit = OGS_NAS_BR_UNIT_1K;
+                    param->br.value = 0;
+                }
+            }
+        }
+    }
+    return num;
+}
+
 ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess)
 {
     ogs_pkbuf_t *pkbuf = NULL;
@@ -92,15 +161,20 @@ ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess)
     ogs_nas_dnn_t *dnn = NULL;
 
     ogs_nas_qos_rule_t qos_rule[OGS_NAS_MAX_NUM_OF_QOS_RULE];
+    /* the default QoS flow and the QoS flows dedicated for multicast: as many as a PDU session has QoS flows */
     ogs_nas_qos_flow_description_t
-        qos_flow_description[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+        qos_flow_description[OGS_MAX_QOS_FLOW_ID];
 
     uint8_t *epco_buf = NULL;
     int16_t epco_len;
 
+    uint8_t *received_mbs_buffer = NULL;
+    uint16_t received_mbs_length = 0;
+
     OpenAPI_list_t *qosFlowsSetupList = NULL;
     OpenAPI_qos_flow_setup_item_t *qosFlowSetupItem = NULL;
     OpenAPI_lnode_t *node = NULL;
+    int num_of_description = 1;
     selected_pdu_session_type = &pdu_session_establishment_accept->
         selected_pdu_session_type;
     ogs_assert(selected_pdu_session_type);
@@ -130,6 +204,10 @@ ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess)
     qos_flow = smf_default_bearer_in_sess(sess);
     ogs_assert(qos_flow);
     ogs_assert(ogs_list_next(qos_flow) == NULL);
+
+    /* The joins of the request are decided before the ACCEPT, and so before the N2 SM information that names them.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    gsm_decide_pdu_session_establishment_mbs_joins(sess);
 
     memset(&message, 0, sizeof(message));
     message.gsm.h.extended_protocol_discriminator =
@@ -260,10 +338,15 @@ ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess)
         gsm_encode_default_qos_flow_description(
                 &qos_flow_description[0], qos_flow);
 
+        /* The QoS flows dedicated for the multicast MBS sessions that the PDU session joins with its establishment follow the default one.
+         * Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+        num_of_description = 1 + gsm_encode_mbs_assoc_qos_flow_descriptions(
+                sess, &qos_flow_description[1], OGS_MAX_QOS_FLOW_ID - 1, true);
+
         pdu_session_establishment_accept->presencemask |=
             OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_ACCEPT_AUTHORIZED_QOS_FLOW_DESCRIPTIONS_PRESENT;
         rv = ogs_nas_build_qos_flow_descriptions(
-                authorized_qos_flow_descriptions, qos_flow_description, 1);
+                authorized_qos_flow_descriptions, qos_flow_description, num_of_description);
         if (rv != OGS_OK) {
             ogs_error("ogs_nas_build_qos_flow_descriptions() failed");
             goto cleanup;
@@ -314,12 +397,27 @@ ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess)
     ogs_cpystrn(dnn->value, sess->session.name,
             ogs_min(dnn->length, OGS_MAX_DNN_LEN) + 1);
 
+    /* The Received MBS container carries the decision on each session the UE joined with the establishment.
+     * Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+    if (sess->mbs_join_decided &&
+            smf_mbs_nas_build_received_mbs_container(
+                &sess->mbs_join_request_list, &received_mbs_buffer, &received_mbs_length) > 0) {
+        pdu_session_establishment_accept->received_mbs_container.length = received_mbs_length;
+        pdu_session_establishment_accept->received_mbs_container.buffer = received_mbs_buffer;
+        pdu_session_establishment_accept->presencemask |=
+            OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_ACCEPT_RECEIVED_MBS_CONTAINER_PRESENT;
+    }
+
     pkbuf = ogs_nas_5gs_plain_encode(&message);
     ogs_assert(pkbuf);
 
     sess->establishment_accept_sent = true;
+    /* the QoS flows dedicated for multicast are the UE's with the ACCEPT */
+    smf_mbs_assoc_flows_confirm(sess);
 
 cleanup:
+    if (received_mbs_buffer)
+        ogs_free(received_mbs_buffer);
     if (authorized_qos_rules->buffer)
         ogs_free(authorized_qos_rules->buffer);
     if (authorized_qos_flow_descriptions->buffer)
@@ -383,8 +481,8 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_with_mbs(
     ogs_nas_qos_flow_descriptions_t *authorized_qos_flow_descriptions = NULL;
 
     ogs_nas_qos_rule_t qos_rule[OGS_NAS_MAX_NUM_OF_QOS_RULE];
-    ogs_nas_qos_flow_description_t
-        qos_flow_description[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+    /* the QoS flows of the request and the QoS flows dedicated for multicast of the PDU session, as many as it has QoS flows */
+    ogs_nas_qos_flow_description_t qos_flow_description[OGS_MAX_QOS_FLOW_ID];
 
     OpenAPI_qos_flow_add_modify_request_item_t *qosFlowAddModRequestItem = NULL;
     OpenAPI_qos_flow_release_request_item_t *qosFlowRelRequestItem = NULL;
@@ -573,19 +671,32 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_with_mbs(
     } else if (HOME_ROUTED_ROAMING_IN_HSMF(sess)) {
         ogs_fatal("This should not be invoked from H-SMF during HR-Roaming");
         ogs_assert_if_reached();
-    } else if (qos_flow_description_code) {
+    } else if (qos_flow_description_code || mbs_nas_session_info_list) {
 
         i = 0;
         memset(&qos_flow_description, 0, sizeof(qos_flow_description));
 
-        ogs_list_for_each_entry(
-                &sess->qos_flow_to_modify_list, qos_flow, to_modify_node) {
-            ogs_assert(i < OGS_MAX_NUM_OF_BEARER);
+        if (qos_flow_description_code) {
+            ogs_list_for_each_entry(
+                    &sess->qos_flow_to_modify_list, qos_flow, to_modify_node) {
+                ogs_assert(i < OGS_MAX_NUM_OF_BEARER);
 
-            gsm_encode_qos_flow_description(
-                &qos_flow_description[i], qos_flow, qos_flow_description_code);
+                gsm_encode_qos_flow_description(
+                    &qos_flow_description[i], qos_flow, qos_flow_description_code);
 
-            i++;
+                i++;
+            }
+        }
+
+        /* the QoS flows dedicated for multicast of the multicast MBS sessions that the same request joined or left are described in
+         * the same message. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+        if (mbs_nas_session_info_list)
+            i += gsm_encode_mbs_assoc_qos_flow_descriptions(
+                    sess, &qos_flow_description[i], OGS_MAX_QOS_FLOW_ID - i, false);
+
+        if (!i) {
+            /* no QoS flow description to send */
+            goto mbs_container;
         }
 
         rv = ogs_nas_build_qos_flow_descriptions(
@@ -603,22 +714,9 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_with_mbs(
             OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_AUTHORIZED_QOS_FLOW_DESCRIPTIONS_PRESENT;
     }
 
-    /* the answer to the Requested MBS container of the request, TS 24.501
-     * V19.8.0 clause 6.3.2.2 */
-    /* [Not implemented] Jaime (UPV): an accepted join creates no QoS flows
-     * dedicated for multicast (Authorized QoS flow descriptions and QoS rules),
-     * though TS 24.501 V19.8.0 clauses 6.3.2.2 and 6.4.1.3: “shall use separate
-     * QoS flows dedicated for multicast”. They serve the 5GC Individual MBS
-     * traffic delivery and its fall-back, which is not implemented (the UE
-     * receives over the shared delivery):
-     * TS 23.247 V19.3.0 clause 3.1: “A unicast QoS Flow that belongs to the
-     * associated PDU Session and is used for 5GC Individual MBS traffic delivery
-     * method.”
-     * TS 23.247 V19.3.0 clause 6.6: “If 5GC Individual MBS traffic delivery
-     * method is used to deliver multicast data packets, the network may use
-     * dedicated QoS Flows for multicast data packets in a PDU session.”
-     * TS 23.247 V19.3.0 clause 7.2.1.3: “Based on operator policy, the SMF may
-     * prepare for 5GC Individual MBS traffic delivery fall-back.” */
+mbs_container:
+    /* The answer to the Requested MBS container of the request: the decision for each multicast MBS session that the request joined or
+     * left. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
     if (mbs_nas_session_info_list) {
         smf_mbs_nas_build_received_mbs_container(
                 mbs_nas_session_info_list, &mbs_buffer, &mbs_length);
@@ -656,14 +754,12 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs(
     ogs_assert(sess);
     ogs_assert(mbs_nas_session_info_list);
 
-    /* [Not implemented] Jaime (UPV): no QoS flows dedicated for multicast, as
-     * in gsm_build_pdu_session_modification_command_with_mbs() */
     smf_mbs_nas_build_received_mbs_container(
             mbs_nas_session_info_list, &buffer, &length);
     /* TS 24.501 V19.8.0 clause 6.3.2.2: "the SMF shall set the PTI IE of the
      * PDU SESSION MODIFICATION COMMAND message to the PTI of the PDU SESSION
      * MODIFICATION REQUEST message received" */
-    pkbuf = build_modification_command_mbs(sess, sess->pti, buffer, length);
+    pkbuf = build_modification_command_mbs(sess, sess->pti, buffer, length, true);
 
     if (buffer)
         ogs_free(buffer);
@@ -687,7 +783,7 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_area_update(
     /* not triggered by the UE: no procedure transaction identity assigned
      * (TS 24.501 V19.8.0 clause 6.3.2.2) */
     pkbuf = build_modification_command_mbs(sess,
-            OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED, buffer, length);
+            OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED, buffer, length, false);
     ogs_free(buffer);
 
     return pkbuf;
@@ -696,12 +792,15 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_area_update(
 /* A PDU SESSION MODIFICATION COMMAND whose only content is the Received MBS
  * container (none when length is 0) */
 static ogs_pkbuf_t *build_modification_command_mbs(
-        smf_sess_t *sess, uint8_t pti, uint8_t *buffer, uint16_t length)
+        smf_sess_t *sess, uint8_t pti, uint8_t *buffer, uint16_t length, bool with_assoc_flows)
 {
     ogs_nas_5gs_message_t message;
     ogs_nas_5gs_pdu_session_modification_command_t
         *pdu_session_modification_command =
             &message.gsm.pdu_session_modification_command;
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_nas_qos_flow_description_t qos_flow_description[OGS_MAX_QOS_FLOW_ID];
+    int num_of_description;
 
     memset(&message, 0, sizeof(message));
     message.gsm.h.extended_protocol_discriminator =
@@ -719,7 +818,31 @@ static ogs_pkbuf_t *build_modification_command_mbs(
             OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT;
     }
 
-    return ogs_nas_5gs_plain_encode(&message);
+    /* The QoS flows dedicated for multicast that the UE is to have, or to lose. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+    if (with_assoc_flows) {
+        num_of_description = gsm_encode_mbs_assoc_qos_flow_descriptions(
+                sess, qos_flow_description, OGS_MAX_QOS_FLOW_ID, false);
+        if (num_of_description) {
+            ogs_nas_qos_flow_descriptions_t *authorized_qos_flow_descriptions =
+                &pdu_session_modification_command->authorized_qos_flow_descriptions;
+
+            if (ogs_nas_build_qos_flow_descriptions(
+                        authorized_qos_flow_descriptions, qos_flow_description, num_of_description) == OGS_OK &&
+                    authorized_qos_flow_descriptions->length)
+                pdu_session_modification_command->presencemask |=
+                    OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_AUTHORIZED_QOS_FLOW_DESCRIPTIONS_PRESENT;
+            else
+                ogs_error("ogs_nas_build_qos_flow_descriptions() failed");
+        }
+    }
+
+    pkbuf = ogs_nas_5gs_plain_encode(&message);
+    ogs_assert(pkbuf);
+
+    if (pdu_session_modification_command->authorized_qos_flow_descriptions.buffer)
+        ogs_free(pdu_session_modification_command->authorized_qos_flow_descriptions.buffer);
+
+    return pkbuf;
 }
 
 ogs_pkbuf_t *gsm_build_pdu_session_modification_reject(

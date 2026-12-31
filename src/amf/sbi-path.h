@@ -68,6 +68,7 @@ bool amf_sbi_send_request(
 #define AMF_UPDATE_SM_CONTEXT_HANDOVER_REQ_ACK          22
 #define AMF_UPDATE_SM_CONTEXT_HANDOVER_NOTIFY           23
 #define AMF_UPDATE_SM_CONTEXT_HANDOVER_CANCEL           24
+#define AMF_UPDATE_SM_CONTEXT_MA_RELEASED               25
 #define AMF_RELEASE_SM_CONTEXT_NO_STATE                 31
 #define AMF_RELEASE_SM_CONTEXT_REGISTRATION_ACCEPT      33
 #define AMF_RELEASE_SM_CONTEXT_SERVICE_ACCEPT           34
@@ -106,6 +107,10 @@ int amf_sess_sbi_discover_and_send(
         ogs_sbi_discovery_option_t *discovery_option,
         ogs_sbi_request_t *(*build)(amf_sess_t *sess, void *data),
         ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data);
+/* The discovery option for the MB-SMF of the session of \p mc_ctx (its MBS Session ID and, if it has one, its Area Session ID);
+ * NULL when the option cannot be made, the discovery is then by service name alone */
+ogs_sbi_discovery_option_t *amf_mbs_multicast_gnb_context_discovery_option(
+        const amf_mbs_multicast_gnb_context_t *mc_ctx);
 int amf_mbs_multicast_gnb_context_sbi_discover_and_send(
         OpenAPI_service_name_e service_name,
         ogs_sbi_discovery_option_t *discovery_option,
@@ -122,6 +127,10 @@ void amf_sbi_send_activating_session(
 
 void amf_sbi_send_deactivate_session(
         ran_ue_t *ran_ue, amf_sess_t *sess, int state, int group, int cause);
+/* The SMF is told that the user plane resources of an MA PDU session over 3GPP access were released locally */
+void amf_sbi_send_ma_release_3gpp(ran_ue_t *ran_ue, amf_sess_t *sess);
+/* The same for the resources over non-3GPP access: the SMF is asked to release them locally (maReleaseInd REL_MAPDU_OVER_N3GPP) */
+void amf_sbi_send_ma_release_non_3gpp(ran_ue_t *ran_ue, amf_sess_t *sess);
 void amf_sbi_send_deactivate_all_sessions(
         ran_ue_t *ran_ue, amf_ue_t *amf_ue, int state, int group, int cause);
 void amf_sbi_send_deactivate_all_ue_in_gnb(amf_gnb_t *gnb, int state);

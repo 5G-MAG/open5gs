@@ -220,6 +220,10 @@ typedef struct amf_mbs_comm_result_s {
     int sent;               /* NG-RAN nodes the message was handed to */
     int send_failed;        /* NG-RAN nodes the hand over failed for */
     int not_connected;      /* NG-RAN nodes of the list or of the registry with no association to the AMF */
+    bool listed;            /* the targets are the nodes of the list of the MB-SMF, not those of the registry */
+    OpenAPI_list_t *failures; /* RanFailure (ranFailureIndication NG_RAN_NOT_REACHABLE) of the nodes of that list the AMF
+                               * could not reach, while they are collected; amf_namf_mbs_comm_distribute() notifies them to
+                               * the notification URI (TS 29.518 V19.8.0 clause 5.7.2.2) and frees them: NULL when it returns */
 } amf_mbs_comm_result_t;
 
 /* Hands \p pdu (an NGAP message of the multicast session procedures) to an NG-RAN node, replaceable for a test that has no
@@ -233,9 +237,9 @@ void amf_namf_mbs_comm_set_ngap_sender(int (*sender)(amf_gnb_t *gnb, ogs_pkbuf_t
  * when the feature is supported by the consumer and by the AMF (NULL or empty: none). Without it, the nodes of the
  * registry that have established shared delivery of the session (and area) are the targets. A NG-RAN node of a list that
  * has no association to the AMF is counted in not_connected and is sent nothing. The nodes handed the message are
- * awaited by \p transfer, if any.
+ * awaited by \p transfer, if any. The session is identified by the TMGI and the \p nid (NULL for none) that goes with it in an SNPN.
  */
-void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, const char *nid, bool has_area_session_id, uint16_t area_session_id,
         OpenAPI_list_t *ran_node_id_list, const char *notify_uri, const char *notify_correlation_id, ogs_pkbuf_t *pdu,
         amf_mbs_comm_result_t *result, amf_mbs_comm_transfer_t *transfer);
 
@@ -251,7 +255,7 @@ void amf_namf_mbs_comm_set_notify_sender(int (*sender)(const char *notify_uri, o
  * RAN node towards the MB-SMF by sending an Namf_MBSCommunication_Notify request to the notification URI that was
  * received in the request."). Returns true when a notification was sent.
  */
-bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
+bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid,
         OpenAPI_mbs_ngap_ie_type_e ngap_ie_type, const NGAP_Cause_t *cause);
 
 /* The result of the response of the AMF (N2InformationTransferResult) for a distribution that came to \p result */
@@ -271,9 +275,10 @@ void amf_namf_mbs_comm_transfer(ogs_pool_id_t stream_id, const OpenAPI_mbs_n2_me
         const ogs_tmgi_t *tmgi, ogs_pkbuf_t *pdu);
 
 /* Sends the response of an N2MessageTransfer, replaceable for a test that has no stream; the default answers the
- * stream, 200 OK with \p result and \p features, or else an error with \p status. */
+ * stream, 200 OK with \p result, \p features and the failureList \p failures (RanFailure; NULL for none, owned by the
+ * caller), or else an error with \p status. */
 void amf_namf_mbs_comm_set_transfer_responder(void (*responder)(ogs_pool_id_t stream_id, int status,
-            OpenAPI_n2_information_transfer_result_e result, uint64_t features));
+            OpenAPI_n2_information_transfer_result_e result, uint64_t features, OpenAPI_list_t *failures));
 
 /* The association of \p gnb is gone: the N2MessageTransfer requests waiting for it count it as failed */
 void amf_namf_mbs_comm_gnb_lost(amf_gnb_t *gnb);
@@ -281,6 +286,32 @@ void amf_namf_mbs_comm_gnb_lost(amf_gnb_t *gnb);
 /* Namf_MT Service - EnableGroupReachability service operation (TS 29.518 cl.5.4.2.4.1) */
 int amf_namf_mt_handle_enable_group_reachability(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+
+/*
+ * The paging area of the Multicast Group Paging for the CM-IDLE UEs of an EnableGroupReachability request (TS 23.247
+ * V19.3.0 clause 7.2.5.2 step 5): the registration areas of the UEs, restricted to the MBS service area of the request
+ * (mbsServiceArea and the areas of mbsServiceAreaInfoList) when it names TAIs. At most \p max TAIs.
+ */
+typedef struct amf_mt_paging_s amf_mt_paging_t;
+amf_mt_paging_t *amf_namf_mt_paging_create(const OpenAPI_enable_group_reachability_req_data_t *request, int max);
+/* Adds the registration area of a CM-IDLE UE last seen in \p ue_tai, inside the service area if there is one, and the UE with the
+ * 5G-TMSI \p m_tmsi of its 5G-GUTI (\p amf_ue_id: its context, 0 if none). Returns false
+ * when a TAI of it did not fit within the maximum (the UE is then not paged everywhere it should be). */
+bool amf_namf_mt_paging_add_ue(amf_mt_paging_t *paging, const ogs_5gs_tai_t *ue_tai, uint32_t m_tmsi,
+        ogs_pool_id_t amf_ue_id);
+ogs_5gs_tai_t *amf_namf_mt_paging_tais(const amf_mt_paging_t *paging, int *num);
+/* The MULTICAST GROUP PAGING of the paging for \p tmgi: the TAIs, the UEs added and the MBS service area of the request. NULL if
+ * the paging has no TAI. */
+ogs_pkbuf_t *amf_namf_mt_paging_group_message(const ogs_tmgi_t *tmgi, const amf_mt_paging_t *paging);
+/* Sends the paging to the NG-RAN nodes of its area. OGS_NOTFOUND when no gNB declared a TA in it. */
+int amf_namf_mt_page(const ogs_tmgi_t *tmgi, const amf_mt_paging_t *paging);
+/* A paging whose strategy repeats it is kept (the timer of the next paging starts, and \p paging is freed after the last one);
+ * returns the number of the repeated paging, or 0 when the paging is not repeated and stays the caller's. */
+uint32_t amf_namf_mt_paging_retry_start(const ogs_tmgi_t *tmgi, amf_mt_paging_t *paging);
+/* The time of the next paging of the repeated paging \p id has come: the UEs that have come out of CM-IDLE are left out */
+void amf_namf_mt_paging_retry_expire(uint32_t id);
+void amf_namf_mt_paging_retry_remove_all(void);
+void amf_namf_mt_paging_free(amf_mt_paging_t *paging);
 
 #ifdef __cplusplus
 }
