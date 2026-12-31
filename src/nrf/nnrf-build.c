@@ -88,7 +88,7 @@ ogs_sbi_request_t *nrf_nnrf_nfm_build_nf_status_notify_with_condition(
                 nf_instance,
                 subscription_data->subscr_cond.service_name,
                 NULL,
-                subscription_data->requester_features);
+                OGS_SBI_FEATURES_IS_SET(subscription_data->requester_features, OGS_SBI_NNRF_NFM_SERVICE_MAP) ? true : false);
 
         if (!NotificationData->nf_profile) {
             ogs_error("No nf_profile");

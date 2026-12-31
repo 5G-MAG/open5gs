@@ -1723,6 +1723,100 @@ static void test_bcd1f5dbe768_the_nrf_returns_the_nef_with_the_nef_id_of_the_que
     ogs_sbi_nf_instance_remove_all();
 }
 
+/*
+ * The NF profile that the NRF returns to a retrieval has the NF services as a map (nfServiceList) when the consumer says that it
+ * supports the Service-Map feature of Nnrf_NFManagement in requester-features, and as an array (nfServices) otherwise, as a consumer
+ * that does not support the feature cannot read the map. The consumer of the library says that it supports the feature.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “If the NF Service Consumer that issues an NF profile retrieval request indicates support for the "Service-Map" feature, the NRF shall return in the NF profile retrieval response the list of NF Service Instances in the "nfServiceList" map attribute.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “Otherwise, the NRF shall return the list of NF Service Instances in the "nfServices" array attribute.”
+ * TS 29.510 V19.8.0 clause 6.1.3.3.3.1: “Nnrf_NFManagement features supported by the NF Service Consumer that is invoking the Nnrf_NFManagement service.”
+ */
+static const char *retrieve_services(char x, const char *requester_features, bool consumer_builds_it)
+{
+    static char kind[64];
+    ogs_sbi_request_t *request = ogs_nnrf_nfm_build_profile_retrieve(id_of(x));
+    ogs_sbi_message_t parsed;
+    cJSON *json;
+
+    kind[0] = '\0';
+    forget_answer();
+    CHECK(request != NULL);
+    if (!request)
+        return kind;
+    if (!consumer_builds_it) {
+        /* a consumer of another make: with the feature value it says, or without a requester-features */
+        if (requester_features)
+            ogs_sbi_header_set(request->http.params, "requester-features", requester_features);
+        else
+            ogs_hash_set(request->http.params, "requester-features", OGS_HASH_KEY_STRING, NULL);
+    }
+    request->h.uri = ogs_msprintf("/nnrf-nfm/v1/nf-instances/%s", id_of(x));
+    CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+    CHECK(nrf_nnrf_handle_nf_profile_retrieval((ogs_sbi_stream_t *)request, &parsed) == true);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+
+    CHECK(answer_status == OGS_SBI_HTTP_STATUS_OK);
+    json = answer_body ? cJSON_Parse(answer_body) : NULL;
+    if (json) {
+        if (cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(json, "nfServiceList")))
+            snprintf(kind, sizeof(kind), "map");
+        else if (cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(json, "nfServices")))
+            snprintf(kind, sizeof(kind), "array");
+        cJSON_Delete(json);
+    }
+    return kind;
+}
+
+static void test_88abee9def38_the_nrf_returns_the_nf_services_as_a_map_to_a_consumer_that_supports_the_service_map(void)
+{
+    ogs_sbi_request_t *request;
+    const char *value;
+
+    register_json('a', OpenAPI_nf_type_NEF, ",\"nfServices\":[" SERVICE("s1", "nnef-eventexposure", "") "]");
+
+    /* what the consumer of the library sends: it supports the Service-Map feature (feature 1), so it gets the map */
+    request = ogs_nnrf_nfm_build_profile_retrieve(id_of('a'));
+    CHECK(request != NULL);
+    value = request ? ogs_sbi_header_get(request->http.params, "requester-features") : NULL;
+    CHECK_STR("1", value);
+    if (request)
+        ogs_sbi_request_free(request);
+    CHECK_STR("map", retrieve_services('a', NULL, true));
+
+    /* a consumer that says it supports the feature, one that does not say anything, and one that supports other features only */
+    CHECK_STR("map", retrieve_services('a', "1", false));
+    CHECK_STR("map", retrieve_services('a', "3", false));
+    CHECK_STR("array", retrieve_services('a', NULL, false));
+    CHECK_STR("array", retrieve_services('a', "0", false));
+    CHECK_STR("array", retrieve_services('a', "2", false));
+
+    /* the notification of a subscriber has the same rule: only the feature 1 of the subscriber makes the map (feature 2 is another one) */
+    {
+        ogs_sbi_nf_instance_t *a = ogs_sbi_nf_instance_find(id_of('a'));
+        ogs_sbi_subscription_data_t *subscription_data = ogs_sbi_subscription_data_add();
+        static const uint64_t features[] = { 0, 1, 2, 3 };
+        int i;
+
+        subscription_data->notification_uri = ogs_strdup("http://127.0.0.20:7777/nnrf-nfm/v1/nf-status-notify");
+        for (i = 0; i < 4; i++) {
+            subscription_data->requester_features = features[i];
+            request = nrf_nnrf_nfm_build_nf_status_notify(subscription_data, OpenAPI_notification_event_type_NF_PROFILE_CHANGED, a);
+            CHECK(request != NULL && request->http.content != NULL);
+            if (request && request->http.content) {
+                CHECK((strstr(request->http.content, "\"nfServiceList\"") != NULL) == ((features[i] & 1) != 0));
+                CHECK((strstr(request->http.content, "\"nfServices\"") != NULL) == ((features[i] & 1) == 0));
+            }
+            if (request)
+                ogs_sbi_request_free(request);
+        }
+        ogs_sbi_subscription_data_remove(subscription_data);
+    }
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -1747,6 +1841,7 @@ int main(void)
     test_88abee9def38_a_change_that_makes_an_nf_start_or_stop_being_authorized_for_a_subscriber_is_notified();
     test_88abee9def38_a_replacement_of_the_profile_notifies_the_subscribers_that_start_or_stop_being_authorized();
     test_bcd1f5dbe768_the_nrf_returns_the_nef_with_the_nef_id_of_the_query();
+    test_88abee9def38_the_nrf_returns_the_nf_services_as_a_map_to_a_consumer_that_supports_the_service_map();
 
     forget_answer();
     forget_sent();

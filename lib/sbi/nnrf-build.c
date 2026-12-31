@@ -2255,8 +2255,19 @@ ogs_sbi_request_t *ogs_nnrf_nfm_build_profile_retrieve(char *nf_instance_id)
         (char *)OGS_SBI_RESOURCE_NAME_NF_INSTANCES;
     message.h.resource.component[1] = nf_instance_id;
 
+    /*
+     * Why: the consumer reads the NF services as a map, so it says that it supports the Service-Map feature; the NRF returns the map
+     * only then.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.3.3.3.1.
+     */
+    message.param.discovery_option = ogs_sbi_discovery_option_new();
+    ogs_assert(message.param.discovery_option);
+    OGS_SBI_FEATURES_SET(message.param.discovery_option->requester_features, OGS_SBI_NNRF_NFM_SERVICE_MAP);
+
     request = ogs_sbi_build_request(&message);
     ogs_expect(request);
+
+    ogs_sbi_discovery_option_free(message.param.discovery_option);
 
     return request;
 }

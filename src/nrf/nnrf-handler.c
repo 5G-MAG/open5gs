@@ -1301,8 +1301,17 @@ bool nrf_nnrf_handle_nf_profile_retrieval(
 
     memset(&sendmsg, 0, sizeof(sendmsg));
 
+    /*
+     * Why: the NF services go in the map nfServiceList only to a consumer that says it supports the Service-Map feature, and in the
+     * array nfServices to any other.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2 (NOTE 15).
+     */
     sendmsg.NFProfile = ogs_nnrf_nfm_build_nf_profile(
-            nf_instance, OpenAPI_service_name_NULL, NULL, true);
+            nf_instance, OpenAPI_service_name_NULL, NULL,
+            recvmsg->param.discovery_option &&
+            OGS_SBI_FEATURES_IS_SET(
+                recvmsg->param.discovery_option->requester_features,
+                OGS_SBI_NNRF_NFM_SERVICE_MAP) ? true : false);
     if (!sendmsg.NFProfile) {
         ogs_error("ogs_nnrf_nfm_build_nf_profile() failed");
         return false;
