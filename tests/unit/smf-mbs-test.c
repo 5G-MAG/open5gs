@@ -12081,8 +12081,8 @@ static void test_a569c3e5fe0e_8b85414d58e6_65c3b9109c10_nr_cgi_list_of_the_servi
  * TS 24.501 V19.9.0 clause 9.11.4.31: “The MBS back-off timer is coded as octet 3 described in clause 10.5.7.4a in 3GPP TS 24.008 [12].”
  * TS 24.008 V19.5.0 clause 10.5.7.4: “Bits 6 to 8 defines the timer value unit for the GPRS timer as follows:”
  * With the limit that the operator configures (a join that comes more than the limit before the start time of the session is
- * refused) the join of a session that starts later is rejected with the cause "multicast MBS session has not started or will not
- * start soon" (3), the MBS timer indication "MBS back-off timer included" and the back-off timer of the operator (none when it
+ * refused) the join of a session that starts later is rejected with the cause 'multicast MBS session has not started or will not
+ * start soon' (3), the MBS timer indication 'MBS back-off timer included' and the back-off timer of the operator (none when it
  * configures none) after the MBS service area, which the entry has too; the UE does not join. A session that starts within the
  * limit, one without a start time, a UE that has joined already and no limit at all (the default) give the join as before. */
 static void test_67d57131fd52_join_before_start_is_refused_with_a_back_off_timer(void)
