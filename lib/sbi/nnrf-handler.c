@@ -18,11 +18,13 @@
  */
 
 #include "ogs-sbi.h"
+#include "include/mapOfArrays.h"
 #include "nnrf-mbsmf.h"
 #include "nnrf-mbupf.h"
 
 static void handle_nf_service(
         ogs_sbi_nf_service_t *nf_service, OpenAPI_nf_service_t *NFService);
+static cJSON *keep_map_of_arrays(OpenAPI_list_t *map, OpenAPI_map_of_arrays_e kind);
 static char *default_notification_subscription_to_json(OpenAPI_default_notification_subscription_t *Subscription);
 static bool handle_smf_info(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_smf_info_t *SmfInfo);
@@ -354,6 +356,10 @@ bool ogs_nnrf_nfm_handle_nf_profile(
     if (NFProfile->shutdown_time)
         nf_instance->shutdown_time = ogs_strdup(NFProfile->shutdown_time);
 
+    /* the vendor-specific features of the NF. Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2 (NOTE 19). */
+    nf_instance->supported_vendor_specific_features = keep_map_of_arrays(
+            NFProfile->supported_vendor_specific_features, OpenAPI_map_of_arrays_of_vendor_specific_feature);
+
     nf_instance->num_of_allowed_nssai = handle_ext_snssai_list(NFProfile->allowed_nssais, nf_instance->allowed_nssai,
             nf_instance->allowed_nssai_ext, OGS_MAX_NUM_OF_SLICE, "NFProfile.allowedNssais");
 
@@ -564,6 +570,22 @@ bool ogs_nnrf_nfm_handle_nf_profile(
     return true;
 }
 
+/* the JSON object of a map of arrays that an NF registered (the NRF keeps it as it is); NULL when there is none */
+static cJSON *keep_map_of_arrays(OpenAPI_list_t *map, OpenAPI_map_of_arrays_e kind)
+{
+    cJSON *object = NULL;
+
+    if (!map)
+        return NULL;
+    object = cJSON_CreateObject();
+    ogs_assert(object);
+    if (!OpenAPI_map_of_arrays_addToJSON(object, map, kind)) {
+        cJSON_Delete(object);
+        return NULL;
+    }
+    return object;
+}
+
 /* the JSON text of a DefaultNotificationSubscription, all its attributes (free it with cJSON_free()); NULL when it cannot be made */
 static char *default_notification_subscription_to_json(OpenAPI_default_notification_subscription_t *Subscription)
 {
@@ -687,6 +709,22 @@ static void handle_nf_service(
     }
     if (NFService->shutdown_time)
         nf_service->shutdown_time = ogs_strdup(NFService->shutdown_time);
+
+    /*
+     * The operations that the NF types and the NF instances of the consumers are allowed to use, and the vendor-specific features of
+     * the service.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.3 (NOTE 10 and NOTE 11).
+     */
+    nf_service->allowed_operations_per_nf_type = keep_map_of_arrays(
+            NFService->allowed_operations_per_nf_type, OpenAPI_map_of_arrays_of_string);
+    nf_service->allowed_operations_per_nf_instance = keep_map_of_arrays(
+            NFService->allowed_operations_per_nf_instance, OpenAPI_map_of_arrays_of_string);
+    if (NFService->is_allowed_operations_per_nf_instance_overrides) {
+        nf_service->is_allowed_operations_per_nf_instance_overrides = true;
+        nf_service->allowed_operations_per_nf_instance_overrides = NFService->allowed_operations_per_nf_instance_overrides ? true : false;
+    }
+    nf_service->supported_vendor_specific_features = keep_map_of_arrays(
+            NFService->supported_vendor_specific_features, OpenAPI_map_of_arrays_of_vendor_specific_feature);
 
     /*
      * The default notification subscriptions of the NF service, which an NF sends the notifications of their type to instead of those

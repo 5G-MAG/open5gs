@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "nf_service.h"
+#include "../include/mapOfArrays.h"
 
 OpenAPI_nf_service_t *OpenAPI_nf_service_create(
     char *service_instance_id,
@@ -192,23 +193,11 @@ void OpenAPI_nf_service_free(OpenAPI_nf_service_t *nf_service)
         nf_service->allowed_nssais = NULL;
     }
     if (nf_service->allowed_operations_per_nf_type) {
-        OpenAPI_list_for_each(nf_service->allowed_operations_per_nf_type, node) {
-            OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
-            ogs_free(localKeyValue->key);
-            ogs_free(localKeyValue->value);
-            OpenAPI_map_free(localKeyValue);
-        }
-        OpenAPI_list_free(nf_service->allowed_operations_per_nf_type);
+        OpenAPI_map_of_arrays_free(nf_service->allowed_operations_per_nf_type, OpenAPI_map_of_arrays_of_string);
         nf_service->allowed_operations_per_nf_type = NULL;
     }
     if (nf_service->allowed_operations_per_nf_instance) {
-        OpenAPI_list_for_each(nf_service->allowed_operations_per_nf_instance, node) {
-            OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
-            ogs_free(localKeyValue->key);
-            ogs_free(localKeyValue->value);
-            OpenAPI_map_free(localKeyValue);
-        }
-        OpenAPI_list_free(nf_service->allowed_operations_per_nf_instance);
+        OpenAPI_map_of_arrays_free(nf_service->allowed_operations_per_nf_instance, OpenAPI_map_of_arrays_of_string);
         nf_service->allowed_operations_per_nf_instance = NULL;
     }
     if (nf_service->allowed_scopes_rule_set) {
@@ -259,13 +248,7 @@ void OpenAPI_nf_service_free(OpenAPI_nf_service_t *nf_service)
         nf_service->vendor_id = NULL;
     }
     if (nf_service->supported_vendor_specific_features) {
-        OpenAPI_list_for_each(nf_service->supported_vendor_specific_features, node) {
-            OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
-            ogs_free(localKeyValue->key);
-            OpenAPI_vendor_specific_feature_free(localKeyValue->value);
-            OpenAPI_map_free(localKeyValue);
-        }
-        OpenAPI_list_free(nf_service->supported_vendor_specific_features);
+        OpenAPI_map_of_arrays_free(nf_service->supported_vendor_specific_features, OpenAPI_map_of_arrays_of_vendor_specific_feature);
         nf_service->supported_vendor_specific_features = NULL;
     }
     if (nf_service->per_plmn_oauth2_req_list) {
@@ -503,19 +486,9 @@ cJSON *OpenAPI_nf_service_convertToJSON(OpenAPI_nf_service_t *nf_service)
         ogs_error("OpenAPI_nf_service_convertToJSON() failed [allowed_operations_per_nf_type]");
         goto end;
     }
-    cJSON *localMapObject = allowed_operations_per_nf_type;
-    if (nf_service->allowed_operations_per_nf_type) {
-        OpenAPI_list_for_each(nf_service->allowed_operations_per_nf_type, node) {
-            OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
-            if (localKeyValue == NULL) {
-                ogs_error("OpenAPI_nf_service_convertToJSON() failed [allowed_operations_per_nf_type]");
-                goto end;
-            }
-            if (localKeyValue->key == NULL) {
-                ogs_error("OpenAPI_nf_service_convertToJSON() failed [allowed_operations_per_nf_type]");
-                goto end;
-            }
-        }
+    if (!OpenAPI_map_of_arrays_addToJSON(allowed_operations_per_nf_type, nf_service->allowed_operations_per_nf_type, OpenAPI_map_of_arrays_of_string)) {
+        ogs_error("OpenAPI_nf_service_convertToJSON() failed [allowed_operations_per_nf_type]");
+        goto end;
     }
     }
 
@@ -525,19 +498,9 @@ cJSON *OpenAPI_nf_service_convertToJSON(OpenAPI_nf_service_t *nf_service)
         ogs_error("OpenAPI_nf_service_convertToJSON() failed [allowed_operations_per_nf_instance]");
         goto end;
     }
-    cJSON *localMapObject = allowed_operations_per_nf_instance;
-    if (nf_service->allowed_operations_per_nf_instance) {
-        OpenAPI_list_for_each(nf_service->allowed_operations_per_nf_instance, node) {
-            OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
-            if (localKeyValue == NULL) {
-                ogs_error("OpenAPI_nf_service_convertToJSON() failed [allowed_operations_per_nf_instance]");
-                goto end;
-            }
-            if (localKeyValue->key == NULL) {
-                ogs_error("OpenAPI_nf_service_convertToJSON() failed [allowed_operations_per_nf_instance]");
-                goto end;
-            }
-        }
+    if (!OpenAPI_map_of_arrays_addToJSON(allowed_operations_per_nf_instance, nf_service->allowed_operations_per_nf_instance, OpenAPI_map_of_arrays_of_string)) {
+        ogs_error("OpenAPI_nf_service_convertToJSON() failed [allowed_operations_per_nf_instance]");
+        goto end;
     }
     }
 
@@ -679,27 +642,9 @@ cJSON *OpenAPI_nf_service_convertToJSON(OpenAPI_nf_service_t *nf_service)
         ogs_error("OpenAPI_nf_service_convertToJSON() failed [supported_vendor_specific_features]");
         goto end;
     }
-    cJSON *localMapObject = supported_vendor_specific_features;
-    if (nf_service->supported_vendor_specific_features) {
-        OpenAPI_list_for_each(nf_service->supported_vendor_specific_features, node) {
-            OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
-            if (localKeyValue == NULL) {
-                ogs_error("OpenAPI_nf_service_convertToJSON() failed [supported_vendor_specific_features]");
-                goto end;
-            }
-            if (localKeyValue->key == NULL) {
-                ogs_error("OpenAPI_nf_service_convertToJSON() failed [supported_vendor_specific_features]");
-                goto end;
-            }
-            cJSON *itemLocal = localKeyValue->value ?
-                OpenAPI_vendor_specific_feature_convertToJSON(localKeyValue->value) :
-                cJSON_CreateNull();
-            if (itemLocal == NULL) {
-                ogs_error("OpenAPI_nf_service_convertToJSON() failed [inner]");
-                goto end;
-            }
-            cJSON_AddItemToObject(localMapObject, localKeyValue->key, itemLocal);
-        }
+    if (!OpenAPI_map_of_arrays_addToJSON(supported_vendor_specific_features, nf_service->supported_vendor_specific_features, OpenAPI_map_of_arrays_of_vendor_specific_feature)) {
+        ogs_error("OpenAPI_nf_service_convertToJSON() failed [supported_vendor_specific_features]");
+        goto end;
     }
     }
 
@@ -1129,39 +1074,19 @@ OpenAPI_nf_service_t *OpenAPI_nf_service_parseFromJSON(cJSON *nf_serviceJSON)
 
     allowed_operations_per_nf_type = cJSON_GetObjectItemCaseSensitive(nf_serviceJSON, "allowedOperationsPerNfType");
     if (allowed_operations_per_nf_type) {
-        cJSON *allowed_operations_per_nf_type_local_map = NULL;
-        if (!cJSON_IsObject(allowed_operations_per_nf_type) && !cJSON_IsNull(allowed_operations_per_nf_type)) {
+        allowed_operations_per_nf_typeList = OpenAPI_map_of_arrays_parseFromJSON(allowed_operations_per_nf_type, OpenAPI_map_of_arrays_of_string);
+        if (!allowed_operations_per_nf_typeList && !cJSON_IsNull(allowed_operations_per_nf_type)) {
             ogs_error("OpenAPI_nf_service_parseFromJSON() failed [allowed_operations_per_nf_type]");
             goto end;
-        }
-        if (cJSON_IsObject(allowed_operations_per_nf_type)) {
-            allowed_operations_per_nf_typeList = OpenAPI_list_create();
-            OpenAPI_map_t *localMapKeyPair = NULL;
-            cJSON_ArrayForEach(allowed_operations_per_nf_type_local_map, allowed_operations_per_nf_type) {
-                cJSON *localMapObject = allowed_operations_per_nf_type_local_map;
-                double *localDouble = NULL;
-                int *localInt = NULL;
-                OpenAPI_list_add(allowed_operations_per_nf_typeList, localMapKeyPair);
-            }
         }
     }
 
     allowed_operations_per_nf_instance = cJSON_GetObjectItemCaseSensitive(nf_serviceJSON, "allowedOperationsPerNfInstance");
     if (allowed_operations_per_nf_instance) {
-        cJSON *allowed_operations_per_nf_instance_local_map = NULL;
-        if (!cJSON_IsObject(allowed_operations_per_nf_instance) && !cJSON_IsNull(allowed_operations_per_nf_instance)) {
+        allowed_operations_per_nf_instanceList = OpenAPI_map_of_arrays_parseFromJSON(allowed_operations_per_nf_instance, OpenAPI_map_of_arrays_of_string);
+        if (!allowed_operations_per_nf_instanceList && !cJSON_IsNull(allowed_operations_per_nf_instance)) {
             ogs_error("OpenAPI_nf_service_parseFromJSON() failed [allowed_operations_per_nf_instance]");
             goto end;
-        }
-        if (cJSON_IsObject(allowed_operations_per_nf_instance)) {
-            allowed_operations_per_nf_instanceList = OpenAPI_list_create();
-            OpenAPI_map_t *localMapKeyPair = NULL;
-            cJSON_ArrayForEach(allowed_operations_per_nf_instance_local_map, allowed_operations_per_nf_instance) {
-                cJSON *localMapObject = allowed_operations_per_nf_instance_local_map;
-                double *localDouble = NULL;
-                int *localInt = NULL;
-                OpenAPI_list_add(allowed_operations_per_nf_instanceList, localMapKeyPair);
-            }
         }
     }
 
@@ -1326,27 +1251,10 @@ OpenAPI_nf_service_t *OpenAPI_nf_service_parseFromJSON(cJSON *nf_serviceJSON)
 
     supported_vendor_specific_features = cJSON_GetObjectItemCaseSensitive(nf_serviceJSON, "supportedVendorSpecificFeatures");
     if (supported_vendor_specific_features) {
-        cJSON *supported_vendor_specific_features_local_map = NULL;
-        if (!cJSON_IsObject(supported_vendor_specific_features) && !cJSON_IsNull(supported_vendor_specific_features)) {
+        supported_vendor_specific_featuresList = OpenAPI_map_of_arrays_parseFromJSON(supported_vendor_specific_features, OpenAPI_map_of_arrays_of_vendor_specific_feature);
+        if (!supported_vendor_specific_featuresList && !cJSON_IsNull(supported_vendor_specific_features)) {
             ogs_error("OpenAPI_nf_service_parseFromJSON() failed [supported_vendor_specific_features]");
             goto end;
-        }
-        if (cJSON_IsObject(supported_vendor_specific_features)) {
-            supported_vendor_specific_featuresList = OpenAPI_list_create();
-            OpenAPI_map_t *localMapKeyPair = NULL;
-            cJSON_ArrayForEach(supported_vendor_specific_features_local_map, supported_vendor_specific_features) {
-                cJSON *localMapObject = supported_vendor_specific_features_local_map;
-                if (cJSON_IsObject(localMapObject)) {
-                    localMapKeyPair = OpenAPI_map_create(
-                        ogs_strdup(localMapObject->string), OpenAPI_vendor_specific_feature_parseFromJSON(localMapObject));
-                } else if (cJSON_IsNull(localMapObject)) {
-                    localMapKeyPair = OpenAPI_map_create(ogs_strdup(localMapObject->string), NULL);
-                } else {
-                    ogs_error("OpenAPI_nf_service_parseFromJSON() failed [inner]");
-                    goto end;
-                }
-                OpenAPI_list_add(supported_vendor_specific_featuresList, localMapKeyPair);
-            }
         }
     }
 
@@ -1529,23 +1437,11 @@ end:
         allowed_nssaisList = NULL;
     }
     if (allowed_operations_per_nf_typeList) {
-        OpenAPI_list_for_each(allowed_operations_per_nf_typeList, node) {
-            OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
-            ogs_free(localKeyValue->key);
-            ogs_free(localKeyValue->value);
-            OpenAPI_map_free(localKeyValue);
-        }
-        OpenAPI_list_free(allowed_operations_per_nf_typeList);
+        OpenAPI_map_of_arrays_free(allowed_operations_per_nf_typeList, OpenAPI_map_of_arrays_of_string);
         allowed_operations_per_nf_typeList = NULL;
     }
     if (allowed_operations_per_nf_instanceList) {
-        OpenAPI_list_for_each(allowed_operations_per_nf_instanceList, node) {
-            OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
-            ogs_free(localKeyValue->key);
-            ogs_free(localKeyValue->value);
-            OpenAPI_map_free(localKeyValue);
-        }
-        OpenAPI_list_free(allowed_operations_per_nf_instanceList);
+        OpenAPI_map_of_arrays_free(allowed_operations_per_nf_instanceList, OpenAPI_map_of_arrays_of_string);
         allowed_operations_per_nf_instanceList = NULL;
     }
     if (allowed_scopes_rule_setList) {
@@ -1580,13 +1476,7 @@ end:
         per_plmn_snssai_listList = NULL;
     }
     if (supported_vendor_specific_featuresList) {
-        OpenAPI_list_for_each(supported_vendor_specific_featuresList, node) {
-            OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
-            ogs_free(localKeyValue->key);
-            OpenAPI_vendor_specific_feature_free(localKeyValue->value);
-            OpenAPI_map_free(localKeyValue);
-        }
-        OpenAPI_list_free(supported_vendor_specific_featuresList);
+        OpenAPI_map_of_arrays_free(supported_vendor_specific_featuresList, OpenAPI_map_of_arrays_of_vendor_specific_feature);
         supported_vendor_specific_featuresList = NULL;
     }
     if (per_plmn_oauth2_req_list_local_nonprim) {

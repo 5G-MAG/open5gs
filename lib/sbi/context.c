@@ -1599,6 +1599,10 @@ void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance)
     if (nf_instance->shutdown_time)
         ogs_free(nf_instance->shutdown_time);
     nf_instance->shutdown_time = NULL;
+    if (nf_instance->supported_vendor_specific_features)
+        cJSON_Delete(nf_instance->supported_vendor_specific_features);
+    nf_instance->supported_vendor_specific_features = NULL;
+
     clear_default_notification_subscriptions(
             nf_instance->default_notification_subscription, &nf_instance->num_of_default_notification_subscription);
 }
@@ -2068,6 +2072,18 @@ void ogs_sbi_nf_service_clear(ogs_sbi_nf_service_t *nf_service)
         ogs_free(nf_service->supported_features);
         nf_service->supported_features = NULL;
     }
+
+    if (nf_service->allowed_operations_per_nf_type)
+        cJSON_Delete(nf_service->allowed_operations_per_nf_type);
+    nf_service->allowed_operations_per_nf_type = NULL;
+    if (nf_service->allowed_operations_per_nf_instance)
+        cJSON_Delete(nf_service->allowed_operations_per_nf_instance);
+    nf_service->allowed_operations_per_nf_instance = NULL;
+    nf_service->is_allowed_operations_per_nf_instance_overrides = false;
+    nf_service->allowed_operations_per_nf_instance_overrides = false;
+    if (nf_service->supported_vendor_specific_features)
+        cJSON_Delete(nf_service->supported_vendor_specific_features);
+    nf_service->supported_vendor_specific_features = NULL;
 
     clear_default_notification_subscriptions(
             nf_service->default_notification_subscription, &nf_service->num_of_default_notification_subscription);

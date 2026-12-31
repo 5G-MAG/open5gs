@@ -248,6 +248,13 @@ typedef struct ogs_sbi_nf_instance_s {
     char *shutdown_time;
 
     /*
+     * The vendor-specific features that the NF supports (supportedVendorSpecificFeatures of the NFProfile), kept as registered: the
+     * JSON object of the map from the vendor ID to the array of VendorSpecificFeature; NULL when there are none.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2 (NOTE 19).
+     */
+    cJSON *supported_vendor_specific_features;
+
+    /*
      * The default notification subscriptions of the NFProfile (defaultNotificationSubscriptions, TS 29.510 V19.8.0
      * clause 6.1.6.2.2). Those of one notification type are alternative endpoints.
      */
@@ -467,6 +474,19 @@ typedef struct ogs_sbi_nf_service_s {
     int num_of_per_plmn_snssai;
     ogs_sbi_plmn_snssai_t *per_plmn_snssai;
     char *shutdown_time;
+
+    /*
+     * The operations of the NF service that the NF types and the NF instances of the consumers are allowed to use (the scopes the NRF
+     * may grant), and the vendor-specific features of the service, kept as registered: the JSON objects of the maps from the NF type
+     * (allowedOperationsPerNfType), from the NF instance ID (allowedOperationsPerNfInstance) and from the vendor ID
+     * (supportedVendorSpecificFeatures); NULL when the service has none.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.3 (NOTE 10 and NOTE 11).
+     */
+    cJSON *allowed_operations_per_nf_type;
+    cJSON *allowed_operations_per_nf_instance;
+    bool is_allowed_operations_per_nf_instance_overrides;
+    bool allowed_operations_per_nf_instance_overrides;
+    cJSON *supported_vendor_specific_features;
 
     /*
      * The default notification subscriptions of the NF service (defaultNotificationSubscriptions of the NFService): the endpoints

@@ -90,6 +90,47 @@ static bool consumer_is_authorized(
             type_is_allowed(service->allowed_nf_type, service->num_of_allowed_nf_type, consumer_nf_type);
 }
 
+/* true if the member of the JSON object of a map of arrays is there; *has_scope tells whether its array has the scope */
+static bool map_member_has(const cJSON *map, const char *key, bool case_insensitive, const char *scope, bool *has_scope)
+{
+    cJSON *member = NULL, *item = NULL;
+
+    *has_scope = false;
+    if (!map) return false;
+    cJSON_ArrayForEach(member, map) {
+        if (!member->string) continue;
+        if (case_insensitive ? ogs_strcasecmp(member->string, key) != 0 : strcmp(member->string, key) != 0) continue;
+        cJSON_ArrayForEach(item, member)
+            if (cJSON_IsString(item) && item->valuestring && strcmp(item->valuestring, scope) == 0)
+                *has_scope = true;
+        return true;
+    }
+    return false;
+}
+
+/*
+ * Why: an NF service that registers the operations it allows per NF type and per NF instance allows its consumers only the scopes
+ * of their NF type or NF instance.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.3 (NOTE 11 of table 6.1.6.2.3-1).
+ */
+static bool scope_is_allowed(
+        ogs_sbi_nf_service_t *service, OpenAPI_nf_type_e consumer_nf_type, const char *consumer_id, const char *scope)
+{
+    bool in_type = false, in_instance = false, instance_listed = false, has_scope;
+
+    /* without both maps the scopes are not limited by the service */
+    if (!service->allowed_operations_per_nf_type && !service->allowed_operations_per_nf_instance) return true;
+    if (map_member_has(service->allowed_operations_per_nf_type, OpenAPI_nf_type_ToString(consumer_nf_type), false, scope, &has_scope))
+        in_type = has_scope;
+    if (consumer_id && map_member_has(service->allowed_operations_per_nf_instance, consumer_id, true, scope, &has_scope)) {
+        instance_listed = true;
+        in_instance = has_scope;
+    }
+    if (service->is_allowed_operations_per_nf_instance_overrides && service->allowed_operations_per_nf_instance_overrides)
+        return instance_listed ? in_instance : in_type;
+    return in_type || in_instance;
+}
+
 /*
  * The slices that the profile of the producer allows (allowedNssais) against the requesterSnssaiList of the request: allowed when
  * the profile has none, or the list has one of its slices; without a list the request is let through, unless the operator's
@@ -115,7 +156,7 @@ static slice_decision_e slice_decision(ogs_sbi_nf_instance_t *producer, const og
 }
 
 static void check_producer(
-        ogs_sbi_nf_instance_t *producer, int service_name, OpenAPI_nf_type_e consumer_nf_type,
+        ogs_sbi_nf_instance_t *producer, int service_name, OpenAPI_nf_type_e consumer_nf_type, const char *consumer_id, const char *scope,
         const ogs_sbi_oauth2_token_req_t *req, bool *offered, bool *authorized, bool *needs_list)
 {
     ogs_sbi_nf_service_t *service = ogs_sbi_nf_service_find_by_name(producer, service_name);
@@ -123,6 +164,7 @@ static void check_producer(
     if (!service) return;
     *offered = true;
     if (!consumer_is_authorized(producer, service, consumer_nf_type)) return;
+    if (!scope_is_allowed(service, consumer_nf_type, consumer_id, scope)) return;
     switch (slice_decision(producer, req)) {
     case SLICE_ALLOWED:
         *authorized = true;
@@ -141,7 +183,8 @@ static void check_producer(
  */
 static bool service_is_authorized(
         ogs_sbi_nf_instance_t *target, OpenAPI_nf_type_e target_nf_type, int service_name,
-        OpenAPI_nf_type_e consumer_nf_type, const ogs_sbi_oauth2_token_req_t *req, bool *offered, bool *needs_list)
+        OpenAPI_nf_type_e consumer_nf_type, const char *consumer_id, const char *scope,
+        const ogs_sbi_oauth2_token_req_t *req, bool *offered, bool *needs_list)
 {
     ogs_sbi_nf_instance_t *candidate = NULL;
     bool authorized = false;
@@ -149,13 +192,13 @@ static bool service_is_authorized(
     *offered = false;
     *needs_list = false;
     if (target) {
-        check_producer(target, service_name, consumer_nf_type, req, offered, &authorized, needs_list);
+        check_producer(target, service_name, consumer_nf_type, consumer_id, scope, req, offered, &authorized, needs_list);
         return authorized;
     }
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, candidate) {
         if (NF_INSTANCE_EXCLUDED_FROM_DISCOVERY(candidate) || candidate->nf_type != target_nf_type)
             continue;
-        check_producer(candidate, service_name, consumer_nf_type, req, offered, &authorized, needs_list);
+        check_producer(candidate, service_name, consumer_nf_type, consumer_id, scope, req, offered, &authorized, needs_list);
         if (authorized) break;
     }
     /* a producer that allows the consumer is enough: the missing list matters only when no producer does */
@@ -331,7 +374,7 @@ void nrf_oauth2_token(const char *content_type, const char *body, int64_t now, n
             goto done;
         }
         authorized = service_is_authorized(
-                target, target_nf_type, service_name, consumer->nf_type, &req, &offered, &needs_list);
+                target, target_nf_type, service_name, consumer->nf_type, consumer->id, tokens[i], &req, &offered, &needs_list);
         if (authorized) {
             /* a name given twice is granted once */
             if (!granted || !ogs_sbi_oauth2_scope_has(granted, tokens[i])) {

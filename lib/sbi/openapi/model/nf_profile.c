@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "nf_profile.h"
+#include "../include/mapOfArrays.h"
 
 OpenAPI_nf_profile_t *OpenAPI_nf_profile_create(
     char *nf_instance_id,
@@ -667,13 +668,7 @@ void OpenAPI_nf_profile_free(OpenAPI_nf_profile_t *nf_profile)
         nf_profile->vendor_id = NULL;
     }
     if (nf_profile->supported_vendor_specific_features) {
-        OpenAPI_list_for_each(nf_profile->supported_vendor_specific_features, node) {
-            OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
-            ogs_free(localKeyValue->key);
-            OpenAPI_vendor_specific_feature_free(localKeyValue->value);
-            OpenAPI_map_free(localKeyValue);
-        }
-        OpenAPI_list_free(nf_profile->supported_vendor_specific_features);
+        OpenAPI_map_of_arrays_free(nf_profile->supported_vendor_specific_features, OpenAPI_map_of_arrays_of_vendor_specific_feature);
         nf_profile->supported_vendor_specific_features = NULL;
     }
     if (nf_profile->aanf_info_list) {
@@ -2058,27 +2053,9 @@ cJSON *OpenAPI_nf_profile_convertToJSON(OpenAPI_nf_profile_t *nf_profile)
         ogs_error("OpenAPI_nf_profile_convertToJSON() failed [supported_vendor_specific_features]");
         goto end;
     }
-    cJSON *localMapObject = supported_vendor_specific_features;
-    if (nf_profile->supported_vendor_specific_features) {
-        OpenAPI_list_for_each(nf_profile->supported_vendor_specific_features, node) {
-            OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
-            if (localKeyValue == NULL) {
-                ogs_error("OpenAPI_nf_profile_convertToJSON() failed [supported_vendor_specific_features]");
-                goto end;
-            }
-            if (localKeyValue->key == NULL) {
-                ogs_error("OpenAPI_nf_profile_convertToJSON() failed [supported_vendor_specific_features]");
-                goto end;
-            }
-            cJSON *itemLocal = localKeyValue->value ?
-                OpenAPI_vendor_specific_feature_convertToJSON(localKeyValue->value) :
-                cJSON_CreateNull();
-            if (itemLocal == NULL) {
-                ogs_error("OpenAPI_nf_profile_convertToJSON() failed [inner]");
-                goto end;
-            }
-            cJSON_AddItemToObject(localMapObject, localKeyValue->key, itemLocal);
-        }
+    if (!OpenAPI_map_of_arrays_addToJSON(supported_vendor_specific_features, nf_profile->supported_vendor_specific_features, OpenAPI_map_of_arrays_of_vendor_specific_feature)) {
+        ogs_error("OpenAPI_nf_profile_convertToJSON() failed [supported_vendor_specific_features]");
+        goto end;
     }
     }
 
@@ -4059,27 +4036,10 @@ OpenAPI_nf_profile_t *OpenAPI_nf_profile_parseFromJSON(cJSON *nf_profileJSON)
 
     supported_vendor_specific_features = cJSON_GetObjectItemCaseSensitive(nf_profileJSON, "supportedVendorSpecificFeatures");
     if (supported_vendor_specific_features) {
-        cJSON *supported_vendor_specific_features_local_map = NULL;
-        if (!cJSON_IsObject(supported_vendor_specific_features) && !cJSON_IsNull(supported_vendor_specific_features)) {
+        supported_vendor_specific_featuresList = OpenAPI_map_of_arrays_parseFromJSON(supported_vendor_specific_features, OpenAPI_map_of_arrays_of_vendor_specific_feature);
+        if (!supported_vendor_specific_featuresList && !cJSON_IsNull(supported_vendor_specific_features)) {
             ogs_error("OpenAPI_nf_profile_parseFromJSON() failed [supported_vendor_specific_features]");
             goto end;
-        }
-        if (cJSON_IsObject(supported_vendor_specific_features)) {
-            supported_vendor_specific_featuresList = OpenAPI_list_create();
-            OpenAPI_map_t *localMapKeyPair = NULL;
-            cJSON_ArrayForEach(supported_vendor_specific_features_local_map, supported_vendor_specific_features) {
-                cJSON *localMapObject = supported_vendor_specific_features_local_map;
-                if (cJSON_IsObject(localMapObject)) {
-                    localMapKeyPair = OpenAPI_map_create(
-                        ogs_strdup(localMapObject->string), OpenAPI_vendor_specific_feature_parseFromJSON(localMapObject));
-                } else if (cJSON_IsNull(localMapObject)) {
-                    localMapKeyPair = OpenAPI_map_create(ogs_strdup(localMapObject->string), NULL);
-                } else {
-                    ogs_error("OpenAPI_nf_profile_parseFromJSON() failed [inner]");
-                    goto end;
-                }
-                OpenAPI_list_add(supported_vendor_specific_featuresList, localMapKeyPair);
-            }
         }
     }
 
@@ -5085,13 +5045,7 @@ end:
         sepp_info_local_nonprim = NULL;
     }
     if (supported_vendor_specific_featuresList) {
-        OpenAPI_list_for_each(supported_vendor_specific_featuresList, node) {
-            OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
-            ogs_free(localKeyValue->key);
-            OpenAPI_vendor_specific_feature_free(localKeyValue->value);
-            OpenAPI_map_free(localKeyValue);
-        }
-        OpenAPI_list_free(supported_vendor_specific_featuresList);
+        OpenAPI_map_of_arrays_free(supported_vendor_specific_featuresList, OpenAPI_map_of_arrays_of_vendor_specific_feature);
         supported_vendor_specific_featuresList = NULL;
     }
     if (aanf_info_listList) {

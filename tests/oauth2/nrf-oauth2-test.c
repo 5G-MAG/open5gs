@@ -479,6 +479,98 @@ static void test_6cf9185376c6_8d0a4b14788b_265774f22de9_mbs_session_resource_sco
     ogs_free(body);
 }
 
+/* An MB-SMF as an NF registers it: the NFProfile with the JSON text of the members of its NF service (after nfServiceStatus), or nothing */
+static ogs_sbi_nf_instance_t *register_producer(const char *id, const char *service_members)
+{
+    ogs_sbi_nf_instance_t *nf_instance = add_nf(id, OpenAPI_nf_type_MB_SMF, 1, 1);
+    char *text = ogs_msprintf("{\"nfInstanceId\":\"%s\",\"nfType\":\"MB_SMF\",\"nfStatus\":\"REGISTERED\",\"nfServices\":["
+            "{\"serviceInstanceId\":\"s1\",\"serviceName\":\"nmbsmf-mbssession\",\"versions\":[{\"apiVersionInUri\":\"v1\","
+            "\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\"%s}]}", id, service_members);
+    cJSON *json = cJSON_Parse(text);
+    OpenAPI_nf_profile_t *profile = json ? OpenAPI_nf_profile_parseFromJSON(json) : NULL;
+
+    CHECK(profile != NULL);
+    if (profile) {
+        CHECK(ogs_nnrf_nfm_handle_nf_profile(nf_instance, profile) == true);
+        OpenAPI_nf_profile_free(profile);
+    }
+    if (json)
+        cJSON_Delete(json);
+    ogs_free(text);
+    return nf_instance;
+}
+
+/* the scopes of the token that the NRF gives to the consumer for the scopes asked for ("" when it refuses the request) */
+static const char *granted_scopes(const char *consumer_id, const char *consumer_type, const char *producer_id)
+{
+    static char granted[256];
+    char *extra = ogs_msprintf("targetNfInstanceId=%s&scope=nmbsmf-mbssession+nmbsmf-mbssession%%3Ambs-sessions+"
+            "nmbsmf-mbssession%%3Ambs-contexts", producer_id);
+    char *body = form(consumer_id, consumer_type, extra);
+    nrf_oauth2_reply_t reply = token(FORM, body);
+    ogs_sbi_oauth2_claims_t claims;
+    char *scope = NULL;
+    int expires_in = 0;
+
+    granted[0] = '\0';
+    if (verify_token(&reply, &claims, &scope, &expires_in)) {
+        snprintf(granted, sizeof(granted), "%s", claims.scope ? claims.scope : "");
+        ogs_sbi_oauth2_claims_clear(&claims);
+    }
+    if (scope)
+        ogs_free(scope);
+    nrf_oauth2_reply_clear(&reply);
+    ogs_free(body);
+    ogs_free(extra);
+    return granted;
+}
+
+/*
+ * An NF service that registers the operations allowed per NF type and per NF instance has them as the scopes that the NRF grants:
+ * a scope is granted when it is in the scopes of the NF type of the consumer or in those of its NF instance; with
+ * allowedOperationsPerNfInstanceOverrides true the scopes of the NF instance of the consumer are the only ones when it is in the map; and
+ * an NF type or an NF instance that is in none of the maps is not allowed to access the NF service.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.3: “If attribute "allowedOperationsPerNfInstanceOverrides" is absent, or set to false, the NRF shall only grant such scope in the access token, if the scope is present in either "allowedOperationsPerNfType", for the specific NF type of the NF Service Consumer, or in "allowedOperationsPerNfInstance", for the specific NF instance ID of the NF Service Consumer.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.3: “If attribute "allowedOperationsPerNfInstanceOverrides" is present and set to true, the NRF shall grant such scope in the access token, if the scope is included in the "allowedOperationsPerNfInstance" attribute for the NF Instance ID of the NF Service Consumer.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.3: “If attribute "allowedOperationsPerNfInstanceOverrides" is present and set to true, but the NF Instance ID of the NF Service Consumer is not included in attribute "allowedOperationsPerNfInstance", the NRF shall grant such scope if it is present in the "allowedOperationsPerNfType" for the specific NF type of the NF Service Consumer.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.3: “When at least one of these IEs is present, these IEs shall indicate all the NF types or NF instances allowed to access the NF service instance, with all the corresponding scopes (i.e. the service-level scope and resource/operation specific scopes) allowed for each NF type or NF instance, i.e. any NF type or NF instance not listed in these IEs is disallowed to access the NF service instance.”
+ */
+static void test_88abee9def38_the_scopes_of_a_token_follow_the_operations_that_the_nf_service_allows_per_nf_type_and_instance(void)
+{
+    static const char *p1_id = "4e0b2760-0356-42c4-b739-8d6aaa491c01";
+    static const char *p2_id = "4e0b2760-0356-42c4-b739-8d6aaa491c02";
+    static const char *p3_id = "4e0b2760-0356-42c4-b739-8d6aaa491c03";
+    char members[1024];
+
+    /* the NF type NEF has the scopes of sessions, the AMF instance the scopes of contexts */
+    snprintf(members, sizeof(members), ",\"allowedOperationsPerNfType\":{\"NEF\":[\"nmbsmf-mbssession\",\"nmbsmf-mbssession:mbs-sessions\"]},"
+            "\"allowedOperationsPerNfInstance\":{\"%s\":[\"nmbsmf-mbssession\",\"nmbsmf-mbssession:mbs-contexts\"]}", AMF_ID);
+    register_producer(p1_id, members);
+    CHECK_STR("nmbsmf-mbssession nmbsmf-mbssession:mbs-sessions", granted_scopes(NEF_ID, "NEF", p1_id));
+    CHECK_STR("nmbsmf-mbssession nmbsmf-mbssession:mbs-contexts", granted_scopes(AMF_ID, "AMF", p1_id));
+    /* an NF type and an NF instance that the maps do not have: not allowed to access the service */
+    CHECK_STR("", granted_scopes(AMF_MBS_ID, "AMF", p1_id));
+    CHECK_STR("", granted_scopes(SMF_ID, "SMF", p1_id));
+
+    /* the scopes of the NF type AMF are all three; the AMF instance has its own; the override is true */
+    snprintf(members, sizeof(members), ",\"allowedOperationsPerNfType\":{\"AMF\":[\"nmbsmf-mbssession\",\"nmbsmf-mbssession:mbs-sessions\","
+            "\"nmbsmf-mbssession:mbs-contexts\"]},\"allowedOperationsPerNfInstance\":{\"%s\":[\"nmbsmf-mbssession\"]},"
+            "\"allowedOperationsPerNfInstanceOverrides\":true", AMF_ID);
+    register_producer(p2_id, members);
+    CHECK_STR("nmbsmf-mbssession", granted_scopes(AMF_ID, "AMF", p2_id));
+    CHECK_STR("nmbsmf-mbssession nmbsmf-mbssession:mbs-sessions nmbsmf-mbssession:mbs-contexts", granted_scopes(AMF_MBS_ID, "AMF", p2_id));
+    CHECK_STR("", granted_scopes(NEF_ID, "NEF", p2_id));
+
+    /* without the override the scopes of the NF type and those of the NF instance are all allowed */
+    snprintf(members, sizeof(members), ",\"allowedOperationsPerNfType\":{\"AMF\":[\"nmbsmf-mbssession\",\"nmbsmf-mbssession:mbs-sessions\"]},"
+            "\"allowedOperationsPerNfInstance\":{\"%s\":[\"nmbsmf-mbssession:mbs-contexts\"]},"
+            "\"allowedOperationsPerNfInstanceOverrides\":false", AMF_ID);
+    register_producer(p3_id, members);
+    CHECK_STR("nmbsmf-mbssession nmbsmf-mbssession:mbs-sessions nmbsmf-mbssession:mbs-contexts", granted_scopes(AMF_ID, "AMF", p3_id));
+    CHECK_STR("nmbsmf-mbssession nmbsmf-mbssession:mbs-sessions", granted_scopes(AMF_MBS_ID, "AMF", p3_id));
+}
+
 /* A request that the NRF refuses with a ProblemDetails (not an AccessTokenErr): the status, the cause and the first invalid parameter */
 static void expect_problem(const char *what, const char *body, int status, const char *cause, const char *param)
 {
@@ -921,6 +1013,7 @@ int main(void)
     test_scope_and_authorization();
     test_a50fd917e5d9_df48b77f1517_fd8346b17165_1a499fe71a40_049a08b02d10_71daddbb2731_e2006368d612_3279209e4401_f15d31799b8d_mbs_api_single_scopes();
     test_6cf9185376c6_8d0a4b14788b_265774f22de9_mbs_session_resource_scopes();
+    test_88abee9def38_the_scopes_of_a_token_follow_the_operations_that_the_nf_service_allows_per_nf_type_and_instance();
     test_requester_slices();
     test_missing_requester_information();
     test_consumer_identity();

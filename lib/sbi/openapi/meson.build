@@ -19,6 +19,7 @@ libsbi_openapi_sources = files('''
     src/list.c
     src/apiKey.c
     src/binary.c
+    src/mapOfArrays.c
     external/cJSON.c
 
     model/_application_data_influence_data_subs_to_notify_post_request_inner.c

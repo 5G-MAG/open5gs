@@ -1912,6 +1912,134 @@ static void test_88abee9def38_the_nrf_keeps_the_default_notification_subscriptio
     ogs_sbi_nf_instance_remove_all();
 }
 
+/* the JSON of the NFProfile that the NRF builds from the registered NF, or NULL */
+static cJSON *built_profile_json(ogs_sbi_nf_instance_t *nf_instance)
+{
+    OpenAPI_nf_profile_t *profile = ogs_nnrf_nfm_build_nf_profile(nf_instance, OpenAPI_service_name_NULL, NULL, false);
+    cJSON *json = NULL, *copy = NULL;
+    char *text = NULL;
+
+    CHECK(profile != NULL);
+    if (!profile)
+        return NULL;
+    json = OpenAPI_nf_profile_convertToJSON(profile);
+    text = json ? cJSON_PrintUnformatted(json) : NULL;
+    if (json)
+        cJSON_Delete(json);
+    if (text) {
+        copy = cJSON_Parse(text);
+        cJSON_free(text);
+    }
+    ogs_nnrf_nfm_free_nf_profile(profile);
+    return copy;
+}
+
+/* true if the member of the object is an array of the given size whose first item has the name and the version */
+static bool feature_array_is(const cJSON *object, const char *key, int size, const char *name, const char *version)
+{
+    cJSON *array = object ? cJSON_GetObjectItemCaseSensitive((cJSON *)object, key) : NULL;
+    cJSON *first = cJSON_IsArray(array) ? cJSON_GetArrayItem(array, 0) : NULL;
+    cJSON *n = first ? cJSON_GetObjectItemCaseSensitive(first, "featureName") : NULL;
+    cJSON *v = first ? cJSON_GetObjectItemCaseSensitive(first, "featureVersion") : NULL;
+
+    return cJSON_IsArray(array) && cJSON_GetArraySize(array) == size && cJSON_IsString(n) && strcmp(n->valuestring, name) == 0 &&
+            cJSON_IsString(v) && strcmp(v->valuestring, version) == 0;
+}
+
+/*
+ * An NF registers the vendor-specific features it supports in its NF profile and in its NF services, and the operations that an NF
+ * service allows per NF type and per NF instance. The NRF keeps them as they are, so that a consumer that discovers the NF has them.
+ * The attributes are a map of arrays: the value of a key is an array.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “When present, this attribute allows an NF requesting NF Discovery (e.g. an NF Service Consumer) to determine which vendor-specific extensions are supported in a given NF (e.g. an NF Service Producer), so as to select an appropriate NF with specific capability, or to include or not the vendor-specific attributes (see TS 29.500 [4] clause 6.6.3) required for a given feature in subsequent messages towards a certain NF.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.3: “When present, this attribute allows the NF requesting NF discovery (e.g. an NF Service Consumer) to determine which vendor-specific extensions are supported in a given NF (e.g. an Service Producer) in order to select an appropriate NF, or to include or not include the vendor-specific attributes (see TS 29.500 [4] clause 6.6.3) required for a given feature in subsequent service requests towards a certain service instance of the NF Service Producer.”
+ */
+static void test_88abee9def38_the_nrf_keeps_the_vendor_specific_features_and_the_allowed_operations_of_a_registration(void)
+{
+    ogs_sbi_nf_instance_t *a, *b;
+    cJSON *json, *services, *service, *map, *member, *flag;
+
+    a = register_json('a', OpenAPI_nf_type_AMF,
+            ",\"supportedVendorSpecificFeatures\":{\"000123\":[{\"featureName\":\"f1\",\"featureVersion\":\"1\"},"
+            "{\"featureName\":\"f2\",\"featureVersion\":\"2\"}]},\"nfServices\":["
+            SERVICE("s1", "namf-comm", ",\"supportedVendorSpecificFeatures\":{\"000456\":[{\"featureName\":\"g1\",\"featureVersion\":\"3\"}],"
+                    "\"000789\":[{\"featureName\":\"h1\",\"featureVersion\":\"4\"}]}") ","
+            SERVICE("s2", "namf-evts", ",\"allowedOperationsPerNfType\":{\"NEF\":[\"namf-evts\",\"namf-evts:subscribe\"],\"SMF\":[\"namf-evts\"]},"
+                    "\"allowedOperationsPerNfInstance\":{\"4e0b2760-0356-42c4-b739-8d6aaa491b01\":[\"namf-evts\"]},"
+                    "\"allowedOperationsPerNfInstanceOverrides\":true") "]");
+    CHECK(a != NULL);
+    b = register_json('b', OpenAPI_nf_type_AMF, "");
+    CHECK(b != NULL);
+
+    json = built_profile_json(a);
+    CHECK(json != NULL);
+    if (json) {
+        /* the profile: the vendor ID is the key, its value an array with the two features */
+        map = cJSON_GetObjectItemCaseSensitive(json, "supportedVendorSpecificFeatures");
+        CHECK(cJSON_IsObject(map) && cJSON_GetArraySize(map) == 1);
+        CHECK(feature_array_is(map, "000123", 2, "f1", "1"));
+        services = cJSON_GetObjectItemCaseSensitive(json, "nfServices");
+        CHECK(cJSON_IsArray(services) && cJSON_GetArraySize(services) == 2);
+
+        /* the first NF service: two vendors */
+        service = cJSON_GetArrayItem(services, 0);
+        map = cJSON_GetObjectItemCaseSensitive(service, "supportedVendorSpecificFeatures");
+        CHECK(cJSON_IsObject(map) && cJSON_GetArraySize(map) == 2);
+        CHECK(feature_array_is(map, "000456", 1, "g1", "3"));
+        CHECK(feature_array_is(map, "000789", 1, "h1", "4"));
+        CHECK(cJSON_GetObjectItemCaseSensitive(service, "allowedOperationsPerNfType") == NULL);
+
+        /* the second NF service: the allowed operations as the maps of arrays of scopes, and the override */
+        service = cJSON_GetArrayItem(services, 1);
+        map = cJSON_GetObjectItemCaseSensitive(service, "allowedOperationsPerNfType");
+        CHECK(cJSON_IsObject(map) && cJSON_GetArraySize(map) == 2);
+        member = cJSON_GetObjectItemCaseSensitive(map, "NEF");
+        CHECK(cJSON_IsArray(member) && cJSON_GetArraySize(member) == 2 && cJSON_IsString(cJSON_GetArrayItem(member, 1)) &&
+                strcmp(cJSON_GetArrayItem(member, 1)->valuestring, "namf-evts:subscribe") == 0);
+        member = cJSON_GetObjectItemCaseSensitive(map, "SMF");
+        CHECK(cJSON_IsArray(member) && cJSON_GetArraySize(member) == 1);
+        map = cJSON_GetObjectItemCaseSensitive(service, "allowedOperationsPerNfInstance");
+        member = cJSON_IsObject(map) ? cJSON_GetObjectItemCaseSensitive(map, "4e0b2760-0356-42c4-b739-8d6aaa491b01") : NULL;
+        CHECK(cJSON_IsArray(member) && cJSON_GetArraySize(member) == 1);
+        flag = cJSON_GetObjectItemCaseSensitive(service, "allowedOperationsPerNfInstanceOverrides");
+        CHECK(cJSON_IsTrue(flag));
+        cJSON_Delete(json);
+    }
+
+    /* an NF without them has none of them in its profile */
+    json = built_profile_json(b);
+    CHECK(json != NULL);
+    if (json) {
+        CHECK(cJSON_GetObjectItemCaseSensitive(json, "supportedVendorSpecificFeatures") == NULL);
+        cJSON_Delete(json);
+    }
+
+    /* a profile of the same NF that has none of them replaces them */
+    {
+        char text[256];
+        cJSON *again;
+        OpenAPI_nf_profile_t *profile;
+
+        snprintf(text, sizeof(text), "{\"nfInstanceId\":\"%s\",\"nfType\":\"AMF\",\"nfStatus\":\"REGISTERED\"}", id_of('a'));
+        again = cJSON_Parse(text);
+        profile = again ? OpenAPI_nf_profile_parseFromJSON(again) : NULL;
+        CHECK(profile != NULL);
+        if (profile) {
+            CHECK(ogs_nnrf_nfm_handle_nf_profile(a, profile) == true);
+            OpenAPI_nf_profile_free(profile);
+        }
+        if (again)
+            cJSON_Delete(again);
+    }
+    json = built_profile_json(a);
+    CHECK(json != NULL);
+    if (json) {
+        CHECK(cJSON_GetObjectItemCaseSensitive(json, "supportedVendorSpecificFeatures") == NULL);
+        cJSON_Delete(json);
+    }
+    ogs_sbi_nf_instance_remove_all();
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -1938,6 +2066,7 @@ int main(void)
     test_bcd1f5dbe768_the_nrf_returns_the_nef_with_the_nef_id_of_the_query();
     test_88abee9def38_the_nrf_returns_the_nf_services_as_a_map_to_a_consumer_that_supports_the_service_map();
     test_88abee9def38_the_nrf_keeps_the_default_notification_subscriptions_and_a_consumer_takes_one_of_the_endpoints();
+    test_88abee9def38_the_nrf_keeps_the_vendor_specific_features_and_the_allowed_operations_of_a_registration();
 
     forget_answer();
     forget_sent();
