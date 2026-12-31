@@ -20,6 +20,8 @@
 #include "nnrf-handler.h"
 #include "sbi-path.h"
 
+static char *profile_etag(ogs_sbi_nf_instance_t *nf_instance);
+
 static int discover_handler(
         int status, ogs_sbi_response_t *response, void *data);
 static void handle_nf_discover_search_result(
@@ -140,6 +142,13 @@ bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
             return false;
         }
     }
+
+    /*
+     * Why: a registration of an NF that is registered replaces its profile as a whole, so the NF services that the new profile does not
+     * have are not the NF's any more.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 5.2.2.3.1A.
+     */
+    ogs_sbi_nf_service_remove_all(nf_instance);
 
     if (ogs_nnrf_nfm_handle_nf_profile(nf_instance, NFProfile) == false) {
         ogs_error("[%s] Invalid NFProfile", NFProfile->nf_instance_id);
@@ -271,7 +280,10 @@ bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
         sendmsg.http.location = recvmsg->http.location;
         sendmsg.NFProfile = &NFProfileChanges;
 
+        sendmsg.http.etag = profile_etag(nf_instance);
         response = ogs_sbi_build_response(&sendmsg, status);
+        if (sendmsg.http.etag)
+            ogs_free(sendmsg.http.etag);
 
         OpenAPI_list_for_each(NFProfileChanges.plmn_list, node) {
             PlmnId = node->data;
@@ -290,7 +302,12 @@ bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
             }
         }
 
+        recvmsg->http.etag = profile_etag(nf_instance);
         response = ogs_sbi_build_response(recvmsg, status);
+        if (recvmsg->http.etag) {
+            ogs_free(recvmsg->http.etag);
+            recvmsg->http.etag = NULL;
+        }
 
     }
 
@@ -553,6 +570,347 @@ static int handle_plmn_list_patch(ogs_sbi_nf_instance_t *nf_instance, OpenAPI_li
 }
 
 /*
+ * The entity-tag of the NF profile of an NF instance: a strong validator, the digest of the profile as the NRF has it (the caller frees
+ * it). A change of the profile is a change of the tag.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.2.2.4.
+ */
+static char *profile_etag(ogs_sbi_nf_instance_t *nf_instance)
+{
+    OpenAPI_nf_profile_t *profile = ogs_nnrf_nfm_build_nf_profile(nf_instance, OpenAPI_service_name_NULL, NULL, true);
+    cJSON *json = profile ? OpenAPI_nf_profile_convertToJSON(profile) : NULL;
+    char *text = json ? cJSON_PrintUnformatted(json) : NULL, *etag = NULL;
+    uint8_t digest[32];
+    char hex[2 * 16 + 1];
+    int i;
+
+    if (text) {
+        ogs_sha256((const uint8_t *)text, (uint32_t)strlen(text), digest);
+        for (i = 0; i < 16; i++)
+            snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+        etag = ogs_msprintf("\"%s\"", hex);
+    }
+    if (text)
+        cJSON_free(text);
+    if (json)
+        cJSON_Delete(json);
+    if (profile)
+        ogs_nnrf_nfm_free_nf_profile(profile);
+    return etag;
+}
+
+/*
+ * The If-Match of a request holds the update against the entity-tag of the NF profile: it is fulfilled when it is "*" or one of its tags
+ * is the one of the profile (strong comparison, RFC 9110 clause 13.1.1); without an If-Match there is no precondition.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 5.2.2.3.1B.
+ */
+static bool if_match_is_fulfilled(ogs_sbi_nf_instance_t *nf_instance, const char *if_match)
+{
+    char *etag = NULL, *copy = NULL, *token = NULL, *save = NULL;
+    size_t n;
+    bool fulfilled = false;
+
+    if (!if_match)
+        return true;
+    etag = profile_etag(nf_instance);
+    copy = ogs_strdup(if_match);
+    ogs_assert(copy);
+    for (token = strtok_r(copy, ",", &save); token; token = strtok_r(NULL, ",", &save)) {
+        while (*token == ' ' || *token == '\t')
+            token++;
+        n = strlen(token);
+        while (n && (token[n - 1] == ' ' || token[n - 1] == '\t'))
+            token[--n] = '\0';
+        if (strcmp(token, "*") == 0 || (etag && strcmp(token, etag) == 0)) {
+            fulfilled = true;
+            break;
+        }
+    }
+    ogs_free(copy);
+    if (etag)
+        ogs_free(etag);
+    return fulfilled;
+}
+
+/* an update that is only the Heart-Beat: the items replace the nfStatus or the load (no entity-tag goes in its response) */
+static bool is_heart_beat(OpenAPI_list_t *PatchItemList)
+{
+    OpenAPI_lnode_t *node;
+    bool any = false;
+
+    OpenAPI_list_for_each(PatchItemList, node) {
+        const OpenAPI_patch_item_t *item = node->data;
+
+        if (!item || !item->path || item->op != OpenAPI_patch_operation_replace ||
+                (strcmp(item->path, OGS_SBI_PATCH_PATH_NF_STATUS) != 0 && strcmp(item->path, OGS_SBI_PATCH_PATH_LOAD) != 0))
+            return false;
+        any = true;
+    }
+    return any;
+}
+
+/*
+ * The items of a PATCH that no other part of the NRF handles (the mbsSessionList, the shutdownTime, the plmnList, the nfStatus and
+ * the load have theirs) are the other parameters of the NF profile and its NF services, which they add, replace or remove.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 5.2.2.3.1B.
+ */
+static bool is_generic_patch_item(ogs_sbi_nf_instance_t *nf_instance, const OpenAPI_patch_item_t *item)
+{
+    ogs_sbi_nf_service_t *service = NULL;
+
+    if (!item || !item->path)
+        return false;
+    if (item->op != OpenAPI_patch_operation_add && item->op != OpenAPI_patch_operation_replace &&
+            item->op != OpenAPI_patch_operation__remove)
+        return false;
+    if (ogs_nnrf_is_mb_smf_info_list_path(item->path) || is_plmn_list_item(item))
+        return false;
+    if (shutdown_time_target(nf_instance, item->path, &service))
+        return false;
+    if (item->op == OpenAPI_patch_operation_replace &&
+            (strcmp(item->path, OGS_SBI_PATCH_PATH_NF_STATUS) == 0 || strcmp(item->path, OGS_SBI_PATCH_PATH_LOAD) == 0))
+        return false;
+    return true;
+}
+
+/* the next token of a JSON pointer (RFC 6901): after the "/" that *cursor is at, with "~1" for "/" and "~0" for "~"; the caller frees it */
+static char *pointer_token(const char **cursor)
+{
+    const char *start = *cursor + 1, *end = start;
+    char *token, *out;
+
+    while (*end && *end != '/')
+        end++;
+    token = ogs_calloc(1, (size_t)(end - start) + 1);
+    ogs_assert(token);
+    for (out = token; start < end; start++) {
+        if (*start == '~' && start + 1 < end && start[1] == '1') {
+            *out++ = '/';
+            start++;
+        } else if (*start == '~' && start + 1 < end && start[1] == '0') {
+            *out++ = '~';
+            start++;
+        } else {
+            *out++ = *start;
+        }
+    }
+    *cursor = end;
+    return token;
+}
+
+/* the index that a token of a JSON pointer is in an array: false when it is not a number */
+static bool pointer_index(const char *token, int *index)
+{
+    size_t i;
+
+    if (!*token || strlen(token) > 6)
+        return false;
+    for (i = 0; token[i]; i++)
+        if (token[i] < '0' || token[i] > '9')
+            return false;
+    if (token[0] == '0' && token[1])
+        return false;
+    *index = atoi(token);
+    return true;
+}
+
+static cJSON *pointer_child(cJSON *parent, const char *token)
+{
+    int index;
+
+    if (cJSON_IsObject(parent))
+        return cJSON_GetObjectItemCaseSensitive(parent, token);
+    if (cJSON_IsArray(parent) && pointer_index(token, &index))
+        return cJSON_GetArrayItem(parent, index);
+    return NULL;
+}
+
+/*
+ * One item of a PATCH applied to the JSON of the NF profile (RFC 6902): add puts the value in the member of the object (replacing it
+ * when it is there) or in the array at the index ("-" is the end); replace and remove need the target to be there. 0 when it is done, else
+ * the status to send, with the reason in *detail.
+ */
+static int apply_patch_item(cJSON *document, const OpenAPI_patch_item_t *item, const char **detail)
+{
+    const char *cursor = item->path;
+    cJSON *parent = document, *child = NULL, *value = NULL, *existing = NULL;
+    char *token = NULL;
+    int index = 0, size = 0, status = 0;
+    bool is_object;
+
+    if (item->path[0] != '/' || item->path[1] == '\0') {
+        *detail = "The path is not a JSON pointer to a parameter of the NF profile";
+        return OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+    }
+    for (;;) {
+        token = pointer_token(&cursor);
+        if (*cursor == '\0')
+            break;
+        child = pointer_child(parent, token);
+        ogs_free(token);
+        if (!child) {
+            *detail = "The path leads to a parameter that is not in the NF profile";
+            return OGS_SBI_HTTP_STATUS_CONFLICT;
+        }
+        parent = child;
+    }
+
+    is_object = cJSON_IsObject(parent);
+    if (!is_object && !cJSON_IsArray(parent)) {
+        *detail = "The parent of the parameter is not an object or an array";
+        status = OGS_SBI_HTTP_STATUS_CONFLICT;
+        goto out;
+    }
+    if (!is_object) {
+        size = cJSON_GetArraySize(parent);
+        if (strcmp(token, "-") == 0 && item->op == OpenAPI_patch_operation_add) {
+            index = size;
+        } else if (!pointer_index(token, &index)) {
+            *detail = "The member of the array is not an index";
+            status = OGS_SBI_HTTP_STATUS_CONFLICT;
+            goto out;
+        }
+    }
+    existing = pointer_child(parent, token);
+
+    if (item->op == OpenAPI_patch_operation__remove) {
+        if (!existing) {
+            *detail = "No parameter to remove";
+            status = OGS_SBI_HTTP_STATUS_CONFLICT;
+            goto out;
+        }
+        if (is_object)
+            cJSON_DeleteItemFromObjectCaseSensitive(parent, token);
+        else
+            cJSON_DeleteItemFromArray(parent, index);
+        goto out;
+    }
+
+    if (item->op == OpenAPI_patch_operation_replace && !existing) {
+        *detail = "No parameter to replace";
+        status = OGS_SBI_HTTP_STATUS_CONFLICT;
+        goto out;
+    }
+    if (!item->value || !item->value->json) {
+        *detail = "The item has no value";
+        status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        goto out;
+    }
+    value = cJSON_Duplicate(item->value->json, true);
+    ogs_assert(value);
+
+    if (is_object) {
+        if (existing)
+            cJSON_ReplaceItemInObjectCaseSensitive(parent, token, value);
+        else
+            cJSON_AddItemToObject(parent, token, value);
+    } else if (existing && item->op == OpenAPI_patch_operation_replace) {
+        cJSON_ReplaceItemInArray(parent, index, value);
+    } else if (index > size) {
+        cJSON_Delete(value);
+        *detail = "The index is beyond the end of the array";
+        status = OGS_SBI_HTTP_STATUS_CONFLICT;
+    } else if (index == size) {
+        cJSON_AddItemToArray(parent, value);
+    } else {
+        cJSON_InsertItemInArray(parent, index, value);
+    }
+
+out:
+    ogs_free(token);
+    return status;
+}
+
+typedef struct generic_patch_s {
+    /* the NF profile that the items make, and the one that it replaces (to be put back if it cannot be kept) */
+    OpenAPI_nf_profile_t *replacement;
+    OpenAPI_nf_profile_t *previous;
+} generic_patch_t;
+
+static void generic_patch_free(generic_patch_t *patch)
+{
+    if (patch->replacement)
+        OpenAPI_nf_profile_free(patch->replacement);
+    if (patch->previous)
+        ogs_nnrf_nfm_free_nf_profile(patch->previous);
+    memset(patch, 0, sizeof(*patch));
+}
+
+/*
+ * The items of the PATCH for the other parameters of the NF profile and of its NF services are applied, in order, to the NF profile
+ * as the NRF has it (the NF services as nfServiceList, the map the paths of the items go through), and the NF profile that results has to
+ * be one: all the items are applied or none is. 0 when the profile is ready in *patch (or there are no such items), else the status to send.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 5.2.2.3.1B.
+ */
+static int generic_patch_prepare(ogs_sbi_nf_instance_t *nf_instance, OpenAPI_list_t *PatchItemList, generic_patch_t *patch, const char **detail)
+{
+    OpenAPI_lnode_t *node = NULL;
+    OpenAPI_nf_profile_t *current = NULL;
+    cJSON *document = NULL;
+    int status = 0;
+    bool any = false;
+
+    memset(patch, 0, sizeof(*patch));
+    *detail = NULL;
+    OpenAPI_list_for_each(PatchItemList, node)
+        if (is_generic_patch_item(nf_instance, node->data))
+            any = true;
+    if (!any)
+        return 0;
+
+    current = ogs_nnrf_nfm_build_nf_profile(nf_instance, OpenAPI_service_name_NULL, NULL, true);
+    ogs_assert(current);
+    document = OpenAPI_nf_profile_convertToJSON(current);
+    if (!document) {
+        ogs_nnrf_nfm_free_nf_profile(current);
+        *detail = "The NF profile cannot be read";
+        return OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR;
+    }
+    patch->previous = current;
+
+    OpenAPI_list_for_each(PatchItemList, node) {
+        if (!is_generic_patch_item(nf_instance, node->data))
+            continue;
+        status = apply_patch_item(document, node->data, detail);
+        if (status)
+            goto out;
+    }
+
+    patch->replacement = OpenAPI_nf_profile_parseFromJSON(document);
+    if (!patch->replacement || !patch->replacement->nf_instance_id || !patch->replacement->nf_type || !patch->replacement->nf_status) {
+        *detail = "The NF profile that the items make is not valid";
+        status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+    } else if (!nf_instance->id || ogs_strcasecmp(patch->replacement->nf_instance_id, nf_instance->id) != 0) {
+        *detail = "The nfInstanceId of the NF profile cannot be changed";
+        status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+    }
+
+out:
+    cJSON_Delete(document);
+    if (status)
+        generic_patch_free(patch);
+    return status;
+}
+
+/* the NF profile that the items made replaces the one of the NF instance; when it cannot be kept the previous one is put back (false) */
+static bool generic_patch_commit(ogs_sbi_nf_instance_t *nf_instance, generic_patch_t *patch)
+{
+    bool kept = true;
+
+    if (!patch->replacement)
+        return true;
+    /* the NF services of the profile are those of the items: the ones that they leave out are gone */
+    ogs_sbi_nf_service_remove_all(nf_instance);
+    if (ogs_nnrf_nfm_handle_nf_profile(nf_instance, patch->replacement) == false) {
+        ogs_error("[%s] The NF profile of the PATCH cannot be kept", nf_instance->id);
+        ogs_sbi_nf_service_remove_all(nf_instance);
+        ogs_assert(ogs_nnrf_nfm_handle_nf_profile(nf_instance, patch->previous) == true);
+        kept = false;
+    }
+    generic_patch_free(patch);
+    return kept;
+}
+
+/*
  * Why: the NRF notifies the NFs subscribed to the changes of a profile when the recovery time of the profile or its status changes,
  * which tells them that an NF has restarted or has stopped being available.
  * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2.
@@ -606,6 +964,9 @@ static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
     int mbs_status = 0;
     const char *mbs_detail = NULL;
     ogs_sbi_nf_service_t *shutdown_service = NULL;
+    generic_patch_t generic;
+
+    memset(&generic, 0, sizeof(generic));
 
     SWITCH(recvmsg->h.method)
     CASE(OGS_SBI_HTTP_METHOD_PUT)
@@ -620,6 +981,19 @@ static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
                 ogs_sbi_server_send_error(
                     stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
                     recvmsg, "No PatchItemList", NULL, NULL));
+            return false;
+        }
+
+        /*
+         * The precondition of the request: an entity-tag that is not the one of the profile makes the update fail.
+         * Basis: 3GPP TS 29.510 V19.8.0, clause 5.2.2.3.1B.
+         */
+        if (if_match_is_fulfilled(nf_instance, recvmsg->http.if_match) == false) {
+            ogs_error("[%s] NFUpdate refused: the entity-tag does not match [%s]",
+                    nf_instance->id, recvmsg->http.if_match);
+            ogs_assert(true == ogs_sbi_server_send_error(
+                stream, OGS_SBI_HTTP_STATUS_PRECONDITION_FAILED, recvmsg,
+                "Precondition Failed", "The entity-tag of the NF profile is not the one of If-Match", NULL));
             return false;
         }
 
@@ -663,10 +1037,23 @@ static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
             return false;
         }
 
+        /* the items for the other parameters and the NF services are applied together with the others or not at all */
+        mbs_status = generic_patch_prepare(
+                nf_instance, PatchItemList, &generic, &mbs_detail);
+        if (mbs_status) {
+            ogs_error("[%s] NFUpdate refused [%d:%s]",
+                    nf_instance->id, mbs_status, mbs_detail);
+            ogs_assert(true == ogs_sbi_server_send_error(
+                stream, mbs_status, recvmsg,
+                "Invalid NF profile update", mbs_detail, NULL));
+            return false;
+        }
+
         /* Iterate through the PatchItemList */
         OpenAPI_list_for_each(PatchItemList, node) {
             OpenAPI_patch_item_t *patch_item = node->data;
             if (!patch_item) {
+                generic_patch_free(&generic);
                 ogs_error("No PatchItem");
                 ogs_assert(true == ogs_sbi_server_send_error(
                     stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
@@ -678,6 +1065,8 @@ static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
                 continue;
 
             /* applied after the loop, when nothing else has failed */
+            if (is_generic_patch_item(nf_instance, patch_item))
+                continue;
             if (is_plmn_list_item(patch_item))
                 continue;
             if (shutdown_time_target(nf_instance, patch_item->path,
@@ -716,7 +1105,13 @@ static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
             END
         }
 
-        /* nothing failed: the mbsSessionList, shutdownTime and plmnList items are kept */
+        /* nothing failed: the items of the other parameters, the mbsSessionList, shutdownTime and plmnList items are kept */
+        if (generic_patch_commit(nf_instance, &generic) == false) {
+            ogs_assert(true == ogs_sbi_server_send_error(
+                stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                "Invalid NF profile update", "The NF profile cannot be kept", NULL));
+            return false;
+        }
         mbs_status = ogs_nnrf_handle_mb_smf_patch(
                 nf_instance, PatchItemList, true, &mbs_detail);
         ogs_assert(mbs_status == 0);
@@ -727,9 +1122,16 @@ static bool handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
                 nf_instance, PatchItemList, true, &mbs_detail);
         ogs_assert(mbs_status == 0);
 
+        /* the entity-tag of the profile as it is now goes in the response of an update, not in that of the Heart-Beat */
+        if (!is_heart_beat(PatchItemList))
+            recvmsg->http.etag = profile_etag(nf_instance);
         response = ogs_sbi_build_response(
                 recvmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
         ogs_assert(response);
+        if (recvmsg->http.etag) {
+            ogs_free(recvmsg->http.etag);
+            recvmsg->http.etag = NULL;
+        }
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
         break;
 
@@ -1317,10 +1719,13 @@ bool nrf_nnrf_handle_nf_profile_retrieval(
         return false;
     }
 
+    sendmsg.http.etag = profile_etag(nf_instance);
     response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
     ogs_assert(response);
     ogs_assert(true == ogs_sbi_server_send_response(stream, response));
 
+    if (sendmsg.http.etag)
+        ogs_free(sendmsg.http.etag);
     ogs_nnrf_nfm_free_nf_profile(sendmsg.NFProfile);
 
     return true;

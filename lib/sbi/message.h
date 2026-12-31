@@ -349,6 +349,8 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_SCHEME                              ":scheme"
 #define OGS_SBI_AUTHORITY                           ":authority"
 #define OGS_SBI_ACCEPT                              "Accept"
+#define OGS_SBI_ETAG                                "ETag"
+#define OGS_SBI_IF_MATCH                            "If-Match"
 #define OGS_SBI_ACCEPT_ENCODING                     "Accept-Encoding"
 #define OGS_SBI_USER_AGENT                          "User-Agent"
 #define OGS_SBI_CONTENT_TYPE                        "Content-Type"
@@ -803,6 +805,14 @@ typedef struct ogs_sbi_message_s {
         char *content_type;
         char *location;
         char *cache_control;
+
+        /*
+         * The entity-tag that the response gives for the resource (ETag), and the one that the request holds the resource against
+         * (If-Match: the value as it is on the wire, a pointer into the headers of the request).
+         * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.1.2.2.4 and 6.1.2.2.5.
+         */
+        char *etag;
+        char *if_match;
 
         /*
          * The mandatory HTTP custom headers of TS 29.500 Table 5.2.3.2.1-1 that an NF service consumer or producer

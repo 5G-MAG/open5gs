@@ -1682,6 +1682,9 @@ ogs_sbi_response_t *ogs_sbi_build_response(
     if (message->http.cache_control)
         ogs_sbi_header_set(response->http.headers, "Cache-Control",
                 message->http.cache_control);
+    if (message->http.etag)
+        ogs_sbi_header_set(response->http.headers, OGS_SBI_ETAG,
+                message->http.etag);
     build_custom_headers(response->http.headers, message, CUSTOM_RESPONSE);
 
     /* the response gives its source: this NF instance (the destination is that of the request, when it is sent) */
@@ -2356,6 +2359,8 @@ int ogs_sbi_parse_request(
             message->http.content_type = ogs_hash_this_val(hi);
         } else if (!ogs_strcasecmp(ogs_hash_this_key(hi), OGS_SBI_ACCEPT)) {
             message->http.accept = ogs_hash_this_val(hi);
+        } else if (!ogs_strcasecmp(ogs_hash_this_key(hi), OGS_SBI_IF_MATCH)) {
+            message->http.if_match = ogs_hash_this_val(hi);
         }
     }
 

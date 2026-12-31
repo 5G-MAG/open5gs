@@ -89,6 +89,7 @@ static int setup(void)
 /* what the NRF sends: caught where the handler hands the response to the server */
 static int answer_status;
 static char *answer_body;
+static char answer_etag[64];
 
 bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
 bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
@@ -97,6 +98,7 @@ bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_
 static void forget_answer(void)
 {
     answer_status = 0;
+    answer_etag[0] = '\0';
     if (answer_body)
         ogs_free(answer_body);
     answer_body = NULL;
@@ -109,6 +111,8 @@ bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_respo
     answer_status = response->status;
     if (response->http.content)
         answer_body = ogs_strndup(response->http.content, response->http.content_length);
+    if (ogs_sbi_header_get(response->http.headers, "ETag"))
+        snprintf(answer_etag, sizeof(answer_etag), "%s", (char *)ogs_sbi_header_get(response->http.headers, "ETag"));
     ogs_sbi_response_free(response);
     return true;
 }
@@ -1231,6 +1235,9 @@ struct patch_op {
     const char *value;
 };
 
+/* the If-Match of the PATCH that send_patch() sends (NULL for none) */
+static const char *patch_if_match;
+
 /* the NF instance sends a PATCH with the operations to the NRF; the result is the status of the answer */
 static int send_patch(ogs_sbi_nf_instance_t *nf_instance, const struct patch_op *ops, int n)
 {
@@ -1250,6 +1257,7 @@ static int send_patch(ogs_sbi_nf_instance_t *nf_instance, const struct patch_op 
     memset(&message, 0, sizeof(message));
     message.h.method = (char *)OGS_SBI_HTTP_METHOD_PATCH;
     message.PatchItemList = items;
+    message.http.if_match = (char *)patch_if_match;
     forget_answer();
     (void)nrf_nnrf_handle_nf_update(nf_instance, (ogs_sbi_stream_t *)&message, &message);
     OpenAPI_list_for_each(items, node)
@@ -2328,6 +2336,214 @@ static void test_bcd1f5dbe768_the_nrf_finds_the_upf_that_supports_the_interworki
 #undef TAI_OF
 }
 
+/* the text of the member "key" of the NF profile of the NF instance "x" as the NRF would return it ("" when there is none) */
+static const char *profile_member(ogs_sbi_nf_instance_t *nf_instance, const char *key)
+{
+    static char text[1024];
+    cJSON *json = built_profile_json(nf_instance), *member = json ? cJSON_GetObjectItemCaseSensitive(json, key) : NULL;
+    char *printed = member ? cJSON_PrintUnformatted(member) : NULL;
+
+    snprintf(text, sizeof(text), "%s", printed ? printed : "");
+    if (printed)
+        cJSON_free(printed);
+    if (json)
+        cJSON_Delete(json);
+    return text;
+}
+
+/*
+ * A partial update of the NF profile adds, replaces and deletes parameters of the profile and the services of the NF and their
+ * parameters. The operations are executed all or none: one on a parameter that does not exist is a conflict, and the profile is
+ * left as it was; an update that would leave a profile that is not valid is refused as well. What the update does not touch stays.
+ *
+ * TS 29.510 V19.8.0 clause 5.2.2.3.1B: “This partial update shall be used to add/delete/replace individual parameters of the NF Instance, and also to add/delete/replace any of the services (and their parameters) offered by the NF Instance.”
+ * TS 29.510 V19.8.0 clause 5.2.2.3.1B: “In order to leave the NF Profile in a consistent state, all the operations specified by the PATCH request body shall be executed atomically.”
+ * TS 29.510 V19.8.0 clause 5.2.2.3.1B: “If no precondition was defined in the request and another confliction has been detected (e.g. to change value of a non-existing IE), the NRF shall return "409 Conflicting" status code with the ProblemDetails IE providing details of the error.”
+ */
+static void test_88abee9def38_a_partial_update_adds_replaces_and_deletes_parameters_and_services_all_or_none(void)
+{
+    ogs_sbi_nf_instance_t *a;
+    struct patch_op replace_fqdn[] = {{OpenAPI_patch_operation_replace, "/fqdn", "\"amf2.example.net\""}};
+    struct patch_op many[] = {
+        {OpenAPI_patch_operation_add, "/allowedNfTypes/-", "\"AMF\""},
+        {OpenAPI_patch_operation_replace, "/nfServiceList/s1/priority", "7"},
+        {OpenAPI_patch_operation__remove, "/nfServiceList/s2", NULL},
+        {OpenAPI_patch_operation_add, "/nfServiceList/s3", "{\"serviceInstanceId\":\"s3\",\"serviceName\":\"namf-loc\","
+                "\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\"}"},
+        {OpenAPI_patch_operation_add, "/nfServiceList/s3/capacity", "55"},
+        {OpenAPI_patch_operation__remove, "/locality", NULL},
+    };
+    struct patch_op atomic[] = {
+        {OpenAPI_patch_operation_replace, "/fqdn", "\"never.example.net\""},
+        {OpenAPI_patch_operation__remove, "/nonexistent", NULL},
+    };
+    struct patch_op conflict_replace[] = {{OpenAPI_patch_operation_replace, "/nonexistent", "1"}};
+    struct patch_op conflict_parent[] = {{OpenAPI_patch_operation_add, "/nfServiceList/zz/priority", "1"}};
+    struct patch_op conflict_index[] = {{OpenAPI_patch_operation_add, "/allowedNfTypes/9", "\"UDM\""}};
+    struct patch_op conflict_twice[] = {
+        {OpenAPI_patch_operation__remove, "/capacity", NULL},
+        {OpenAPI_patch_operation__remove, "/capacity", NULL},
+    };
+    struct patch_op invalid[] = {{OpenAPI_patch_operation__remove, "/nfType", NULL}};
+    struct patch_op other_id[] = {{OpenAPI_patch_operation_replace, "/nfInstanceId", "\"00000000-0000-4000-8000-0000000000ff\""}};
+    struct patch_op escaped[] = {
+        {OpenAPI_patch_operation_add, "/nfServiceList/a~1b", "{\"serviceInstanceId\":\"a/b\",\"serviceName\":\"namf-mt\","
+                "\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}],\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\"}"},
+    };
+    char before[1024];
+    cJSON *json;
+
+    a = register_json('a', OpenAPI_nf_type_AMF, ",\"fqdn\":\"amf1.example.net\",\"heartBeatTimer\":30,\"locality\":\"L1\",\"priority\":5,"
+            "\"capacity\":100,\"allowedNfTypes\":[\"SMF\"],\"sNssais\":[{\"sst\":1,\"sd\":\"000001\"}],\"nfServices\":["
+            SERVICE("s1", "namf-comm", ",\"priority\":1") "," SERVICE("s2", "namf-evts", "") "]");
+
+    /* a parameter is replaced; the others, the NF services and the heart-beat timer of the profile stay */
+    CHECK(send_patch(a, replace_fqdn, 1) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK_STR("\"amf2.example.net\"", profile_member(a, "fqdn"));
+    CHECK_STR("\"L1\"", profile_member(a, "locality"));
+    CHECK_STR("5", profile_member(a, "priority"));
+    CHECK_STR("[\"SMF\"]", profile_member(a, "allowedNfTypes"));
+    CHECK_STR("[{\"sst\":1,\"sd\":\"000001\"}]", profile_member(a, "sNssais"));
+    CHECK_STR("30", profile_member(a, "heartBeatTimer"));
+    CHECK(a->time.heartbeat_interval == 30);
+    CHECK(cJSON_GetArraySize(json = cJSON_Parse(profile_member(a, "nfServices"))) == 2);
+    cJSON_Delete(json);
+
+    /* several operations: the end of an array, a parameter of a service, a service removed and one added with a parameter, a removal */
+    CHECK(send_patch(a, many, 6) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK_STR("[\"SMF\",\"AMF\"]", profile_member(a, "allowedNfTypes"));
+    CHECK_STR("", profile_member(a, "locality"));
+    json = cJSON_Parse(profile_member(a, "nfServices"));
+    CHECK(cJSON_GetArraySize(json) == 2);
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(json, 0), "priority") != NULL &&
+            cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(json, 0), "priority")->valueint == 7);
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(json, 1), "capacity") != NULL &&
+            cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(json, 1), "capacity")->valueint == 55);
+    cJSON_Delete(json);
+    CHECK(ogs_sbi_nf_service_find_by_id(a, "s2") == NULL);
+    CHECK(ogs_sbi_nf_service_find_by_id(a, "s3") != NULL);
+
+    /* a service whose id has a slash is in the path with ~1 */
+    CHECK(send_patch(a, escaped, 1) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(ogs_sbi_nf_service_find_by_id(a, "a/b") != NULL);
+
+    /* all or none: the first operation is valid, the second is a conflict, and the profile is as it was */
+    snprintf(before, sizeof(before), "%s", profile_member(a, "fqdn"));
+    CHECK(send_patch(a, atomic, 2) == OGS_SBI_HTTP_STATUS_CONFLICT);
+    CHECK_STR(before, profile_member(a, "fqdn"));
+    CHECK(send_patch(a, conflict_replace, 1) == OGS_SBI_HTTP_STATUS_CONFLICT);
+    CHECK(send_patch(a, conflict_parent, 1) == OGS_SBI_HTTP_STATUS_CONFLICT);
+    CHECK(send_patch(a, conflict_index, 1) == OGS_SBI_HTTP_STATUS_CONFLICT);
+    CHECK_STR("[\"SMF\",\"AMF\"]", profile_member(a, "allowedNfTypes"));
+    CHECK(send_patch(a, conflict_twice, 2) == OGS_SBI_HTTP_STATUS_CONFLICT);
+    CHECK_STR("100", profile_member(a, "capacity"));
+
+    /* a profile that is not valid is not made, and the NF instance does not change */
+    CHECK(send_patch(a, invalid, 1) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(a->nf_type == OpenAPI_nf_type_AMF);
+    CHECK(send_patch(a, other_id, 1) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR(before, profile_member(a, "fqdn"));
+    CHECK(ogs_sbi_nf_service_find_by_id(a, "s1") != NULL);
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/* the NF instance "x" is asked for its profile: the status of the answer (the entity-tag is in answer_etag) */
+static int retrieve_profile(char x)
+{
+    (void)retrieve_services(x, NULL, true);
+    return answer_status;
+}
+
+/*
+ * The NRF gives an entity-tag with the profile it creates, returns and updates (not in the answer of a Heart-Beat), and an update that
+ * holds the profile against an entity-tag that is not its own is refused with 412 and changes nothing; with the entity-tag it has, or "*",
+ * it is done, and the profile has another entity-tag.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.2.2.4: “It shall contain a server-generated strong validator, that allows further matching of this value (included in subsequent client requests) with a given resource representation stored in the server or in a cache.”
+ * TS 29.510 V19.8.0 clause 6.1.2.2.4: “An "Etag" (entity-tag) header shall not be included in HTTP responses for Heart-Beat operation.”
+ * TS 29.510 V19.8.0 clause 5.2.2.3.1B: “If "If-Match" header is received with an entity tag different from the entity-tag in NRF for NF profile of the target NF instance, the NRF shall return "412 Precondition Failed" status code with the ProblemDetails IE providing details of the error.”
+ */
+static void test_88abee9def38_the_entity_tag_of_the_profile_holds_a_partial_update(void)
+{
+    ogs_sbi_nf_instance_t *a;
+    struct patch_op replace_fqdn[] = {{OpenAPI_patch_operation_replace, "/fqdn", "\"amf2.example.net\""}};
+    struct patch_op replace_fqdn_again[] = {{OpenAPI_patch_operation_replace, "/fqdn", "\"amf3.example.net\""}};
+    struct patch_op heart_beat[] = {{OpenAPI_patch_operation_replace, "/nfStatus", "\"REGISTERED\""}};
+    char first[64], second[64];
+
+    a = register_json('a', OpenAPI_nf_type_AMF, ",\"fqdn\":\"amf1.example.net\"");
+
+    /* the profile has a tag, the same until it changes */
+    CHECK(retrieve_profile('a') == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(answer_etag[0] == '"' && strlen(answer_etag) > 10);
+    snprintf(first, sizeof(first), "%s", answer_etag);
+    CHECK(retrieve_profile('a') == OGS_SBI_HTTP_STATUS_OK);
+    CHECK_STR(first, answer_etag);
+
+    /* an If-Match that is not the tag of the profile: 412 and nothing changes */
+    patch_if_match = "\"0123456789abcdef0123456789abcdef\"";
+    CHECK(send_patch(a, replace_fqdn, 1) == OGS_SBI_HTTP_STATUS_PRECONDITION_FAILED);
+    CHECK_STR("\"amf1.example.net\"", profile_member(a, "fqdn"));
+    CHECK(retrieve_profile('a') == OGS_SBI_HTTP_STATUS_OK);
+    CHECK_STR(first, answer_etag);
+
+    /* the tag of the profile (among others): done; the answer has the tag of the profile as it is now */
+    {
+        char list[160];
+
+        snprintf(list, sizeof(list), "\"abc\", %s", first);
+        patch_if_match = list;
+        CHECK(send_patch(a, replace_fqdn, 1) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        CHECK_STR("\"amf2.example.net\"", profile_member(a, "fqdn"));
+        CHECK(answer_etag[0] == '"' && strcmp(answer_etag, first) != 0);
+        snprintf(second, sizeof(second), "%s", answer_etag);
+        CHECK(retrieve_profile('a') == OGS_SBI_HTTP_STATUS_OK);
+        CHECK_STR(second, answer_etag);
+
+        /* the old tag no longer holds */
+        patch_if_match = first;
+        CHECK(send_patch(a, replace_fqdn_again, 1) == OGS_SBI_HTTP_STATUS_PRECONDITION_FAILED);
+        CHECK_STR("\"amf2.example.net\"", profile_member(a, "fqdn"));
+    }
+
+    /* "*" matches any tag; without If-Match there is no precondition */
+    patch_if_match = "*";
+    CHECK(send_patch(a, replace_fqdn_again, 1) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK_STR("\"amf3.example.net\"", profile_member(a, "fqdn"));
+    patch_if_match = NULL;
+    CHECK(send_patch(a, replace_fqdn, 1) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK_STR("\"amf2.example.net\"", profile_member(a, "fqdn"));
+
+    /* the answer of a Heart-Beat has no entity-tag */
+    CHECK(send_patch(a, heart_beat, 1) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK_STR("", answer_etag);
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
+ * An NF that registers again, with a PUT, replaces its profile completely: an NF service that the new profile does not have is not
+ * the NF's any more, and the profile that the NRF returns has the NF services of the new one only.
+ *
+ * TS 29.510 V19.8.0 clause 5.2.2.3.1A: “The content of the PUT request shall contain a representation of the NF Instance to be completely replaced in the NRF.”
+ */
+static void test_88abee9def38_a_put_replaces_the_nf_services_of_the_profile_completely(void)
+{
+    ogs_sbi_nf_instance_t *a = register_json('a', OpenAPI_nf_type_NEF, ",\"ipv4Addresses\":[\"127.0.0.5\"],\"nfServices\":["
+            SERVICE("s1", "nnef-eventexposure", "") "," SERVICE("s2", "nnef-pfdmanagement", "") "]");
+    cJSON *json;
+
+    CHECK(ogs_sbi_nf_service_find_by_id(a, "s1") != NULL && ogs_sbi_nf_service_find_by_id(a, "s2") != NULL);
+    CHECK(send_put(a, "REGISTERED", ",\"nfServices\":[" SERVICE("s1", "nnef-eventexposure", "") "," SERVICE("s3", "nnef-smcontext", "") "]")
+            == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(ogs_sbi_nf_service_find_by_id(a, "s1") != NULL);
+    CHECK(ogs_sbi_nf_service_find_by_id(a, "s2") == NULL);
+    CHECK(ogs_sbi_nf_service_find_by_id(a, "s3") != NULL);
+    json = cJSON_Parse(profile_member(a, "nfServices"));
+    CHECK(cJSON_GetArraySize(json) == 2);
+    cJSON_Delete(json);
+    ogs_sbi_nf_instance_remove_all();
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -2360,6 +2576,9 @@ int main(void)
     test_bcd1f5dbe768_the_smf_info_snssais_have_sd_ranges_and_wildcard_sd();
     test_bcd1f5dbe768_the_nrf_returns_the_additional_snssais_that_the_nf_supports();
     test_bcd1f5dbe768_the_nrf_finds_the_upf_that_supports_the_interworking_with_eps_by_its_upf_info();
+    test_88abee9def38_a_partial_update_adds_replaces_and_deletes_parameters_and_services_all_or_none();
+    test_88abee9def38_the_entity_tag_of_the_profile_holds_a_partial_update();
+    test_88abee9def38_a_put_replaces_the_nf_services_of_the_profile_completely();
 
     forget_answer();
     forget_sent();
