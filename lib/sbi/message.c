@@ -1159,6 +1159,17 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
                 ogs_free(v);
             }
         }
+        if (discovery_option->num_of_additional_snssais) {
+            char *v = ogs_sbi_discovery_option_build_snssai_array_ext(
+                    discovery_option->additional_snssais, discovery_option->additional_snssais_ext,
+                    discovery_option->num_of_additional_snssais);
+
+            ogs_expect(v);
+            if (v) {
+                ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_ADDITIONAL_SNSSAIS, v);
+                ogs_free(v);
+            }
+        }
         if (discovery_option->num_of_plmn_specific_snssai_list) {
             char *v = ogs_sbi_discovery_option_build_plmn_snssai_list(
                     discovery_option->plmn_specific_snssai_list, discovery_option->num_of_plmn_specific_snssai_list);
@@ -1972,6 +1983,18 @@ int ogs_sbi_parse_request(
                     return OGS_ERROR;
                 }
                 discovery_option->num_of_requester_snssais = n;
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_ADDITIONAL_SNSSAIS)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                int n = ogs_sbi_discovery_option_parse_snssai_array_ext(
+                        discovery_option->additional_snssais, discovery_option->additional_snssais_ext, OGS_MAX_NUM_OF_SLICE, v);
+                if (n < 0) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option->num_of_additional_snssais = n;
                 discovery_option_presence = true;
             }
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PLMN_SPECIFIC_SNSSAI_LIST)) {
@@ -7018,6 +7041,16 @@ void ogs_sbi_discovery_option_add_requester_snssais(
     ogs_assert(discovery_option->num_of_requester_snssais < OGS_MAX_NUM_OF_SLICE);
 
     memcpy(&discovery_option->requester_snssais[discovery_option->num_of_requester_snssais++], s_nssai, sizeof(*s_nssai));
+}
+
+void ogs_sbi_discovery_option_add_additional_snssais(
+        ogs_sbi_discovery_option_t *discovery_option, const ogs_s_nssai_t *s_nssai)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(s_nssai);
+    ogs_assert(discovery_option->num_of_additional_snssais < OGS_MAX_NUM_OF_SLICE);
+
+    memcpy(&discovery_option->additional_snssais[discovery_option->num_of_additional_snssais++], s_nssai, sizeof(*s_nssai));
 }
 
 static void plmn_snssai_list_add(ogs_sbi_plmn_snssai_t *list, int *num, const ogs_plmn_id_t *plmn_id, const ogs_s_nssai_t *s_nssai)

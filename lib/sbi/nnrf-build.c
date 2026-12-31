@@ -109,8 +109,9 @@ end:
 
 /*
  * What the profile returned has for an S-NSSAI \p s_nssai of the NF that it supports in the PLMN \p plmn_id (any PLMN when it is NULL):
- * the S-NSSAIs that the discovery asked for and the NF supports (the same S-NSSAI, or the SDs that both have when one of them is an
- * ExtSnssai with sdRanges or wildcardSd), added to \p list; the S-NSSAI of the NF itself when the query has no S-NSSAI to ask for.
+ * the S-NSSAIs that the discovery asked for (snssais, and additional-snssais when the NF was found by snssais) and the NF supports
+ * (the same S-NSSAI, or the SDs that both have when one of them is an ExtSnssai with sdRanges or wildcardSd), added to \p list; the
+ * S-NSSAI of the NF itself when the query has no S-NSSAI to ask for.
  * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
  */
 static void add_requested_s_nssai(OpenAPI_list_t *list, const ogs_sbi_discovery_option_t *discovery_option,
@@ -147,6 +148,11 @@ static void add_requested_s_nssai(OpenAPI_list_t *list, const ogs_sbi_discovery_
 
     for (i = 0; i < discovery_option->num_of_snssais; i++)
         ADD_COMMON(&discovery_option->snssais[i], NULL);
+
+    /* the S-NSSAIs of additional-snssais that the NF supports are in the profile as well, when the NF was found by snssais */
+    if (discovery_option->num_of_snssais)
+        for (i = 0; i < discovery_option->num_of_additional_snssais; i++)
+            ADD_COMMON(&discovery_option->additional_snssais[i], &discovery_option->additional_snssais_ext[i]);
 
     for (i = 0; i < discovery_option->num_of_plmn_specific_snssai_list; i++) {
         const ogs_sbi_plmn_snssai_t *entry = &discovery_option->plmn_specific_snssai_list[i];

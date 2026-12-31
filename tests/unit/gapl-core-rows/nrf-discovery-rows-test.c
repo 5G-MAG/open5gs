@@ -2185,6 +2185,64 @@ static void test_bcd1f5dbe768_the_smf_info_snssais_have_sd_ranges_and_wildcard_s
     ogs_sbi_nf_instance_remove_all();
 }
 
+/*
+ * The NRF that supports additional-snssais finds the NFs by snssais as before, and the S-NSSAIs of the profiles it returns have, besides
+ * those of snssais that the NF supports, those of additional-snssais that it supports (an ExtSnssai may have sdRanges). The list adds
+ * nothing to the NFs that are found.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “This IE may be included if the "snssais" IE is present. If this IE is present and supported by the NRF, when the NRF has successfully discovered NF (service) instances based on the "snssais" IE, the S-NSSAIs included in the NF profiles/NF services of NF (Service) Instances returned by the NRF shall additionally include the interclause of the S-NSSAIs listed in this IE and the S-NSSAIs supported by those NF (Service) Instances.”
+ */
+static void test_bcd1f5dbe768_the_nrf_returns_the_additional_snssais_that_the_nf_supports(void)
+{
+    ogs_s_nssai_t s12 = snssai(1, 2), s22 = snssai(2, 2), s33 = snssai(3, 3), s44 = snssai(4, 4);
+    ogs_sbi_discovery_option_t *option;
+    char *text;
+
+    register_json('a', OpenAPI_nf_type_NEF, ",\"sNssais\":[{\"sst\":1,\"sd\":\"000001\"},{\"sst\":2,\"sd\":\"000002\"},{\"sst\":3,\"sd\":\"000003\"}]");
+    register_json('b', OpenAPI_nf_type_NEF, ",\"sNssais\":[{\"sst\":1,\"sd\":\"000002\"}]");
+
+    /* snssais 1/1 and additional 2/2 and 4/4: a is found by 1/1 and has 1/1 and 2/2 (it does not have 4/4); b is not found */
+    option = option_with_snssai(1, 1);
+    ogs_sbi_discovery_option_add_additional_snssais(option, &s22);
+    ogs_sbi_discovery_option_add_additional_snssais(option, &s44);
+    CHECK_STR("a", discover(OpenAPI_nf_type_NEF, option));
+    text = members_in_answer('a', "sNssais");
+    CHECK(text != NULL && strstr(text, "\"sd\":\"000001\"") != NULL && strstr(text, "\"sd\":\"000002\"") != NULL &&
+            strstr(text, "\"sd\":\"000003\"") == NULL && strstr(text, "\"sst\":4") == NULL);
+    if (text)
+        cJSON_free(text);
+    ogs_sbi_discovery_option_free(option);
+
+    /* the S-NSSAI that is only in additional-snssais does not find the NF (b has 1/2, which is not in snssais) */
+    option = option_with_snssai(1, 1);
+    ogs_sbi_discovery_option_add_additional_snssais(option, &s12);
+    CHECK_STR("a", discover(OpenAPI_nf_type_NEF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* without snssais the list is not used: the NFs are all and the profile has all its S-NSSAIs */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_additional_snssais(option, &s33);
+    CHECK_STR("ab", discover(OpenAPI_nf_type_NEF, option));
+    text = members_in_answer('a', "sNssais");
+    CHECK(text != NULL && strstr(text, "\"sd\":\"000001\"") != NULL && strstr(text, "\"sd\":\"000003\"") != NULL);
+    if (text)
+        cJSON_free(text);
+    ogs_sbi_discovery_option_free(option);
+
+    /* an ExtSnssai with sdRanges in additional-snssais: the S-NSSAIs of the NF in the ranges are in the profile */
+    option = option_with_snssai(1, 1);
+    CHECK_STR("a", discover_with(OpenAPI_nf_type_NEF, option, "additional-snssais",
+            "[{\"sst\":3,\"sdRanges\":[{\"start\":\"000001\",\"end\":\"000005\"}]}]"));
+    text = members_in_answer('a', "sNssais");
+    CHECK(text != NULL && strstr(text, "\"sd\":\"000001\"") != NULL && strstr(text, "\"sd\":\"000003\"") != NULL &&
+            strstr(text, "\"sd\":\"000002\"") == NULL);
+    if (text)
+        cJSON_free(text);
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -2215,6 +2273,7 @@ int main(void)
     test_88abee9def38_the_smf_infos_are_independent_combinations_of_snssai_dnn_and_tai();
     test_bcd1f5dbe768_the_dnn_of_the_query_matches_with_or_without_an_operator_identifier();
     test_bcd1f5dbe768_the_smf_info_snssais_have_sd_ranges_and_wildcard_sd();
+    test_bcd1f5dbe768_the_nrf_returns_the_additional_snssais_that_the_nf_supports();
 
     forget_answer();
     forget_sent();

@@ -1364,6 +1364,19 @@ static void build_default_discovery_parameter(
             if (v)
                 ogs_free(v);
         }
+        if (discovery_option->num_of_additional_snssais) {
+            char *v = ogs_sbi_discovery_option_build_snssai_array_ext(
+                    discovery_option->additional_snssais, discovery_option->additional_snssais_ext,
+                    discovery_option->num_of_additional_snssais);
+            char *encoded = v ? ogs_sbi_url_encode(v) : NULL;
+
+            if (encoded)
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_ADDITIONAL_SNSSAIS, encoded);
+            if (encoded)
+                ogs_free(encoded);
+            if (v)
+                ogs_free(v);
+        }
         if (discovery_option->num_of_plmn_specific_snssai_list) {
             char *v = ogs_sbi_discovery_option_build_plmn_snssai_list(
                     discovery_option->plmn_specific_snssai_list, discovery_option->num_of_plmn_specific_snssai_list);
