@@ -185,12 +185,57 @@ static bool is_pfcp_features(const char *text)
     return true;
 }
 
+bool ogs_nnrf_handle_served_upf_snssai(ogs_sbi_smf_info_t *served, OpenAPI_list_t *items)
+{
+    OpenAPI_lnode_t *node = NULL, *node2 = NULL;
+
+    OpenAPI_list_for_each(items, node) {
+        OpenAPI_snssai_upf_info_item_t *item = node->data;
+        int slice;
+
+        if (!item || !item->s_nssai)
+            continue;
+        if (served->num_of_slice >= OGS_MAX_NUM_OF_SLICE) {
+            ogs_error("OVERFLOW Slice [%d:%d]", served->num_of_slice, OGS_MAX_NUM_OF_SLICE);
+            return false;
+        }
+
+        slice = served->num_of_slice;
+        OpenAPI_list_for_each(item->dnn_upf_info_list, node2) {
+            OpenAPI_dnn_upf_info_item_t *dnn = node2->data;
+
+            if (!dnn || !dnn->dnn)
+                continue;
+            if (served->slice[slice].num_of_dnn >= OGS_MAX_NUM_OF_DNN) {
+                ogs_error("OVERFLOW DNN [%d:%d]", served->slice[slice].num_of_dnn, OGS_MAX_NUM_OF_DNN);
+                return false;
+            }
+            served->slice[slice].dnn[served->slice[slice].num_of_dnn] = ogs_strdup(dnn->dnn);
+            if (!served->slice[slice].dnn[served->slice[slice].num_of_dnn]) {
+                ogs_error("No memory for DNN");
+                return false;
+            }
+            served->slice[slice].num_of_dnn++;
+        }
+
+        if (served->slice[slice].num_of_dnn == 0) {
+            ogs_error("No DNN in the S-NSSAI of the UPF info");
+            continue;
+        }
+
+        ogs_sbi_snssai_ext_parse(&served->slice[slice].s_nssai, &served->slice[slice].s_nssai_ext, item->s_nssai);
+        served->num_of_slice++;
+    }
+
+    return true;
+}
+
 bool ogs_nnrf_handle_mb_upf_info(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_mb_upf_info_t *MbUpfInfo)
 {
     ogs_sbi_nf_info_t *nf_info = NULL;
     ogs_sbi_smf_info_t *served = NULL;
-    OpenAPI_lnode_t *node = NULL, *node2 = NULL;
+    OpenAPI_lnode_t *node = NULL;
     bool rv = true;
 
     ogs_assert(nf_instance);
@@ -203,45 +248,9 @@ bool ogs_nnrf_handle_mb_upf_info(
     }
     served = &nf_info->mb_upf.served;
 
-    OpenAPI_list_for_each(MbUpfInfo->s_nssai_mb_upf_info_list, node) {
-        OpenAPI_snssai_upf_info_item_t *item = node->data;
-        int slice;
-
-        if (!item || !item->s_nssai)
-            continue;
-        if (served->num_of_slice >= OGS_MAX_NUM_OF_SLICE) {
-            ogs_error("OVERFLOW Slice [%d:%d]", served->num_of_slice, OGS_MAX_NUM_OF_SLICE);
-            rv = false;
-            goto out;
-        }
-
-        slice = served->num_of_slice;
-        OpenAPI_list_for_each(item->dnn_upf_info_list, node2) {
-            OpenAPI_dnn_upf_info_item_t *dnn = node2->data;
-
-            if (!dnn || !dnn->dnn)
-                continue;
-            if (served->slice[slice].num_of_dnn >= OGS_MAX_NUM_OF_DNN) {
-                ogs_error("OVERFLOW DNN [%d:%d]", served->slice[slice].num_of_dnn, OGS_MAX_NUM_OF_DNN);
-                rv = false;
-                goto out;
-            }
-            served->slice[slice].dnn[served->slice[slice].num_of_dnn] = ogs_strdup(dnn->dnn);
-            if (!served->slice[slice].dnn[served->slice[slice].num_of_dnn]) {
-                ogs_error("No memory for DNN");
-                rv = false;
-                goto out;
-            }
-            served->slice[slice].num_of_dnn++;
-        }
-
-        if (served->slice[slice].num_of_dnn == 0) {
-            ogs_error("No DNN in the MbUpfInfo S-NSSAI");
-            continue;
-        }
-
-        ogs_sbi_snssai_ext_parse(&served->slice[slice].s_nssai, &served->slice[slice].s_nssai_ext, item->s_nssai);
-        served->num_of_slice++;
+    if (!ogs_nnrf_handle_served_upf_snssai(served, MbUpfInfo->s_nssai_mb_upf_info_list)) {
+        rv = false;
+        goto out;
     }
 
     OpenAPI_list_for_each(MbUpfInfo->mb_smf_serving_area, node) {

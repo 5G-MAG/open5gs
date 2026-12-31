@@ -2243,6 +2243,91 @@ static void test_bcd1f5dbe768_the_nrf_returns_the_additional_snssais_that_the_nf
     ogs_sbi_nf_instance_remove_all();
 }
 
+/* the UPFs that a query for a UPF finds, by the S-NSSAI, the DNN, the TAI and the upf-iwk-eps-ind (iwk: -1 none, 0 false, 1 true) */
+static const char *upf_query(uint8_t sst, uint32_t sd, const char *dnn, uint32_t tac, int iwk)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    const char *found;
+
+    if (sst) {
+        ogs_s_nssai_t s_nssai = snssai(sst, sd);
+
+        ogs_sbi_discovery_option_add_snssais(option, &s_nssai);
+    }
+    if (dnn)
+        ogs_sbi_discovery_option_set_dnn(option, (char *)dnn);
+    if (tac) {
+        ogs_5gs_tai_t tai;
+
+        memset(&tai, 0, sizeof(tai));
+        tai.plmn_id = plmn(1, 1);
+        tai.tac.v = tac;
+        ogs_sbi_discovery_option_set_tai(option, &tai);
+    }
+    if (iwk >= 0)
+        ogs_sbi_discovery_option_set_upf_iwk_eps_ind(option, iwk ? true : false);
+    found = discover(OpenAPI_nf_type_UPF, option);
+    ogs_sbi_discovery_option_free(option);
+    return found;
+}
+
+/*
+ * A UPF registers its UpfInfo, each an independent combination of S-NSSAIs with DNNs, TAIs and the support of the interworking with EPS
+ * (iwkEpsInd, which is false when it is absent). The NRF finds a UPF that supports the interworking with EPS (upf-iwk-eps-ind true)
+ * only with an UpfInfo that has iwkEpsInd true, a UPF that does not (false) with an UpfInfo that has it false or none, and each of
+ * the other values of the query has to be in the same UpfInfo. The profile that it returns has the UpfInfo as they were registered.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If a UPF supporting interworking with EPS is requested to be discovered, the NRF shall return in the response the UPF instances registered with the upfInfo containing iwkEpsInd set to true.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “When present, this IE indicates whether a UPF supporting interworking with EPS needs to be discovered. true: A UPF supporting interworking with EPS is requested to be discovered; false: A UPF not supporting interworking with EPS is requested to be discovered.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.13: “Indicates whether interworking with EPS is supported by the UPF. true: Supported false (default): Not Supported”
+ */
+static void test_bcd1f5dbe768_the_nrf_finds_the_upf_that_supports_the_interworking_with_eps_by_its_upf_info(void)
+{
+#define TAI_OF(__tac) ",\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"" __tac "\"}]"
+#define UINFO(__sd, __dnn, __extra) \
+    "{\"sNssaiUpfInfoList\":[{\"sNssai\":{\"sst\":1,\"sd\":\"" __sd "\"},\"dnnUpfInfoList\":[{\"dnn\":\"" __dnn "\"}]}]" __extra "}"
+    char *text;
+
+    register_json('a', OpenAPI_nf_type_UPF, ",\"upfInfoList\":{"
+            "\"1\":" UINFO("000001", "x", ",\"iwkEpsInd\":true" TAI_OF("000001")) ","
+            "\"2\":" UINFO("000002", "y", TAI_OF("000002")) "}");
+    register_json('b', OpenAPI_nf_type_UPF, ",\"upfInfo\":" UINFO("000001", "x", ",\"iwkEpsInd\":false"));
+    register_json('c', OpenAPI_nf_type_UPF, ",\"upfInfo\":" UINFO("000001", "x", ""));
+    register_json('d', OpenAPI_nf_type_UPF, "");
+
+    /* the interworking with EPS: only the UpfInfo with iwkEpsInd true; false (or absent) is the one that does not support it */
+    CHECK_STR("a", upf_query(0, 0, NULL, 0, 1));
+    CHECK_STR("abcd", upf_query(0, 0, NULL, 0, 0));
+    CHECK_STR("abcd", upf_query(0, 0, NULL, 0, -1));
+    /* with the other values of the query, in the same UpfInfo */
+    CHECK_STR("a", upf_query(1, 0x000001, "x", 1, 1));
+    CHECK_STR("", upf_query(1, 0x000002, NULL, 0, 1));
+    CHECK_STR("ad", upf_query(1, 0x000002, "y", 2, 0));
+    /* the S-NSSAI, the DNN and the TAI of one UpfInfo: a has 1/1 x for the TAI 1 and 1/2 y for the TAI 2 */
+    CHECK_STR("bcd", upf_query(1, 0x000001, "x", 2, -1));
+    CHECK_STR("abcd", upf_query(1, 0x000001, "x", 1, -1));
+    CHECK_STR("d", upf_query(1, 0x000002, "x", 0, -1));
+    CHECK_STR("ad", upf_query(0, 0, "y", 2, -1));
+    CHECK_STR("d", upf_query(0, 0, "y", 1, -1));
+
+    /* the profile returned has the UpfInfo as they were registered: two for a (upfInfoList), one for b (upfInfo), none for d */
+    CHECK_STR("abcd", upf_query(0, 0, NULL, 0, -1));
+    text = members_in_answer('a', "upfInfoList");
+    CHECK(text != NULL && strstr(text, "\"iwkEpsInd\":true") != NULL && strstr(text, "\"sd\":\"000002\"") != NULL &&
+            strstr(text, "\"tac\":\"000002\"") != NULL);
+    if (text)
+        cJSON_free(text);
+    text = members_in_answer('b', "upfInfo");
+    CHECK(text != NULL && strstr(text, "\"iwkEpsInd\":false") != NULL && strstr(text, "\"dnn\":\"x\"") != NULL);
+    if (text)
+        cJSON_free(text);
+    text = members_in_answer('d', "upfInfo");
+    CHECK(text == NULL);
+    ogs_sbi_nf_instance_remove_all();
+#undef UINFO
+#undef TAI_OF
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -2274,6 +2359,7 @@ int main(void)
     test_bcd1f5dbe768_the_dnn_of_the_query_matches_with_or_without_an_operator_identifier();
     test_bcd1f5dbe768_the_smf_info_snssais_have_sd_ranges_and_wildcard_sd();
     test_bcd1f5dbe768_the_nrf_returns_the_additional_snssais_that_the_nf_supports();
+    test_bcd1f5dbe768_the_nrf_finds_the_upf_that_supports_the_interworking_with_eps_by_its_upf_info();
 
     forget_answer();
     forget_sent();

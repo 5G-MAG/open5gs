@@ -996,6 +996,9 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
         if (discovery_option->preferred_pgw_ind_presence)
             ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PREFERRED_PGW_IND,
                     discovery_option->preferred_pgw_ind ? "true" : "false");
+        if (discovery_option->upf_iwk_eps_ind_presence)
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_UPF_IWK_EPS_IND,
+                    discovery_option->upf_iwk_eps_ind ? "true" : "false");
         if (discovery_option->num_of_service_names) {
 
     /*
@@ -1836,6 +1839,19 @@ int ogs_sbi_parse_request(
                     ogs_sbi_discovery_option_set_pgw_ind(discovery_option, value);
                 else
                     ogs_sbi_discovery_option_set_preferred_pgw_ind(discovery_option, value);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_UPF_IWK_EPS_IND)) {
+            char *v = ogs_hash_this_val(hi);
+            bool value = false;
+
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_boolean(v, &value) != OGS_OK) {
+                    ogs_error("Invalid %s [%s]", (char *)ogs_hash_this_key(hi), v);
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                ogs_sbi_discovery_option_set_upf_iwk_eps_ind(discovery_option, value);
                 discovery_option_presence = true;
             }
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_AMF_REGION_ID)) {
@@ -6418,6 +6434,14 @@ void ogs_sbi_discovery_option_set_preferred_pgw_ind(ogs_sbi_discovery_option_t *
 
     discovery_option->preferred_pgw_ind = preferred_pgw_ind;
     discovery_option->preferred_pgw_ind_presence = true;
+}
+
+void ogs_sbi_discovery_option_set_upf_iwk_eps_ind(ogs_sbi_discovery_option_t *discovery_option, bool upf_iwk_eps_ind)
+{
+    ogs_assert(discovery_option);
+
+    discovery_option->upf_iwk_eps_ind = upf_iwk_eps_ind;
+    discovery_option->upf_iwk_eps_ind_presence = true;
 }
 
 int ogs_sbi_discovery_option_parse_boolean(const char *text, bool *value)

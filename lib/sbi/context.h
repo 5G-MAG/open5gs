@@ -631,6 +631,20 @@ typedef struct ogs_sbi_mb_upf_info_s {
     char *supported_pfcp_features;      /* hexadecimal, as in the model; NULL when the profile has none */
 } ogs_sbi_mb_upf_info_t;
 
+/*
+ * UpfInfo of a UPF: the S-NSSAIs with their DNNs and the TAIs it serves (as an SmfInfo has them, kept in the same structure), whether
+ * it supports interworking with EPS, and the UpfInfo as it was registered (the JSON text, which the profile returned has).
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.13.
+ */
+typedef struct ogs_sbi_upf_info_s {
+    ogs_sbi_smf_info_t served;
+
+    bool is_iwk_eps_ind;
+    bool iwk_eps_ind;
+
+    char *json;
+} ogs_sbi_upf_info_t;
+
 typedef struct ogs_sbi_scp_info_s {
     ogs_port_t http, https;
 
@@ -705,6 +719,7 @@ typedef struct ogs_sbi_nf_info_s {
         ogs_sbi_smf_info_t smf;
         ogs_sbi_mb_smf_info_t mb_smf;
         ogs_sbi_mb_upf_info_t mb_upf;
+        ogs_sbi_upf_info_t upf;
         ogs_sbi_amf_info_t amf;
         ogs_sbi_tai_scope_info_t tai_scope;     /* NEF, NWDAF, DCCF and MFAF */
         ogs_sbi_scp_info_t scp;

@@ -2264,6 +2264,12 @@ void ogs_sbi_nf_info_remove(ogs_list_t *list, ogs_sbi_nf_info_t *nf_info)
             ogs_free(nf_info->mb_upf.supported_pfcp_features);
         nf_info->mb_upf.supported_pfcp_features = NULL;
         break;
+    case OpenAPI_nf_type_UPF:
+        smf_info_free(&nf_info->upf.served);
+        if (nf_info->upf.json)
+            ogs_free(nf_info->upf.json);
+        nf_info->upf.json = NULL;
+        break;
     case OpenAPI_nf_type_NEF:
     case OpenAPI_nf_type_NWDAF:
     case OpenAPI_nf_type_DCCF:
@@ -3433,6 +3439,8 @@ bool ogs_sbi_discovery_option_is_matched(
     bool need_smf_any = false;     /* any SMF-specific filter */
     bool mb_upf_checked = false;
     bool mb_upf_match_found = false;
+    bool upf_checked = false;
+    bool upf_match_found = false;
     int i;
 
     ogs_assert(nf_instance);
@@ -3669,6 +3677,44 @@ bool ogs_sbi_discovery_option_is_matched(
             break; /* OR logic across the MbUpfInfo blocks */
         }
 
+        /*
+         * --- UPF ---
+         * Each UpfInfo is an independent combination of S-NSSAIs with their DNNs, TAIs and the support of the interworking with EPS
+         * (iwkEpsInd, false when it is absent): the UPF is found when one of them has what the query asks for.
+         * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.1.6.2.2 (NOTE 26) and 6.2.3.2.3.1 (NOTE 3).
+         */
+        else if (nf_info->nf_type == OpenAPI_nf_type_UPF) {
+            ogs_sbi_upf_info_t *upf = &nf_info->upf;
+            bool slice_ok = true;
+
+            upf_checked = true;
+            if ((discovery_option->num_of_snssais || discovery_option->dnn) && upf->served.num_of_slice > 0) {
+                slice_ok = false;
+                if (discovery_option->num_of_snssais == 0) {
+                    slice_ok = ogs_sbi_check_smf_info_slice(nf_instance, &upf->served, NULL, discovery_option->dnn);
+                } else {
+                    for (i = 0; i < discovery_option->num_of_snssais; i++) {
+                        if (ogs_sbi_check_smf_info_slice(nf_instance, &upf->served, &discovery_option->snssais[i],
+                                discovery_option->dnn)) {
+                            slice_ok = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (slice_ok == false)
+                continue;
+            if (discovery_option->tai_presence &&
+                    ogs_sbi_check_smf_info_tai(&upf->served, &discovery_option->tai) == false)
+                continue;
+            if (discovery_option->upf_iwk_eps_ind_presence &&
+                    (upf->is_iwk_eps_ind && upf->iwk_eps_ind) != discovery_option->upf_iwk_eps_ind)
+                continue;
+
+            upf_match_found = true;
+            break; /* OR logic across the UpfInfo objects */
+        }
+
         /* Other NF types: no additional checks here */
     }
 
@@ -3684,6 +3730,14 @@ bool ogs_sbi_discovery_option_is_matched(
 
     if (nf_instance->nf_type == OpenAPI_nf_type_MB_UPF && mb_upf_checked && mb_upf_match_found == false)
         return false;
+
+    if (nf_instance->nf_type == OpenAPI_nf_type_UPF) {
+        if (upf_checked && upf_match_found == false)
+            return false;
+        /* a UPF with no UpfInfo does not support the interworking with EPS */
+        if (!upf_checked && discovery_option->upf_iwk_eps_ind_presence && discovery_option->upf_iwk_eps_ind)
+            return false;
+    }
 
     return true;
 }

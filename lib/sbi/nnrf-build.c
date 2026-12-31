@@ -28,6 +28,7 @@ static OpenAPI_list_t *build_default_notification_subscriptions(
         const ogs_sbi_default_notification_subscription_t *list, int num);
 static void free_nf_service(OpenAPI_nf_service_t *NFService);
 static OpenAPI_list_t *build_map_of_arrays(cJSON *object, OpenAPI_map_of_arrays_e kind);
+static void build_upf_info(ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_profile_t *NFProfile);
 static OpenAPI_smf_info_t *build_smf_info(ogs_sbi_nf_info_t *nf_info);
 static OpenAPI_amf_info_t *build_amf_info(ogs_sbi_nf_info_t *nf_info);
 static OpenAPI_scp_info_t *build_scp_info(ogs_sbi_nf_info_t *nf_info);
@@ -527,6 +528,10 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
 
             /* MbSmfInfo and MbUpfInfo are maps of their own (mbSmfInfoList, mbUpfInfoList), built below. */
 
+        } else if (nf_info->nf_type == OpenAPI_nf_type_UPF) {
+
+            /* The UpfInfo of a UPF are built below, as they were registered. */
+
         } else if (ogs_sbi_nf_type_has_tai_scope_info(nf_info->nf_type)) {
 
             /* The TAIs that an NEF, NWDAF, DCCF or MFAF serves are only kept to answer a discovery with a tai-list. */
@@ -576,6 +581,12 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
         }
     } else
         OpenAPI_list_free(InfoList);
+
+    /*
+     * The UpfInfo of a UPF as they were registered: upfInfo for one, upfInfoList for more (as the SmfInfo are).
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2.
+     */
+    build_upf_info(nf_instance, NFProfile);
 
     /*
      * The MbSmfInfo of an MB-SMF is carried in mbSmfInfoList, whatever their number.
@@ -771,6 +782,20 @@ void ogs_nnrf_nfm_free_nf_profile(OpenAPI_nf_profile_t *NFProfile)
     if (NFProfile->smf_info)
         free_smf_info(NFProfile->smf_info);
 
+    OpenAPI_list_for_each(NFProfile->upf_info_list, node) {
+        OpenAPI_map_t *UpfInfoMap = node->data;
+        if (UpfInfoMap) {
+            if (UpfInfoMap->value)
+                OpenAPI_upf_info_free(UpfInfoMap->value);
+            if (UpfInfoMap->key)
+                ogs_free(UpfInfoMap->key);
+            OpenAPI_map_free(UpfInfoMap);
+        }
+    }
+    OpenAPI_list_free(NFProfile->upf_info_list);
+    if (NFProfile->upf_info)
+        OpenAPI_upf_info_free(NFProfile->upf_info);
+
     ogs_nnrf_free_mb_smf_info_list(NFProfile->mb_smf_info_list);
     ogs_nnrf_free_mb_upf_info_list(NFProfile->mb_upf_info_list);
 
@@ -804,6 +829,47 @@ void ogs_nnrf_nfm_free_nf_profile(OpenAPI_nf_profile_t *NFProfile)
  * attributes it had (those an NF made for itself have the notification type, the callback URI and the N1 message class); NULL when
  * there is none.
  */
+/* the UpfInfo that the NRF kept of the UPF as the model of the NF profile: upfInfo when there is one, upfInfoList when there are more */
+static void build_upf_info(ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_profile_t *NFProfile)
+{
+    ogs_sbi_nf_info_t *nf_info = NULL;
+    OpenAPI_list_t *list = NULL;
+    int key = 0;
+
+    ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
+        cJSON *json = NULL;
+        OpenAPI_upf_info_t *UpfInfo = NULL;
+
+        if (nf_info->nf_type != OpenAPI_nf_type_UPF || !nf_info->upf.json)
+            continue;
+        json = cJSON_Parse(nf_info->upf.json);
+        UpfInfo = json ? OpenAPI_upf_info_parseFromJSON(json) : NULL;
+        if (json)
+            cJSON_Delete(json);
+        if (!UpfInfo) {
+            ogs_error("[%s] The UpfInfo that was kept cannot be read", nf_instance->id);
+            continue;
+        }
+        if (!list) {
+            list = OpenAPI_list_create();
+            ogs_assert(list);
+        }
+        OpenAPI_list_add(list, OpenAPI_map_create(ogs_msprintf("%d", ++key), UpfInfo));
+    }
+    if (!list)
+        return;
+    if (list->count == 1) {
+        OpenAPI_map_t *entry = list->first->data;
+
+        NFProfile->upf_info = entry->value;
+        ogs_free(entry->key);
+        OpenAPI_map_free(entry);
+        OpenAPI_list_free(list);
+    } else {
+        NFProfile->upf_info_list = list;
+    }
+}
+
 /* the typed map of arrays for the JSON object that the NRF kept of it; NULL when there is none */
 static OpenAPI_list_t *build_map_of_arrays(cJSON *object, OpenAPI_map_of_arrays_e kind)
 {

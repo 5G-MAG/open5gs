@@ -431,6 +431,8 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PGW_IND
 #define OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_PGW_IND  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PREFERRED_PGW_IND
+#define OGS_SBI_CUSTOM_DISCOVERY_UPF_IWK_EPS_IND  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_UPF_IWK_EPS_IND
 #define OGS_SBI_CUSTOM_DISCOVERY_HNRF_URI  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_HNRF_URI
 #define OGS_SBI_CUSTOM_DISCOVERY_TAI_LIST  \
@@ -506,6 +508,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_PREFERRED_COLLOCATED_NF_TYPES "preferred-collocated-nf-types"
 #define OGS_SBI_PARAM_PGW_IND                       "pgw-ind"
 #define OGS_SBI_PARAM_PREFERRED_PGW_IND             "preferred-pgw-ind"
+#define OGS_SBI_PARAM_UPF_IWK_EPS_IND               "upf-iwk-eps-ind"
 #define OGS_SBI_PARAM_SNSSAIS                       "snssais"
 #define OGS_SBI_PARAM_TAI                           "tai"
 #define OGS_SBI_PARAM_TAI_LIST                      "tai-list"
@@ -712,6 +715,12 @@ typedef struct ogs_sbi_discovery_option_s {
     bool pgw_ind;
     bool preferred_pgw_ind_presence;
     bool preferred_pgw_ind;
+    /*
+     * Whether a UPF that supports interworking with EPS (true) or one that does not (false) is to be discovered (upf-iwk-eps-ind).
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+     */
+    bool upf_iwk_eps_ind_presence;
+    bool upf_iwk_eps_ind;
 
     int num_of_target_plmn_list;
     ogs_plmn_id_t target_plmn_list[OGS_MAX_NUM_OF_PLMN];
@@ -1208,6 +1217,7 @@ void ogs_sbi_discovery_option_add_preferred_collocated_nf_type(
 char *ogs_sbi_discovery_option_build_preferred_collocated_nf_types(ogs_sbi_discovery_option_t *discovery_option);
 void ogs_sbi_discovery_option_set_pgw_ind(ogs_sbi_discovery_option_t *discovery_option, bool pgw_ind);
 void ogs_sbi_discovery_option_set_preferred_pgw_ind(ogs_sbi_discovery_option_t *discovery_option, bool preferred_pgw_ind);
+void ogs_sbi_discovery_option_set_upf_iwk_eps_ind(ogs_sbi_discovery_option_t *discovery_option, bool upf_iwk_eps_ind);
 /* the value of a query parameter that is a boolean: "true" or "false" */
 int ogs_sbi_discovery_option_parse_boolean(const char *text, bool *value);
 

@@ -633,6 +633,10 @@ int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
                 ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_PGW_IND,
                         discovery_option->preferred_pgw_ind ? "true" : "false");
 
+            if (discovery_option && discovery_option->upf_iwk_eps_ind_presence)
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_UPF_IWK_EPS_IND,
+                        discovery_option->upf_iwk_eps_ind ? "true" : "false");
+
             if (discovery_option && discovery_option->amf_region_id_presence) {
                 char *v = ogs_sbi_discovery_option_build_amf_region_id(discovery_option);
 

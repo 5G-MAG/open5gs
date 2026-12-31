@@ -39,6 +39,9 @@ OpenAPI_mb_upf_info_t *ogs_nnrf_build_mb_upf_info(ogs_sbi_nf_info_t *nf_info);
 bool ogs_nnrf_handle_mb_upf_info(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_mb_upf_info_t *MbUpfInfo);
 
+/* The S-NSSAIs with their DNNs of an MbUpfInfo or an UpfInfo (sNssaiUpfInfoList), added to \p served; false on an overflow */
+bool ogs_nnrf_handle_served_upf_snssai(ogs_sbi_smf_info_t *served, OpenAPI_list_t *items);
+
 /* The map(MbUpfInfo) of an NF profile: built from the MB_UPF nf_info of the NF instance, and released */
 OpenAPI_list_t *ogs_nnrf_build_mb_upf_info_list(ogs_sbi_nf_instance_t *nf_instance);
 void ogs_nnrf_free_mb_upf_info_list(OpenAPI_list_t *MbUpfInfoList);

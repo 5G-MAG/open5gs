@@ -28,6 +28,8 @@ static cJSON *keep_map_of_arrays(OpenAPI_list_t *map, OpenAPI_map_of_arrays_e ki
 static char *default_notification_subscription_to_json(OpenAPI_default_notification_subscription_t *Subscription);
 static bool handle_smf_info(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_smf_info_t *SmfInfo);
+static bool handle_upf_info(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_upf_info_t *UpfInfo);
 static bool handle_scp_info(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_scp_info_t *ScpInfo);
 static bool handle_sepp_info(
@@ -490,6 +492,16 @@ bool ogs_nnrf_nfm_handle_nf_profile(
                 handle_smf_info(nf_instance, SmfInfoMap->value) == false)
             return false;
     }
+    /* the UpfInfo of a UPF: each object is an independent combination (NOTE 26). Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2. */
+    if (NFProfile->upf_info &&
+            handle_upf_info(nf_instance, NFProfile->upf_info) == false)
+        return false;
+    OpenAPI_list_for_each(NFProfile->upf_info_list, node) {
+        OpenAPI_map_t *UpfInfoMap = node->data;
+        if (UpfInfoMap && UpfInfoMap->value &&
+                handle_upf_info(nf_instance, UpfInfoMap->value) == false)
+            return false;
+    }
     OpenAPI_list_for_each(NFProfile->mb_smf_info_list, node) {
         OpenAPI_map_t *MbSmfInfoMap = node->data;
         if (MbSmfInfoMap && MbSmfInfoMap->value &&
@@ -764,6 +776,49 @@ static void handle_nf_service(
     if (NFService->supported_features)
        nf_service->supported_features = ogs_strdup(NFService->supported_features);
 
+}
+
+static bool handle_upf_info(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_upf_info_t *UpfInfo)
+{
+    ogs_sbi_nf_info_t *nf_info = NULL;
+    cJSON *json = NULL;
+    char *text = NULL;
+
+    ogs_assert(nf_instance);
+    ogs_assert(UpfInfo);
+
+    nf_info = ogs_sbi_nf_info_add(&nf_instance->nf_info_list, OpenAPI_nf_type_UPF);
+    if (!nf_info) {
+        ogs_error("Failed to add UPF nfInfo");
+        return false;
+    }
+
+    if (!ogs_nnrf_handle_served_upf_snssai(&nf_info->upf.served, UpfInfo->s_nssai_upf_info_list) ||
+            !ogs_nnrf_handle_served_tai(&nf_info->upf.served, UpfInfo->tai_list, UpfInfo->tai_range_list)) {
+        ogs_sbi_nf_info_remove(&nf_instance->nf_info_list, nf_info);
+        return false;
+    }
+
+    if (UpfInfo->is_iwk_eps_ind) {
+        nf_info->upf.is_iwk_eps_ind = true;
+        nf_info->upf.iwk_eps_ind = UpfInfo->iwk_eps_ind ? true : false;
+    }
+
+    /* the UpfInfo as it was registered, which the profile returned has */
+    json = OpenAPI_upf_info_convertToJSON(UpfInfo);
+    if (json) {
+        text = cJSON_PrintUnformatted(json);
+        if (text) {
+            nf_info->upf.json = ogs_strdup(text);
+            cJSON_free(text);
+        }
+        cJSON_Delete(json);
+    } else {
+        ogs_error("[%s] The UpfInfo cannot be kept", nf_instance->id ? nf_instance->id : "");
+    }
+
+    return true;
 }
 
 static bool handle_smf_info(
