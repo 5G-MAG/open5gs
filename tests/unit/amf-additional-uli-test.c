@@ -425,9 +425,11 @@ static void test_7094e3769d8e_the_additional_uli_of_the_uplink_nas_transport_is_
 }
 
 /*
- * TS 38.413 V19.4.0 clause 9.3.1.16: the Mobile IAB-MT User Location Information "Indicates the user location information of a
- * mobile IAB-MT, which is co-located with the mobile IAB-DU which serves the UE.", and the Additional ULI "Indicates the
- * Additional User Location Information for a UE served by a WAB-gNB."
+ * The Mobile IAB-MT User Location Information and the Additional ULI of the NG-RAN node are two IEs:
+ *
+ * - TS 38.413 V19.4.0 clause 9.3.1.16: “Indicates the user location information of a mobile IAB-MT, which is co-located with the mobile IAB-DU which serves the UE.”
+ *
+ * - TS 38.413 V19.4.0 clause 9.3.1.16: “Indicates the Additional User Location Information for a UE served by a WAB-gNB.”
  *
  * The location of the MBSR that serves the UE is the one of the Mobile IAB-MT User Location Information: the AMF takes it
  * as the additional location of the UE, in the Initial UE Message and in the Uplink NAS Transport, and it takes it before

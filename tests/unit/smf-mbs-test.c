@@ -480,7 +480,8 @@ static void test_a1a2a6ce3af6_dnn_snssai(void)
         CHECK(dnn->len == 4 && memcmp(dnn->data, "\x03mbs", 4) == 0);
         CHECK(nssai->presence);
         CHECK(nssai->len == 4 && ((uint8_t *)nssai->data)[0] == 3);
-        /* TS 29.244 V19.6.0 clause 8.2.176, TS 23.003 clause 28.4.2: the SD most significant octet first */
+        /* The SD is read with its most significant octet first (TS 29.244 V19.6.0 clause 8.2.176, TS 23.003 clause 28.4.2). */
+
         CHECK(nssai->len == 4 && memcmp(nssai->data, "\x03\x00\x00\xab", 4) == 0);
     }
     snssai = smf_mbs_sess_build_snssai(mbs_sess);
@@ -837,8 +838,9 @@ static void test_create_outcomes(void)
     CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before);
 }
 
-/* TS 23.247 V19.3.0 clause 6.2.3: “MB-SMF allocates Area Session ID for each MBS services area which is unique within the MBS session.”
- * They are of the range of this MB-SMF (smf.mbsAreaSessionIdRange), and there may be none left, which is a refusal and not the end of the
+/* TS 23.247 V19.3.0 clause 6.2.3: “MB-SMF allocates Area Session ID for each MBS services area which is unique within the MBS session.” */
+
+/* They are of the range of this MB-SMF (smf.mbsAreaSessionIdRange), and there may be none left, which is a refusal and not the end of the
  * MB-SMF. */
 static void test_area_session_id_range(void)
 {
