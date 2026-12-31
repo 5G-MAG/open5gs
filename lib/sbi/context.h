@@ -118,6 +118,20 @@ typedef struct ogs_collocated_nf_instance_s {
     OpenAPI_collocated_nf_type_e nf_type;
 } ogs_collocated_nf_instance_t;
 
+/*
+ * A default notification subscription of an NF profile or of an NF service (DefaultNotificationSubscription, TS 29.510 V19.8.0
+ * clause 6.1.6.2.2): the notification type, the callback URI and, for N1_MESSAGES, the N1 message class. json is the subscription with
+ * every attribute it was registered with (the NRF returns it as it is); NULL for one an NF makes for itself.
+ */
+typedef struct ogs_sbi_default_notification_subscription_s {
+    OpenAPI_notification_type_e notification_type;
+    char *callback_uri;
+    OpenAPI_n1_message_class_e n1_message_class;
+    char *json;
+} ogs_sbi_default_notification_subscription_t;
+
+#define OGS_SBI_MAX_NUM_OF_DEFAULT_NOTIFICATION_SUBSCRIPTION 16
+
 typedef struct ogs_sbi_nf_instance_s {
     ogs_lnode_t lnode;
 
@@ -235,15 +249,11 @@ typedef struct ogs_sbi_nf_instance_s {
 
     /*
      * The default notification subscriptions of the NFProfile (defaultNotificationSubscriptions, TS 29.510 V19.8.0
-     * clause 6.1.6.2.2): the notification type, the callback URI and, for N1_MESSAGES, the N1 message class.
+     * clause 6.1.6.2.2). Those of one notification type are alternative endpoints.
      */
-#define OGS_SBI_MAX_NUM_OF_DEFAULT_NOTIFICATION_SUBSCRIPTION 4
     int num_of_default_notification_subscription;
-    struct {
-        OpenAPI_notification_type_e notification_type;
-        char *callback_uri;
-        OpenAPI_n1_message_class_e n1_message_class;
-    } default_notification_subscription[OGS_SBI_MAX_NUM_OF_DEFAULT_NOTIFICATION_SUBSCRIPTION];
+    ogs_sbi_default_notification_subscription_t
+        default_notification_subscription[OGS_SBI_MAX_NUM_OF_DEFAULT_NOTIFICATION_SUBSCRIPTION];
 
 #define OGS_SBI_DEFAULT_PRIORITY 0
 #define OGS_SBI_DEFAULT_CAPACITY 100
@@ -457,6 +467,15 @@ typedef struct ogs_sbi_nf_service_s {
     int num_of_per_plmn_snssai;
     ogs_sbi_plmn_snssai_t *per_plmn_snssai;
     char *shutdown_time;
+
+    /*
+     * The default notification subscriptions of the NF service (defaultNotificationSubscriptions of the NFService): the endpoints
+     * that an NF sends the notifications of a type to when the service has some, instead of those of the NF profile.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2 (NOTE 10).
+     */
+    int num_of_default_notification_subscription;
+    ogs_sbi_default_notification_subscription_t
+        default_notification_subscription[OGS_SBI_MAX_NUM_OF_DEFAULT_NOTIFICATION_SUBSCRIPTION];
 
     /* the priority and the capacity were registered with the NF service (they have precedence over those of the NF profile) */
     bool is_priority;
@@ -715,13 +734,22 @@ bool ogs_sbi_nf_instance_is_collocated_nf_type(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_collocated_nf_type_e collocated_nf_type);
 void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance);
 
-/* Adds a default notification subscription to the NFProfile of \p nf_instance; false when the table is full */
+/* Adds a default notification subscription to the NFProfile of \p nf_instance (one with the same notification type, N1 message
+ * class and callback URI is not added twice); false when the table is full. \p json is the DefaultNotificationSubscription with
+ * all its attributes as it was registered, or NULL. */
 bool ogs_sbi_nf_instance_add_default_notification_subscription(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_notification_type_e notification_type,
         const char *callback_uri, OpenAPI_n1_message_class_e n1_message_class);
+bool ogs_sbi_nf_instance_add_default_notification_subscription_json(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_notification_type_e notification_type,
+        const char *callback_uri, OpenAPI_n1_message_class_e n1_message_class, const char *json);
+bool ogs_sbi_nf_service_add_default_notification_subscription_json(
+        ogs_sbi_nf_service_t *nf_service, OpenAPI_notification_type_e notification_type,
+        const char *callback_uri, OpenAPI_n1_message_class_e n1_message_class, const char *json);
 
-/* The callback URI of the default notification subscription of \p nf_instance for the notification type and, for
- * N1_MESSAGES, the N1 message class; NULL when it has none (TS 29.510 V19.8.0 clause 6.1.6.2.2) */
+/* The callback URI of a default notification subscription of \p nf_instance for the notification type and, for N1_MESSAGES, the
+ * N1 message class: one of those of its NF services when they have some for it, otherwise one of those of the NF profile, one of
+ * the alternatives at random; NULL when it has none (TS 29.510 V19.8.0 clause 6.1.6.2.2, NOTE 10) */
 const char *ogs_sbi_nf_instance_default_notification_uri(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_notification_type_e notification_type,
         OpenAPI_n1_message_class_e n1_message_class);

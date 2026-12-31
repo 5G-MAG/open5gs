@@ -1500,6 +1500,53 @@ bool ogs_sbi_nf_instance_is_collocated_nf_type(
     return false;
 }
 
+static void clear_default_notification_subscriptions(ogs_sbi_default_notification_subscription_t *list, int *num)
+{
+    int i;
+
+    for (i = 0; i < *num; i++) {
+        if (list[i].callback_uri)
+            ogs_free(list[i].callback_uri);
+        if (list[i].json)
+            ogs_free(list[i].json);
+        memset(&list[i], 0, sizeof(list[i]));
+    }
+    *num = 0;
+}
+
+/* A subscription with the same notification type, N1 message class and callback URI is the same one: it is kept once */
+static bool add_default_notification_subscription(
+        ogs_sbi_default_notification_subscription_t *list, int *num,
+        OpenAPI_notification_type_e notification_type, const char *callback_uri,
+        OpenAPI_n1_message_class_e n1_message_class, const char *json)
+{
+    int i;
+
+    ogs_assert(callback_uri);
+
+    for (i = 0; i < *num; i++) {
+        if (list[i].notification_type == notification_type && list[i].n1_message_class == n1_message_class &&
+                list[i].callback_uri && strcmp(list[i].callback_uri, callback_uri) == 0) {
+            if (json) {
+                if (list[i].json)
+                    ogs_free(list[i].json);
+                list[i].json = ogs_strdup(json);
+            }
+            return true;
+        }
+    }
+    if (*num >= OGS_SBI_MAX_NUM_OF_DEFAULT_NOTIFICATION_SUBSCRIPTION) {
+        ogs_error("Overflow: defaultNotificationSubscriptions exceeds %d", OGS_SBI_MAX_NUM_OF_DEFAULT_NOTIFICATION_SUBSCRIPTION);
+        return false;
+    }
+    i = (*num)++;
+    list[i].notification_type = notification_type;
+    list[i].n1_message_class = n1_message_class;
+    list[i].callback_uri = ogs_strdup(callback_uri);
+    list[i].json = json ? ogs_strdup(json) : NULL;
+    return true;
+}
+
 void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance)
 {
     int i;
@@ -1552,57 +1599,101 @@ void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance)
     if (nf_instance->shutdown_time)
         ogs_free(nf_instance->shutdown_time);
     nf_instance->shutdown_time = NULL;
-    for (i = 0; i < nf_instance->num_of_default_notification_subscription; i++) {
-        if (nf_instance->default_notification_subscription[i].callback_uri)
-            ogs_free(nf_instance->default_notification_subscription[i].callback_uri);
-        nf_instance->default_notification_subscription[i].callback_uri = NULL;
-    }
-    nf_instance->num_of_default_notification_subscription = 0;
+    clear_default_notification_subscriptions(
+            nf_instance->default_notification_subscription, &nf_instance->num_of_default_notification_subscription);
+}
+
+bool ogs_sbi_nf_instance_add_default_notification_subscription_json(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_notification_type_e notification_type,
+        const char *callback_uri, OpenAPI_n1_message_class_e n1_message_class, const char *json)
+{
+    ogs_assert(nf_instance);
+
+    return add_default_notification_subscription(
+            nf_instance->default_notification_subscription, &nf_instance->num_of_default_notification_subscription,
+            notification_type, callback_uri, n1_message_class, json);
 }
 
 bool ogs_sbi_nf_instance_add_default_notification_subscription(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_notification_type_e notification_type,
         const char *callback_uri, OpenAPI_n1_message_class_e n1_message_class)
 {
-    int i;
+    return ogs_sbi_nf_instance_add_default_notification_subscription_json(
+            nf_instance, notification_type, callback_uri, n1_message_class, NULL);
+}
 
-    ogs_assert(nf_instance);
-    ogs_assert(callback_uri);
+bool ogs_sbi_nf_service_add_default_notification_subscription_json(
+        ogs_sbi_nf_service_t *nf_service, OpenAPI_notification_type_e notification_type,
+        const char *callback_uri, OpenAPI_n1_message_class_e n1_message_class, const char *json)
+{
+    ogs_assert(nf_service);
 
-    for (i = 0; i < nf_instance->num_of_default_notification_subscription; i++) {
-        if (nf_instance->default_notification_subscription[i].notification_type == notification_type &&
-                nf_instance->default_notification_subscription[i].n1_message_class == n1_message_class) {
-            ogs_free(nf_instance->default_notification_subscription[i].callback_uri);
-            nf_instance->default_notification_subscription[i].callback_uri = ogs_strdup(callback_uri);
-            return true;
-        }
+    return add_default_notification_subscription(
+            nf_service->default_notification_subscription, &nf_service->num_of_default_notification_subscription,
+            notification_type, callback_uri, n1_message_class, json);
+}
+
+/* the callback URIs of \p list for the notification type and the N1 message class: how many, and the one at \p index (-1: none) */
+static int count_default_notification_uris(
+        const ogs_sbi_default_notification_subscription_t *list, int num,
+        OpenAPI_notification_type_e notification_type, OpenAPI_n1_message_class_e n1_message_class,
+        int index, const char **uri)
+{
+    int i, n = 0;
+
+    for (i = 0; i < num; i++) {
+        if (list[i].notification_type != notification_type || list[i].n1_message_class != n1_message_class)
+            continue;
+        if (n == index && uri)
+            *uri = list[i].callback_uri;
+        n++;
     }
-    if (nf_instance->num_of_default_notification_subscription >= OGS_SBI_MAX_NUM_OF_DEFAULT_NOTIFICATION_SUBSCRIPTION) {
-        ogs_error("Overflow: defaultNotificationSubscriptions exceeds %d",
-                OGS_SBI_MAX_NUM_OF_DEFAULT_NOTIFICATION_SUBSCRIPTION);
-        return false;
-    }
-    i = nf_instance->num_of_default_notification_subscription++;
-    nf_instance->default_notification_subscription[i].notification_type = notification_type;
-    nf_instance->default_notification_subscription[i].n1_message_class = n1_message_class;
-    nf_instance->default_notification_subscription[i].callback_uri = ogs_strdup(callback_uri);
-    return true;
+    return n;
 }
 
 const char *ogs_sbi_nf_instance_default_notification_uri(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_notification_type_e notification_type,
         OpenAPI_n1_message_class_e n1_message_class)
 {
-    int i;
+    ogs_sbi_nf_service_t *nf_service = NULL;
+    const char *uri = NULL;
+    int n = 0, index;
 
     if (!nf_instance)
         return NULL;
-    for (i = 0; i < nf_instance->num_of_default_notification_subscription; i++) {
-        if (nf_instance->default_notification_subscription[i].notification_type == notification_type &&
-                nf_instance->default_notification_subscription[i].n1_message_class == n1_message_class)
-            return nf_instance->default_notification_subscription[i].callback_uri;
+
+    /*
+     * Why: the endpoints of the NF services of the NF are used for the notification type when they have some, those of the NF
+     * profile otherwise, and the subscriptions of one notification type are alternative endpoints, of which one is selected.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2 (NOTE 10).
+     */
+    ogs_list_for_each(&nf_instance->nf_service_list, nf_service)
+        n += count_default_notification_uris(nf_service->default_notification_subscription,
+                nf_service->num_of_default_notification_subscription, notification_type, n1_message_class, -1, NULL);
+    if (n) {
+        index = ogs_random32() % n;
+        ogs_list_for_each(&nf_instance->nf_service_list, nf_service) {
+            int here = count_default_notification_uris(nf_service->default_notification_subscription,
+                    nf_service->num_of_default_notification_subscription, notification_type, n1_message_class, -1, NULL);
+
+            if (index < here) {
+                count_default_notification_uris(nf_service->default_notification_subscription,
+                        nf_service->num_of_default_notification_subscription, notification_type, n1_message_class, index, &uri);
+                return uri;
+            }
+            index -= here;
+        }
+        return NULL;
     }
-    return NULL;
+
+    n = count_default_notification_uris(nf_instance->default_notification_subscription,
+            nf_instance->num_of_default_notification_subscription, notification_type, n1_message_class, -1, NULL);
+    if (!n)
+        return NULL;
+    count_default_notification_uris(nf_instance->default_notification_subscription,
+            nf_instance->num_of_default_notification_subscription, notification_type, n1_message_class,
+            ogs_random32() % n, &uri);
+    return uri;
 }
 
 void ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_t *nf_instance)
@@ -1977,6 +2068,9 @@ void ogs_sbi_nf_service_clear(ogs_sbi_nf_service_t *nf_service)
         ogs_free(nf_service->supported_features);
         nf_service->supported_features = NULL;
     }
+
+    clear_default_notification_subscriptions(
+            nf_service->default_notification_subscription, &nf_service->num_of_default_notification_subscription);
 }
 
 void ogs_sbi_nf_service_remove(ogs_sbi_nf_service_t *nf_service)

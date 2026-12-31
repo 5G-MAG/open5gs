@@ -1817,6 +1817,101 @@ static void test_88abee9def38_the_nrf_returns_the_nf_services_as_a_map_to_a_cons
     ogs_sbi_nf_instance_remove_all();
 }
 
+/*
+ * The NRF keeps every default notification subscription that an NF registers, those of the profile and those of its NF services, and
+ * returns them as they were registered: several subscriptions of one notification type stay (they are alternative endpoints), and
+ * the other attributes of a subscription (here the N2 information class) are not lost. An NF that sends a notification to the NF takes
+ * the endpoints of the NF services when the NF service has some for the notification type, those of the profile otherwise, and one
+ * of the alternatives.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “For notification types that may be associated with a specifc service of the NF Instance receiving the notification (see clause 6.1.6.3.4), if notification endpoints are present both in the profile of the NF instance (NFProfile) and in some of its NF Services (NFService) for a same notification type, the notification endpoint(s) of the NF Services shall be used for this notification type.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “The defaultNotificationSubscriptions attribute may contain multiple default subscriptions for a same notification type; in that case, those default subscriptions are used as alternative notification endpoints so, for each notification event that needs to be sent, the NF Service Consumer shall select one of such subscriptions and use it to send the notification.”
+ */
+static void test_88abee9def38_the_nrf_keeps_the_default_notification_subscriptions_and_a_consumer_takes_one_of_the_endpoints(void)
+{
+    static const char *profile_subscriptions =
+            ",\"defaultNotificationSubscriptions\":["
+            "{\"notificationType\":\"N1_MESSAGES\",\"callbackUri\":\"http://127.0.0.31:7777/p1\",\"n1MessageClass\":\"5GMM\"},"
+            "{\"notificationType\":\"N1_MESSAGES\",\"callbackUri\":\"http://127.0.0.32:7777/p2\",\"n1MessageClass\":\"5GMM\"},"
+            "{\"notificationType\":\"N2_INFORMATION\",\"callbackUri\":\"http://127.0.0.33:7777/n2a\",\"n2InformationClass\":\"PWS\"},"
+            "{\"notificationType\":\"N2_INFORMATION\",\"callbackUri\":\"http://127.0.0.34:7777/n2b\",\"n2InformationClass\":\"RAN\"}]";
+    ogs_sbi_nf_instance_t *a, *b;
+    OpenAPI_nf_profile_t *profile;
+    cJSON *json, *list, *item;
+    char *text, extra[2048];
+    const char *uri;
+    int i, p1 = 0, p2 = 0, other = 0, count = 0;
+
+    /* a: the profile has two subscriptions of N1_MESSAGES (alternatives) and two of N2_INFORMATION; its NF service has one of N1_MESSAGES */
+    snprintf(extra, sizeof(extra), "%s,\"nfServices\":[%s]", profile_subscriptions,
+            SERVICE("s1", "namf-comm", ",\"defaultNotificationSubscriptions\":[{\"notificationType\":\"N1_MESSAGES\","
+                    "\"callbackUri\":\"http://127.0.0.35:7777/s1\",\"n1MessageClass\":\"5GMM\"}]"));
+    a = register_json('a', OpenAPI_nf_type_AMF, extra);
+    b = register_json('b', OpenAPI_nf_type_AMF, profile_subscriptions);
+
+    /* the profile that the NRF returns has them all, as registered */
+    profile = ogs_nnrf_nfm_build_nf_profile(a, OpenAPI_service_name_NULL, NULL, false);
+    CHECK(profile != NULL);
+    if (profile) {
+        json = OpenAPI_nf_profile_convertToJSON(profile);
+        text = json ? cJSON_PrintUnformatted(json) : NULL;
+        if (json)
+            cJSON_Delete(json);
+        CHECK(text != NULL);
+        if (text) {
+            json = cJSON_Parse(text);
+            list = json ? cJSON_GetObjectItemCaseSensitive(json, "defaultNotificationSubscriptions") : NULL;
+            CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 4);
+            cJSON_ArrayForEach(item, list) {
+                cJSON *uri_item = cJSON_GetObjectItemCaseSensitive(item, "callbackUri");
+
+                if (cJSON_IsString(uri_item) && strstr(uri_item->valuestring, "/n2a")) {
+                    cJSON *class_item = cJSON_GetObjectItemCaseSensitive(item, "n2InformationClass");
+
+                    CHECK(cJSON_IsString(class_item) && strcmp(class_item->valuestring, "PWS") == 0);
+                }
+                count++;
+            }
+            CHECK(count == 4);
+            CHECK(strstr(text, "/p1") != NULL && strstr(text, "/p2") != NULL && strstr(text, "/n2a") != NULL && strstr(text, "/n2b") != NULL);
+            /* the NF service has its own subscription */
+            CHECK(strstr(text, "/s1") != NULL);
+            if (json)
+                cJSON_Delete(json);
+            cJSON_free(text);
+        }
+        ogs_nnrf_nfm_free_nf_profile(profile);
+    }
+    /* the NF with subscriptions at the profile level only: the consumer uses the endpoints of the profile, each of them in turn */
+    for (i = 0; i < 200; i++) {
+        uri = ogs_sbi_nf_instance_default_notification_uri(b, OpenAPI_notification_type_N1_MESSAGES, OpenAPI_n1_message_class_5GMM);
+        if (uri && strstr(uri, "/p1"))
+            p1++;
+        else if (uri && strstr(uri, "/p2"))
+            p2++;
+        else
+            other++;
+    }
+    CHECK(p1 > 0 && p2 > 0 && other == 0);
+
+    /* the NF with a subscription of the NF service for the type: the endpoint of the service, not those of the profile */
+    p1 = p2 = other = 0;
+    for (i = 0; i < 50; i++) {
+        uri = ogs_sbi_nf_instance_default_notification_uri(a, OpenAPI_notification_type_N1_MESSAGES, OpenAPI_n1_message_class_5GMM);
+        if (uri && strstr(uri, "/s1"))
+            p1++;
+        else
+            other++;
+    }
+    CHECK(p1 == 50 && other == 0);
+
+    /* a type that the NF service does not have: the profile's */
+    CHECK(ogs_sbi_nf_instance_default_notification_uri(a, OpenAPI_notification_type_N2_INFORMATION, OpenAPI_n1_message_class_NULL) != NULL);
+    CHECK(ogs_sbi_nf_instance_default_notification_uri(a, OpenAPI_notification_type_LOCATION_NOTIFICATION, OpenAPI_n1_message_class_NULL) == NULL);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -1842,6 +1937,7 @@ int main(void)
     test_88abee9def38_a_replacement_of_the_profile_notifies_the_subscribers_that_start_or_stop_being_authorized();
     test_bcd1f5dbe768_the_nrf_returns_the_nef_with_the_nef_id_of_the_query();
     test_88abee9def38_the_nrf_returns_the_nf_services_as_a_map_to_a_consumer_that_supports_the_service_map();
+    test_88abee9def38_the_nrf_keeps_the_default_notification_subscriptions_and_a_consumer_takes_one_of_the_endpoints();
 
     forget_answer();
     forget_sent();

@@ -23,6 +23,7 @@
 
 static void handle_nf_service(
         ogs_sbi_nf_service_t *nf_service, OpenAPI_nf_service_t *NFService);
+static char *default_notification_subscription_to_json(OpenAPI_default_notification_subscription_t *Subscription);
 static bool handle_smf_info(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_smf_info_t *SmfInfo);
 static bool handle_scp_info(
@@ -356,16 +357,27 @@ bool ogs_nnrf_nfm_handle_nf_profile(
     nf_instance->num_of_allowed_nssai = handle_ext_snssai_list(NFProfile->allowed_nssais, nf_instance->allowed_nssai,
             nf_instance->allowed_nssai_ext, OGS_MAX_NUM_OF_SLICE, "NFProfile.allowedNssais");
 
+    /*
+     * Every default notification subscription of the profile is kept with all its attributes, also when several have one
+     * notification type (they are alternative endpoints).
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2 (NOTE 10).
+     */
     OpenAPI_list_for_each(NFProfile->default_notification_subscriptions, node) {
         OpenAPI_default_notification_subscription_t *Subscription = node->data;
+        char *json = NULL;
+        bool added;
 
         if (!Subscription || !Subscription->callback_uri) {
             ogs_error("[%s] Invalid defaultNotificationSubscriptions item in NFProfile", NFProfile->nf_instance_id);
             continue;
         }
-        if (!ogs_sbi_nf_instance_add_default_notification_subscription(
+        json = default_notification_subscription_to_json(Subscription);
+        added = ogs_sbi_nf_instance_add_default_notification_subscription_json(
                     nf_instance, Subscription->notification_type, Subscription->callback_uri,
-                    Subscription->n1_message_class))
+                    Subscription->n1_message_class, json);
+        if (json)
+            cJSON_free(json);
+        if (!added)
             break;
     }
 
@@ -552,6 +564,17 @@ bool ogs_nnrf_nfm_handle_nf_profile(
     return true;
 }
 
+/* the JSON text of a DefaultNotificationSubscription, all its attributes (free it with cJSON_free()); NULL when it cannot be made */
+static char *default_notification_subscription_to_json(OpenAPI_default_notification_subscription_t *Subscription)
+{
+    cJSON *json = OpenAPI_default_notification_subscription_convertToJSON(Subscription);
+    char *text = json ? cJSON_PrintUnformatted(json) : NULL;
+
+    if (json)
+        cJSON_Delete(json);
+    return text;
+}
+
 static void handle_nf_service(
         ogs_sbi_nf_service_t *nf_service, OpenAPI_nf_service_t *NFService)
 {
@@ -664,6 +687,30 @@ static void handle_nf_service(
     }
     if (NFService->shutdown_time)
         nf_service->shutdown_time = ogs_strdup(NFService->shutdown_time);
+
+    /*
+     * The default notification subscriptions of the NF service, which an NF sends the notifications of their type to instead of those
+     * of the NF profile.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2 (NOTE 10).
+     */
+    OpenAPI_list_for_each(NFService->default_notification_subscriptions, node) {
+        OpenAPI_default_notification_subscription_t *Subscription = node->data;
+        char *json = NULL;
+        bool added;
+
+        if (!Subscription || !Subscription->callback_uri) {
+            ogs_error("Invalid defaultNotificationSubscriptions item in NFService");
+            continue;
+        }
+        json = default_notification_subscription_to_json(Subscription);
+        added = ogs_sbi_nf_service_add_default_notification_subscription_json(
+                    nf_service, Subscription->notification_type, Subscription->callback_uri,
+                    Subscription->n1_message_class, json);
+        if (json)
+            cJSON_free(json);
+        if (!added)
+            break;
+    }
 
     if (NFService->is_priority == true) {
         nf_service->priority = NFService->priority;
