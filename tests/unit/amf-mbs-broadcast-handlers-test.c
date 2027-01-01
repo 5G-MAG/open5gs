@@ -2273,6 +2273,11 @@ static void test_014e70027ed8_failures_of_a_context_create_have_their_status_and
  * it detects (no NG-RAN node reachable, an operation already in progress on the context, a release already in progress) with
  * the cause UNSPECIFIED_NF_FAILURE, which the code of the handlers names as the generic cause of a 500 of that table, and the
  * other failures with no cause or that one.
+ *
+ * The common application errors of Table 5.2.7.2-1 of TS 29.500 are not errors of its own: a body that is not JSON is answered
+ * with INVALID_MSG_FORMAT and a path that names no resource with RESOURCE_URI_STRUCTURE_NOT_FOUND, as the table says.
+ *
+ * TS 29.500 V19.7.1 Table 5.2.7.2-1: "INVALID_MSG_FORMAT | 400 Bad Request | The HTTP request has an invalid format."
  */
 static void test_413f58da317f_the_failures_use_no_application_error_of_their_own(void)
 {
@@ -2319,7 +2324,9 @@ static void test_413f58da317f_the_failures_use_no_application_error_of_their_own
     ogs_free(json);
     for (i = 0; i < num; i++) {
         CHECK(refused[i]->status >= 400);
-        CHECK(!refused[i]->cause || strcmp(refused[i]->cause, "UNSPECIFIED_NF_FAILURE") == 0);
+        CHECK(!refused[i]->cause || strcmp(refused[i]->cause, "UNSPECIFIED_NF_FAILURE") == 0 ||
+                strcmp(refused[i]->cause, "INVALID_MSG_FORMAT") == 0 ||
+                strcmp(refused[i]->cause, "RESOURCE_URI_STRUCTURE_NOT_FOUND") == 0);
     }
 }
 
