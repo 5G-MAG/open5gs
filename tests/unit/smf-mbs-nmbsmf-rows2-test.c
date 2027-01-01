@@ -1299,7 +1299,8 @@ static char *tmgi_member(const char *mbs_service_id)
 /*
  * - TS 29.532 V19.3.0 clause 6.2.3.3.3.1: "This method updates an individual MBS session resource in the MB-SMF."
  * The PATCH on the individual MBS session resource updates that resource and no other: the service area of the session that
- * the URI names is added, replaced and removed by the patch items, and the other session is left as it was.
+ * the URI names is added and replaced by the patch items, its removal is refused for a broadcast session, and the other
+ * session is left as it was.
  */
 static void test_2c64b3c2a516_the_patch_updates_the_individual_mbs_session_resource_it_names(void)
 {
@@ -1323,13 +1324,16 @@ static void test_2c64b3c2a516_the_patch_updates_the_individual_mbs_session_resou
     tac = session_tai_count(mbs_sess) ? ((ogs_tai_t *)ogs_list_first(mbs_sess->mbs_service_area->tai_list))->tac : NULL;
     CHECK_STR("2", tac);
 
+    /* a broadcast session keeps an MBS service area, and the MB-SMF here has none to give it */
     PATCH_JSON(path, "[{\"op\":\"remove\",\"path\":\"/mbsServiceArea\"}]");
-    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
-    CHECK(session_tai_count(mbs_sess) == 0 && session_tai_count(other) == 0);
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK(session_tai_count(mbs_sess) == 1 && session_tai_count(other) == 0);
 
     PATCH_JSON(other_path, PATCH_ADD_AREA);
     CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
-    CHECK(session_tai_count(other) == 1 && session_tai_count(mbs_sess) == 0);
+    CHECK(session_tai_count(other) == 1 && session_tai_count(mbs_sess) == 1);
+    tac = session_tai_count(mbs_sess) ? ((ogs_tai_t *)ogs_list_first(mbs_sess->mbs_service_area->tai_list))->tac : NULL;
+    CHECK_STR("2", tac);
     ogs_free(path);
     ogs_free(other_path);
 }

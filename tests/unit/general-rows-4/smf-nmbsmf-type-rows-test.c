@@ -790,6 +790,9 @@ static void test_73714d7e2826_e757e0ed3865_the_ncgi_tai_has_its_tai_and_its_cell
     cleanup_tmgis();
 }
 
+/* an MBS service area of the request, the TAI of which the MB-SMF serves */
+#define OWN_AREA_MEMBER "\"mbsServiceArea\":{\"taiList\":[" TAI_MEMBER("000001") "]}"
+
 /*
  * - TS 29.571 V19.8.0 Table 5.9.4.11-1: "geographicAreaList | array(GeographicArea) | C | 1..N | Identifies a list of geographic area specified by different shapes."
  * - TS 29.571 V19.8.0 Table 5.9.4.11-1: "civicAddressList | array(CivicAddress) | C | 1..N | Identifies a list of civic address."
@@ -803,7 +806,12 @@ static void test_7297b0907d34_b16324a0ed13_the_external_service_area_has_its_geo
     smf_mbs_sess_t *mbs_sess;
     char *members;
 
+    /* the Create has an MBS service area of its own besides: the external one alone is no area for this interface */
     members = ogs_msprintf("\"serviceType\":\"MULTICAST\",\"tmgiAllocReq\":true,\"extMbsServiceArea\":{%s,%s}", geographic, civic);
+    expect_refused(members);
+    ogs_free(members);
+
+    members = ogs_msprintf("\"serviceType\":\"MULTICAST\",\"tmgiAllocReq\":true," OWN_AREA_MEMBER ",\"extMbsServiceArea\":{%s,%s}", geographic, civic);
     mbs_sess = expect_taken(members);
     ogs_free(members);
     CHECK(mbs_sess != NULL && mbs_sess->ext_mbs_service_area != NULL);
@@ -816,7 +824,7 @@ static void test_7297b0907d34_b16324a0ed13_the_external_service_area_has_its_geo
     if (mbs_sess) release_quietly(mbs_sess);
     cleanup_tmgis();
 
-    members = ogs_msprintf("\"serviceType\":\"MULTICAST\",\"tmgiAllocReq\":true,\"extMbsServiceArea\":{%s}", civic);
+    members = ogs_msprintf("\"serviceType\":\"MULTICAST\",\"tmgiAllocReq\":true," OWN_AREA_MEMBER ",\"extMbsServiceArea\":{%s}", civic);
     mbs_sess = expect_taken(members);
     ogs_free(members);
     CHECK(mbs_sess != NULL && mbs_sess->ext_mbs_service_area != NULL);
@@ -828,7 +836,7 @@ static void test_7297b0907d34_b16324a0ed13_the_external_service_area_has_its_geo
     if (mbs_sess) release_quietly(mbs_sess);
     cleanup_tmgis();
 
-    members = ogs_msprintf("\"serviceType\":\"MULTICAST\",\"tmgiAllocReq\":true,\"extMbsServiceArea\":{%s}", geographic);
+    members = ogs_msprintf("\"serviceType\":\"MULTICAST\",\"tmgiAllocReq\":true," OWN_AREA_MEMBER ",\"extMbsServiceArea\":{%s}", geographic);
     mbs_sess = expect_taken(members);
     ogs_free(members);
     CHECK(mbs_sess != NULL && mbs_sess->ext_mbs_service_area != NULL);
