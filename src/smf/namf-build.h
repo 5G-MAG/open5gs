@@ -103,7 +103,7 @@ typedef struct smf_namf_context_update_param_s {
      * GlobalRanNodeId as JSON text (smf_mbs_ran_id_text()); none: all the NG-RANs of the context */
     const char *const *ran_ids;
     int num_ran_ids;
-    /* the container carries the MBS NG-U Failure Indication of an N3mb path failure (TS 23.527 V18.6.0 cl. 8.5); with
+    /* the container carries the MBS NG-U Failure Indication of an N3mb path failure (TS 23.527 V19.5.0 cl. 8.5); with
      * n2_info_changed, which tells the AMF that it is for a Broadcast Session Modification Request */
     bool n3mb_path_failure;
     /* noNgapSignallingInd true: the AMF is to take the session over and keep the container without sending it to an
