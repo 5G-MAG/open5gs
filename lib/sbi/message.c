@@ -3209,6 +3209,15 @@ static char *build_json(ogs_sbi_message_t *message)
     return content;
 }
 
+static bool json_has_repeated_name(const char *json)
+{
+    cJSON *item = json ? cJSON_Parse(json) : NULL;
+    bool found = item && ogs_sbi_json_has_repeated_name(item);
+
+    cJSON_Delete(item);
+    return found;
+}
+
 static int parse_json(ogs_sbi_message_t *message,
         char *content_type, char *json)
 {
@@ -5912,8 +5921,13 @@ cleanup:
     for (i = 0; i < data.num_of_part; i++) {
         SWITCH(data.part[i].content_type)
         CASE(OGS_SBI_CONTENT_JSON_TYPE)
+            /*
+             * A part that cannot be taken for a reason of the resource (such as a method that the API has none for) is left to the NF
+             * as it was, which answers it; the request is not parsed if the JSON has a name twice.
+             */
             if (parse_json(message, data.part[i].content_type,
-                        data.part[i].content) != OGS_OK)
+                        data.part[i].content) != OGS_OK &&
+                    json_has_repeated_name(data.part[i].content))
                 result = OGS_ERROR;
 
             if (data.part[i].content_id)
