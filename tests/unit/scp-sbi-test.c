@@ -227,7 +227,8 @@ static void clear(void)
     nrf.discovery_body = NULL;
 }
 
-/* TS 29.500 V19.7.1 clause 6.10.4: the consumer has to know where the resource is */
+/* TS 29.500 V19.7.1 clause 6.10.4: “If the SCP changed the target URI when forwarding the request from the HTTP client to HTTP server (including when the SCP does so to re-send the request upon receiving a 3xx redirect message, see clause 6.10.9.1) and no "Location" header is included in the HTTP response (e.g. subsequent service request towards a created resource), the SCP shall include a "3gpp-Sbi-Target-apiRoot" header with value set to the apiRoot of the target HTTP server when forwarding the 2xx HTTP response, or an 4xx/5xx HTTP response including a 3gpp-Sbi-Response-Info header with "context-transferred" parameter set to value "true", to the NF as HTTP client.” */
+
 static void test_target_of_the_answer(void)
 {
 #define PRODUCER "http://127.0.0.1:18092"

@@ -1347,7 +1347,7 @@ static void test_the_transferred_context_has_the_drx(void)
     cJSON_Delete(root);
 }
 
-/* RFC 6901 clause 4: an array index is 0, or digits that do not start with 0. The AMF does not cut a number that does not fit in
+/* An array index of a JSON Pointer (RFC 6901) is 0, or digits that do not start with 0. The AMF does not cut a number that does not fit in
  * an int to another index, and it answers 400 to an index that the list has not and 403 to a path that is not an event of it */
 static void test_the_index_of_the_event_list_in_a_patch_is_a_valid_index(void)
 {

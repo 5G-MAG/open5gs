@@ -261,6 +261,7 @@ static char *large_json(size_t len)
 }
 
 /* TS 29.500 V19.7.1 clause 5.2.7.2: “The request is rejected due to incorrect value of a Content-length header field.” */
+
 static void test_incorrect_length(void)
 {
     static const struct { const char *length, *text; int status; } cases[] = {

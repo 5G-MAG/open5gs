@@ -103,7 +103,13 @@ int main(void)
 
     test_originator();
 
-    /* TS 29.571 V19.8.0 table 5.2.4.6-1: a JSON Pointer, or "query: " and the name */
+    /*
+     * TS 29.571 V19.8.0 Table 5.2.4.6-1: “If the invalid parameter is an attribute in a JSON body, this IE shall contain the attribute's name and shall be encoded as a JSON Pointer.”
+     *
+     * TS 29.571 V19.8.0 Table 5.2.4.6-1: “If the invalid parameter is a query parameter, this IE shall be formatted as the concatenation of the string "query: " plus the name of such query parameter.”
+     *
+     */
+
     CHECK(!strcmp(params("MANDATORY_IE_MISSING", "No [mbsSession.serviceType] nor [mbsSessionId]"), "/mbsSession/serviceType /mbsSessionId "));
     CHECK(!strcmp(params("OPTIONAL_IE_INCORRECT", "[expiryTime] is not a date-time"), "/expiryTime "));
     CHECK(!strcmp(params("MANDATORY_QUERY_PARAM_MISSING", "No [mbs-session-id]"), "query: mbs-session-id "));

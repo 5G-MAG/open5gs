@@ -735,7 +735,7 @@ static void sbi_server_unsupported_method_test(abts_case *tc, void *data)
         }
 }
 
-/* RFC 9110 section 12.5.1 and clause 5.2.7.1 of TS 29.500: a GET is answered with JSON, a client that does not accept it gets 406. */
+/* A GET is answered with JSON (the Accept header field of RFC 9110): a client that does not accept it gets 406. */
 static void sbi_server_not_acceptable_test(abts_case *tc, void *data)
 {
     static const struct {

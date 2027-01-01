@@ -4058,6 +4058,7 @@ static void test_98d31e9d77ec_64d18c7eeda2_context_update_request(void)
     /* an alternative AMF takes the context over: it is told where to notify, as the AMF that failed was.
      * TS 29.518 V19.8.0 table 6.5.6.2.5-1: “When present, this IE shall contain the notification URI where to be notified
      * about the status change of the broadcast MBS session context.” */
+
     param.no_ngap_signalling = true;
     request = smf_namf_build_mbs_broadcast_context_update_request(mbs_sess, &param);
     CHECK(request != NULL);
