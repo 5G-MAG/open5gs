@@ -930,6 +930,27 @@ static int ngran_answers(smf_mbs_sess_t *s, smf_mbs_amf_t *amf, const char *ran_
     return n;
 }
 
+/* The AMF \p amf answers with the release of the MBS session by the NG-RAN node \p ran_text: the tunnel of the node goes. Returns the
+ * number of tunnel changes the MB-SMF took from it, which are in \p changes. */
+static int ngran_releases(smf_mbs_sess_t *s, smf_mbs_amf_t *amf, const char *ran_text, smf_mbs_tunnel_changes_t *changes)
+{
+    ogs_sbi_message_t message;
+    OpenAPI_list_t *list = OpenAPI_list_create();
+    OpenAPI_lnode_t *node;
+    cJSON *json = cJSON_Parse(ran_text);
+    OpenAPI_global_ran_node_id_t *ran = OpenAPI_global_ran_node_id_parseFromJSON(json);
+    int n;
+
+    cJSON_Delete(json);
+    memset(&message, 0, sizeof(message));
+    OpenAPI_list_add(list, OpenAPI_n2_mbs_sm_info_create(OpenAPI_ngap_ie_type_MBS_SES_REL_RSP, NULL, ran));
+    n = smf_mbs_sess_take_amf_answer(s, amf, OpenAPI_operation_status_NULL, list, &message, changes);
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+    return n;
+}
+
 /* An AMF entry that was discovered for \p tac of the MBS service area */
 static void amf_for_tac(smf_mbs_amf_t *amf, uint32_t id, const char *tac)
 {
@@ -1018,12 +1039,16 @@ static void test_7ba40fb27217_the_dl_tunnel_of_an_ng_ran_goes_to_the_mb_upf_of_i
     CHECK(smf_mbs_sess_send_tunnel_changes(s, &ch) == 0);
     CHECK(num_sent == 1 && sent[0].node == leg->pfcp_node && sent[0].added == 1 && !sent[0].has_apply_action);
 
+    /* a node that fails to modify its session has it as it was: its tunnel stays (TS 38.413 V19.4.0 clause 8.17.2.3: "If the NG-RAN node
+     * fails to update any requested modification, the NG-RAN node shall send the BROADCAST SESSION MODIFICATION FAILURE message.") */
+    CHECK(ngran_answers(s, &amf_leg, ran_text_b, NULL, 0, &ch) == 0 && ch.count == 0);
+
     /* both NG-RAN nodes of the leg are gone: the FAR of the leg drops (no tunnel of it is left, and it has no low layer SSM), the other
      * MB-UPF keeps the tunnel it has */
-    CHECK(ngran_answers(s, &amf_leg, ran_text_b, NULL, 0, &ch) == 1);
+    CHECK(ngran_releases(s, &amf_leg, ran_text_b, &ch) == 1);
     CHECK(smf_mbs_sess_send_tunnel_changes(s, &ch) == 0);
     num_sent = 0;
-    CHECK(ngran_answers(s, &amf_leg, ran_text_c, NULL, 0, &ch) == 1 && ch.count == 1 && ch.change[0].has_remove);
+    CHECK(ngran_releases(s, &amf_leg, ran_text_c, &ch) == 1 && ch.count == 1 && ch.change[0].has_remove);
     CHECK(smf_mbs_sess_send_tunnel_changes(s, &ch) == 0);
     CHECK(num_sent == 1 && sent[0].node == leg->pfcp_node && sent[0].seid == 0x222 && sent[0].removed == 1);
     CHECK(sent[0].has_apply_action && sent[0].apply_action == OGS_PFCP_APPLY_ACTION_DROP);
