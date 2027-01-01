@@ -3817,8 +3817,9 @@ int amf_namf_handle_mbs_broadcast_context_update(
     }
 
     // ranIdList (O): the update is performed in those NG-RANs only, with a Broadcast Session Setup or Modification Request
-    // (amf_namf_mbs_update_action()) that carries the container of the request (TS 23.527 V18.6.0 cl. 8.3.2.3 step 6: "...ContextUpdate Request ...
-    // including the MBS Session Setup or Modification Request Transfer IE and the NG-RAN ID").
+    // (amf_namf_mbs_update_action()) that carries the container of the request.
+    // TS 23.527 V19.5.0 clause 8.3.2.3: “The MB-SMF sends Namf_MBSBroadcast_ContextUpdate Request message to the AMF to (re)start the MBS session in the related NG-RAN including the MBS Session Setup or Modification Request Transfer IE and the NG-RAN ID received in the step 3.”
+    //
     plan.no_ngap_signalling =
         ContextUpdateReqData->is_no_ngap_signalling_ind && ContextUpdateReqData->no_ngap_signalling_ind;
     plan.n2_info_unchanged = ContextUpdateReqData->is_n2_mbs_info_change_ind && !ContextUpdateReqData->n2_mbs_info_change_ind;
