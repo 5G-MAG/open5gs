@@ -134,6 +134,28 @@ typedef struct fake_stream_s {
 static fake_stream_t streams[NUM_STREAMS];
 static int num_streams;
 
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+
+/*
+ * The answers of the library (such as the refusal of a query parameter) are sent by the library, which the wrap of the test does
+ * not reach: the streams of a request that is answered so have a server whose action is the wrapped send.
+ */
+static ogs_sbi_server_actions_t answering_actions;
+static ogs_sbi_server_t answering_server;
+static bool answers_in_the_library;
+
+static bool answer_of_the_library(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    return __wrap_ogs_sbi_server_send_response(stream, response);
+}
+
+/* The answer to a request with a query parameter that the API does not have: 400, INVALID_QUERY_PARAM, and the parameter */
+static bool is_refused_for_the_query(const fake_stream_t *stream)
+{
+    return stream->status == OGS_SBI_HTTP_STATUS_BAD_REQUEST && stream->content &&
+        strstr(stream->content, "INVALID_QUERY_PARAM") && strstr(stream->content, "query: unknown");
+}
+
 static fake_stream_t *new_stream(void)
 {
     fake_stream_t *stream;
@@ -144,6 +166,12 @@ static fake_stream_t *new_stream(void)
     stream->common.id = ++num_streams;
     stream->common.server = ogs_list_first(&ogs_sbi_self()->server_list);
     ogs_assert(stream->common.server);
+    if (answers_in_the_library) {
+        answering_server = *stream->common.server;
+        answering_actions.send_response = answer_of_the_library;
+        answering_server.actions = &answering_actions;
+        stream->common.server = &answering_server;
+    }
     stream->open = true;
     return stream;
 }
@@ -181,7 +209,6 @@ static void stream_answered(fake_stream_t *stream, int status, const char *conte
     stream->cause = cause ? ogs_strdup(cause) : NULL;
 }
 
-bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
 bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
         const char *title, const char *detail, const char *cause);
 bool __wrap_ogs_sbi_server_send_method_not_allowed(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message,
@@ -4203,7 +4230,8 @@ static void test_39ed5d44456e_d952953b9c99_each_status_change_of_the_context_is_
  * TS 29.518 V19.8.0 Table 6.5.3.3.2-1: "mbsContextRef | string | String identifying an individual broadcast MBS session context"
  * TS 29.518 V19.8.0 Table 6.5.3.3.3.1-3: "n/a | | | 204 No Content | Successful deletion of a broadcast MBS context"
  * Neither the POST of the collection nor the DELETE of an individual context has a query parameter (the tables name none: n/a),
- * and neither DELETE has a request body. A request with a query parameter that no table defines is still served. The
+ * and neither DELETE has a request body. A request with a query parameter that no table defines is refused with 400 and
+ * INVALID_QUERY_PARAM (TS 29.500 clause 5.2.9), and the one without it is served. The
  * mbsContextRef of the path selects the context that is released, and no other: the context of another ref is as it was, and a
  * ref that names none is answered 404. The DELETE is answered 204 No Content with no body, after the node's answer when a node
  * holds the session, and at once, with the context gone, when no node does.
@@ -4212,7 +4240,7 @@ static void test_d9bf0dd093af_5879208eff0a_24b0647498b8_f07469be389a_6d481d19a5f
 {
     const uint32_t tac_a = TAC_A, tac_b = TAC_B;
     amf_gnb_t *a, *gone, *lone;
-    fake_stream_t *first, *second, *third, *released, *missing, *immediate;
+    fake_stream_t *refused, *first, *second, *third, *released, *missing, *immediate;
     sent_t sent[NUM_SENT];
     char *json, *path;
 
@@ -4221,7 +4249,12 @@ static void test_d9bf0dd093af_5879208eff0a_24b0647498b8_f07469be389a_6d481d19a5f
     gone = add_gnb(&tac_a, 1);
 
     json = create_json("000001", NULL, NULL, &tac_a, 0);
-    first = consumer_sends("POST", "/mbs-contexts?unknown=1", json, true);
+    answers_in_the_library = true;
+    refused = consumer_sends("POST", "/mbs-contexts?unknown=1", json, true);
+    answers_in_the_library = false;
+    CHECK(is_refused_for_the_query(refused));
+    CHECK(num_contexts() == 0);
+    first = consumer_sends("POST", "/mbs-contexts", json, true);
     ogs_free(json);
     CHECK(num_contexts() == 1);
     gnb_sends_setup_response(a, "000001", NULL);
@@ -4234,11 +4267,22 @@ static void test_d9bf0dd093af_5879208eff0a_24b0647498b8_f07469be389a_6d481d19a5f
     take_sent(a, sent);
     take_sent(gone, sent);
 
-    missing = consumer_sends("DELETE", "/mbs-contexts/unknown?unknown=1", NULL, false);
+    /* the refusal of the query parameter comes before the lookup of the context, for a ref that names none and for one that does */
+    answers_in_the_library = true;
+    refused = consumer_sends("DELETE", "/mbs-contexts/unknown?unknown=1", NULL, false);
+    CHECK(is_refused_for_the_query(refused));
+    path = ogs_msprintf("%s?unknown=1", context_path(first, ""));
+    refused = consumer_sends("DELETE", path, NULL, false);
+    ogs_free(path);
+    answers_in_the_library = false;
+    CHECK(is_refused_for_the_query(refused));
+    CHECK(num_contexts() == 2 && take_sent(a, sent) == 0);
+
+    missing = consumer_sends("DELETE", "/mbs-contexts/unknown", NULL, false);
     CHECK(problem(missing, 404));
     CHECK(num_contexts() == 2);
 
-    path = ogs_msprintf("%s?unknown=1", context_path(first, ""));
+    path = context_path(first, "");
     released = consumer_sends("DELETE", path, NULL, false);
     ogs_free(path);
     CHECK(released->open);
