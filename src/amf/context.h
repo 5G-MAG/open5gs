@@ -1265,6 +1265,9 @@ typedef enum {
  * restoration of the session, whose answer neither of them waits for (TS 23.527 V19.5.0 cl. 8.3.2.2 step 4) */
 #define AMF_MBS_OPERATION_RESTORATION   0
 #define AMF_MBS_OPERATION_CREATE        1
+/* The release of a context in a gNB that goes on with other Area Session IDs of the session: a Modification Request whose
+ * answer is not one of the answers that a ContextCreate or ContextUpdate waits for */
+#define AMF_MBS_OPERATION_RELEASE       (UINT32_MAX - 1)
 
 /* A Broadcast Session Setup or Modification Request that the gNB has not answered */
 typedef struct amf_mbs_gnb_request_s {
@@ -1831,6 +1834,8 @@ void amf_mbs_gnb_add_request(amf_mbs_gnb_t *involved, amf_mbs_request_e type, ui
 bool amf_mbs_gnb_take_answer(amf_mbs_gnb_t *involved, amf_mbs_request_e type, uint32_t *operation);
 /* Whether the request that the next answer to \p type is for has amf_mbs_gnb_request_t.joins */
 bool amf_mbs_gnb_answer_joins(const amf_mbs_gnb_t *involved, amf_mbs_request_e type);
+/* Whether the gNB has been sent a Modification Request, which it has not answered, that releases the context in it */
+bool amf_mbs_gnb_releases_areas(const amf_mbs_gnb_t *involved);
 void amf_mbs_gnb_forget_requests(amf_mbs_gnb_t *involved);
 bool amf_mbs_context_operation_is_complete(amf_mbs_context_t *amf_mbs_context, uint32_t operation);
 /*

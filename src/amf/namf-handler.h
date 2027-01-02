@@ -195,6 +195,10 @@ void amf_namf_handle_mbs_broadcast_ng_setup(amf_gnb_t *gnb);
  */
 void amf_namf_handle_mbs_broadcast_gnb_lost(amf_gnb_t *gnb);
 
+/* BROADCAST SESSION RELEASE RESPONSE of \p gnb for the MBS session \p tmgi and \p nid, with its Broadcast Session Release
+ * Response Transfer */
+void amf_namf_handle_mbs_broadcast_release_response(
+        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, const OCTET_STRING_t *transfer);
 bool amf_namf_handle_mbs_broadcast_area_release_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb);
 bool amf_namf_handle_mbs_broadcast_required_release_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb,
         const OCTET_STRING_t *transfer);

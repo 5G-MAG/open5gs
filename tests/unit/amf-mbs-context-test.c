@@ -2487,6 +2487,99 @@ static void test_update_of_one_context_names_the_areas_of_the_others(void)
 }
 
 /*
+ * The Broadcast Session Release Request names the MBS session and no Area Session ID, and releases all its resources in the node.
+ * The release of one of two contexts that a node serves is a Modification Request with the areas of the other; the release of the
+ * other, which the node serves alone, is the Release Request. The answer of the node to the one is the Modification Response.
+ *
+ * TS 38.413 V19.4.0 clause 8.17.3.2: “The NG-RAN node node shall stop broadcasting and release all MBS session resources associated with the broadcast session.”
+ */
+static void test_release_of_a_context_leaves_the_area_of_the_other(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 2);
+    const long modification = NGAP_ProcedureCode_id_BroadcastSessionModification;
+    const long release = NGAP_ProcedureCode_id_BroadcastSessionRelease;
+
+    serve_tac_too(a, 2);
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    bc_answer(b, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED && bc_reply[1].status == OGS_SBI_HTTP_STATUS_CREATED);
+
+    num_bc_sent = num_bc_notified = 0;
+    bc_request(2, OGS_SBI_HTTP_METHOD_DELETE, bc_reply[0].ref, NULL, NULL);
+    CHECK(num_bc_sent == 1 && bc_was_sent_areas(a, modification, "2") && bc_reply[2].status == 0);
+    bc_answer(a, BC_RELEASE_RESPONSE);
+    CHECK(bc_reply[2].status == 0);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_NO_CONTENT && num_bc_notified == 0);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_context_list) == 1 && amf_mbs_context_find_by_ref(bc_reply[1].ref));
+
+    num_bc_sent = 0;
+    bc_request(3, OGS_SBI_HTTP_METHOD_DELETE, bc_reply[1].ref, NULL, NULL);
+    CHECK(num_bc_sent == 2 && bc_was_sent(a, release) && bc_was_sent(b, release));
+    bc_answer(a, BC_RELEASE_RESPONSE);
+    bc_answer(b, BC_RELEASE_RESPONSE);
+    CHECK(bc_reply[3].status == OGS_SBI_HTTP_STATUS_NO_CONTENT && ogs_list_empty(&amf_self()->amf_mbs_context_list));
+
+    bc_recording = false;
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
+/*
+ * A node that leaves the area of one context of a session, as its MB-SMF updates it, and has that of another, is sent a
+ * Modification Request with the areas of the other and not the Release Request, which would release the session of the node for both.
+ * Nothing waits for its answer, and a node that is lost before it answers leaves nothing owed.
+ *
+ * TS 38.413 V19.4.0 clause 8.17.3.2: “The NG-RAN node node shall stop broadcasting and release all MBS session resources associated with the broadcast session.”
+ */
+static void test_node_leaves_the_area_of_one_of_the_contexts(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 3);
+    amf_mbs_context_t *ctx;
+    amf_mbs_gnb_t *involved;
+
+    serve_tac_too(a, 2);
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+
+    num_bc_sent = 0;
+    bc_request(2, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+            BC_AREAS(BC_AREA_ITEM("1", "000003")));
+    CHECK(num_bc_sent == 2 && bc_was_sent_areas(b, NGAP_ProcedureCode_id_BroadcastSessionSetup, "1") &&
+            bc_was_sent_areas(a, NGAP_ProcedureCode_id_BroadcastSessionModification, "2") &&
+            !bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+    ctx = amf_mbs_context_find_by_ref(bc_reply[0].ref);
+    involved = ctx ? amf_mbs_context_find_involved_gnb(ctx, a) : NULL;
+    CHECK(involved && involved->area_released && involved->area_release_pending && !ogs_list_empty(&involved->request_list));
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(involved && !involved->area_release_pending && ogs_list_empty(&involved->request_list));
+    bc_answer(b, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_OK);
+
+    /* a node that is lost before it answers */
+    num_bc_sent = 0;
+    bc_request(3, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+            BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    bc_request(4, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+            BC_AREAS(BC_AREA_ITEM("1", "000003")));
+    num_bc_notified = 0;
+    amf_namf_handle_mbs_broadcast_gnb_lost(a);
+    CHECK(involved && ogs_list_empty(&involved->request_list) && !involved->area_release_pending);
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
+/*
  * A node that starts anew gets the session of the first context with a Setup Request and that of the others with a Modification
  * Request that adds their areas, all with the container that was received last: the node keeps the last one it is given.
  *
@@ -2647,6 +2740,8 @@ int main(void)
     test_area_is_added_to_the_session_of_a_node();
     test_update_adds_an_area_to_a_node_that_has_the_session();
     test_update_of_one_context_names_the_areas_of_the_others();
+    test_release_of_a_context_leaves_the_area_of_the_other();
+    test_node_leaves_the_area_of_one_of_the_contexts();
     test_restoration_of_a_node_with_two_contexts();
     test_lost_node_completes_every_operation();
     test_final_frees_contexts();

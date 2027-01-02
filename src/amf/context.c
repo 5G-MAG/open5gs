@@ -193,6 +193,19 @@ bool amf_mbs_gnb_answer_joins(const amf_mbs_gnb_t *involved, amf_mbs_request_e t
     return false;
 }
 
+bool amf_mbs_gnb_releases_areas(const amf_mbs_gnb_t *involved)
+{
+    amf_mbs_gnb_request_t *request = NULL;
+
+    ogs_assert(involved);
+
+    ogs_list_for_each(&involved->request_list, request)
+        if (request->operation == AMF_MBS_OPERATION_RELEASE)
+            return true;
+
+    return false;
+}
+
 void amf_mbs_gnb_forget_requests(amf_mbs_gnb_t *involved)
 {
     amf_mbs_gnb_request_t *request = NULL, *next = NULL;

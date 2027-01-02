@@ -5988,7 +5988,6 @@ void ngap_handle_broadcast_session_release_response(
 
     ogs_tmgi_t tmgi;
     char *nid = NULL;
-    amf_mbs_context_t *mbs_context = NULL;
 
     ogs_assert(gnb);
     ogs_assert(gnb->sctp.sock);
@@ -6019,15 +6018,7 @@ void ngap_handle_broadcast_session_release_response(
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
     nid = ogs_ngap_ASN_to_mbs_session_nid(MBS_SessionID);
 
-    mbs_context = amf_mbs_context_find_for_gnb(&tmgi, nid, gnb);
-    if (mbs_context && amf_namf_handle_mbs_broadcast_required_release_response(mbs_context, gnb, transfer))
-        ;   // the answer to a release that this NG-RAN asked for
-    else if (mbs_context && amf_namf_handle_mbs_broadcast_area_release_response(mbs_context, gnb))
-        ;   // the answer to a release for a gNB that left the service area
-    else if (mbs_context && mbs_context->release_pending)
-        amf_namf_send_mbs_broadcast_context_release_response(mbs_context, gnb);
-    else
-        ogs_warn("BROADCAST SESSION RELEASE RESPONSE: no MBS context waiting for its release for the given TMGI");
+    amf_namf_handle_mbs_broadcast_release_response(gnb, &tmgi, nid, transfer);
 
     ogs_free(tmgi.mbs_service_id);
     if (nid)
