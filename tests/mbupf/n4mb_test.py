@@ -399,6 +399,35 @@ def t_U01_1_pool_exhausted_is_not_a_missing_ie():
 
 
 @test
+def t_cp_fseid_of_a_pfcp_session_of_the_other_kind_is_an_incorrect_ie():
+    # TS 29.244 V19.6.0 clause 5.6.2: “The SEID uniquely identifies a PFCP session at an IP address of a PFCP entity.”
+    # TS 29.244 V19.6.0 Table 8.2.1-1: “This cause shall be returned when the PFCP entity detects that a Mandatory IE is missing in a request message”
+    # TS 29.244 V19.6.0 Table 8.2.1-1: “This cause shall be returned when the PFCP entity detects that a Mandatory IE is incorrect in a request message, e.g. the Mandatory IE is malformated or it carries an invalid or unexpected value.”
+    # A request whose CP F-SEID is that of a PFCP session of the other kind (an MBS session for a PDU session, a PDU session for an
+    # MBS session) is refused: the CP F-SEID is there, with a value that is not acceptable, so the cause is not Mandatory IE missing
+    # (nor No resources available), it is Mandatory IE incorrect with the CP F-SEID as the offending IE.
+    pdu_request = lambda cp_seid: replace_ie(good(cp_seid=cp_seid), T_N4MB_CTRL, None)
+    s = accepted(U.establish(good(cp_seid=0x7301)), 'the MBS session')
+    try:
+        r = U.establish(pdu_request(0x7301))
+        assert r and cause(r) == CAUSE_MANDATORY_INCORRECT, 'PDU session request: cause %s' % (cause(r) if r else None)
+        assert offending(r) == T_F_SEID, 'PDU session request: offending IE %s, want %d' % (offending(r), T_F_SEID)
+    finally:
+        U.delete(s)
+    r = U.establish(pdu_request(0x7302))
+    p = accepted(r, 'the PDU session')
+    try:
+        r = U.establish(good(cp_seid=0x7302))
+        assert r and cause(r) == CAUSE_MANDATORY_INCORRECT, 'MBS session request: cause %s' % (cause(r) if r else None)
+        assert offending(r) == T_F_SEID, 'MBS session request: offending IE %s, want %d' % (offending(r), T_F_SEID)
+    finally:
+        U.delete(p)
+    # what was refused left nothing behind: both CP F-SEIDs can be used again
+    accepted_and_deleted(U.establish(good(cp_seid=0x7301)), 'the MBS session again')
+    accepted_and_deleted(U.establish(pdu_request(0x7302)), 'the PDU session again')
+
+
+@test
 def t_9c52423ca8db_the_mb_upf_holds_800_concurrently_operating_groups():
     # Case 9c52423ca8db. Each MBS session has the GTP-U node of its low layer SSM, so the sessions of 800 groups need as many nodes
     # as the pool of GTP-U peers (64 by default) cannot give; with the configuration as it is shipped all 800 are accepted.

@@ -318,6 +318,16 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
                 if (!upf_n4mb_check_session_establishment_request(
                             xact, &message->pfcp_session_establishment_request))
                     break;
+                /* TS 29.244 V19.6.0 clause 5.6.2: “The SEID uniquely identifies a PFCP session at an IP address of a PFCP entity.” The
+                 * CP F-SEID is there, with a value that is that of a PDU session: Table 8.2.1-1, Mandatory IE incorrect, “it carries an
+                 * invalid or unexpected value” */
+                if (upf_cp_f_seid_is_of_other_kind(message, true)) {
+                    ogs_error("The CP F-SEID is that of a PDU session");
+                    ogs_pfcp_send_error_message(xact, 0,
+                            OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE,
+                            OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_F_SEID_TYPE);
+                    break;
+                }
                 mbs_sess = upf_mbs_sess_add_by_message(message);
                 if (mbs_sess)
                     OGS_SETUP_PFCP_NODE(mbs_sess, node);
@@ -332,6 +342,16 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
                 ogs_pfcp_send_error_message(xact, 0,
                         OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE,
                         OGS_PFCP_CAUSE_MANDATORY_IE_MISSING, OGS_PFCP_NODE_ID_TYPE);
+                break;
+            }
+            /* the same for the CP F-SEID of an MBS session */
+            if (upf_cp_f_seid_is_of_other_kind(message, false)) {
+                ogs_error("The CP F-SEID is that of an MBS session");
+                ogs_pfcp_send_error_message(xact, 0,
+                        OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE,
+                        OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_F_SEID_TYPE);
+                upf_metrics_inst_by_cause_add(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT,
+                        UPF_METR_CTR_SM_N4SESSIONESTABFAIL, 1);
                 break;
             }
             sess = upf_sess_add_by_message(message);

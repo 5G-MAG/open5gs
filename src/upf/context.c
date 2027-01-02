@@ -1090,6 +1090,26 @@ static bool is_mbs_sess(const void *found)
     return false;
 }
 
+/* Whether the CP F-SEID of a PFCP Session Establishment Request is that of a PFCP session of the other kind: an MBS session when the
+ * request is for a PDU session, a PDU session when it is for an MBS session. The message is not changed. */
+bool upf_cp_f_seid_is_of_other_kind(const ogs_pfcp_message_t *message, bool mbs_request)
+{
+    const ogs_pfcp_session_establishment_request_t *req = &message->pfcp_session_establishment_request;
+    ogs_pfcp_f_seid_t f_seid;
+    void *found = NULL;
+
+    if (req->cp_f_seid.presence == 0 || req->cp_f_seid.data == NULL)
+        return false;
+    memset(&f_seid, 0, sizeof(f_seid));
+    memcpy(&f_seid, req->cp_f_seid.data, ogs_min(req->cp_f_seid.len, sizeof(f_seid)));
+    if (f_seid.ipv4 == 0 && f_seid.ipv6 == 0)
+        return false;
+    f_seid.seid = be64toh(f_seid.seid);
+
+    found = mbs_request ? (void *)upf_mbs_sess_find_by_smf_n4mb_f_seid(&f_seid) : (void *)upf_sess_find_by_smf_n4_f_seid(&f_seid);
+    return found != NULL && is_mbs_sess(found) != mbs_request;
+}
+
 upf_sess_t *upf_sess_add_by_message(ogs_pfcp_message_t *message)
 {
     upf_sess_t *sess = NULL;

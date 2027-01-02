@@ -291,6 +291,9 @@ upf_sess_t *upf_sess_add(ogs_pfcp_f_seid_t *f_seid);
 int upf_sess_remove(upf_sess_t *sess);
 void upf_sess_remove_all(void);
 upf_sess_t *upf_sess_find_by_smf_n4_f_seid(ogs_pfcp_f_seid_t *f_seid);
+/* Whether the CP F-SEID of a PFCP Session Establishment Request is that of a PFCP session of the other kind (an MBS session for a request
+ * of a PDU session, a PDU session for a request of an MBS session) */
+bool upf_cp_f_seid_is_of_other_kind(const ogs_pfcp_message_t *message, bool mbs_request);
 upf_sess_t *upf_sess_find_by_upf_n4_seid(uint64_t seid);
 upf_sess_t *upf_sess_find_by_ipv4(uint32_t addr);
 upf_sess_t *upf_sess_find_by_ipv6(uint32_t *addr6);
