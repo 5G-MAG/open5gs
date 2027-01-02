@@ -12273,6 +12273,7 @@ static struct {
     ogs_pkbuf_t *n1;        /* its N1 SM container, kept for the checks */
     ogs_pkbuf_t *n2;        /* its N2 SM information, kept for the checks */
     bool has_n2;            /* it carries N2 SM information */
+    bool n2_sm_error;       /* its content names the application error N2_SM_ERROR */
 } join_answer;
 
 static void join_answer_reset(void)
@@ -12292,6 +12293,7 @@ static bool join_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *res
 
     join_answer.count++;
     join_answer.status = response->status;
+    join_answer.n2_sm_error = response->http.content && strstr(response->http.content, "N2_SM_ERROR") != NULL;
     if (join_answer.n1) {
         ogs_pkbuf_free(join_answer.n1);
         join_answer.n1 = NULL;
@@ -24234,6 +24236,34 @@ static void test_join_that_the_ran_refuses(void)
 }
 
 
+/* TS 29.502 V19.8.0 Table 6.1.7.3-1: "N2_SM_ERROR | 403 Forbidden | This indicates that an error, other than those listed in this table, was detected when processing the N2 SM information received in the request, e.g. N2 SM protocol error."
+ * TS 29.502 V19.8.0 Table 6.1.3.3.4.2.2-2: “SmContextUpdateError | M | 1 | 403 Forbidden | The "cause" attribute shall be set to one of the following application errors: - N1_SM_ERROR - N2_SM_ERROR”
+ *
+ * A PDU Session Resource Modify Unsuccessful Transfer that cannot be decoded is an error in the N2 SM information of the request: the
+ * answer is 403 with the cause N2_SM_ERROR. */
+static void test_an_unreadable_unsuccessful_modification_is_answered_with_n2_sm_error(void)
+{
+    join_fixture_t f;
+    ogs_pkbuf_t *n2;
+
+    join_fixture_init(&f, JOIN_DATA_A_AND_B, true);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    join_answer_reset();
+    n2 = ogs_pkbuf_alloc(NULL, 8);
+    ogs_assert(n2);
+    ogs_pkbuf_put_data(n2, "\xff\xff\xff\xff", 4);
+    n2_from_the_ran(f.sess, OpenAPI_n2_sm_info_type_PDU_RES_MOD_FAIL, n2);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK(join_answer.n2_sm_error);
+
+    /* the state machine of the PDU session goes to the exception state on the error, which removes the PDU session and the UE */
+    join_answer_reset();
+    join_mbs_session_release(f.mbs_b);
+    join_mbs_session_release(f.mbs_a);
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.4.3.2: "If the Join Request from the UE is accepted, the SMF subscribes to the UE mobility event
  * notification from the AMF (e.g. UE moving into or out of Area Of Interest, which is set by MBS service area), by invoking
  * Namf_EventExposure_Subscribe service operation as specified in clause 5.2.2.3.2 of TS 23.502 [6]."
@@ -26982,6 +27012,7 @@ int main(void)
     test_activation_reaches_only_the_deactivated_user_planes();
     test_no_n2_without_something_for_the_ran();
     test_join_that_the_ran_refuses();
+    test_an_unreadable_unsuccessful_modification_is_answered_with_n2_sm_error();
     test_a_join_that_the_ran_refuses_ends_its_area_subscription();
     test_subscription_change_removes_the_ue();
     test_subscription_change_removes_the_ue_from_the_context_of_another_mb_smf();
