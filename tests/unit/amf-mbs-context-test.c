@@ -2450,6 +2450,43 @@ static void test_update_adds_an_area_to_a_node_that_has_the_session(void)
 }
 
 /*
+ * The MBS Service Area IE of a Modification Request replaces the service area that the node has for the session, so the update
+ * of the areas of one context names, for a node that serves the areas of two, the Area Session IDs of both: the node does not
+ * lose those of the other. An update without areas leaves them out.
+ *
+ * TS 38.413 V19.4.0 clause 9.2.16.4: “This message is sent by the AMF to modify MBS session resources or the MBS session broadcast area of a previously established broadcast MBS session.”
+ */
+static void test_update_of_one_context_names_the_areas_of_the_others(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1);
+    const long modification = NGAP_ProcedureCode_id_BroadcastSessionModification;
+
+    serve_tac_too(a, 2);
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+
+    num_bc_sent = 0;
+    bc_request(2, OGS_SBI_HTTP_METHOD_POST, bc_reply[1].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+            BC_AREAS(BC_AREA_ITEM("2", "000002") "," BC_AREA_ITEM("3", "000002")));
+    CHECK(num_bc_sent == 1 && bc_was_sent_areas(a, modification, "2,3,1"));
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_OK);
+
+    num_bc_sent = 0;
+    bc_request(3, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE, "");
+    CHECK(num_bc_sent == 1 && bc_was_sent_areas(a, modification, ""));
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[3].status == OGS_SBI_HTTP_STATUS_OK);
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+}
+
+/*
  * A node that starts anew gets the session of the first context with a Setup Request and that of the others with a Modification
  * Request that adds their areas, all with the container that was received last: the node keeps the last one it is given.
  *
@@ -2609,6 +2646,7 @@ int main(void)
     test_answer_of_a_node_is_for_its_oldest_request();
     test_area_is_added_to_the_session_of_a_node();
     test_update_adds_an_area_to_a_node_that_has_the_session();
+    test_update_of_one_context_names_the_areas_of_the_others();
     test_restoration_of_a_node_with_two_contexts();
     test_lost_node_completes_every_operation();
     test_final_frees_contexts();

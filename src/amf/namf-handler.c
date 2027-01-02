@@ -4020,9 +4020,19 @@ int amf_namf_handle_mbs_broadcast_context_update(
                 requested++;
             continue;
         }
-        n2msgreq_copy = ogs_pkbuf_copy(n2msgreq);
+        if (has_service_area && amf_mbs_context_shares_gnb(mbs_context, gnb)) {
+            // The MBS Service Area IE replaces the service area of the session in the node: it names the Area Session IDs
+            // that the node goes on with for the other contexts of the session too
+            ogs_list_t items;
+
+            amf_mbs_context_areas_in_gnb(mbs_context, gnb, true, &items);
+            n2msgreq_copy = ngap_build_broadcast_session_areas_modification_request(
+                    &mbs_context->tmgi, mbs_context->nid, &items, n2mbssmbuf);
+            amf_mbs_context_areas_in_gnb_free(&items);
+        } else
+            n2msgreq_copy = ogs_pkbuf_copy(n2msgreq);
         if (!n2msgreq_copy) {
-            ogs_error("ogs_pkbuf_copy() failed");
+            ogs_error("MBS Broadcast ContextUpdate: no message for gNB %i", gnb->gnb_id);
             send_failed = true;
             amf_mbs_context_gnb_not_reached(mbs_context, gnb);
             continue;
