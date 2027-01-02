@@ -1378,8 +1378,11 @@ static void test_edd8bcb6e7f9_release_of_one_context_leaves_the_other(void)
 /*
  * TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context per MBS session, or per MBS
  * session and Area Session ID for an MBS session with Location dependent Broadcast service."
- * A node that serves the areas of both contexts is sent the Setup Request of each; the responses of the node name the MBS
- * session alone, and answer the requests in the order they were sent.
+ * A node that serves the areas of both contexts is sent the Setup Request of the first and, for the second, a Modification
+ * Request that adds its areas to the session that the node has; the responses of the node name the MBS session alone, and
+ * answer the requests in the order they were sent.
+ *
+ * TS 38.413 V19.4.0 clause 8.17.2.1: “The purpose of the Broadcast Session Modification procedure is to request the NG-RAN node to update the MBS session resources or the area related to a previously established broadcast MBS session.”
  */
 static void test_edd8bcb6e7f9_one_gnb_in_both_areas_answers_in_the_order_it_was_asked(void)
 {
@@ -1398,11 +1401,11 @@ static void test_edd8bcb6e7f9_one_gnb_in_both_areas_answers_in_the_order_it_was_
     CHECK(num_contexts() == 2);
     CHECK(take_sent(both, sent) == 2);
     CHECK(sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup);
-    CHECK(sent[1].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup);
+    CHECK(sent[1].procedure == NGAP_ProcedureCode_id_BroadcastSessionModification);
 
     gnb_sends_setup_response(both, "000001", NULL);
     CHECK(first->status == 201 && second->status == 0);
-    gnb_sends_setup_response(both, "000001", NULL);
+    gnb_sends_modification_response(both, "000001", NULL, false);
     CHECK(second->status == 201);
     CHECK(strcmp(ref_of(first), ref_of(second)) != 0);
 }
