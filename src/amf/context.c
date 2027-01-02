@@ -148,6 +148,7 @@ ogs_time_t amf_mbs_context_earliest_reestablish(amf_mbs_context_t *amf_mbs_conte
 
 void amf_mbs_gnb_add_request(amf_mbs_gnb_t *involved, amf_mbs_request_e type, uint32_t operation)
 {
+    static uint64_t last_order;
     amf_mbs_gnb_request_t *request = NULL;
 
     ogs_assert(involved);
@@ -156,6 +157,7 @@ void amf_mbs_gnb_add_request(amf_mbs_gnb_t *involved, amf_mbs_request_e type, ui
     ogs_assert(request);
     request->type = type;
     request->operation = operation;
+    request->order = ++last_order;
     ogs_list_add(&involved->request_list, request);
 }
 
@@ -4872,6 +4874,45 @@ amf_mbs_context_t *amf_mbs_context_find_for_gnb(const ogs_tmgi_t *tmgi, const ch
     }
 
     return best;
+}
+
+/*
+ * The context that the answer of the NG-RAN node \p gnb to a Broadcast Session Setup or Modification Request (\p type) about
+ * the MBS session \p tmgi and \p nid (NULL for none) is for. The answer names the MBS session and no Area Session ID, so
+ * with several contexts for the session it is the one of the oldest request of \p type that the node has not answered, whatever
+ * the order in which the contexts were created: the node answers in the order it was asked. When the node owes no such
+ * answer, the context that amf_mbs_context_find_for_gnb() gives.
+ * Basis: 3GPP TS 38.413 V19.4.0, clause 9.2.16.5 and 9.3.1.206; 3GPP TS 29.518 V19.8.0, clause 5.6.2.2.
+ */
+amf_mbs_context_t *amf_mbs_context_find_awaiting(
+        const ogs_tmgi_t *tmgi, const char *nid, amf_gnb_t *gnb, amf_mbs_request_e type)
+{
+    amf_mbs_context_t *amf_mbs_context = NULL, *found = NULL;
+    uint64_t order = UINT64_MAX;
+
+    ogs_assert(tmgi);
+    ogs_assert(tmgi->mbs_service_id);
+    ogs_assert(gnb);
+
+    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
+        amf_mbs_gnb_t *involved = NULL;
+        amf_mbs_gnb_request_t *request = NULL;
+
+        if (amf_mbs_context->standby ||
+                !amf_mbs_session_id_same(&amf_mbs_context->tmgi, amf_mbs_context->nid, tmgi, nid))
+            continue;
+        involved = amf_mbs_context_find_involved_gnb(amf_mbs_context, gnb);
+        if (!involved)
+            continue;
+        ogs_list_for_each(&involved->request_list, request) {
+            if (request->type == type && request->order < order) {
+                order = request->order;
+                found = amf_mbs_context;
+            }
+        }
+    }
+
+    return found ? found : amf_mbs_context_find_for_gnb(tmgi, nid, gnb);
 }
 
 // Locates the context a DELETE addresses by its mbsContextRef

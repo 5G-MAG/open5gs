@@ -6098,7 +6098,7 @@ void ngap_handle_broadcast_session_setup_response(
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
     nid = ogs_ngap_ASN_to_mbs_session_nid(MBS_SessionID);
 
-    mbs_context = amf_mbs_context_find_for_gnb(&tmgi, nid, gnb);
+    mbs_context = amf_mbs_context_find_awaiting(&tmgi, nid, gnb, AMF_MBS_REQUEST_SETUP);
     if (mbs_context)
         amf_namf_handle_mbs_broadcast_ran_response(mbs_context, gnb,
                 AMF_MBS_REQUEST_SETUP, true, OpenAPI_ngap_ie_type_MBS_SES_RSP, transfer);
@@ -6176,7 +6176,7 @@ void ngap_handle_broadcast_session_setup_failure(
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
     nid = ogs_ngap_ASN_to_mbs_session_nid(MBS_SessionID);
 
-    mbs_context = amf_mbs_context_find_for_gnb(&tmgi, nid, gnb);
+    mbs_context = amf_mbs_context_find_awaiting(&tmgi, nid, gnb, AMF_MBS_REQUEST_SETUP);
     if (mbs_context)
         amf_namf_handle_mbs_broadcast_ran_response(mbs_context, gnb,
                 AMF_MBS_REQUEST_SETUP, false, OpenAPI_ngap_ie_type_MBS_SES_FAIL, transfer);
@@ -6246,7 +6246,7 @@ void ngap_handle_broadcast_session_modification_response(
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
     nid = ogs_ngap_ASN_to_mbs_session_nid(MBS_SessionID);
 
-    mbs_context = amf_mbs_context_find_for_gnb(&tmgi, nid, gnb);
+    mbs_context = amf_mbs_context_find_awaiting(&tmgi, nid, gnb, AMF_MBS_REQUEST_MODIFICATION);
     if (mbs_context)
         amf_namf_handle_mbs_broadcast_ran_response(mbs_context, gnb,
                 AMF_MBS_REQUEST_MODIFICATION, true, OpenAPI_ngap_ie_type_MBS_SES_RSP, transfer);
@@ -6324,7 +6324,7 @@ void ngap_handle_broadcast_session_modification_failure(
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
     nid = ogs_ngap_ASN_to_mbs_session_nid(MBS_SessionID);
 
-    mbs_context = amf_mbs_context_find_for_gnb(&tmgi, nid, gnb);
+    mbs_context = amf_mbs_context_find_awaiting(&tmgi, nid, gnb, AMF_MBS_REQUEST_MODIFICATION);
     if (mbs_context)
         amf_namf_handle_mbs_broadcast_ran_response(mbs_context, gnb,
                 AMF_MBS_REQUEST_MODIFICATION, false, OpenAPI_ngap_ie_type_MBS_SES_FAIL, transfer);

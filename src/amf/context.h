@@ -1271,6 +1271,7 @@ typedef struct amf_mbs_gnb_request_s {
     ogs_lnode_t lnode;
     amf_mbs_request_e type;
     uint32_t operation;
+    uint64_t order;         /* greater than that of any earlier request, of this context or of another */
 } amf_mbs_gnb_request_t;
 
 /* A gNB that a Broadcast Session Setup or Modification Request of a context has been sent to */
@@ -1805,6 +1806,8 @@ amf_mbs_context_t *amf_mbs_context_find_by_session(
         const ogs_tmgi_t *tmgi, const char *nid, const uint16_t *area_session_ids, int num_area_session_ids);
 bool amf_mbs_context_area_sessions_taken(const amf_mbs_context_t *amf_mbs_context, ogs_list_t *items);
 amf_mbs_context_t *amf_mbs_context_find_for_gnb(const ogs_tmgi_t *tmgi, const char *nid, amf_gnb_t *gnb);
+amf_mbs_context_t *amf_mbs_context_find_awaiting(
+        const ogs_tmgi_t *tmgi, const char *nid, amf_gnb_t *gnb, amf_mbs_request_e type);
 bool amf_mbs_context_set_nid(amf_mbs_context_t *amf_mbs_context, const char *nid);
 amf_mbs_context_t *amf_mbs_context_find_by_index(uint32_t index);
 void amf_mbs_context_remove(amf_mbs_context_t *amf_mbs_context);

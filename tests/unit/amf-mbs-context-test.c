@@ -1916,6 +1916,8 @@ static struct {
 static struct {
     amf_gnb_t *gnb;
     long procedure;
+    char areas[32];     /* the Area Session IDs of the MBS Service Area, in order */
+    uint8_t container;  /* the first byte of the MBS Session Setup or Modification Request Transfer, 0 for none */
 } bc_sent[16];
 static int num_bc_sent;
 
@@ -1936,8 +1938,35 @@ void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
 
 static bool bc_recording;
 
+static void read_areas(const NGAP_MBS_ServiceArea_t *area, char *areas, size_t size)
+{
+    int i, len = 0;
+
+    if (area->present != NGAP_MBS_ServiceArea_PR_locationdependent)
+        return;
+    for (i = 0; i < area->choice.locationdependent->list.count; i++)
+        len += snprintf(areas + len, size - len, "%s%ld", i ? "," : "",
+                (long)area->choice.locationdependent->list.array[i]->mBS_AreaSessionID);
+}
+
+/* The Area Session IDs and the first byte of the container of the Broadcast Session Setup or Modification Request \p MESSAGE */
+#define READ_REQUEST(MESSAGE) do { \
+        NGAP_ ## MESSAGE ## _t *request = message.choice.initiatingMessage->value.choice.MESSAGE; \
+        for (i = 0; i < OGS_ASN_LIST_COUNT(request->protocolIEs); i++) { \
+            NGAP_ ## MESSAGE ## IEs_t *ie = OGS_ASN_LIST_GET(request->protocolIEs, i); \
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBS_ServiceArea) \
+                read_areas(ie->value.choice.MBS_ServiceArea, \
+                        bc_sent[num_bc_sent].areas, sizeof(bc_sent[num_bc_sent].areas)); \
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestTransfer || \
+                    ie->id == NGAP_ProtocolIE_ID_id_MBSSessionModificationRequestTransfer) \
+                bc_sent[num_bc_sent].container = \
+                    ie->value.choice.OCTET_STRING_CONTAINING_MBSSessionSetupOrModRequestTransfer_.buf[0]; \
+        } \
+    } while (0)
+
 int __wrap_ngap_send_to_gnb(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf, uint16_t stream_no)
 {
+    int i;
     ogs_ngap_message_t message;
 
     if (!bc_recording)
@@ -1947,7 +1976,14 @@ int __wrap_ngap_send_to_gnb(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf, uint16_t stream_
     CHECK(ogs_ngap_decode(&message, pkbuf) == OGS_OK && message.present == NGAP_NGAP_PDU_PR_initiatingMessage);
     if (num_bc_sent < (int)OGS_ARRAY_SIZE(bc_sent)) {
         bc_sent[num_bc_sent].gnb = gnb;
-        bc_sent[num_bc_sent++].procedure = message.choice.initiatingMessage->procedureCode;
+        bc_sent[num_bc_sent].procedure = message.choice.initiatingMessage->procedureCode;
+        bc_sent[num_bc_sent].areas[0] = 0;
+        bc_sent[num_bc_sent].container = 0;
+        if (bc_sent[num_bc_sent].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup)
+            READ_REQUEST(BroadcastSessionSetupRequest);
+        else if (bc_sent[num_bc_sent].procedure == NGAP_ProcedureCode_id_BroadcastSessionModification)
+            READ_REQUEST(BroadcastSessionModificationRequest);
+        num_bc_sent++;
     }
     ogs_ngap_free(&message);
     ogs_pkbuf_free(pkbuf);
@@ -2268,6 +2304,71 @@ static void test_late_setup_response_is_not_the_answer_to_the_release(void)
     amf_gnb_remove(b);
 }
 
+#define BC_AREA_ITEM(id, tac) \
+    "{\"areaSessionId\":" id ",\"mbsServiceArea\":{\"taiList\":[" BC_TAI(tac) "]}}"
+#define BC_AREAS(items) "\"mbsServiceAreaInfoList\":[" items "]"
+
+static bool bc_was_sent_areas(const amf_gnb_t *gnb, long procedure, const char *areas)
+{
+    int i;
+
+    for (i = 0; i < num_bc_sent; i++)
+        if (bc_sent[i].gnb == gnb && bc_sent[i].procedure == procedure && strcmp(bc_sent[i].areas, areas) == 0)
+            return true;
+    return false;
+}
+
+/* The gNB serves the TAC \p tac too */
+static void serve_tac_too(amf_gnb_t *gnb, uint32_t tac)
+{
+    gnb->supported_ta_list[1] = gnb->supported_ta_list[0];
+    gnb->supported_ta_list[1].tac.v = tac;
+    gnb->num_of_supported_ta_list = 2;
+}
+
+static void remove_broadcast_contexts(void)
+{
+    amf_mbs_context_t *ctx = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&amf_self()->amf_mbs_context_list, next, ctx)
+        amf_mbs_context_remove(ctx);
+}
+
+/*
+ * A node that serves the areas of two contexts of an MBS session (one for each Area Session ID of a location dependent
+ * service) answers the requests in the order it was sent them, and the answer names the MBS session only. Two updates that the
+ * node has not answered, that of the context created second first: its first answer is for that one.
+ *
+ * TS 38.413 V19.4.0 clause 9.2.16.5: “MBS Session ID | M | | 9.3.1.206 | | YES | reject”
+ */
+static void test_answer_of_a_node_is_for_its_oldest_request(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1);
+
+    serve_tac_too(a, 2);
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
+    CHECK(num_bc_sent == 2 && bc_was_sent_areas(a, NGAP_ProcedureCode_id_BroadcastSessionSetup, "1") &&
+            bc_was_sent_areas(a, NGAP_ProcedureCode_id_BroadcastSessionSetup, "2"));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED && bc_reply[1].status == OGS_SBI_HTTP_STATUS_CREATED);
+    CHECK(strcmp(bc_reply[0].ref, bc_reply[1].ref) != 0);
+
+    bc_request(2, OGS_SBI_HTTP_METHOD_POST, bc_reply[1].ref, OGS_SBI_RESOURCE_NAME_UPDATE, "");
+    bc_request(3, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE, "");
+    CHECK(bc_reply[2].status == 0 && bc_reply[3].status == 0);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_OK && bc_reply[3].status == 0);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[3].status == OGS_SBI_HTTP_STATUS_OK);
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+}
+
 /* The answers of a node that is lost do not come: every operation that waits for one goes on, each as if the node had
  * refused its request (TS 29.518 V19.8.0 clauses 5.6.2.2 and 5.6.2.3 end when the AMF has the response of all NG-RANs) */
 static void test_lost_node_completes_every_operation(void)
@@ -2383,6 +2484,7 @@ int main(void)
     test_context_create_is_answered_by_the_first_success();
     test_late_setup_response_is_not_the_answer_to_the_update();
     test_late_setup_response_is_not_the_answer_to_the_release();
+    test_answer_of_a_node_is_for_its_oldest_request();
     test_lost_node_completes_every_operation();
     test_final_frees_contexts();
 
