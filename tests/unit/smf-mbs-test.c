@@ -21348,10 +21348,12 @@ static bool modify_transfer_has_qos_flows(ogs_pkbuf_t *pkbuf)
     return found;
 }
 
-/* TS 38.413 V19.4.0 clause 8.2.3.4: "for a GBR QoS flow but the GBR QoS Flow Information IE is not present, the NG-RAN node
- * shall report the addition or modification of the corresponding QoS flow as failed". The modifications that the SMF starts for
- * a multicast MBS session name no QoS flow, whatever the last modification of QoS flows left in the PDU session, which a QoS
- * flow leaves when it is removed. */
+/*
+ * TS 38.413 V19.4.0 clause 8.2.3.4: “for a GBR QoS flow but the GBR QoS Flow Information IE is not present, the NG-RAN node shall report the addition or modification of the corresponding QoS flow as failed”
+ *
+ * The modifications that the SMF starts for a multicast MBS session name no QoS flow, whatever the last modification of QoS flows left in
+ * the PDU session, which a QoS flow leaves when it is removed.
+ */
 static void test_mbs_modifications_name_no_qos_flow(void)
 {
     smf_ue_t *ue = smf_ue_add_by_supi((char *)"imsi-001011234567815");
@@ -24282,11 +24284,16 @@ static void subscription_changes_to(smf_ue_t *smf_ue, const char *data)
     ogs_free(text);
 }
 
-/* TS 23.247 V19.3.0 clause 7.2.2.3: "When the SMF decides to remove a UE from an MBS session:" "based on a request from the
- * UDM (subscription change)"; TS 24.501 V19.8.0 clause 6.3.2.2: "The SMF shall include the Rejection cause for each of the
- * Received MBS information, if any, and set its value with the reason of removing the UE from multicast MBS session". The UE
- * leaves the MBS session that its subscription no longer has, and only that one; without user plane it is told when it has
- * one. */
+/*
+ * TS 23.247 V19.3.0 clause 7.2.2.3: “When the SMF decides to remove a UE from an MBS session:”
+ *
+ * TS 23.247 V19.3.0 clause 7.2.2.3: “based on a request from the UDM (subscription change); or”
+ *
+ * TS 24.501 V19.9.0 clause 6.3.2.2: “The SMF shall include the Rejection cause for each of the Received MBS information, if any, and set its value with the reason of removing the UE from the corresponding multicast MBS session.”
+ *
+ * The UE leaves the MBS session that its subscription no longer has, and only that one; without user plane it is told when it has
+ * one.
+ */
 static void test_subscription_change_removes_the_ue(void)
 {
     join_fixture_t f;
