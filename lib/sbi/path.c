@@ -367,8 +367,10 @@ static void reset_peer_destination(
  * TS 29.500 V19.7.1 clause 6.4.2.1: “If possible, traffic diversion shall
  * always be preferred to throttling”. It is possible for the request that
  * chooses the NF instance: the ones that follow are for what it has there.
- * [Implementation-defined] Jaime (UPV): the NF instances that match are asked
- * in the order of the list, each one once, until one takes the request.
+ * The NF instance that takes it is chosen as the first one is, by priority
+ * and weight (TS 29.510 V19.8.0 Table 6.1.6.2.2-1), among those that were not
+ * asked. [Implementation-defined] Jaime (UPV): each one is asked once, until
+ * one takes the request.
  */
 static bool divert(ogs_sbi_xact_t *xact, const ogs_sbi_response_t *response)
 {
@@ -377,18 +379,39 @@ static bool divert(ogs_sbi_xact_t *xact, const ogs_sbi_response_t *response)
     ogs_sbi_request_t *request = xact->request;
     OpenAPI_nf_type_e nf_type =
         ogs_sbi_service_name_to_nf_type(xact->service_name);
+    char **asked = NULL;
+    int num_of_asked = 0;
 
     if (!xact->selected_nf_instance_id || !request->h.service.name ||
         !is_refused_by_instance(response))
         return false;
 
-    nf_instance = ogs_sbi_nf_instance_find(xact->selected_nf_instance_id);
-    while (nf_instance && !client) {
-        nf_instance = ogs_sbi_nf_instance_find_next(nf_instance,
-                nf_type, xact->requester_nf_type, xact->discovery_option);
-        if (nf_instance)
-            client = ogs_sbi_client_find_by_service_name(nf_instance,
-                    request->h.service.name, request->h.api.version);
+    /* The ones asked before, and the one that refused it now */
+    num_of_asked = xact->num_of_asked_nf_instance_id + 1;
+    asked = ogs_realloc(xact->asked_nf_instance_id, num_of_asked * sizeof(*asked));
+    ogs_assert(asked);
+    xact->asked_nf_instance_id = asked;
+    asked[num_of_asked - 1] = ogs_strdup(xact->selected_nf_instance_id);
+    ogs_assert(asked[num_of_asked - 1]);
+    xact->num_of_asked_nf_instance_id = num_of_asked;
+
+    /* One without a client for the service is left out, as it cannot take the request */
+    while (!client) {
+        nf_instance = ogs_sbi_nf_instance_select_another(nf_type,
+                xact->requester_nf_type, xact->discovery_option,
+                ogs_random32(), (const char *const *)asked, num_of_asked);
+        if (!nf_instance)
+            break;
+        client = ogs_sbi_client_find_by_service_name(nf_instance,
+                request->h.service.name, request->h.api.version);
+        if (!client) {
+            asked = ogs_realloc(asked, (num_of_asked + 1) * sizeof(*asked));
+            ogs_assert(asked);
+            xact->asked_nf_instance_id = asked;
+            asked[num_of_asked] = ogs_strdup(nf_instance->id);
+            ogs_assert(asked[num_of_asked]);
+            xact->num_of_asked_nf_instance_id = ++num_of_asked;
+        }
     }
     if (!client)
         return false;

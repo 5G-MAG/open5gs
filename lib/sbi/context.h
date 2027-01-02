@@ -427,6 +427,9 @@ typedef struct ogs_sbi_xact_s {
     /* The NF instance that was chosen for this request, which another one can
      * take; NULL if it was chosen before */
     char *selected_nf_instance_id;
+    /* The NF instances that the request was sent to before that one, for another to take it when they were too busy for it */
+    char **asked_nf_instance_id;
+    int num_of_asked_nf_instance_id;
 
     ogs_sbi_object_t *sbi_object;
     ogs_pool_id_t sbi_object_id;
@@ -802,12 +805,6 @@ const char *ogs_sbi_nf_instance_default_notification_uri(
 void ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_t *nf_instance);
 void ogs_sbi_nf_instance_remove_all(void);
 ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find(char *id);
-/* The next one that matches after nf_instance and is not overloaded */
-ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_next(
-        const ogs_sbi_nf_instance_t *nf_instance,
-        OpenAPI_nf_type_e target_nf_type,
-        OpenAPI_nf_type_e requester_nf_type,
-        ogs_sbi_discovery_option_t *discovery_option);
 ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_by_discovery_param(
         OpenAPI_nf_type_e nf_type,
         OpenAPI_nf_type_e requester_nf_type,
@@ -822,6 +819,15 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
         OpenAPI_nf_type_e requester_nf_type,
         ogs_sbi_discovery_option_t *discovery_option,
         uint32_t random);
+/*
+ * The NF instance for a request that the ones it was sent to were too busy for: chosen as above among those that match, are not in the
+ * IDs \p asked and are not at a server that is overloaded; NULL for none.
+ */
+ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select_another(
+        OpenAPI_nf_type_e target_nf_type,
+        OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option,
+        uint32_t random, const char *const *asked, int num_of_asked);
 ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_by_service(
         OpenAPI_service_name_e service_name,
         OpenAPI_nf_type_e requester_nf_type);

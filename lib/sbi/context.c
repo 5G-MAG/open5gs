@@ -1875,45 +1875,40 @@ static bool is_candidate(ogs_sbi_nf_instance_t *nf_instance,
     return !(skip_overloaded && is_overloaded(nf_instance, discovery_option));
 }
 
-/*
- * The next one after nf_instance in the list that can be selected, and is not at a server that is overloaded, for the request that another
- * NF instance took when the first one was too busy.
- */
-ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_next(
-        const ogs_sbi_nf_instance_t *nf_instance,
-        OpenAPI_nf_type_e target_nf_type,
-        OpenAPI_nf_type_e requester_nf_type,
-        ogs_sbi_discovery_option_t *discovery_option)
+/* The NF instance is one of those that are not to be selected */
+static bool is_excluded(const ogs_sbi_nf_instance_t *nf_instance,
+        const char *const *excluded, int num_of_excluded)
 {
-    ogs_sbi_nf_instance_t *next =
-        ogs_list_next((ogs_sbi_nf_instance_t *)nf_instance);
+    int i;
 
-    for (; next; next = ogs_list_next(next))
-        if (is_candidate(next, target_nf_type, requester_nf_type,
-                    discovery_option, true))
-            break;
-    return next;
+    for (i = 0; i < num_of_excluded; i++)
+        if (nf_instance->id && excluded[i] && !strcmp(nf_instance->id, excluded[i]))
+            return true;
+    return false;
 }
 
 /*
  * TS 29.500 V19.7.1 clause 5.2.8: “A client should always prefer to retry requests to an alternative server if the initial server is overloaded.”
  * So the NF instances at a server that is overloaded are not selected, unless there is no other one.
  */
-ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
+/* [excluded]: the IDs of NF instances that are not selected; [strict]: the NF instances at a server that is overloaded are never selected */
+static ogs_sbi_nf_instance_t *nf_instance_select(
         OpenAPI_nf_type_e target_nf_type,
         OpenAPI_nf_type_e requester_nf_type,
         ogs_sbi_discovery_option_t *discovery_option,
-        uint32_t random)
+        uint32_t random, const char *const *excluded, int num_of_excluded, bool strict)
 {
     ogs_sbi_nf_instance_t *nf_instance = NULL, *first_zero = NULL;
     int priority, weight, best = 0;
     uint64_t total = 0, running = 0, point;
-    bool any = false, skip_overloaded = false;
+    bool any = false, skip_overloaded = strict;
 
     ogs_assert(target_nf_type);
     ogs_assert(requester_nf_type);
 
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
+        if (is_excluded(nf_instance, excluded, num_of_excluded))
+            continue;
         if (is_candidate(nf_instance, target_nf_type, requester_nf_type,
                     discovery_option, true)) {
             skip_overloaded = true;
@@ -1923,7 +1918,8 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
 
     /* the lowest priority value (the highest priority) */
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
-        if (is_candidate(nf_instance, target_nf_type, requester_nf_type,
+        if (is_excluded(nf_instance, excluded, num_of_excluded) ||
+                is_candidate(nf_instance, target_nf_type, requester_nf_type,
                     discovery_option, skip_overloaded) == false)
             continue;
 
@@ -1937,7 +1933,8 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
 
     /* the sum of the weights with it, and the first one that has none */
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
-        if (is_candidate(nf_instance, target_nf_type, requester_nf_type,
+        if (is_excluded(nf_instance, excluded, num_of_excluded) ||
+                is_candidate(nf_instance, target_nf_type, requester_nf_type,
                     discovery_option, skip_overloaded) == false)
             continue;
 
@@ -1957,7 +1954,8 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
         return first_zero;
 
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
-        if (is_candidate(nf_instance, target_nf_type, requester_nf_type,
+        if (is_excluded(nf_instance, excluded, num_of_excluded) ||
+                is_candidate(nf_instance, target_nf_type, requester_nf_type,
                     discovery_option, skip_overloaded) == false)
             continue;
 
@@ -1970,6 +1968,31 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
     }
 
     return first_zero;
+}
+
+ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
+        OpenAPI_nf_type_e target_nf_type,
+        OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option,
+        uint32_t random)
+{
+    return nf_instance_select(target_nf_type, requester_nf_type,
+            discovery_option, random, NULL, 0, false);
+}
+
+/*
+ * The NF instance for the request that the ones that have it taken were too busy for: chosen as the first one is, by priority and then by
+ * weight, among those that were not asked and are not at a server that is overloaded.
+ * TS 29.510 V19.8.0 Table 6.1.6.2.2-1: “The priority and capacity attributes shall be used for NF selection in the same way that priority and weight are used for server selection as defined in IETF RFC 2782 [23].”
+ */
+ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select_another(
+        OpenAPI_nf_type_e target_nf_type,
+        OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option,
+        uint32_t random, const char *const *asked, int num_of_asked)
+{
+    return nf_instance_select(target_nf_type, requester_nf_type,
+            discovery_option, random, asked, num_of_asked, true);
 }
 
 ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_by_discovery_param(
@@ -4914,6 +4937,13 @@ void ogs_sbi_xact_remove(ogs_sbi_xact_t *xact)
         ogs_free(xact->target_apiroot);
     if (xact->selected_nf_instance_id)
         ogs_free(xact->selected_nf_instance_id);
+    if (xact->asked_nf_instance_id) {
+        int i;
+
+        for (i = 0; i < xact->num_of_asked_nf_instance_id; i++)
+            ogs_free(xact->asked_nf_instance_id[i]);
+        ogs_free(xact->asked_nf_instance_id);
+    }
 
     /*
      * Detach from the originating stream's xact_list, if attached.

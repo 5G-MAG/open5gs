@@ -38,8 +38,10 @@ static int checks = 0;
 
 #define A 18101
 #define B 18102
+#define C 18103
 #define ROOT_A "http://127.0.0.1:18101"
 #define ROOT_B "http://127.0.0.1:18102"
+#define ROOT_C "http://127.0.0.1:18103"
 
 /* What each server answers, and the last request that it got */
 static struct {
@@ -55,13 +57,14 @@ static struct {
     char method[16];
     char content[32];
     char destination[OGS_SBI_PEER_INFO_LEN];      /* The NF instance of the 3gpp-Sbi-NF-Peer-Info header */
-} server[2] = { { .port = A }, { .port = B } };
+} server[3] = { { .port = A }, { .port = B }, { .port = C } };
 
 static int server_cb(ogs_sbi_request_t *request, void *data)
 {
     ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
     ogs_sbi_response_t *response = NULL;
-    int i = OGS_PORT(ogs_sbi_server_from_stream(stream)->node.addr) == B;
+    int port = OGS_PORT(ogs_sbi_server_from_stream(stream)->node.addr);
+    int i = port == A ? 0 : port == B ? 1 : 2;
 
     server[i].num_of_request++;
     snprintf(server[i].uri, sizeof(server[i].uri), "%s", request->h.uri);
@@ -127,7 +130,7 @@ static int ask(void)
     int status = 0;
 
     ogs_assert(xact);
-    server[0].num_of_request = server[1].num_of_request = 0;
+    server[0].num_of_request = server[1].num_of_request = server[2].num_of_request = 0;
     if (is_discovered)
         CHECK(ogs_sbi_discover_and_send(xact) == OGS_OK);
     else
@@ -274,6 +277,51 @@ static void test_diversion(void)
     is_discovered = false;
 }
 
+/*
+ * The NF instance that takes the request of an instance that is too busy is chosen as the first one is: by priority, and by weight among
+ * those with the same priority, and not by the place in the list.
+ *
+ * TS 29.510 V19.8.0 Table 6.1.6.2.2-1: “The priority and capacity attributes shall be used for NF selection in the same way that priority and weight are used for server selection as defined in IETF RFC 2782 [23].”
+ *
+ * TS 29.510 V19.8.0 Table 6.1.6.2.2-1: “Priority (relative to other NFs of the same type) within the range 0 to 65535, to be used for NF selection; lower values indicate a higher priority.”
+ */
+static void test_diversion_by_priority(void)
+{
+    static const char *const id_a = "1cb58eca-4e84-41ed-aa10-9f892634b770";
+    static const char *const id_b = "2cb58eca-4e84-41ed-aa10-9f892634b770";
+    static const char *const id_c = "3cb58eca-4e84-41ed-aa10-9f892634b770";
+
+    /* The list is A, B, C, each at a server of its own; the priorities are A first, then C, then B */
+    add_mb_smf(id_c, ROOT_C);
+    ogs_sbi_nf_instance_find((char *)id_a)->priority = 0;
+    ogs_sbi_nf_instance_find((char *)id_b)->priority = 5;
+    ogs_sbi_nf_instance_find((char *)id_c)->priority = 1;
+    is_discovered = true;
+    client->overloaded_until = 0;
+
+    /* A is too busy: C is the next one, not B that follows A in the list */
+    forget_nf_instance();
+    answers(0, 503, NULL, NULL);
+    answers(1, 200, NULL, NULL);
+    answers(2, 200, NULL, NULL);
+    CHECK(ask() == 200 && server[0].num_of_request == 1 && server[1].num_of_request == 0 && server[2].num_of_request == 1);
+    CHECK(!strcmp(server[2].destination, id_c));
+
+    /* C is too busy as well: B is the next one, and each one is asked once */
+    forget_nf_instance();
+    answers(2, 503, NULL, NULL);
+    CHECK(ask() == 200 && server[0].num_of_request == 1 && server[1].num_of_request == 1 && server[2].num_of_request == 1);
+    CHECK(!strcmp(server[1].destination, id_b));
+
+    /* B is too busy as well: none is left */
+    forget_nf_instance();
+    answers(1, 503, NULL, NULL);
+    CHECK(ask() == 503 && server[0].num_of_request == 1 && server[1].num_of_request == 1 && server[2].num_of_request == 1);
+
+    forget_nf_instance();
+    is_discovered = false;
+}
+
 int main(void)
 {
     static char file[] = "/tmp/open5gs-test-XXXXXX";
@@ -282,7 +330,8 @@ int main(void)
 
     ogs_assert(fp);
     fprintf(fp, "logger:\n  level: fatal\nnef:\n  sbi:\n    server:\n      - address: 127.0.0.1\n        port: %d\n"
-            "      - address: 127.0.0.1\n        port: %d\n    client:\n      nrf:\n        - uri: http://127.0.0.1:%d\n", A, B, B);
+            "      - address: 127.0.0.1\n        port: %d\n      - address: 127.0.0.1\n        port: %d\n"
+            "    client:\n      nrf:\n        - uri: http://127.0.0.1:%d\n", A, B, C, B);
     fclose(fp);
     ogs_assert(ogs_app_initialize(NULL, NULL, argv) == OGS_OK);
     unlink(file);
@@ -295,6 +344,7 @@ int main(void)
 
     test_overload();
     test_diversion();
+    test_diversion_by_priority();
 
     ogs_sbi_server_stop_all();
     ogs_sbi_context_final();
