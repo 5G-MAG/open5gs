@@ -318,9 +318,10 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
                 if (!upf_n4mb_check_session_establishment_request(
                             xact, &message->pfcp_session_establishment_request))
                     break;
-                /* TS 29.244 V19.6.0 clause 5.6.2: “The SEID uniquely identifies a PFCP session at an IP address of a PFCP entity.” The
-                 * CP F-SEID is there, with a value that is that of a PDU session: Table 8.2.1-1, Mandatory IE incorrect, “it carries an
-                 * invalid or unexpected value” */
+                /* TS 29.244 V19.6.0 clause 5.6.2: “The SEID uniquely identifies a PFCP session at an IP address of a PFCP entity.” */
+
+                /* The CP F-SEID is there, with the value of the CP F-SEID of a PDU session: the cause is Mandatory IE incorrect, not missing. */
+
                 if (upf_cp_f_seid_is_of_other_kind(message, true)) {
                     ogs_error("The CP F-SEID is that of a PDU session");
                     ogs_pfcp_send_error_message(xact, 0,
@@ -344,7 +345,8 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
                         OGS_PFCP_CAUSE_MANDATORY_IE_MISSING, OGS_PFCP_NODE_ID_TYPE);
                 break;
             }
-            /* the same for the CP F-SEID of an MBS session */
+            /* The same for the CP F-SEID of an MBS session. */
+
             if (upf_cp_f_seid_is_of_other_kind(message, false)) {
                 ogs_error("The CP F-SEID is that of an MBS session");
                 ogs_pfcp_send_error_message(xact, 0,

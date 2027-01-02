@@ -866,9 +866,8 @@ int ngap_handle_pdu_session_resource_modify_unsuccessful_transfer(
     rv = ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyUnsuccessfulTransfer, &message, sizeof(message), pkbuf);
     if (rv != OGS_OK || !message.cause) {
         ogs_error("[%s:%d] Cannot decode NGAP message", smf_ue->supi, sess->psi);
-        /* TS 29.502 V19.8.0 Table 6.1.3.3.4.2.2-2: the SmContextUpdateError has a "cause" that is one of the application errors
-         * N1_SM_ERROR and N2_SM_ERROR, and Table 6.1.7.3-1: N2_SM_ERROR, 403, "an error ... was detected when processing the N2 SM
-         * information received in the request" */
+        /* TS 29.502 V19.8.0 Table 6.1.7.3-1: “N2_SM_ERROR | 403 Forbidden | This indicates that an error, other than those listed in this table, was detected when processing the N2 SM information received in the request, e.g. N2 SM protocol error.” */
+
         smf_sbi_send_sm_context_update_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, OGS_SBI_APP_ERRNO_N2_SM_ERRNO,
                 "Cannot decode the unsuccessful modification", smf_ue->supi, NULL, NULL,
                 OpenAPI_n2_sm_info_type_NULL, OpenAPI_up_cnx_state_NULL);

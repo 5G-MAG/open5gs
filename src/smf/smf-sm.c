@@ -995,8 +995,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         break;
                     DEFAULT
                         ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
-                        /* TS 29.500 V19.7.1 clause 5.2.7.2: the Allow header field has the methods of the target resource, the
-                         * individual subscription for an MBS context (TS 29.532 V19.3.0 Table 6.2.3.1-1): PATCH and DELETE */
+                        /* TS 29.500 V19.7.1 clause 5.2.7.2: “shall include in the response an Allow header field containing the supported method(s) for that resource.” */
+
                         ogs_assert(true ==
                             ogs_sbi_server_send_method_not_allowed(
                                 stream, &sbi_message, "PATCH, DELETE"));
