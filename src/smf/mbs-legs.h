@@ -86,6 +86,10 @@ int smf_mbs_sess_mb_upfs_on_node(const smf_mbs_sess_t *mbs_sess, const ogs_pfcp_
 int smf_mbs_sess_mb_upf_switch(smf_mbs_sess_t *mbs_sess, int mb_upf);
 /* Whether the PFCP session of any of the MB-UPFs of the session is being restored */
 bool smf_mbs_sess_restoring_any(const smf_mbs_sess_t *mbs_sess);
+/* Whether an MB-UPF of the session has not given the UP F-SEID of its N4mb session yet: the Create has not sent the N4mb Session
+ * Establishment Request, or waits for its answer, or the session is being restored there. Such a session cannot be deleted at that
+ * MB-UPF (a PFCP Session Deletion Request has the F-SEID of the session in its header). */
+bool smf_mbs_sess_awaiting_up_f_seid(const smf_mbs_sess_t *mbs_sess);
 
 /* Calls \p fn for the session as it is with its own MB-UPF, and for each leg swapped in; whatever is swapped in when it is called is put
  * back. A leg that the MB-UPF holds no session of (it has not answered the establishment) is not given to \p fn when \p established_only. */

@@ -1805,6 +1805,11 @@ static void n4mb_deletion_fn(smf_mbs_sess_t *mbs_sess, void *data)
 {
     n4mb_fan_t *fan = data;
 
+    /* the session of an MB-UPF that has not answered its establishment has no UP F-SEID: nothing to delete there, and a request with SEID 0
+     * would be refused
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.6. */
+    if (!mbs_sess->upf_n4mb_seid)
+        return;
     if (n4mb_send_session_deletion_request(mbs_sess) == OGS_OK)
         fan->sent++;
     else

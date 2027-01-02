@@ -327,6 +327,21 @@ bool smf_mbs_sess_restoring_any(const smf_mbs_sess_t *mbs_sess)
     return false;
 }
 
+bool smf_mbs_sess_awaiting_up_f_seid(const smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_leg_t *leg = NULL;
+
+    ogs_assert(mbs_sess);
+
+    /* with a leg in hand the fields of the session are the leg's, and the session's own state is in the leg: every MB-UPF is counted once */
+    if (mbs_sess->pfcp_node && !mbs_sess->upf_n4mb_seid)
+        return true;
+    ogs_list_for_each(&mbs_sess->leg_list, leg)
+        if (leg->pfcp_node && !leg->upf_n4mb_seid)
+            return true;
+    return false;
+}
+
 /* One of the TAIs of the leg is served by the profile of an AMF or an SMF, whose TAIs are named: a profile that names none can be selected
  * for any TAI (TS 29.510), which says nothing of the area that the NF serves, so it is not one that a leg is chosen by. */
 static bool consumer_serves_leg(ogs_sbi_nf_instance_t *nf_instance, const smf_mbs_leg_t *leg)

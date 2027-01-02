@@ -776,6 +776,115 @@ static void test_7ba40fb27217_the_session_is_deleted_at_every_mb_upf(void)
 }
 
 /*
+ * The TMGI of an MBS session expires while its Create is under way: the MB-UPFs have not answered the N4mb Session Establishment Requests,
+ * so the session has no UP F-SEID at them yet. The release waits for the answers and then deletes the session at each MB-UPF with the SEID
+ * that it gave; a deletion with SEID 0 is never sent.
+ *
+ * TS 29.244 V19.6.0 clause 7.5.6: “The PFCP Header for Session Related Messages shall contain the F-SEID identifying the PFCP session (see clause 6.3.4.2).”
+ */
+static void test_a_tmgi_expiry_during_the_create_waits_for_the_up_f_seids(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    ogs_pool_id_t id;
+    uint64_t own_seid, leg_seid;
+    int i, found_own = 0, found_leg = 0, deletions_with_seid_0 = 0;
+
+    nodes_add();
+    s = new_session();
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    leg = first_leg(s);
+    CHECK(leg != NULL);
+    if (!leg) { smf_mbs_sess_release(s); nodes_remove(); return; }
+    id = s->id;
+    own_seid = s->smf_n4mb_seid;
+    leg_seid = leg->smf_n4mb_seid;
+
+    num_sent = 0;
+    answer_clear();
+    CHECK(smf_5gc_pfcp_n4mb_send_session_establishment_request(s, 0, (ogs_sbi_stream_t *)&fake_stream) == OGS_OK);
+    CHECK(num_sent == 2);
+
+    /* the TMGI expires before any MB-UPF has answered: nothing is sent, the session is not released */
+    ogs_free(s->tmgi->expiration_time);
+    s->tmgi->expiration_time = ogs_strdup("2020-01-01T00:00:00Z");
+    num_sent = 0;
+    smf_tmgi_expiry_expired();
+    for (i = 0; i < num_sent; i++)
+        if (sent[i].type == OGS_PFCP_SESSION_DELETION_REQUEST_TYPE && sent[i].seid == 0)
+            deletions_with_seid_0++;
+    CHECK(deletions_with_seid_0 == 0);
+    CHECK(num_sent == 0 && smf_mbs_sess_find_by_id(id) == s && !s->release_triggered);
+    CHECK(smf_tmgi_expiry_scheduled());
+
+    /* one MB-UPF has answered, the other has not: still waiting */
+    establishment_answer(s, own_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x111, "10.20.30.1");
+    num_sent = 0;
+    smf_tmgi_expiry_expired();
+    CHECK(num_sent == 0 && smf_mbs_sess_find_by_id(id) == s && !s->release_triggered);
+
+    /* both have answered: the consumer has its answer, and the next expiry releases the session at both with their SEIDs */
+    establishment_answer(s, leg_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x222, "10.20.30.2");
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_CREATED);
+    num_sent = 0;
+    smf_tmgi_expiry_expired();
+    CHECK(s->release_triggered && num_sent == 2 && s->del_pending == 2);
+    for (i = 0; i < num_sent; i++) {
+        CHECK(sent[i].type == OGS_PFCP_SESSION_DELETION_REQUEST_TYPE);
+        if (sent[i].seid == 0x111 && sent[i].local_seid == own_seid) found_own++;
+        if (sent[i].seid == 0x222 && sent[i].local_seid == leg_seid) found_leg++;
+    }
+    CHECK(found_own == 1 && found_leg == 1);
+
+    deletion_answer(s, leg_seid);
+    deletion_answer(s, own_seid);
+    CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+    nodes_remove();
+}
+
+/*
+ * No N4mb Session Deletion Request goes to an MB-UPF that has not given a UP F-SEID: the session of an MB-UPF that has not answered its
+ * establishment is left out, and the one that has answered is deleted with its SEID.
+ *
+ * TS 29.244 V19.6.0 clause 6.3.4.2: “send a PFCP Session Deletion Request with the F-SEID identifying the PFCP session.”
+ */
+static void test_no_deletion_goes_to_an_mb_upf_without_up_f_seid(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    uint64_t leg_seid;
+    int i;
+
+    nodes_add();
+    s = new_session();
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    leg = first_leg(s);
+    CHECK(leg != NULL);
+    if (!leg) { smf_mbs_sess_release(s); nodes_remove(); return; }
+    leg_seid = leg->smf_n4mb_seid;
+
+    /* the session's own MB-UPF has not answered, the leg's has */
+    s->upf_n4mb_seid = 0;
+    leg->upf_n4mb_seid = 0x222;
+    num_sent = 0;
+    CHECK(smf_5gc_pfcp_n4mb_send_session_deletion_request(s) == OGS_OK);
+    CHECK(num_sent == 1 && s->del_pending == 1);
+    for (i = 0; i < num_sent; i++)
+        CHECK(sent[i].type == OGS_PFCP_SESSION_DELETION_REQUEST_TYPE && sent[i].seid == 0x222 && sent[i].local_seid == leg_seid);
+
+    /* neither has: nothing is sent, and the caller is told */
+    leg->upf_n4mb_seid = 0;
+    num_sent = 0;
+    CHECK(smf_5gc_pfcp_n4mb_send_session_deletion_request(s) == OGS_ERROR);
+    CHECK(num_sent == 0 && s->del_pending == 0);
+
+    smf_mbs_sess_release(s);
+    nodes_remove();
+}
+
+/*
  * The MBS Session Information Request Transfer that an AMF is given is of the MB-UPF that serves the TAI the AMF was discovered for: the low
  * layer SSM of that MB-UPF.
  * TS 29.571 V19.8.0 Table 5.9.4.6-1: "an AMF in an AMF set shall receive only one MBS Session Information Request Transfer for an MBS session in the MBS Session Context Create/Update Request message".
@@ -1665,6 +1774,8 @@ int main(void)
     test_7ba40fb27217_a_leg_that_fails_the_create();
     test_7ba40fb27217_a_change_of_the_session_goes_to_every_mb_upf();
     test_7ba40fb27217_the_session_is_deleted_at_every_mb_upf();
+    test_a_tmgi_expiry_during_the_create_waits_for_the_up_f_seids();
+    test_no_deletion_goes_to_an_mb_upf_without_up_f_seid();
     test_7ba40fb27217_an_amf_is_given_the_transfer_of_the_mb_upf_of_its_tracking_area();
     test_7ba40fb27217_the_dl_tunnel_of_an_ng_ran_goes_to_the_mb_upf_of_its_amf();
     test_7ba40fb27217_the_pfcp_session_of_a_leg_is_restored_after_the_restart_of_its_mb_upf();

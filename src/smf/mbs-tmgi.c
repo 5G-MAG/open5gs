@@ -20,6 +20,7 @@
 #include "context.h"
 #include "mbs-tmgi.h"
 #include "mbs-subsc.h"
+#include "mbs-legs.h"
 #include "nmbsmf-handler.h"
 
 /* A release that waits for the answer of the PCF is tried again after this */
@@ -116,10 +117,12 @@ void smf_tmgi_expiry_expired(void)
 }
 
 /* TS 23.247 V19.3.0 clause 9.1.3.1: "(between MBSF/NEF/AF and MB-SMF) MBS session release due to TMGI expiry;".
- * Returns false when the release has to wait for the answer of the PCF. */
+ * Returns false when the release has to wait: for the answer of the PCF, or for an MB-UPF to give the UP F-SEID of its N4mb session
+ * (the Create or a restoration is under way), which the PFCP Session Deletion Request has in its header.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.6. */
 static bool release_for_expiry(smf_mbs_sess_t *mbs_sess)
 {
-    if (mbs_sess->pcf_pending)
+    if (mbs_sess->pcf_pending || smf_mbs_sess_awaiting_up_f_seid(mbs_sess))
         return false;
 
     ogs_info("MBS session mbsSessionRef[%s]: its TMGI [%s] expired, the session is released",
