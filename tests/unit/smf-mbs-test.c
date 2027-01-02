@@ -3214,7 +3214,7 @@ static void test_create_without_an_mbupf_is_refused(void)
     ogs_pfcp_self()->pfcp_node = NULL;
     check_create_is_refused("{\"mbsSession\":{\"tmgiAllocReq\":true,\"serviceType\":\"BROADCAST\",\"snssai\":{\"sst\":1},"
             "\"mbsServiceArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}]}}}",
-            OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "INSUFFICIENT_RESOURCES");
+            OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "NF_SERVICE_FAILOVER");
     ogs_pfcp_self()->pfcp_peer_list = peers;
     ogs_pfcp_self()->pfcp_node = node;
 }
@@ -20292,6 +20292,8 @@ static void test_multicast_session_created_without_activity_status_is_active(voi
     OpenAPI_ext_mbs_session_t *representation;
     NGAP_MBS_DistributionSetupResponseTransfer_t transfer;
     ogs_pkbuf_t *pkbuf;
+    ogs_pfcp_node_t *peer = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
+    ogs_fsm_handler_t peer_state = peer ? peer->sm.state : NULL;
 
     cJSON_Delete(json);
     CHECK(req != NULL);
@@ -20308,8 +20310,13 @@ static void test_multicast_session_created_without_activity_status_is_active(voi
     tmgi_answer_status = 0;
     memset(&message, 0, sizeof(message));
     message.CreateReqData = req;
-
+    /* the MB-UPF is associated, else the service of the MB-SMF is out */
+    CHECK(peer != NULL);
+    if (peer)
+        peer->sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
     smf_nmbsmf_handle_mbs_session_create((ogs_sbi_stream_t *)&tmgi_stream, &message);
+    if (peer)
+        peer->sm.state = peer_state;
     OpenAPI_create_req_data_free(req);
     /* the Create waits for the MB-UPF */
     CHECK(tmgi_answer_status == 0);
