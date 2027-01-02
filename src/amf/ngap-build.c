@@ -4022,9 +4022,13 @@ ogs_pkbuf_t *ngap_build_downlink_ran_status_transfer(
  * Fills the MBS Service Area IE \p mBS_ServiceArea of a Broadcast Session Setup or Modification Request from \p items, the
  * amf_mbs_area_item_t of a session with an mbsServiceAreaInfoList (NULL or empty for any other), and \p service_area. A session
  * with an mbsServiceAreaInfoList takes the "locationdependent" arm with one item for each Area Session ID and its MBS service
- * area, in the order received (TS 38.413 V18.11.0 cl. 9.3.1.208: "maxnoofMBSServiceAreaInformation ... Value is 256" items;
- * TS 23.247 V18.8.0 cl. 7.3.4: "which additionally includes the Area Session IDs and MBS service areas"); any other takes
- * "locationindependent" with the one MBS service area.
+ * area, in the order received; any other takes "locationindependent" with the one MBS service area. The number of items is bounded:
+ *
+ * TS 38.413 V19.4.0 clause 9.4.7: “maxnoofMBSServiceAreaInformation INTEGER ::= 256”
+ *
+ * The items carry the Area Session IDs and their areas:
+ *
+ * TS 23.247 V19.3.0 clause 7.3.4: “which additionally includes the Area Session IDs and MBS service areas”
  */
 static void mbs_service_area_arm_set(
         NGAP_MBS_ServiceArea_t *mBS_ServiceArea, const ogs_mbs_service_area_t *service_area, const ogs_list_t *items)

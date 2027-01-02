@@ -805,7 +805,7 @@ uint8_t smf_n4mb_handle_session_addition_response(
                 break;
         }
 
-        /* the ingress tunnel address of the MB-UPF, as the establishment of the Create takes it (TS 29.244 V18.10.0 tables 7.5.3.2 and
+        /* the ingress tunnel address of the MB-UPF, as the establishment of the Create takes it (TS 29.244 V19.6.0 tables 7.5.3.2 and
          * 7.5.3.5) */
         if (rsp->created_traffic_endpoint.presence && rsp->created_traffic_endpoint.local_ingress_tunnel.presence) {
             if (!_take_ingress_tunnel(mbs_sess, &rsp->created_traffic_endpoint.local_ingress_tunnel, NULL))
