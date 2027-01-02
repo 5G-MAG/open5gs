@@ -5856,7 +5856,6 @@ void ngap_handle_broadcast_session_release_required(
 
     ogs_tmgi_t tmgi;
     char *nid = NULL;
-    amf_mbs_context_t *mbs_context = NULL;
 
     ogs_assert(gnb);
     ogs_assert(gnb->sctp.sock);
@@ -5897,11 +5896,7 @@ void ngap_handle_broadcast_session_release_required(
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
     nid = ogs_ngap_ASN_to_mbs_session_nid(MBS_SessionID);
 
-    mbs_context = amf_mbs_context_find_for_gnb(&tmgi, nid, gnb);
-    if (mbs_context)
-        amf_namf_handle_mbs_broadcast_release_required(mbs_context, gnb);
-    else
-        amf_namf_release_unknown_mbs_broadcast_session(gnb, &tmgi, nid);
+    amf_namf_handle_mbs_broadcast_session_release_required(gnb, &tmgi, nid);
 
     ogs_free(tmgi.mbs_service_id);
     if (nid)

@@ -4889,6 +4889,7 @@ static void amf_mbs_context_required_release_done(amf_mbs_context_t *mbs_context
  */
 void amf_namf_handle_mbs_broadcast_release_required(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb)
 {
+    amf_mbs_context_t *other = NULL;
     amf_mbs_gnb_t *involved = NULL;
     ogs_pkbuf_t *n2msgreq = NULL;
 
@@ -4918,6 +4919,18 @@ void amf_namf_handle_mbs_broadcast_release_required(amf_mbs_context_t *mbs_conte
 
     involved->release_required = true;
 
+    // The node has been sent the release of the session already, for another context: it releases the session for all of them
+    ogs_list_for_each(&amf_self()->amf_mbs_context_list, other) {
+        const amf_mbs_gnb_t *asked = NULL;
+
+        if (other == mbs_context || other->standby ||
+                !amf_mbs_session_id_same(&other->tmgi, other->nid, &mbs_context->tmgi, mbs_context->nid))
+            continue;
+        asked = amf_mbs_context_find_involved_gnb(other, gnb);
+        if (asked && asked->release_required && !asked->released)
+            return;
+    }
+
     n2msgreq = ngap_build_broadcast_session_release_request(mbs_context);
     if (!n2msgreq || ngap_send_to_gnb(gnb, n2msgreq, NGAP_NON_UE_SIGNALLING) != OGS_OK) {
         // No release response will come: the NG-RAN has asked for the release and counts as released.
@@ -4926,6 +4939,39 @@ void amf_namf_handle_mbs_broadcast_release_required(amf_mbs_context_t *mbs_conte
         involved->released = true;
         amf_mbs_context_required_release_done(mbs_context, gnb, NULL);
     }
+}
+
+/*
+ * BROADCAST SESSION RELEASE REQUIRED of NG-RAN \p gnb for the MBS session \p tmgi and \p nid. The message names the MBS session
+ * and no Area Session ID, so the node asks for the release of the session for every context of it that it serves: each of them
+ * is released in it, and every MB-SMF is told. The node is sent one Release Request, whose answer is the answer for all.
+ * An MBS session that no context has is released in the node by the AMF alone (amf_namf_release_unknown_mbs_broadcast_session()).
+ * Basis: 3GPP TS 38.413 V19.4.0, clause 8.17.4.1 and 9.2.16.9.
+ */
+void amf_namf_handle_mbs_broadcast_session_release_required(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid)
+{
+    amf_mbs_context_t *mbs_context = NULL, *next = NULL;
+    bool involved = false;
+
+    ogs_assert(gnb);
+    ogs_assert(tmgi);
+
+    // A context may be removed while it is handled (the one that the last node to release leaves)
+    ogs_list_for_each_safe(&amf_self()->amf_mbs_context_list, next, mbs_context) {
+        if (mbs_context->standby || !amf_mbs_session_id_same(&mbs_context->tmgi, mbs_context->nid, tmgi, nid) ||
+                !amf_mbs_context_find_involved_gnb(mbs_context, gnb))
+            continue;
+        involved = true;
+        amf_namf_handle_mbs_broadcast_release_required(mbs_context, gnb);
+    }
+    if (involved)
+        return;
+
+    mbs_context = amf_mbs_context_find_for_gnb(tmgi, nid, gnb);
+    if (mbs_context)
+        amf_namf_handle_mbs_broadcast_release_required(mbs_context, gnb);
+    else
+        amf_namf_release_unknown_mbs_broadcast_session(gnb, tmgi, nid);
 }
 
 /*
@@ -5016,17 +5062,25 @@ bool amf_namf_handle_mbs_broadcast_required_release_response(amf_mbs_context_t *
 void amf_namf_handle_mbs_broadcast_release_response(
         amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, const OCTET_STRING_t *transfer)
 {
-    amf_mbs_context_t *mbs_context = NULL;
+    amf_mbs_context_t *mbs_context = NULL, *next = NULL;
     amf_mbs_gnb_t *involved = NULL;
+    bool required = false;
 
     ogs_assert(gnb);
     ogs_assert(tmgi);
 
+    // The answer to a release that this NG-RAN asked for: that of every context of the session
+    ogs_list_for_each_safe(&amf_self()->amf_mbs_context_list, next, mbs_context) {
+        if (!mbs_context->standby && amf_mbs_session_id_same(&mbs_context->tmgi, mbs_context->nid, tmgi, nid) &&
+                amf_namf_handle_mbs_broadcast_required_release_response(mbs_context, gnb, transfer))
+            required = true;
+    }
+    if (required)
+        return;
+
     mbs_context = amf_mbs_context_find_for_gnb(tmgi, nid, gnb);
     involved = mbs_context ? amf_mbs_context_find_involved_gnb(mbs_context, gnb) : NULL;
-    if (mbs_context && amf_namf_handle_mbs_broadcast_required_release_response(mbs_context, gnb, transfer))
-        ;   // the answer to a release that this NG-RAN asked for
-    else if (mbs_context && amf_namf_handle_mbs_broadcast_area_release_response(mbs_context, gnb))
+    if (mbs_context && amf_namf_handle_mbs_broadcast_area_release_response(mbs_context, gnb))
         ;   // the answer to a release for a gNB that left the service area
     else if (mbs_context && mbs_context->release_pending && involved && !amf_mbs_gnb_releases_areas(involved))
         amf_namf_send_mbs_broadcast_context_release_response(mbs_context, gnb);

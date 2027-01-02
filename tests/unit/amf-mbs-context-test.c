@@ -2579,6 +2579,74 @@ static void test_node_leaves_the_area_of_one_of_the_contexts(void)
     amf_gnb_remove(b);
 }
 
+static void receive_release_required(amf_gnb_t *gnb)
+{
+    ogs_ngap_message_t pdu;
+    NGAP_BroadcastSessionReleaseRequired_t *message = CALLOC(1, sizeof(*message));
+    NGAP_BroadcastSessionReleaseRequiredIEs_t *ie = CALLOC(1, sizeof(*ie));
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = CALLOC(1, sizeof(*pdu.choice.initiatingMessage));
+    pdu.choice.initiatingMessage->procedureCode = NGAP_ProcedureCode_id_BroadcastSessionReleaseRequired;
+    pdu.choice.initiatingMessage->criticality = NGAP_Criticality_reject;
+    pdu.choice.initiatingMessage->value.present = NGAP_InitiatingMessage__value_PR_BroadcastSessionReleaseRequired;
+    pdu.choice.initiatingMessage->value.choice.BroadcastSessionReleaseRequired = message;
+    message->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_BroadcastSessionReleaseRequired);
+    ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_BroadcastSessionReleaseRequiredIEs__value_PR_MBS_SessionID;
+    ie->value.choice.MBS_SessionID = CALLOC(1, sizeof(NGAP_MBS_SessionID_t));
+    ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &ie->value.choice.MBS_SessionID->tMGI);
+
+    ngap_handle_broadcast_session_release_required(gnb, &pdu);
+    ogs_ngap_free(&pdu);
+}
+
+/*
+ * The BROADCAST SESSION RELEASE REQUIRED message names the MBS session and no Area Session ID, so the node asks for the release of
+ * the session for every context that it serves: it is sent one Release Request, and its Release Response is the answer for all.
+ * Every MB-SMF is told, and the one whose context no other node serves has its context released.
+ *
+ * TS 38.413 V19.4.0 clause 8.17.4.1: “The purpose of the Broadcast Session Release Required procedure is to trigger the AMF to release the MBS session resources related to a previously established broadcast MBS session.”
+ */
+static void test_node_asks_for_the_release_of_every_context(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 2);
+    bool report = amf_self()->mbs_report_required_release;
+
+    serve_tac_too(a, 2);
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    bc_answer(b, BC_SETUP_RESPONSE);
+
+    amf_self()->mbs_report_required_release = true;
+    num_bc_sent = num_bc_notified = 0;
+    receive_release_required(a);
+    CHECK(num_bc_sent == 1 && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+    bc_answer(a, BC_RELEASE_RESPONSE);
+    amf_self()->mbs_report_required_release = report;
+    CHECK(num_bc_notified == 2);
+    /* only A had the first one */
+    CHECK(bc_notified[0].released_ind && !bc_notified[1].released_ind);
+    CHECK(!amf_mbs_context_find_by_ref(bc_reply[0].ref) && amf_mbs_context_find_by_ref(bc_reply[1].ref));
+
+    /* A holds nothing now */
+    num_bc_sent = 0;
+    bc_request(2, OGS_SBI_HTTP_METHOD_DELETE, bc_reply[1].ref, NULL, NULL);
+    CHECK(num_bc_sent == 1 && bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
 /*
  * A node that starts anew gets the session of the first context with a Setup Request and that of the others with a Modification
  * Request that adds their areas, all with the container that was received last: the node keeps the last one it is given.
@@ -2742,6 +2810,7 @@ int main(void)
     test_update_of_one_context_names_the_areas_of_the_others();
     test_release_of_a_context_leaves_the_area_of_the_other();
     test_node_leaves_the_area_of_one_of_the_contexts();
+    test_node_asks_for_the_release_of_every_context();
     test_restoration_of_a_node_with_two_contexts();
     test_lost_node_completes_every_operation();
     test_final_frees_contexts();
