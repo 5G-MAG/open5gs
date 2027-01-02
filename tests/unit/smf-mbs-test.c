@@ -3093,7 +3093,20 @@ static void test_update_reduced_area(void)
 /* An Update that gives a part of a location dependent MBS session an MBS service area that overlaps that of another part is refused,
  * as the creation of a part is, and the part keeps the area it had; its own area does not count, and nor does that of a session of
  * another MBS session identifier.
- * TS 23.247 V19.3.0 clause 6.2.3: “MB-SMF needs to further ensure there is no MBS service area overlapping with other MBS service areas that share the same MBS Session ID.” */
+ *
+ * TS 23.247 V19.3.0 clause 6.2.3: “MB-SMF needs to further ensure there is no MBS service area overlapping with other MBS service areas that share the same MBS Session ID.”
+ *
+ * The cause of the answer is one that the table of the Update lists, or a common one. The table of the Update has no
+ * OVERLAPPING_MBS_SERVICE_AREA (it is listed for the creation only), and the clause of the Update says that the cause is one of the errors of the table:
+ *
+ * TS 29.532 V19.3.0 clause 5.3.2.3.1: “For a 4xx/5xx response, the message body may contain a ProblemDetails structure with the "cause" attribute set to one of the application errors listed in Table 6.2.3.3.3.1-3.”
+ *
+ * TS 29.500 V19.7.1 Table 5.2.7.2-1: “OPTIONAL_IE_INCORRECT | 400 Bad Request | An optional IE (within the JSON body or within an HTTP header) for an HTTP method was received with a semantically incorrect value that prevents successful processing of the service request. (NOTE 1)”
+ *
+ * The attribute is the optional IE of the request that has the value that cannot be processed, and it is named in invalidParams (the note of the table):
+ *
+ * TS 29.500 V19.7.1 Table 5.2.7.2-1: “NOTE 1: "invalidParams" attribute shall be included in the "ProblemDetails" data structure indicating unsupported, missing or incorrect IE(s) or query parameter(s) or 3gpp-Sbi-Discovery-* header(s).”
+ */
 static void test_update_area_that_overlaps_another_part(void)
 {
     ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
@@ -3123,13 +3136,16 @@ static void test_update_area_that_overlaps_another_part(void)
         CHECK(update_with(b, &update, &detail, OpenAPI_patch_operation_add, "/mbsServiceArea", AREA("1")) ==
                 SMF_MBS_UPDATE_OVERLAPPING_MBS_SERVICE_AREA);
         CHECK(count_tais(b) == 1 && b->mbs_service_area_json == NULL);
-        /* the answer: 403 with the cause of the creation (implementation-defined: table 6.2.3.3.3.1-3 of TS 29.532 V19.3.0 has none for the Update) */
+        /* the answer: 400 with the common cause OPTIONAL_IE_INCORRECT and the attribute in invalidParams, as the cause
+         * OVERLAPPING_MBS_SERVICE_AREA is not one of the Update (see the comment of the test) */
         {
             OpenAPI_list_t *items = OpenAPI_list_create();
 
             OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_add, "/mbsServiceArea", NULL, AREA("2")));
-            CHECK(patch_answer_status(b, items) == OGS_SBI_HTTP_STATUS_FORBIDDEN);
-            CHECK(strstr(tmgi_answer_body, "OVERLAPPING_MBS_SERVICE_AREA") != NULL);
+            CHECK(patch_answer_status(b, items) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+            CHECK(strstr(tmgi_answer_body, "OPTIONAL_IE_INCORRECT") != NULL);
+            CHECK(strstr(tmgi_answer_body, "/mbsServiceArea") != NULL);
+            CHECK(strstr(tmgi_answer_body, "OVERLAPPING_MBS_SERVICE_AREA") == NULL);
         }
         /* an area of its own, one that another MBS session identifier has, and the area it has */
         CHECK(update_with(b, &update, &detail, OpenAPI_patch_operation_add, "/mbsServiceArea", AREA("7")) == SMF_MBS_UPDATE_OK);

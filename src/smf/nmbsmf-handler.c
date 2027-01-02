@@ -1868,11 +1868,16 @@ static bool patch_update_refused(ogs_sbi_stream_t *stream, ogs_sbi_message_t *me
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, message, "Forbidden",
                 update_detail, NMBSMF_MBSSESSION_MBS_POLICY_CONTEXT_DENIED);
         return true;
-    /* [Implementation-defined] Jaime (UPV): TS 29.532 V19.3.0 table 6.2.3.3.3.1-3 has no application error for it: it gets the one of the
-     * creation */
+    /* The refusal is required (TS 23.247 V19.3.0 clause 6.2.3). Table 6.2.3.3.3.1-3 of TS 29.532 V19.3.0 does not list
+     * OVERLAPPING_MBS_SERVICE_AREA for the Update (only for the creation), so the cause is the common one of the optional IE
+     * that has a value that prevents the processing, with the attribute in invalidParams.
+     * TS 29.532 V19.3.0 clause 5.3.2.3.1: “For a 4xx/5xx response, the message body may contain a ProblemDetails structure with the "cause" attribute set to one of the application errors listed in Table 6.2.3.3.3.1-3.”
+     *
+     * TS 29.500 V19.7.1 Table 5.2.7.2-1: “OPTIONAL_IE_INCORRECT | 400 Bad Request | An optional IE (within the JSON body or within an HTTP header) for an HTTP method was received with a semantically incorrect value that prevents successful processing of the service request. (NOTE 1)”
+     */
     case SMF_MBS_UPDATE_OVERLAPPING_MBS_SERVICE_AREA:
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, message, "Overlapping MBS service area",
-                update_detail, NMBSMF_MBSSESSION_OVERLAPPING_MBS_SERVICE_AREA);
+        smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Overlapping MBS service area",
+                update_detail, "OPTIONAL_IE_INCORRECT", "/mbsServiceArea");
         return true;
     case SMF_MBS_UPDATE_FILTER_RESTRICTIONS_NOT_RESPECTED:
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
