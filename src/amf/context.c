@@ -4785,7 +4785,7 @@ bool amf_mbs_context_set_nid(amf_mbs_context_t *amf_mbs_context, const char *nid
 }
 
 /* Whether the context serves the Area Session ID: it is one of the Area Session IDs of its service areas */
-static bool amf_mbs_context_serves_area_session(const amf_mbs_context_t *amf_mbs_context, uint16_t area_session_id)
+bool amf_mbs_context_serves_area_session(const amf_mbs_context_t *amf_mbs_context, uint16_t area_session_id)
 {
     amf_mbs_area_item_t *item = NULL;
 

@@ -5952,6 +5952,53 @@ void amf_namf_send_transport_failure(
     ogs_pkbuf_free(transfer);
 }
 
+/*
+ * The context of the MBS session \p tmgi and \p nid that a Broadcast Transport Request Transfer of \p gnb is for. With one context
+ * it is that one. With several (one for each Area Session ID of a location dependent service, of different MB-SMFs) it is the
+ * one that has the first MBS Area Session ID of the MBS Session TNL Information NG-RAN of the transfer, as nothing else in the
+ * message tells them apart; NULL when no context has it.
+ * [Implementation-defined] The transfer is transparent to the AMF (TS 38.413 V19.4.0 clause 9.3.5.15: “This IE is transparent to
+ * the AMF.”), and the MB-SMF to give it to is not named by the clauses: the AMF reads the Area Session ID only for this.
+ */
+static amf_mbs_context_t *amf_mbs_context_of_transport_request(
+        const ogs_tmgi_t *tmgi, const char *nid, amf_gnb_t *gnb, const uint8_t *buf, size_t len)
+{
+    amf_mbs_context_t *mbs_context = NULL, *found = NULL;
+    NGAP_BroadcastTransportRequestTransfer_t transfer;
+    NGAP_MBS_SessionTNLInfoNGRAN_t *info = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    int contexts = 0;
+
+    ogs_list_for_each(&amf_self()->amf_mbs_context_list, mbs_context) {
+        if (!mbs_context->standby && amf_mbs_session_id_same(&mbs_context->tmgi, mbs_context->nid, tmgi, nid))
+            contexts++;
+    }
+    if (contexts <= 1 || !len)
+        return contexts <= 1 ? amf_mbs_context_find_for_gnb(tmgi, nid, gnb) : NULL;
+
+    pkbuf = ogs_pkbuf_alloc(NULL, len);
+    ogs_assert(pkbuf);
+    ogs_pkbuf_put_data(pkbuf, buf, len);
+    memset(&transfer, 0, sizeof(transfer));
+    if (ogs_asn_decode(&asn_DEF_NGAP_BroadcastTransportRequestTransfer, &transfer, sizeof(transfer), pkbuf) == OGS_OK)
+        info = transfer.mBS_SessionTNLInfoNGRAN;
+    if (info && info->present == NGAP_MBS_SessionTNLInfoNGRAN_PR_locationdependent &&
+            info->choice.locationdependent && info->choice.locationdependent->list.count > 0) {
+        const NGAP_MBS_SessionTNLInfoNGRANItem_t *tunnel = info->choice.locationdependent->list.array[0];
+
+        ogs_list_for_each(&amf_self()->amf_mbs_context_list, mbs_context) {
+            if (!found && !mbs_context->standby &&
+                    amf_mbs_session_id_same(&mbs_context->tmgi, mbs_context->nid, tmgi, nid) &&
+                    amf_mbs_context_serves_area_session(mbs_context, tunnel->mBS_AreaSessionID))
+                found = mbs_context;
+        }
+    }
+    ogs_asn_free(&asn_DEF_NGAP_BroadcastTransportRequestTransfer, &transfer);
+    ogs_pkbuf_free(pkbuf);
+
+    return found;
+}
+
 void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid,
         const uint8_t *transfer, size_t transfer_len)
 {
@@ -5961,7 +6008,7 @@ void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_t
     ogs_assert(tmgi);
     ogs_assert(transfer);
 
-    mbs_context = amf_mbs_context_find_for_gnb(tmgi, nid, gnb);
+    mbs_context = amf_mbs_context_of_transport_request(tmgi, nid, gnb, transfer, transfer_len);
     if (!mbs_context) {
         /* TS 38.413 V18.8.0 clause 8.17.5.3: "In case the shared NG-U transport cannot be setup successfully, the AMF
          * shall respond with the BROADCAST SESSION TRANSPORT FAILURE message to the NG-RAN node with an appropriate

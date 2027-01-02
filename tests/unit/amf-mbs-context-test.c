@@ -1933,6 +1933,8 @@ int __wrap_ngap_send_to_gnb(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf, uint16_t stream_
 bool __wrap_amf_sbi_send_mbs_broadcast_context_status_notify(
         amf_mbs_context_t *mbs_context, ogs_list_t *n2_info_list, OpenAPI_operation_status_e operation_status,
         bool released_ind, const amf_gnb_t *required_release_gnb);
+bool __wrap_amf_sbi_send_mbs_broadcast_transport_request(
+        amf_mbs_context_t *mbs_context, amf_gnb_t *gnb, const uint8_t *transfer, size_t transfer_len);
 void *__real_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
 void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
 
@@ -1999,6 +2001,16 @@ bool __wrap_amf_sbi_send_mbs_broadcast_context_status_notify(
         bc_notified[num_bc_notified].containers = ogs_list_count(n2_info_list);
         bc_notified[num_bc_notified++].released_ind = released_ind;
     }
+    return true;
+}
+
+/* The context that the MB-SMF of the last Broadcast Transport Request Transfer has */
+static amf_mbs_context_t *bc_transport_context;
+
+bool __wrap_amf_sbi_send_mbs_broadcast_transport_request(
+        amf_mbs_context_t *mbs_context, amf_gnb_t *gnb, const uint8_t *transfer, size_t transfer_len)
+{
+    bc_transport_context = mbs_context;
     return true;
 }
 
@@ -2647,6 +2659,65 @@ static void test_node_asks_for_the_release_of_every_context(void)
     amf_gnb_remove(b);
 }
 
+static ogs_pkbuf_t *transport_transfer(int area_session_id)
+{
+    NGAP_BroadcastTransportRequestTransfer_t transfer;
+    NGAP_MBS_SessionTNLInfoNGRANItem_t *item = CALLOC(1, sizeof(*item));
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+    ogs_pkbuf_t *pkbuf;
+
+    memset(&transfer, 0, sizeof(transfer));
+    transfer.mBS_SessionID = CALLOC(1, sizeof(*transfer.mBS_SessionID));
+    ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &transfer.mBS_SessionID->tMGI);
+    transfer.mBS_SessionTNLInfoNGRAN = CALLOC(1, sizeof(*transfer.mBS_SessionTNLInfoNGRAN));
+    transfer.mBS_SessionTNLInfoNGRAN->present = NGAP_MBS_SessionTNLInfoNGRAN_PR_locationdependent;
+    transfer.mBS_SessionTNLInfoNGRAN->choice.locationdependent =
+        CALLOC(1, sizeof(*transfer.mBS_SessionTNLInfoNGRAN->choice.locationdependent));
+    item->mBS_AreaSessionID = area_session_id;
+    ASN_SEQUENCE_ADD(&transfer.mBS_SessionTNLInfoNGRAN->choice.locationdependent->list, item);
+    pkbuf = ogs_asn_encode(&asn_DEF_NGAP_BroadcastTransportRequestTransfer, &transfer);
+    return pkbuf;
+}
+
+/*
+ * The Broadcast Transport Request Transfer has the MBS Area Session ID of the tunnel that the node gives, and no other IE says
+ * which MB-SMF it is for, so with several contexts for the session it goes to the MB-SMF of the context that has that Area
+ * Session ID. One that is of no context is refused.
+ *
+ * TS 38.413 V19.4.0 clause 9.3.2.17: “>>>>MBS Area Session ID | M | | 9.3.1.207 |”
+ */
+static void test_transport_request_goes_to_the_mb_smf_of_its_area(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1);
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+    int area;
+
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000001")));
+
+    for (area = 3; area >= 1; area--) {
+        ogs_pkbuf_t *transfer = transport_transfer(area);
+        amf_mbs_area_item_t *item;
+
+        CHECK(transfer != NULL);
+        bc_transport_context = NULL;
+        bc_recording = area != 3;       /* an answer of the AMF is not one of the messages that are recorded */
+        amf_namf_handle_mbs_broadcast_transport_request(a, &tmgi, NULL, transfer->data, transfer->len);
+        ogs_pkbuf_free(transfer);
+        if (area == 3) {
+            CHECK(!bc_transport_context && !ogs_list_empty(&a->sctp.write_queue));
+            continue;
+        }
+        item = bc_transport_context ? ogs_list_first(&bc_transport_context->area_items) : NULL;
+        CHECK(item && item->area_session_id == area);
+    }
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+}
+
 /*
  * A node that starts anew gets the session of the first context with a Setup Request and that of the others with a Modification
  * Request that adds their areas, all with the container that was received last: the node keeps the last one it is given.
@@ -2811,6 +2882,7 @@ int main(void)
     test_release_of_a_context_leaves_the_area_of_the_other();
     test_node_leaves_the_area_of_one_of_the_contexts();
     test_node_asks_for_the_release_of_every_context();
+    test_transport_request_goes_to_the_mb_smf_of_its_area();
     test_restoration_of_a_node_with_two_contexts();
     test_lost_node_completes_every_operation();
     test_final_frees_contexts();

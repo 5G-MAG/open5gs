@@ -1814,6 +1814,7 @@ bool amf_mbs_context_area_sessions_taken(const amf_mbs_context_t *amf_mbs_contex
 amf_mbs_context_t *amf_mbs_context_find_for_gnb(const ogs_tmgi_t *tmgi, const char *nid, amf_gnb_t *gnb);
 amf_mbs_context_t *amf_mbs_context_find_awaiting(
         const ogs_tmgi_t *tmgi, const char *nid, amf_gnb_t *gnb, amf_mbs_request_e type);
+bool amf_mbs_context_serves_area_session(const amf_mbs_context_t *amf_mbs_context, uint16_t area_session_id);
 bool amf_mbs_session_id_same(const ogs_tmgi_t *tmgi_a, const char *nid_a, const ogs_tmgi_t *tmgi_b, const char *nid_b);
 bool amf_mbs_context_shares_gnb(const amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb);
 void amf_mbs_context_areas_in_gnb(
