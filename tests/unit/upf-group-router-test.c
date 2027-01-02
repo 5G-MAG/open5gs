@@ -18,8 +18,8 @@
  */
 
 /*
- * The IGMP and MLD messages that the UPF reads and sends, and the multicast router that it is for a PDU session (TS 29.244 V19.6.0
- * clause 5.25: RFC 2236, RFC 9776, RFC 2710, RFC 3810 and RFC 4604). The time is that of the test.
+ * The IGMP and MLD messages that the UPF reads and sends, and the multicast router that it is for a PDU session (RFC 2236,
+ * RFC 9776, RFC 2710 and RFC 4604, which clause 5.25 of TS 29.244 V19.6.0 names, and RFC 3810 for MLDv2). The time is that of the test.
  */
 
 #include "context.h"

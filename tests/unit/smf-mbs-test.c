@@ -3194,8 +3194,11 @@ static void test_update_refuses_an_area_it_cannot_serve(void)
     ogs_mbs_service_area_free(coverage);
 }
 
-/* The same for a Create. extMbsServiceArea is not for this interface (TS 29.571 V19.8.0 table 5.9.4.6-1): alone, the area
- * it asks for would be ignored. */
+/* The same for a Create.
+ *
+ * TS 29.571 V19.8.0 table 5.9.4.6-1: “it shall not be present over other interfaces”
+ *
+ * extMbsServiceArea is not for this interface: alone, the area it asks for would be ignored. */
 static void test_create_refuses_an_area_it_cannot_serve(void)
 {
 #define CREATE_REQUEST(service_type, more) \
@@ -3223,8 +3226,10 @@ static void test_create_refuses_an_area_it_cannot_serve(void)
 #undef CREATE_REQUEST
 }
 
-/* TS 29.532 V19.3.0 clause 5.3.2.3.1 lists what an Update may modify: any other attribute of the MBS session, and what is
- * inside it, is answered 403 MODIFICATION_NOT_ALLOWED, and an attribute that does not exist 400 */
+/* TS 29.532 V19.3.0 clause 5.3.2.3.1: “The following parameters may be modified:”
+ *
+ * The clause lists what an Update may modify: any other attribute of the MBS session, and what is inside it, is answered 403
+ * MODIFICATION_NOT_ALLOWED, and an attribute that does not exist 400 */
 static void test_update_of_a_fixed_attribute_is_forbidden(void)
 {
     static const struct {
@@ -3273,9 +3278,10 @@ static void test_create_without_an_mbupf_is_refused(void)
     ogs_pfcp_self()->pfcp_node = node;
 }
 
-/* With PFCP peers but none associated, the service of the MB-SMF is out: the Create is answered with the cause that has its consumer select
- * another MB-SMF, and no MBS session is made.
- * TS 29.500 V19.7.1 clause 5.2.7.2: “The request is rejected due to the unavailability of the NF service, and the requester may trigger an immediate re-selection of an alternative NF service based on this information.” */
+/* TS 29.500 V19.7.1 clause 5.2.7.2: “The request is rejected due to the unavailability of the NF service, and the requester may trigger an immediate re-selection of an alternative NF service based on this information.”
+ *
+ * With PFCP peers but none associated, the service of the MB-SMF is out: the Create is answered with the cause that has its consumer select
+ * another MB-SMF, and no MBS session is made. */
 static void test_create_with_no_mbupf_associated_is_service_failover(void)
 {
     CHECK(!ogs_list_empty(&ogs_pfcp_self()->pfcp_peer_list));
@@ -3731,9 +3737,10 @@ static void test_context_update_takes_the_part_of_its_area_session_id(void)
     CHECK(strstr(tmgi_answer_body, "MANDATORY_IE_MISSING") != NULL);
     CHECK(ogs_list_count(&part[1]->shared_node_list) == 1 && ogs_list_empty(&part[0]->shared_node_list));
 
-    /* TS 23.247 V19.3.0 clause 6.5.2: the TMGI names the MBS session together with the NID in an SNPN. Both parts are
-     * of the SNPN 0000007ed9d: a request with that NID, in either case, or with none finds the part, one with another NID does
-     * not, and neither does one with an NID find a session of a PLMN. */
+    /* TS 23.247 V19.3.0 clause 6.5.2: “TMGI is used together with NID (Network Identifier) defined in TS 23.003 [12] to identify an MBS Session.”
+     *
+     * Both parts are of the SNPN 0000007ed9d: a request with that NID, in either case, or with none finds the part, one with
+     * another NID does not, and neither does one with an NID find a session of a PLMN. */
     part[0]->mbs_session_id.nid = ogs_strdup("0000007ed9d");
     part[1]->mbs_session_id.nid = ogs_strdup("0000007ed9d");
     request_nid = "0000007ED9D";
@@ -5139,9 +5146,10 @@ static void test_status_subscription_to_a_location_dependent_session_names_its_a
     CHECK(ogs_list_count(&smf_self()->smf_mbs_subsc_list) == before + 1);
 }
 
-/* TS 23.247 V19.3.0 clause 6.5.2: the TMGI names the MBS session together with the NID in an SNPN. A subscription with the
- * NID of the session, in either case, or with none finds it; one with another NID, or with one for a session of a PLMN,
- * is answered 404. */
+/* TS 23.247 V19.3.0 clause 6.5.2: “TMGI is used together with NID (Network Identifier) defined in TS 23.003 [12] to identify an MBS Session.”
+ *
+ * A subscription with the NID of the session, in either case, or with none finds it; one with another NID, or with one for a
+ * session of a PLMN, is answered 404. */
 static void test_status_subscription_names_the_session_of_an_snpn_with_its_nid(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
@@ -12885,8 +12893,8 @@ static void test_67d57131fd52_join_before_start_is_refused_with_a_back_off_timer
     CHECK(!smf_mbs_timer_early_join_configure(EARLY_LIMIT, "7"));
     CHECK(!smf_mbs_timer_early_join_configure(EARLY_LIMIT, "0"));
     /* the longest timer is 31 times 10 hours: the multiples of 320 hours are not for the MBS back-off timer (TS 24.008 V19.5.0
-     * clause 10.5.7.4, NOTE 1: "This timer value unit is only applicable to the T3312 extended value IE, the T3412 extended value
-     * IE (see 3GPP TS 24.301 [120]) and the T3512 value IE (see 3GPP TS 24.501 [167]).") */
+     * clause 10.5.7.4: “This timer value unit is only applicable to the T3312 extended value IE, the T3412 extended value
+     * IE (see 3GPP TS 24.301 [120]) and the T3512 value IE (see 3GPP TS 24.501 [167]).”) */
     CHECK(smf_mbs_timer_early_join_configure(EARLY_LIMIT, "1116000"));
     CHECK(!smf_mbs_timer_early_join_configure(EARLY_LIMIT, "1152000"));
     CHECK(!smf_mbs_timer_early_join_configure(NULL, EARLY_BACK_OFF));
@@ -18901,10 +18909,11 @@ static void test_rejected_request_applies_the_leaves_and_no_join(void)
     join_fixture_final(&f);
 }
 
-/* TS 24.501 V19.8.0 clause 6.3.2.2: "If the UE is removed from multicast MBS session due to the MBS session release, the SMF
- * shall set the Rejection cause to "multicast MBS session is released"." The MBS session of a join that waits for the UPF
- * changes its area: the UE gets the new one. It is released: the join is rejected with that cause and does not go to the
- * NG-RAN. */
+/* TS 24.501 V19.8.0 clause 6.3.2.2: “If the UE is removed from multicast MBS session due to the MBS session release, the SMF
+ * shall set the Rejection cause to "multicast MBS session is released".”
+ *
+ * The MBS session of a join that waits for the UPF changes its area: the UE gets the new one. It is released: the join is
+ * rejected with that cause and does not go to the NG-RAN. */
 static void test_mbs_session_changes_before_the_request_is_answered(void)
 {
     smf_mbs_nas_session_info_t info;
@@ -26210,8 +26219,10 @@ static void test_401ccc48f6c7_the_create_has_the_area_session_policy_id_of_a_loc
 }
 
 /* TS 29.502 V19.8.0 clause 5.2.2.3.1: “On failure or redirection, one of the HTTP status codes listed in Table 6.1.3.3.4.2.2-2 shall be
- * returned.” A request that the state of the PDU session does not take is answered, and not left for the consumer to give up: the N2
- * SM information with 403 and N2_SM_ERROR ("N2 SM protocol error", table 6.1.7.3-1), a request of the SBI while the PDU session is being
+ * returned.”
+ *
+ * A request that the state of the PDU session does not take is answered, and not left for the consumer to give up: the N2
+ * SM information with 403 and N2_SM_ERROR (“N2 SM protocol error”, table 6.1.7.3-1), a request of the SBI while the PDU session is being
  * established with 500. */
 static void test_requests_that_the_state_of_the_pdu_session_does_not_take_are_answered(void)
 {

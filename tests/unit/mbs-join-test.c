@@ -242,8 +242,9 @@ static void mbs_join_test7_authorized_tmgi_in_list(abts_case *tc, void *data)
     free_smf_ue(smf_ue);
 }
 
-/* TS 29.571 V19.8.0 clause 5.9.4.2: "Each character in the string shall take a value of "0" to "9", "a" to "f" or "A" to "F"":
- * the subscription data and the UE may write the same MBS Service ID with digits of different case */
+/* TS 29.571 V19.8.0 clause 5.9.4.2: “Each character in the string shall take a value of "0" to "9", "a" to "f" or "A" to "F"”
+ *
+ * The subscription data and the UE may write the same MBS Service ID with digits of different case */
 static void mbs_join_test13_authorized_whatever_the_case(abts_case *tc, void *data)
 {
     smf_ue_t *smf_ue = make_smf_ue();
