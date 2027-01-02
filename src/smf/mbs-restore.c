@@ -841,10 +841,32 @@ int smf_mbs_sess_restore_n4mb(smf_mbs_sess_t *mbs_sess)
 
 bool smf_mbs_sess_restoration_response(smf_mbs_sess_t *mbs_sess, uint8_t cause)
 {
+    bool leg_goes, goes;
+
     ogs_assert(mbs_sess);
+
+    leg_goes = smf_mbs_sess_leg_is_releasing(mbs_sess);
+    goes = mbs_sess->release_triggered;
 
     mbs_sess->restoring = false;
     mbs_sess->relocating = false;
+
+    /*
+     * Why: the MBS session was released, or the MB-UPF came to serve nothing of its MBS service area, while the PFCP session was being restored
+     * there: the session the MB-UPF made (its UP F-SEID came with the answer) is deleted, it is not restored. An MB-UPF that made none has
+     * nothing to delete. That the release waits for this answer is the choice of this implementation (the specification is silent on it).
+     * Basis: TS 29.244 V19.6.0 clause 6.3.4.1: "The PFCP Session Deletion procedure shall be used to delete an existing PFCP session between the
+     * CP function and the UP function."
+     */
+    if (leg_goes || goes) {
+        if (mbs_sess->upf_n4mb_seid && smf_5gc_pfcp_n4mb_send_session_deletion_request_in_hand(mbs_sess) == OGS_OK)
+            return false;
+        if (leg_goes)
+            smf_mbs_sess_leg_released(mbs_sess);
+        if (goes && mbs_sess->del_pending > 0 && smf_mbs_sess_del_answered(mbs_sess))
+            smf_nmbsmf_mbs_session_close(mbs_sess);
+        return false;
+    }
 
     if (cause == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
         ogs_info("MBS Session mbsSessionRef[%s] restored at the MB-UPF", mbs_sess->mbs_session_ref);
@@ -965,6 +987,11 @@ int smf_mbs_node_failed(ogs_pfcp_node_t *failed)
             int rv = OGS_OK;
             bool pending = mbs_sess->restoring || mbs_sess->relocating;
 
+            /* An MB-UPF that has not answered the establishment of its N4mb session holds no PFCP session to restore at another MB-UPF:
+             * the request that is on its way is sent again until the MB-UPF answers it, or fails, and the Create goes on with the answer
+             * (the specification gives no step for it: the choice of this implementation). */
+            if (!mbs_sess->upf_n4mb_seid)
+                pending = true;
             if (!pending) {
                 alternative = alternative_upf_in_hand(mbs_sess, failed);
                 if (!alternative)

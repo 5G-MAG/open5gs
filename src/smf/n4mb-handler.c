@@ -619,10 +619,12 @@ uint8_t smf_n4mb_handle_session_deletion_response(
         ogs_error("MBS Session N4mb deletion rejected by UPF, releasing local state anyway");
     }
 
-    /* the MB-UPF served nothing of the MBS service area any more: its leg goes, the session goes on */
+    /* the MB-UPF served nothing of the MBS service area any more: its leg goes, the session goes on (unless it is released too: the release
+     * waits for the answers of the MB-UPFs that are released with it) */
     if (smf_mbs_sess_leg_is_releasing(mbs_sess)) {
         smf_mbs_sess_leg_released(mbs_sess);
-        return cause_value;
+        if (!mbs_sess->release_triggered || !mbs_sess->del_pending)
+            return cause_value;
     }
 
     /* the sessions of the other MB-UPFs of the session are still to be deleted: the session is released when the last is */

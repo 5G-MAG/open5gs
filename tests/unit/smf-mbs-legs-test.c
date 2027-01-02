@@ -2230,6 +2230,291 @@ static void test_f08_mb_upfs_of_an_update_that_is_refused_are_released(void)
     nodes_remove();
 }
 
+/*
+ * A restart or a failure of an MB-UPF during the Create of an MBS session: the MB-UPF has not answered the establishment of its N4mb session,
+ * so it holds no PFCP session to restore. The request that is on its way is not followed by a second one (whose answer would go to a
+ * restoration and leave the consumer of the Create without an answer), and the Create ends with the answers to it. The specification gives no
+ * step for an MBS session whose PFCP session is not established yet: this is the choice of this implementation.
+ */
+static void test_f09_a_restart_or_failure_during_the_create_does_not_start_a_second_establishment(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    ogs_pool_id_t id;
+    uint64_t own_seid, leg_seid;
+    int i;
+
+    /* a multicast session: a restart of either MB-UPF used to release it */
+    nodes_add();
+    s = new_session();
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    leg = first_leg(s);
+    CHECK(leg != NULL);
+    if (!leg) { smf_mbs_sess_release(s); nodes_remove(); return; }
+    id = s->id;
+    own_seid = s->smf_n4mb_seid;
+    leg_seid = leg->smf_n4mb_seid;
+
+    num_sent = 0;
+    answer_clear();
+    CHECK(smf_5gc_pfcp_n4mb_send_session_establishment_request(s, 0, (ogs_sbi_stream_t *)&fake_stream) == OGS_OK);
+    CHECK(num_sent == 2);
+
+    num_sent = 0;
+    CHECK(smf_mbs_node_restarted(s->pfcp_node) == 0);
+    CHECK(smf_mbs_node_restarted(leg->pfcp_node) == 0);
+    CHECK(num_sent == 0 && smf_mbs_sess_find_by_id(id) == s && !s->release_triggered);
+    CHECK(!s->restoring && !s->relocating && !leg->restoring && !leg->relocating && answer.count == 0);
+
+    /* one MB-UPF answers, and then the other restarts: the one that answered is restored, the other one is not */
+    establishment_answer(s, own_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x111, "10.20.30.1");
+    num_sent = 0;
+    CHECK(smf_mbs_node_restarted(leg->pfcp_node) == 0 && num_sent == 0 && !leg->restoring);
+    CHECK(smf_mbs_sess_find_by_id(id) == s && answer.count == 0);
+
+    /* the answers end the Create */
+    establishment_answer(s, leg_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x222, "10.20.30.2");
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_CREATED);
+    session_drop(s);
+    nodes_remove();
+
+    /* a broadcast session whose MB-UPFs fail: no alternative is asked to establish the session before the MB-UPF has answered */
+    nodes_add();
+    s = new_session_of_type("BROADCAST");
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    leg = first_leg(s);
+    CHECK(leg != NULL);
+    if (!leg) { smf_mbs_sess_release(s); nodes_remove(); return; }
+    nodes[3].num_of_tac = leg->pfcp_node->num_of_tac;
+    for (i = 0; i < leg->pfcp_node->num_of_tac; i++)
+        nodes[3].tac[i] = leg->pfcp_node->tac[i];
+    nodes[2].num_of_tac = s->pfcp_node->num_of_tac;
+    for (i = 0; i < s->pfcp_node->num_of_tac; i++)
+        nodes[2].tac[i] = s->pfcp_node->tac[i];
+
+    num_sent = 0;
+    CHECK(smf_5gc_pfcp_n4mb_send_session_establishment_request(s, 0, (ogs_sbi_stream_t *)&fake_stream) == OGS_OK);
+    CHECK(num_sent == 2);
+    num_sent = 0;
+    CHECK(smf_mbs_node_failed(leg->pfcp_node) == 0);
+    CHECK(smf_mbs_node_failed(s->pfcp_node) == 0);
+    CHECK(num_sent == 0 && !leg->relocating && !s->relocating && leg->pfcp_node != &nodes[3] && s->pfcp_node != &nodes[2]);
+    session_drop(s);
+    nodes_remove();
+}
+
+/*
+ * The release of an MBS session while the PFCP session of one of its MB-UPFs is being restored: that MB-UPF has not given the UP F-SEID to
+ * delete the session with, so the release waits for its answer, and the PFCP session that the MB-UPF made is deleted with it; an MB-UPF that
+ * refuses has nothing to delete. The session is closed with the last answer, not before.
+ *
+ * TS 29.244 V19.6.0 clause 6.3.4.1: “The PFCP Session Deletion procedure shall be used to delete an existing PFCP session between the CP function and the UP function.”
+ */
+static void test_f09_a_release_during_the_restoration_deletes_the_pfcp_session_that_the_mb_upf_made(void)
+{
+    int round;
+
+    for (round = 0; round < 2; round++) {
+        two_upfs_t t;
+        ogs_pool_id_t id;
+
+        nodes_add();
+        if (!two_upfs_setup(&t)) { nodes_remove(); return; }
+        id = t.s->id;
+
+        CHECK(smf_mbs_node_restarted(t.leg->pfcp_node) == 1 && t.leg->restoring);
+
+        /* the release: the MB-UPF that holds its session is asked to delete it, and the one that restores it is waited for */
+        t.s->release_triggered = true;
+        num_sent = 0;
+        CHECK(smf_5gc_pfcp_n4mb_send_session_deletion_request(t.s) == OGS_OK);
+        CHECK(num_sent == 1 && sent[0].type == OGS_PFCP_SESSION_DELETION_REQUEST_TYPE && sent[0].seid == 0x111 && t.s->del_pending == 2);
+
+        deletion_answer(t.s, t.own_seid);
+        CHECK(smf_mbs_sess_find_by_id(id) == t.s && t.s->del_pending == 1);
+
+        num_sent = 0;
+        if (round == 0) {
+            /* the MB-UPF made the PFCP session: it is deleted, and the session is closed with that answer */
+            restoration_answer(t.s, t.leg_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x333);
+            CHECK(num_sent == 1 && sent[0].type == OGS_PFCP_SESSION_DELETION_REQUEST_TYPE && sent[0].node == t.leg->pfcp_node);
+            CHECK(sent[0].seid == 0x333 && sent[0].local_seid == t.leg_seid);
+            CHECK(smf_mbs_sess_find_by_id(id) == t.s && !t.leg->restoring);
+            deletion_answer(t.s, t.leg_seid);
+        } else {
+            /* the MB-UPF refused: it holds nothing, and the session is closed with that answer */
+            restoration_answer(t.s, t.leg_seid, OGS_PFCP_CAUSE_REQUEST_REJECTED, 0);
+            CHECK(num_sent == 0);
+        }
+        CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+        nodes_remove();
+    }
+}
+
+/*
+ * An Update that waited for the PCF or for the MB-UPFs of a new area is not applied when an MB-UPF of the session was restarted meanwhile:
+ * the PFCP session of the MBS session is being restored there and is not there to be told of a change. The Update is refused with the answer
+ * of the generic error, the MB-UPFs that the Update asked for are released, and the session is as it was.
+ *
+ * TS 23.247 V19.3.0 clause 7.1.1.6: “MB-SMF may need to update MB-UPF, e.g. if new MBS QoS Flow is to be created, or existing MBS QoS Flow is to be deleted.”
+ *
+ * TS 29.500 V19.7.1 Table 5.2.7.2-1: “The request is rejected due to generic error condition in the NF.”
+ */
+static void test_f09_an_update_is_refused_when_an_mb_upf_restarted_while_it_waited(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    char *area_before;
+    uint64_t own_seid, leg_seid;
+
+    nodes_add();
+    s = established_session(area_1_2);
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    own_seid = s->smf_n4mb_seid;
+    area_before = ogs_strdup(s->mbs_service_area_json);
+
+    num_sent = 0;
+    CHECK(patch_area_to(s, area_1_2_3));
+    leg = first_leg(s);
+    CHECK(leg != NULL && s->add_pending == 1 && answer.count == 0);
+    if (!leg) { ogs_free(area_before); session_drop(s); nodes_remove(); return; }
+    leg_seid = leg->smf_n4mb_seid;
+
+    /* the MB-UPF of the session restarts while the MB-UPF of the new part has not answered */
+    CHECK(smf_mbs_node_restarted(s->pfcp_node) == 1 && s->restoring);
+    num_sent = 0;
+    establishment_answer(s, leg_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x222, "10.20.30.2");
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(strcmp(s->mbs_service_area_json, area_before) == 0 && !s->legs_added && s->add_pending == 0);
+    CHECK(context_updates == 0 && ingress_reports == 0);
+    /* the MB-UPF of the new part is released, and the restoration goes on */
+    CHECK(leg->releasing && requests_of_type(OGS_PFCP_SESSION_DELETION_REQUEST_TYPE, &nodes[1]) == 1);
+    deletion_answer(s, leg_seid);
+    CHECK(smf_mbs_sess_num_n4mb(s) == 1 && first_leg(s) == NULL && s->restoring);
+    restoration_answer(s, own_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x444);
+    CHECK(!s->restoring && s->upf_n4mb_seid == 0x444);
+
+    ogs_free(area_before);
+    session_drop(s);
+    nodes_remove();
+}
+
+/*
+ * The MBS session is released while the N4mb session of one of its MB-UPFs is being deleted because the MB-UPF serves nothing of the area any
+ * more: the release waits for that answer too, and the session is closed with the last answer.
+ */
+static void test_f09_a_release_waits_for_an_mb_upf_that_is_being_released(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    ogs_pool_id_t id;
+    uint64_t leg_seid;
+
+    nodes_add();
+    s = established_session(area_1_2_3);
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    id = s->id;
+    leg = first_leg(s);
+    CHECK(leg != NULL);
+    if (!leg) { session_drop(s); nodes_remove(); return; }
+    leg_seid = leg->smf_n4mb_seid;
+    CHECK(patch_area_to(s, area_1_2) && leg->releasing);
+
+    s->release_triggered = true;
+    num_sent = 0;
+    CHECK(smf_5gc_pfcp_n4mb_send_session_deletion_request(s) == OGS_OK);
+    CHECK(num_sent == 1 && sent[0].seid == 0x111 && sent[0].node == &nodes[0] && s->del_pending == 2);
+    deletion_answer(s, s->smf_n4mb_seid);
+    CHECK(smf_mbs_sess_find_by_id(id) == s && s->del_pending == 1);
+    deletion_answer(s, leg_seid);
+    CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+    nodes_remove();
+}
+
+/*
+ * An MB-UPF that an Update asked for and that is not needed in the end (the Update is refused) is released while the PFCP session is being
+ * restored there: it has not given the UP F-SEID to delete the session with, so it waits for the answer and the session that it made is
+ * deleted; when it refuses, it is forgotten at once.
+ *
+ * TS 29.244 V19.6.0 clause 6.3.4.1: “The PFCP Session Deletion procedure shall be used to delete an existing PFCP session between the CP function and the UP function.”
+ */
+static void test_f09_an_mb_upf_released_while_its_pfcp_session_is_restored_has_it_deleted(void)
+{
+    int round;
+
+    for (round = 0; round < 3; round++) {
+        smf_mbs_sess_t *s;
+        smf_mbs_leg_t *leg;
+        ogs_mbs_service_area_t *area = NULL;
+        cJSON *json;
+        OpenAPI_mbs_service_area_t *api_area;
+        uint64_t leg_seid;
+
+        nodes_add();
+        s = established_session(area_1_2);
+        CHECK(s != NULL);
+        if (!s) { nodes_remove(); return; }
+
+        json = cJSON_Parse(area_1_2_3);
+        api_area = OpenAPI_mbs_service_area_parseFromJSON(json);
+        cJSON_Delete(json);
+        CHECK(api_area != NULL && smf_mbs_service_area_from_openapi(api_area, &area));
+        OpenAPI_mbs_service_area_free(api_area);
+        CHECK(smf_mbs_sess_legs_add_for_area(s, area) == 1 && s->legs_added);
+        ogs_mbs_service_area_free(area);
+        leg = first_leg(s);
+        CHECK(leg != NULL);
+        if (!leg) { session_drop(s); nodes_remove(); return; }
+        leg_seid = leg->smf_n4mb_seid;
+        establishment_answer(s, leg_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x222, "10.20.30.2");
+        CHECK(s->add_pending == 0 && leg->upf_n4mb_seid == 0x222);
+
+        /* the MB-UPF of the new part restarts while the Update waits, and then the Update is refused */
+        CHECK(smf_mbs_node_restarted(&nodes[1]) == 1 && leg->restoring);
+        num_sent = 0;
+        CHECK(smf_mbs_sess_legs_reselect(s));
+        CHECK(!s->legs_added && leg->releasing && smf_mbs_sess_num_n4mb(s) == 2 && num_sent == 0);
+
+        if (round == 2) {
+            /* the MBS session is released before the answer: the release waits for the MB-UPF that is being released, and the session is
+             * closed with the last answer */
+            ogs_pool_id_t id = s->id;
+
+            s->release_triggered = true;
+            CHECK(smf_5gc_pfcp_n4mb_send_session_deletion_request(s) == OGS_OK);
+            CHECK(num_sent == 1 && sent[0].seid == 0x111 && s->del_pending == 2);
+            deletion_answer(s, s->smf_n4mb_seid);
+            CHECK(smf_mbs_sess_find_by_id(id) == s && s->del_pending == 1);
+            num_sent = 0;
+            restoration_answer(s, leg_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x333);
+            CHECK(num_sent == 1 && sent[0].type == OGS_PFCP_SESSION_DELETION_REQUEST_TYPE && sent[0].seid == 0x333);
+            CHECK(smf_mbs_sess_find_by_id(id) == s);
+            deletion_answer(s, leg_seid);
+            CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+            nodes_remove();
+            continue;
+        }
+        if (round == 0) {
+            restoration_answer(s, leg_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x333);
+            CHECK(num_sent == 1 && sent[0].type == OGS_PFCP_SESSION_DELETION_REQUEST_TYPE && sent[0].node == &nodes[1]);
+            CHECK(sent[0].seid == 0x333 && sent[0].local_seid == leg_seid && smf_mbs_sess_num_n4mb(s) == 2);
+            deletion_answer(s, leg_seid);
+        } else {
+            restoration_answer(s, leg_seid, OGS_PFCP_CAUSE_REQUEST_REJECTED, 0);
+            CHECK(num_sent == 0);
+        }
+        CHECK(smf_mbs_sess_num_n4mb(s) == 1 && first_leg(s) == NULL && smf_mbs_sess_find_by_seid(leg_seid) == NULL);
+        CHECK(smf_mbs_sess_find_by_id(s->id) == s && !s->release_triggered);
+
+        session_drop(s);
+        nodes_remove();
+    }
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -2258,6 +2543,11 @@ int main(void)
     test_f08_an_area_that_moves_changes_the_mb_upfs();
     test_f08_an_update_that_is_refused_after_its_mb_upfs_took_the_session_releases_them();
     test_f08_mb_upfs_of_an_update_that_is_refused_are_released();
+    test_f09_a_restart_or_failure_during_the_create_does_not_start_a_second_establishment();
+    test_f09_a_release_during_the_restoration_deletes_the_pfcp_session_that_the_mb_upf_made();
+    test_f09_an_update_is_refused_when_an_mb_upf_restarted_while_it_waited();
+    test_f09_a_release_waits_for_an_mb_upf_that_is_being_released();
+    test_f09_an_mb_upf_released_while_its_pfcp_session_is_restored_has_it_deleted();
 
     answer_clear();
     printf("smf-mbs-legs: %d checks, %d failed\n", checks, failures);

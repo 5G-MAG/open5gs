@@ -1519,10 +1519,12 @@ static void mbs_sess_5gc_timeout_in_scope(ogs_pfcp_xact_t *xact, void *data)
 
         ogs_free(strerror);
 
-        /* the MB-UPF served nothing of the MBS service area any more: its leg goes, the session goes on */
+        /* the MB-UPF served nothing of the MBS service area any more: its leg goes, the session goes on (unless it is released too: the
+         * release waits for the answers of the MB-UPFs that are released with it) */
         if (smf_mbs_sess_leg_is_releasing(mbs_sess)) {
             smf_mbs_sess_leg_released(mbs_sess);
-            break;
+            if (!mbs_sess->release_triggered || !mbs_sess->del_pending)
+                break;
         }
 
         /* the sessions at the other MB-UPFs of the session are to be deleted too */
@@ -1788,6 +1790,7 @@ typedef struct n4mb_fan_s {
     const smf_n4mb_modification_t *mod;
     int rv;
     int sent;
+    int waiting;
 } n4mb_fan_t;
 
 static void n4mb_modification_fn(smf_mbs_sess_t *mbs_sess, void *data)
@@ -1827,15 +1830,35 @@ static void n4mb_deletion_fn(smf_mbs_sess_t *mbs_sess, void *data)
 {
     n4mb_fan_t *fan = data;
 
+    /* a leg whose MB-UPF serves nothing of the MBS service area any more has been asked to delete its PFCP session (or is when its restoration
+     * is answered): the release of the session waits for that answer too */
+    if (smf_mbs_sess_leg_is_releasing(mbs_sess)) {
+        fan->waiting++;
+        return;
+    }
     /* the session of an MB-UPF that has not answered its establishment has no UP F-SEID: nothing to delete there, and a request with SEID 0
      * would be refused
      * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.6. */
-    if (!mbs_sess->upf_n4mb_seid)
+    if (!mbs_sess->upf_n4mb_seid) {
+        /* a PFCP session that is being restored there has its UP F-SEID with the answer: it is deleted then, and the release waits for it
+         * (smf_mbs_sess_restoration_response()) */
+        if (mbs_sess->restoring || mbs_sess->relocating)
+            fan->waiting++;
         return;
+    }
     if (n4mb_send_session_deletion_request(mbs_sess) == OGS_OK)
         fan->sent++;
     else
         fan->rv = OGS_ERROR;
+}
+
+int smf_5gc_pfcp_n4mb_send_session_deletion_request_in_hand(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    if (!mbs_sess->upf_n4mb_seid)
+        return OGS_ERROR;
+    return n4mb_send_session_deletion_request(mbs_sess);
 }
 
 int smf_5gc_pfcp_n4mb_send_leg_deletion_request(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg)
@@ -1865,7 +1888,7 @@ int smf_5gc_pfcp_n4mb_send_session_deletion_request(smf_mbs_sess_t *mbs_sess)
     /* the session of every MB-UPF that holds one is deleted, and the session is released when the last answer is in */
     memset(&fan, 0, sizeof(fan));
     fan.rv = OGS_OK;
-    smf_mbs_sess_n4mb_foreach(mbs_sess, true, n4mb_deletion_fn, &fan);
-    mbs_sess->del_pending = fan.sent;
-    return fan.sent ? OGS_OK : OGS_ERROR;
+    smf_mbs_sess_n4mb_foreach(mbs_sess, false, n4mb_deletion_fn, &fan);
+    mbs_sess->del_pending = fan.sent + fan.waiting;
+    return fan.sent + fan.waiting ? OGS_OK : OGS_ERROR;
 }

@@ -265,6 +265,17 @@ static void leg_release(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg)
     leg->num_tai = 0;
     leg->added = false;
 
+    /*
+     * Why: the PFCP session of the leg is being restored at its MB-UPF (or established in place of one that failed): the MB-UPF has not given
+     * the UP F-SEID to delete it with, so the leg waits for the answer and then has it deleted (smf_mbs_sess_restoration_response()).
+     * Basis: TS 29.244 V19.6.0 clause 6.3.4.1: "The PFCP Session Deletion procedure shall be used to delete an existing PFCP session between the
+     * CP function and the UP function."
+     */
+    if ((leg->restoring || leg->relocating) && !mbs_sess->release_triggered) {
+        leg->releasing = true;
+        return;
+    }
+
     if (leg->upf_n4mb_seid && !mbs_sess->release_triggered) {
         leg->releasing = true;
         if (smf_5gc_pfcp_n4mb_send_leg_deletion_request(mbs_sess, leg) == OGS_OK)
@@ -882,6 +893,27 @@ int smf_mbs_node_restarted(ogs_pfcp_node_t *node)
         if (mbs_sess->release_triggered) {
             /* Already being torn down via an explicit release in flight -- don't double-release. */
             continue;
+        }
+
+        /*
+         * Why: an MB-UPF that has not answered the establishment of its N4mb session holds no PFCP session of the MBS session to restore: the
+         * request that is on its way is sent again until the MB-UPF answers it, or fails, and the Create goes on with the answer. The
+         * specification gives no step for an MBS session whose PFCP session is not established yet: this is the choice of this implementation.
+         */
+        {
+            int kept = 0;
+
+            for (k = 0; k < num && k < SMF_MBS_MAX_UPF_PARTS + 1; k++) {
+                int previous = smf_mbs_sess_mb_upf_switch(mbs_sess, mb_upfs[k]);
+                bool establishing = !mbs_sess->upf_n4mb_seid && !mbs_sess->restoring && !mbs_sess->relocating;
+
+                smf_mbs_sess_mb_upf_switch(mbs_sess, previous);
+                if (!establishing)
+                    mb_upfs[kept++] = mb_upfs[k];
+            }
+            num = kept;
+            if (num == 0)
+                continue;
         }
 
         /*
