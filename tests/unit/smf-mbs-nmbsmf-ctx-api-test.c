@@ -563,6 +563,31 @@ static void test_51bc6c2cf70b_436839373930_the_resource_uri_structure_has_the_co
     CHECK(answer.status == OGS_SBI_HTTP_STATUS_NOT_FOUND && answer.body && strstr(answer.body, "context subscription") != NULL);
 }
 
+/*
+- TS 29.500 V19.7.1 clause 5.2.7.2: “If the NF supports the HTTP method for several resources in the API, but not for the target resource of a given HTTP request, the NF shall reject the request with the HTTP status code "405 Method Not Allowed" and shall include in the response an Allow header field containing the supported method(s) for that resource.”
+- TS 29.532 V19.3.0 Table 6.2.3.1-1: "Individual subscription for an MBS context | /mbs-sessions/contexts/subscriptions/{subscriptionId} | PATCH | ContextStatusSubscribe (to update or renew a subscription)"
+- TS 29.532 V19.3.0 Table 6.2.3.1-1: "Individual subscription for an MBS context | /mbs-sessions/contexts/subscriptions/{subscriptionId} | DELETE | ContextStatusUnsubscribe"
+ * A method that the individual subscription for an MBS context does not have is refused with 405 and the Allow header field
+ * lists the methods that it has, PATCH and DELETE (not POST, which is the method of the collection).
+ */
+static void test_a_method_that_the_individual_context_subscription_does_not_have_is_refused_with_its_methods_in_allow(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_multicast_session();
+    smf_mbs_ctx_subsc_t *subsc;
+    char *path;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    subsc = ctx_subscribe(mbs_sess, "{\"eventType\":\"STATUS_INFO\"}", NULL);
+    CHECK(subsc != NULL);
+    if (!subsc) return;
+    path = ogs_msprintf(CTX_SUBSCS_PATH "/%s", subsc->id);
+    drive("POST", path, NULL, NULL, NULL, NULL);
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED);
+    CHECK_STR("PATCH, DELETE", answer.allow);
+    ogs_free(path);
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -583,6 +608,7 @@ int main(void)
     test_5dd1b2a32923_1635abaae8b0_7de797d30c62_bb93fcbba261_28df517a528b_a_patch_of_the_subscription_answers_200_with_the_updated_subscription();
     test_761b4ac5f0b6_4f1e10ce6e1f_a87ad67a443a_db52ed9ed387_a_delete_of_the_subscription_answers_204_and_ends_it();
     test_51bc6c2cf70b_436839373930_the_resource_uri_structure_has_the_context_subscriptions_besides_the_others();
+    test_a_method_that_the_individual_context_subscription_does_not_have_is_refused_with_its_methods_in_allow();
 
     answer_clear();
     notified_clear();
