@@ -3106,12 +3106,15 @@ static void amf_mbs_context_gnb_not_reached(amf_mbs_context_t *mbs_context, amf_
 
 /*
  * Releases \p mbs_context in \p gnb, with \p n2releasereq, the Broadcast Session Release Request, which releases the whole
- * session: TS 38.413 V19.4.0 clause 8.17.3.2: “The NG-RAN node node shall stop broadcasting and release all MBS session
- * resources associated with the broadcast session.” A node that has the session for the Area Session IDs of other contexts
- * keeps them, so it gets a Modification Request with those instead (amf_mbs_context_shares_gnb()): clause 8.17.2.2: “If the
- * MBS Service Area IE is included in the BROADCAST SESSION MODIFICATION REQUEST message, the NG-RAN node shall update the MBS
- * service area as needed and send the BROADCAST SESSION MODIFICATION RESPONSE message.” The Release Request has no Area
- * Session ID (clause 9.2.16.7), so this is the way to release one of the areas; its answer is the Modification Response.
+ * session:
+ *
+ * TS 38.413 V19.4.0 clause 8.17.3.2: “The NG-RAN node node shall stop broadcasting and release all MBS session resources associated with the broadcast session.”
+ *
+ * A node that has the session for the Area Session IDs of other contexts keeps them, so it gets a Modification Request with those
+ * instead (amf_mbs_context_shares_gnb()). The Release Request has no Area Session ID, so this is the way to release one of the areas;
+ * its answer is the Modification Response:
+ *
+ * TS 38.413 V19.4.0 clause 8.17.2.2: “If the MBS Service Area IE is included in the BROADCAST SESSION MODIFICATION REQUEST message, the NG-RAN node shall update the MBS service area as needed and send the BROADCAST SESSION MODIFICATION RESPONSE message.”
  */
 static int amf_mbs_context_release_in_gnb(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb, ogs_pkbuf_t *n2releasereq)
 {
@@ -3154,13 +3157,19 @@ static void amf_mbs_gnb_add_setup(amf_mbs_gnb_t *involved, uint32_t operation, b
  * Sets the session of \p mbs_context up in \p gnb, for \p operation, with \p setupreq, its Broadcast Session Setup Request.
  * A node that has the session for the Area Session IDs of other contexts already has the broadcast MBS session of the MBS
  * Session ID, so it gets a Modification Request with the areas of all the contexts and \p container instead:
- * TS 38.413 V19.4.0 clause 8.17.2.1: “The purpose of the Broadcast Session Modification procedure is to request the NG-RAN node
- * to update the MBS session resources or the area related to a previously established broadcast MBS session.”
- * [Not implemented] With multicast transport over N3mb, the areas that a node gets from two MB-SMFs: \p container has the
- * transport addresses of one of them, the node replaces those it had with them (TS 38.413 V19.4.0 clause 8.17.2.2: “the
- * NG-RAN node shall replace the previously provided information by the newly received one”) and the AMF cannot join two
- * (clause 9.3.5.3: “This IE is transparent to the AMF.”). Whether a Modification Request or a Setup Request is the right one
- * for the second context of a node that has the session is not fixed by the clauses: this is the reading that they allow.
+ *
+ * TS 38.413 V19.4.0 clause 8.17.2.1: “The purpose of the Broadcast Session Modification procedure is to request the NG-RAN node to update the MBS session resources or the area related to a previously established broadcast MBS session.”
+ *
+ * [Not implemented] With multicast transport over N3mb, the areas that a node gets from two MB-SMFs: \p container has the transport
+ * addresses of one of them, the node replaces those it had with them, and the AMF cannot join two (the container is transparent to
+ * the AMF). Whether a Modification Request or a Setup Request is the right one for the second context of a node that has the session
+ * is not fixed by the clauses: this is the reading that they allow. The node replaces what it had:
+ *
+ * TS 38.413 V19.4.0 clause 8.17.2.2: “the NG-RAN node shall replace the previously provided information by the newly received one”
+ *
+ * The container is transparent to the AMF:
+ *
+ * TS 38.413 V19.4.0 clause 9.3.5.3: “This IE is transparent to the AMF.”
  */
 static int amf_mbs_context_set_up_in_gnb(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb, uint32_t operation,
         const ogs_pkbuf_t *setupreq, ogs_pkbuf_t *container)
