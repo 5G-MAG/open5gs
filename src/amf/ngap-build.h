@@ -93,6 +93,8 @@ ogs_pkbuf_t *ngap_build_broadcast_session_release_request(
     amf_mbs_context_t *mbs_context);
 ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
     amf_mbs_context_t *mbs_context, bool has_service_area, ogs_pkbuf_t *pkbuf);
+ogs_pkbuf_t *ngap_build_broadcast_session_areas_modification_request(
+        ogs_tmgi_t *tmgi, const char *nid, const ogs_list_t *items, ogs_pkbuf_t *pkbuf);
 
 /* The Broadcast Transport Failure Transfer (TS 38.413 clause 9.3.5.17) the AMF builds itself when it is the one that
  * cannot set up the shared NG-U transport, and the messages of the Broadcast Session Transport procedure (clause

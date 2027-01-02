@@ -2047,6 +2047,9 @@ static bool bc_was_sent(const amf_gnb_t *gnb, long procedure)
     return false;
 }
 
+/* The N2 MBS SM container of the requests of the MB-SMF, four bytes */
+static const char *bc_container = "\x01\x02\x03\x04";
+
 /* Request n of the MB-SMF on /mbs-contexts for the session "000001": \p body holds the attributes that the request has
  * besides the N2 MBS SM information, as JSON members */
 static int bc_request(int n, const char *method, const char *ref, const char *operation, const char *body)
@@ -2078,7 +2081,7 @@ static int bc_request(int n, const char *method, const char *ref, const char *op
         CHECK(message.ContextUpdateReqData || message.ContextCreateReqData);
         message.part[0].content_id = (char *)"n2";
         message.part[0].pkbuf = ogs_pkbuf_alloc(NULL, 4);
-        ogs_pkbuf_put_data(message.part[0].pkbuf, "\x01\x02\x03\x04", 4);
+        ogs_pkbuf_put_data(message.part[0].pkbuf, bc_container, 4);
         message.num_of_part = 1;
     }
 
@@ -2350,9 +2353,9 @@ static void test_answer_of_a_node_is_for_its_oldest_request(void)
     bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
     bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
     CHECK(num_bc_sent == 2 && bc_was_sent_areas(a, NGAP_ProcedureCode_id_BroadcastSessionSetup, "1") &&
-            bc_was_sent_areas(a, NGAP_ProcedureCode_id_BroadcastSessionSetup, "2"));
+            bc_was_sent_areas(a, NGAP_ProcedureCode_id_BroadcastSessionModification, "2,1"));
     bc_answer(a, BC_SETUP_RESPONSE);
-    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
     CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED && bc_reply[1].status == OGS_SBI_HTTP_STATUS_CREATED);
     CHECK(strcmp(bc_reply[0].ref, bc_reply[1].ref) != 0);
 
@@ -2363,6 +2366,125 @@ static void test_answer_of_a_node_is_for_its_oldest_request(void)
     CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_OK && bc_reply[3].status == 0);
     bc_answer(a, BC_MODIFICATION_RESPONSE);
     CHECK(bc_reply[3].status == OGS_SBI_HTTP_STATUS_OK);
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+}
+
+/*
+ * A node that has the session for the Area Session IDs of one context gets a Modification Request with them and those of the
+ * second context that starts, and not a second Setup Request for a session that it has. When the node has no session, as it
+ * refused the first context, the Setup Request follows; and a node that has it and refuses the areas that are added goes on with
+ * the others.
+ *
+ * TS 38.413 V19.4.0 clause 8.17.2.1: “The purpose of the Broadcast Session Modification procedure is to request the NG-RAN node to update the MBS session resources or the area related to a previously established broadcast MBS session.”
+ *
+ * TS 38.413 V19.4.0 clause 8.17.2.2: “If the MBS Service Area IE is included in the BROADCAST SESSION MODIFICATION REQUEST message, the NG-RAN node shall update the MBS service area as needed and send the BROADCAST SESSION MODIFICATION RESPONSE message.”
+ */
+static void test_area_is_added_to_the_session_of_a_node(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1);
+    const long setup = NGAP_ProcedureCode_id_BroadcastSessionSetup;
+    const long modification = NGAP_ProcedureCode_id_BroadcastSessionModification;
+
+    serve_tac_too(a, 2);
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
+    CHECK(num_bc_sent == 2 && bc_was_sent_areas(a, setup, "1") && bc_was_sent_areas(a, modification, "2,1"));
+    CHECK(bc_sent[1].container == 1);
+
+    /* the node refuses the first context: it has no session to modify */
+    num_bc_sent = 0;
+    bc_answer(a, BC_SETUP_FAILURE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR && num_bc_sent == 0);
+    bc_answer(a, BC_MODIFICATION_FAILURE);
+    CHECK(num_bc_sent == 1 && bc_was_sent_areas(a, setup, "2") && bc_reply[1].status == 0);
+    bc_answer(a, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_CREATED);
+    CHECK(strcmp(bc_reply[1].operation_status, "MBS_SESSION_START_COMPLETE") == 0);
+
+    /* the node has the session, and refuses the area that is added: it goes on with the other */
+    num_bc_sent = 0;
+    bc_request(2, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    CHECK(num_bc_sent == 1 && bc_was_sent_areas(a, modification, "1,2"));
+    bc_answer(a, BC_MODIFICATION_FAILURE);
+    CHECK(num_bc_sent == 1 && bc_reply[2].status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_context_list) == 1);
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+}
+
+/*
+ * A node that enters the area of a context when it is updated, and has the session for another context, is given the areas of
+ * both in a Modification Request: it has the broadcast MBS session already.
+ *
+ * TS 38.413 V19.4.0 clause 9.2.16.4: “MBS Service Area | O | | 9.3.1.208 | | YES | reject”
+ */
+static void test_update_adds_an_area_to_a_node_that_has_the_session(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 2), *b = add_serving_gnb(0x200, 1002, 3);
+    const long modification = NGAP_ProcedureCode_id_BroadcastSessionModification;
+
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000003")));
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
+    bc_answer(b, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED && bc_reply[1].status == OGS_SBI_HTTP_STATUS_CREATED);
+
+    num_bc_sent = 0;
+    bc_request(2, OGS_SBI_HTTP_METHOD_POST, bc_reply[1].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+            BC_AREAS("{\"areaSessionId\":2,\"mbsServiceArea\":{\"taiList\":[" BC_TAI("000002") "," BC_TAI("000003") "]}}"));
+    CHECK(bc_was_sent_areas(b, modification, "2,1") && !bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionSetup));
+    bc_answer(b, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_OK);
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
+/*
+ * A node that starts anew gets the session of the first context with a Setup Request and that of the others with a Modification
+ * Request that adds their areas, all with the container that was received last: the node keeps the last one it is given.
+ *
+ * TS 23.527 V19.5.0 clause 8.3.2.2: “The AMF re-establishes the broadcast MBS session in the restarted NG-RAN, by sending an NGAP Broadcast Session Setup Request including the last N2 (NGAP) MBS Session Setup or Modification Request Transfer IE that was stored.”
+ */
+static void test_restoration_of_a_node_with_two_contexts(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1);
+    const long setup = NGAP_ProcedureCode_id_BroadcastSessionSetup;
+    const long modification = NGAP_ProcedureCode_id_BroadcastSessionModification;
+    int restoration = amf_self()->mbs_restoration;
+
+    serve_tac_too(a, 2);
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+
+    /* the container of the second context is the last one */
+    bc_container = "\x05\x06\x07\x08";
+    bc_request(2, OGS_SBI_HTTP_METHOD_POST, bc_reply[1].ref, OGS_SBI_RESOURCE_NAME_UPDATE, "");
+    bc_container = "\x01\x02\x03\x04";
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_OK);
+
+    amf_self()->mbs_restoration = AMF_MBS_RESTORATION_BY_AMF;
+    num_bc_sent = num_bc_notified = 0;
+    amf_namf_handle_mbs_broadcast_ng_setup(a);
+    CHECK(num_bc_sent == 2 && bc_was_sent_areas(a, setup, "1") && bc_was_sent_areas(a, modification, "2,1"));
+    CHECK(bc_sent[0].container == 5 && bc_sent[1].container == 5);
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(num_bc_notified == 2 && bc_notified[0].containers == 1 && bc_notified[1].containers == 1);
+    amf_self()->mbs_restoration = restoration;
 
     bc_recording = false;
     remove_broadcast_contexts();
@@ -2485,6 +2607,9 @@ int main(void)
     test_late_setup_response_is_not_the_answer_to_the_update();
     test_late_setup_response_is_not_the_answer_to_the_release();
     test_answer_of_a_node_is_for_its_oldest_request();
+    test_area_is_added_to_the_session_of_a_node();
+    test_update_adds_an_area_to_a_node_that_has_the_session();
+    test_restoration_of_a_node_with_two_contexts();
     test_lost_node_completes_every_operation();
     test_final_frees_contexts();
 

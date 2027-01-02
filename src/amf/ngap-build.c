@@ -4019,18 +4019,19 @@ ogs_pkbuf_t *ngap_build_downlink_ran_status_transfer(
 }
 
 /*
- * Fills the MBS Service Area IE \p mBS_ServiceArea of a Broadcast Session Setup or Modification Request from \p mbs_context.
- * A session with an mbsServiceAreaInfoList takes the "locationdependent" arm with one item for each Area Session ID and its
- * MBS service area, in the order received (TS 38.413 V18.11.0 cl. 9.3.1.208: "maxnoofMBSServiceAreaInformation ... Value is
- * 256" items; TS 23.247 V18.8.0 cl. 7.3.4: "which additionally includes the Area Session IDs and MBS service areas"); any other
- * takes "locationindependent" with the one MBS service area.
+ * Fills the MBS Service Area IE \p mBS_ServiceArea of a Broadcast Session Setup or Modification Request from \p items, the
+ * amf_mbs_area_item_t of a session with an mbsServiceAreaInfoList (NULL or empty for any other), and \p service_area. A session
+ * with an mbsServiceAreaInfoList takes the "locationdependent" arm with one item for each Area Session ID and its MBS service
+ * area, in the order received (TS 38.413 V18.11.0 cl. 9.3.1.208: "maxnoofMBSServiceAreaInformation ... Value is 256" items;
+ * TS 23.247 V18.8.0 cl. 7.3.4: "which additionally includes the Area Session IDs and MBS service areas"); any other takes
+ * "locationindependent" with the one MBS service area.
  */
-static void mbs_service_area_arm_set(NGAP_MBS_ServiceArea_t *mBS_ServiceArea, amf_mbs_context_t *mbs_context)
+static void mbs_service_area_arm_set(
+        NGAP_MBS_ServiceArea_t *mBS_ServiceArea, const ogs_mbs_service_area_t *service_area, const ogs_list_t *items)
 {
     ogs_assert(mBS_ServiceArea);
-    ogs_assert(mbs_context);
 
-    if (mbs_context->location_dependent && !ogs_list_empty(&mbs_context->area_items)) {
+    if (items && !ogs_list_empty(items)) {
         NGAP_MBS_ServiceAreaInformationList_t *service_area_info_list =
                 CALLOC(1, sizeof(NGAP_MBS_ServiceAreaInformationList_t));
         amf_mbs_area_item_t *item = NULL;
@@ -4039,7 +4040,7 @@ static void mbs_service_area_arm_set(NGAP_MBS_ServiceArea_t *mBS_ServiceArea, am
         mBS_ServiceArea->present = NGAP_MBS_ServiceArea_PR_locationdependent;
         mBS_ServiceArea->choice.locationdependent = service_area_info_list;
 
-        ogs_list_for_each(&mbs_context->area_items, item) {
+        ogs_list_for_each(items, item) {
             NGAP_MBS_ServiceAreaInformationItem_t *service_area_info_item =
                     CALLOC(1, sizeof(NGAP_MBS_ServiceAreaInformationItem_t));
 
@@ -4058,7 +4059,7 @@ static void mbs_service_area_arm_set(NGAP_MBS_ServiceArea_t *mBS_ServiceArea, am
         ogs_assert(mBS_ServiceAreaInformation);
         mBS_ServiceArea->present = NGAP_MBS_ServiceArea_PR_locationindependent;
         mBS_ServiceArea->choice.locationindependent = mBS_ServiceAreaInformation;
-        ogs_ngap_mbs_service_area_information_to_ASN(mbs_context->mbs_service_area, mBS_ServiceAreaInformation);
+        ogs_ngap_mbs_service_area_information_to_ASN(service_area, mBS_ServiceAreaInformation);
     }
 }
 
@@ -4174,7 +4175,8 @@ ogs_pkbuf_t *ngap_build_broadcast_session_setup_request(amf_mbs_context_t *mbs_c
 
     ie->value.choice.MBS_ServiceArea = mBS_ServiceArea;
 
-    mbs_service_area_arm_set(mBS_ServiceArea, mbs_context);
+    mbs_service_area_arm_set(mBS_ServiceArea, mbs_context->mbs_service_area,
+            mbs_context->location_dependent ? &mbs_context->area_items : NULL);
 
     // MBS Session Setup Request Transfer - OCTET STRING (SIZE(3)) (M)
     ie = CALLOC(1, sizeof(NGAP_BroadcastSessionSetupRequestIEs_t));
@@ -4305,8 +4307,8 @@ ogs_pkbuf_t *ngap_build_broadcast_session_release_request(amf_mbs_context_t *mbs
  * mbs_context. pkbuf carries the (already re-packed) MBS Session Modification Request Transfer, or NULL if the
  * ContextUpdateReqData carried no n2MbsSmInfo to forward.
  */
-ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
-        amf_mbs_context_t *mbs_context, bool has_service_area, ogs_pkbuf_t *pkbuf)
+static ogs_pkbuf_t *broadcast_session_modification_request(ogs_tmgi_t *tmgi, const char *nid, bool has_service_area,
+        const ogs_mbs_service_area_t *area, const ogs_list_t *items, ogs_pkbuf_t *pkbuf)
 {
     NGAP_NGAP_PDU_t pdu;
     NGAP_InitiatingMessage_t *initiatingMessage = NULL;
@@ -4323,7 +4325,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
     // MBS Session Modification Request Transfer
     OCTET_STRING_t *oCTET_STRING_CONTAINING_MBSSessionSetupOrModRequestTransfer = NULL;
 
-    ogs_assert(mbs_context);
+    ogs_assert(tmgi);
 
     ogs_debug("BROADCAST SESSION MODIFICATION REQUEST");
 
@@ -4364,7 +4366,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
 
     ie->value.choice.MBS_SessionID = mBS_SessionID;
 
-    ogs_ngap_mbs_session_id_to_ASN(&mbs_context->tmgi, mbs_context->nid, mBS_SessionID);
+    ogs_ngap_mbs_session_id_to_ASN(tmgi, nid, mBS_SessionID);
 
     // MBS Service Area - 9.3.1.208 (O)
     if (has_service_area) {
@@ -4382,7 +4384,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
 
         ie->value.choice.MBS_ServiceArea = mBS_ServiceArea;
 
-        mbs_service_area_arm_set(mBS_ServiceArea, mbs_context);
+        mbs_service_area_arm_set(mBS_ServiceArea, area, items);
     }
 
     // MBS Session Modification Request Transfer - OCTET STRING (O)
@@ -4404,6 +4406,28 @@ ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
     }
 
     return ogs_ngap_encode(&pdu);
+}
+
+ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
+        amf_mbs_context_t *mbs_context, bool has_service_area, ogs_pkbuf_t *pkbuf)
+{
+    ogs_assert(mbs_context);
+
+    return broadcast_session_modification_request(&mbs_context->tmgi, mbs_context->nid, has_service_area,
+            mbs_context->mbs_service_area, mbs_context->location_dependent ? &mbs_context->area_items : NULL, pkbuf);
+}
+
+/*
+ * A Broadcast Session Modification Request for a session of a location dependent service whose MBS Service Area IE has the
+ * \p items of several contexts: the Area Session IDs and MBS service areas that the NG-RAN node serves for the session
+ * \p tmgi and \p nid. \p pkbuf is the MBS Session Modification Request Transfer, NULL for none.
+ */
+ogs_pkbuf_t *ngap_build_broadcast_session_areas_modification_request(
+        ogs_tmgi_t *tmgi, const char *nid, const ogs_list_t *items, ogs_pkbuf_t *pkbuf)
+{
+    ogs_assert(items);
+
+    return broadcast_session_modification_request(tmgi, nid, true, NULL, items, pkbuf);
 }
 
 /*

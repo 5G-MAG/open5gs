@@ -180,6 +180,19 @@ bool amf_mbs_gnb_take_answer(amf_mbs_gnb_t *involved, amf_mbs_request_e type, ui
     return false;
 }
 
+bool amf_mbs_gnb_answer_joins(const amf_mbs_gnb_t *involved, amf_mbs_request_e type)
+{
+    amf_mbs_gnb_request_t *request = NULL;
+
+    ogs_assert(involved);
+
+    ogs_list_for_each(&involved->request_list, request)
+        if (request->type == type)
+            return request->joins;
+
+    return false;
+}
+
 void amf_mbs_gnb_forget_requests(amf_mbs_gnb_t *involved)
 {
     amf_mbs_gnb_request_t *request = NULL, *next = NULL;
@@ -370,6 +383,7 @@ void amf_mbs_context_keep_area(amf_mbs_area_undo_t *undo)
  */
 bool amf_mbs_context_store_n2_container(amf_mbs_context_t *amf_mbs_context, const ogs_pkbuf_t *container)
 {
+    static uint64_t last_order;
     ogs_pkbuf_t *copy = NULL;
 
     ogs_assert(amf_mbs_context);
@@ -385,6 +399,7 @@ bool amf_mbs_context_store_n2_container(amf_mbs_context_t *amf_mbs_context, cons
     if (amf_mbs_context->n2_mbs_sm_request)
         ogs_pkbuf_free(amf_mbs_context->n2_mbs_sm_request);
     amf_mbs_context->n2_mbs_sm_request = copy;
+    amf_mbs_context->n2_mbs_sm_request_order = ++last_order;
 
     return true;
 }
@@ -4728,7 +4743,7 @@ static bool amf_mbs_tmgi_same(const ogs_tmgi_t *a, const ogs_tmgi_t *b)
  * either case, TS 29.571 Nid pattern '^[A-Fa-f0-9]{11}$'). The TMGI of an SNPN and the TMGI alone are two MBS sessions.
  * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.1.
  */
-static bool amf_mbs_session_id_same(const ogs_tmgi_t *tmgi_a, const char *nid_a, const ogs_tmgi_t *tmgi_b, const char *nid_b)
+bool amf_mbs_session_id_same(const ogs_tmgi_t *tmgi_a, const char *nid_a, const ogs_tmgi_t *tmgi_b, const char *nid_b)
 {
     if (!amf_mbs_tmgi_same(tmgi_a, tmgi_b))
         return false;
@@ -4874,6 +4889,92 @@ amf_mbs_context_t *amf_mbs_context_find_for_gnb(const ogs_tmgi_t *tmgi, const ch
     }
 
     return best;
+}
+
+/* Whether the gNB of \p involved goes on holding the session for a context: no release of it is under way and it holds it */
+static bool amf_mbs_context_goes_on_in_gnb(amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb)
+{
+    amf_mbs_gnb_t *involved = amf_mbs_context_find_involved_gnb(amf_mbs_context, gnb);
+
+    return involved && !involved->release_sent && amf_mbs_gnb_holds_session(involved);
+}
+
+/*
+ * Whether \p gnb has the MBS session of \p amf_mbs_context for the Area Session IDs of another context too: only the contexts
+ * of a location dependent service share a session (TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS
+ * session context per MBS session, or per MBS session and Area Session ID for an MBS session with Location dependent Broadcast
+ * service."). The NG-RAN node has one broadcast MBS session for the MBS Session ID, so what it is asked for one context is a
+ * modification of the session that it has.
+ */
+bool amf_mbs_context_shares_gnb(const amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb)
+{
+    amf_mbs_context_t *other = NULL;
+
+    ogs_assert(amf_mbs_context);
+    ogs_assert(gnb);
+
+    if (!amf_mbs_context->location_dependent)
+        return false;
+
+    ogs_list_for_each(&self.amf_mbs_context_list, other) {
+        if (other == amf_mbs_context || other->standby || !other->location_dependent ||
+                !amf_mbs_session_id_same(&other->tmgi, other->nid, &amf_mbs_context->tmgi, amf_mbs_context->nid))
+            continue;
+        if (amf_mbs_context_goes_on_in_gnb(other, gnb))
+            return true;
+    }
+
+    return false;
+}
+
+/*
+ * The Area Session IDs with their MBS service areas that \p gnb has for the other contexts of the MBS session of
+ * \p amf_mbs_context, after those of the context itself when \p own: the MBS Service Area IE of a Modification Request
+ * replaces the service area of the session in the NG-RAN node, so it names the areas of every context the node serves.
+ * The areas of \p items stay with their contexts: amf_mbs_context_areas_in_gnb_free() empties it.
+ * Basis: 3GPP TS 38.413 V19.4.0, clause 8.17.2.2 and 9.3.1.208.
+ */
+void amf_mbs_context_areas_in_gnb(
+        const amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb, bool own, ogs_list_t *items)
+{
+    amf_mbs_context_t *other = NULL;
+    amf_mbs_area_item_t *item = NULL, *copy = NULL;
+
+    ogs_assert(amf_mbs_context);
+    ogs_assert(gnb);
+    ogs_assert(items);
+
+    ogs_list_init(items);
+    if (own) {
+        ogs_list_for_each(&amf_mbs_context->area_items, item) {
+            copy = ogs_memdup(item, sizeof(*item));
+            ogs_assert(copy);
+            ogs_list_add(items, copy);
+        }
+    }
+    ogs_list_for_each(&self.amf_mbs_context_list, other) {
+        if (other == amf_mbs_context || other->standby || !other->location_dependent ||
+                !amf_mbs_session_id_same(&other->tmgi, other->nid, &amf_mbs_context->tmgi, amf_mbs_context->nid) ||
+                !amf_mbs_context_goes_on_in_gnb(other, gnb))
+            continue;
+        ogs_list_for_each(&other->area_items, item) {
+            copy = ogs_memdup(item, sizeof(*item));
+            ogs_assert(copy);
+            ogs_list_add(items, copy);
+        }
+    }
+}
+
+void amf_mbs_context_areas_in_gnb_free(ogs_list_t *items)
+{
+    amf_mbs_area_item_t *item = NULL, *next = NULL;
+
+    ogs_assert(items);
+
+    ogs_list_for_each_safe(items, next, item) {
+        ogs_list_remove(items, item);
+        ogs_free(item);
+    }
 }
 
 /*

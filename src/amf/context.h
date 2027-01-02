@@ -1272,6 +1272,8 @@ typedef struct amf_mbs_gnb_request_s {
     amf_mbs_request_e type;
     uint32_t operation;
     uint64_t order;         /* greater than that of any earlier request, of this context or of another */
+    /* A Modification Request that gives a gNB, which has the session for other contexts, the Area Session IDs of this one */
+    bool joins;
 } amf_mbs_gnb_request_t;
 
 /* A gNB that a Broadcast Session Setup or Modification Request of a context has been sent to */
@@ -1417,6 +1419,7 @@ typedef struct amf_mbs_context_s {
      * or during a broadcast MBS session update." NULL until one has been stored.
      */
     ogs_pkbuf_t *n2_mbs_sm_request;
+    uint64_t n2_mbs_sm_request_order;   /* greater than that of any container stored before, of this context or of another */
 
     /*
      * The Associated Session ID of the ContextCreate (TS 29.518 V18.14.0 cl. 5.6.2.2: "The NF Service Consumer may also
@@ -1808,6 +1811,11 @@ bool amf_mbs_context_area_sessions_taken(const amf_mbs_context_t *amf_mbs_contex
 amf_mbs_context_t *amf_mbs_context_find_for_gnb(const ogs_tmgi_t *tmgi, const char *nid, amf_gnb_t *gnb);
 amf_mbs_context_t *amf_mbs_context_find_awaiting(
         const ogs_tmgi_t *tmgi, const char *nid, amf_gnb_t *gnb, amf_mbs_request_e type);
+bool amf_mbs_session_id_same(const ogs_tmgi_t *tmgi_a, const char *nid_a, const ogs_tmgi_t *tmgi_b, const char *nid_b);
+bool amf_mbs_context_shares_gnb(const amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb);
+void amf_mbs_context_areas_in_gnb(
+        const amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb, bool own, ogs_list_t *items);
+void amf_mbs_context_areas_in_gnb_free(ogs_list_t *items);
 bool amf_mbs_context_set_nid(amf_mbs_context_t *amf_mbs_context, const char *nid);
 amf_mbs_context_t *amf_mbs_context_find_by_index(uint32_t index);
 void amf_mbs_context_remove(amf_mbs_context_t *amf_mbs_context);
@@ -1821,6 +1829,8 @@ void amf_mbs_gnb_add_request(amf_mbs_gnb_t *involved, amf_mbs_request_e type, ui
 /* The answer to the oldest request of \p type has come: takes the request out and gives its operation in \p operation.
  * False when the gNB owes no such answer. */
 bool amf_mbs_gnb_take_answer(amf_mbs_gnb_t *involved, amf_mbs_request_e type, uint32_t *operation);
+/* Whether the request that the next answer to \p type is for has amf_mbs_gnb_request_t.joins */
+bool amf_mbs_gnb_answer_joins(const amf_mbs_gnb_t *involved, amf_mbs_request_e type);
 void amf_mbs_gnb_forget_requests(amf_mbs_gnb_t *involved);
 bool amf_mbs_context_operation_is_complete(amf_mbs_context_t *amf_mbs_context, uint32_t operation);
 /*
