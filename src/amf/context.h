@@ -1262,7 +1262,7 @@ typedef enum {
 } amf_mbs_request_e;
 
 /* What a request was sent for: amf_mbs_context_t.operation of the ContextCreate or of the ContextUpdate, or the
- * restoration of the session, whose answer neither of them waits for (TS 23.527 V18.6.0 cl. 8.3.2.2 step 4) */
+ * restoration of the session, whose answer neither of them waits for (TS 23.527 V19.5.0 cl. 8.3.2.2 step 4) */
 #define AMF_MBS_OPERATION_RESTORATION   0
 #define AMF_MBS_OPERATION_CREATE        1
 
@@ -1430,7 +1430,7 @@ typedef struct amf_mbs_context_s {
 
     /*
      * The maximum response time of the last ContextCreate or ContextUpdate that carried maxResponseTime, the operation
-     * response_operation (TS 29.518 V18.14.0 cl. 5.6.2.2: "since the reception of the Namf_MBSBroadcast_ContextCreate
+     * response_operation (TS 29.518 V19.8.0 cl. 5.6.2.2: "since the reception of the Namf_MBSBroadcast_ContextCreate
      * Request"). response_deadline guards against an event of a timer that was stopped or of a context that has been
      * replaced since.
      */
