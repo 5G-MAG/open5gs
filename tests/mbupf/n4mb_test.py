@@ -1047,14 +1047,14 @@ def t_U04_5_join_failures_are_reported():
         assert r and cause(r) == CAUSE_SERVICE_NOT_SUPPORTED, 'range: cause %s' % (cause(r) if r else None)
         r = U.establish(mc_request(0xb015, b'\x02' + V4G, b'\x01' + S6, flags=0x03))
         assert r and cause(r) == CAUSE_MANDATORY_INCORRECT and offending(r) == T_SRC_IP, 'family mismatch: cause %s' % (cause(r) if r else None)
-        # a failing system call: the kernel limit of group memberships on the router's socket
-        subprocess.run(['sysctl', '-q', '-w', 'net.ipv4.igmp_max_memberships=1'], check=True)
-        a = accepted(U.establish(mc_request(0xb016, b'\x02' + socket.inet_aton('232.2.2.1'), None, flags=0x03)), 'first channel')
+        # a failing system call: the kernel limit of group memberships, 0 here. Each channel has a socket of its own, so the
+        # limit of a socket does not count the channels: the first membership of a socket is the one that the kernel refuses.
+        subprocess.run(['sysctl', '-q', '-w', 'net.ipv4.igmp_max_memberships=0'], check=True)
         r = U.establish(mc_request(0xb017, b'\x02' + socket.inet_aton('232.2.2.2'), None, flags=0x03))
         assert r and cause(r) == CAUSE_SYSTEM_FAILURE, 'membership limit: cause %s' % (cause(r) if r else None)
         assert '232.2.2.2' not in igmp_groups(), 'a failed join left the group'
-        U.delete(a)
         assert settled(lambda: not igmp_groups() - {'224.0.0.1'}), 'groups left: %s' % igmp_groups()
+        subprocess.run(['sysctl', '-q', '-w', 'net.ipv4.igmp_max_memberships=20'], check=True)
         accepted_and_deleted(U.establish(mc_request(0xb018, b'\x02' + socket.inet_aton('232.2.2.2'), None, flags=0x03)), 'after the limit')
     finally:
         subprocess.run(['sysctl', '-q', '-w', 'net.ipv4.igmp_max_memberships=20'])
