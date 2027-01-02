@@ -8246,11 +8246,11 @@ smf_mbs_service_area_result_e smf_mbs_service_area_complete(ogs_mbs_service_area
         return SMF_MBS_SERVICE_AREA_ERRONEOUS;
     }
 
-    /* TS 29.518 V18.14.0 table 6.5.6.2.2-1 NOTE 1: "Either the mbsServiceAreaInfoList IE or the mbsServiceArea IE shall
-     * be present." The MBS service area is requested for a location dependent or a local MBS service (TS 29.532 V18.6.0
+    /* TS 29.518 V19.8.0 table 6.5.6.2.2-1: "Either the mbsServiceAreaInfoList IE or the mbsServiceArea IE shall
+     * be present." (NOTE 1) The MBS service area is requested for a location dependent or a local MBS service (TS 29.532 V19.3.0
      * cl. 5.3.2.2.1); a broadcast session requested without one is delivered in the MB-SMF service area, and an MB-SMF
-     * that has none configured cannot deliver it (Table 6.2.7.3-1, MBS_POLICY_CONTEXT_DENIED: "rejected due to operator
-     * policies and/or local configuration"). */
+     * that has none configured cannot deliver it (MBS_POLICY_CONTEXT_DENIED, TS 29.532 V19.3.0 table 6.2.7.3-1: "rejected due
+     * to operator policies and/or local configuration"). */
     if (ogs_strcasecmp(service_type, "BROADCAST") == 0) {
         *area = smf_mbs_own_service_area();
         if (!*area) {
