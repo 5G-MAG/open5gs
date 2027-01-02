@@ -18,6 +18,7 @@
  */
 
 #include "mbs-pcf.h"
+#include "mbs-legs.h"
 #include "mbs-pcc.h"
 #include "mbs-redirect.h"
 #include "mbs-http.h"
@@ -853,6 +854,12 @@ static void update_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
 
     smf_mbs_policy_control_enabled(&action);
     smf_mbs_pcf_classify(SMF_MBS_PCF_OP_UPDATE, recvmsg->res_status, problem_cause(recvmsg), action, &answer);
+
+    /* an Update that does not go on (the PCF refused it, its consumer is gone) has no use for the MB-UPFs that its MBS service area asked for; a
+     * session that is being released deletes them with the others */
+    if (mbs_sess->legs_added && !mbs_sess->release_triggered &&
+            (answer.outcome == SMF_MBS_PCF_OUTCOME_REJECT || !stream || !items))
+        smf_mbs_sess_legs_reselect(mbs_sess);
 
     if (answer.outcome == SMF_MBS_PCF_OUTCOME_REJECT) {
         ogs_error("MBS session mbsSessionRef[%s]: the PCF answered %d [%s] to the update of the MBS policy",

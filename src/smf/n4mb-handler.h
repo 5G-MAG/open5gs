@@ -57,6 +57,12 @@ uint8_t smf_n4mb_handle_session_deletion_response(
         smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_deletion_response_t *rsp);
 
+/* The answer to the N4mb Session Establishment Request of an MB-UPF that an Update of the MBS service area asked for (the MB-UPF is in hand, see
+ * smf_mbs_sess_leg_is_added()): takes in the UP F-SEID, the ingress tunnel and the N3mb transport, and gives the answer to the Update that waits. */
+uint8_t smf_n4mb_handle_session_addition_response(
+        smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
+        ogs_pfcp_session_establishment_response_t *rsp);
+
 /* The answer of the MB-UPF to the N4mb Session Establishment Request of a restoration after an MB-UPF restart (see
  * smf_mbs_sess_restore_n4mb()): takes in the UP F-SEID, the ingress tunnel and the PDRs, and gives the MB-UPF the N3mb
  * DL tunnels that the Create FAR could not hold. Returns the cause of the answer. */

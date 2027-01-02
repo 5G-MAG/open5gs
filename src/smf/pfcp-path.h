@@ -106,6 +106,10 @@ int smf_5gc_pfcp_n4mb_send_session_establishment_request(
         smf_mbs_sess_t *mbs_sess, uint64_t flags, ogs_sbi_stream_t *stream);
 
 int smf_5gc_pfcp_n4mb_send_session_deletion_request(smf_mbs_sess_t *mbs_sess);
+/* The N4mb session of one MB-UPF of the session (a leg, mbs-legs.h) alone: the establishment of a leg that an Update added, with no consumer to
+ * answer, and the deletion of a leg whose MB-UPF serves nothing of the MBS service area any more. With no leg in hand. */
+int smf_5gc_pfcp_n4mb_send_leg_establishment_request(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg);
+int smf_5gc_pfcp_n4mb_send_leg_deletion_request(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg);
 int smf_5gc_pfcp_n4mb_send_session_modification_request(
         smf_mbs_sess_t *mbs_sess, const smf_n4mb_modification_t *mod);
 

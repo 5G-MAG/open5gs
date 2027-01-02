@@ -137,6 +137,30 @@ int smf_mbs_node_restarted(ogs_pfcp_node_t *node);
 /* One N4mb Session Deletion Response is in: true when it was the last of those that were due, and the session is to be released */
 bool smf_mbs_sess_del_answered(smf_mbs_sess_t *mbs_sess);
 
+/*
+ * The MB-UPFs of the session follow its MBS service area when an Update changes it.
+ * Basis: TS 23.247 V19.3.0 clause 7.1.3: "The selection and reselection of the MB-UPF are performed by the MB-SMF by considering MB-UPF
+ * deployment. For the local Broadcast/Multicast MBS session and location dependent MBS session, the service area is taken into consideration
+ * for MB-UPF selection."
+ */
+/* The MB-UPFs that the MBS service area \p area (that an Update asks for, and the session does not have yet) needs besides the session's own and
+ * its legs' are taken as legs, each asked to establish an N4mb session at once. Returns how many requests are on their way (smf_mbs_sess_add_answered()
+ * has the answers), 0 when the session has the MB-UPFs it needs, -1 when a request could not be sent and none is on its way. */
+int smf_mbs_sess_legs_add_for_area(smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area);
+/* Whether the MB-UPF that is in hand is one that an Update asked to establish its N4mb session (and waits for the answer of), or one whose N4mb
+ * session is being deleted because it serves nothing of the MBS service area */
+bool smf_mbs_sess_leg_is_added(const smf_mbs_sess_t *mbs_sess);
+bool smf_mbs_sess_leg_is_releasing(const smf_mbs_sess_t *mbs_sess);
+/* The MB-UPF in hand (smf_mbs_sess_leg_is_added()) has answered the establishment, \p accepted or not. With the last answer the leg goes out of
+ * hand and the Update goes on (smf_nmbsmf_mbs_session_patch_resume()); when one was not accepted the legs that the Update added are released. */
+void smf_mbs_sess_add_answered(smf_mbs_sess_t *mbs_sess, bool accepted);
+/* The Update that added MB-UPFs has been applied or refused, with the MBS service area the session has now: each MB-UPF keeps the tracking areas
+ * that the selection gives it, and one that serves none has its N4mb session deleted. Returns whether the MB-UPFs (those that the Update
+ * added are new ones) or their tracking areas changed. */
+bool smf_mbs_sess_legs_reselect(smf_mbs_sess_t *mbs_sess);
+/* The N4mb session of the MB-UPF in hand (smf_mbs_sess_leg_is_releasing()) is deleted, or its deletion did not answer: the leg goes */
+void smf_mbs_sess_leg_released(smf_mbs_sess_t *mbs_sess);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1806,6 +1806,16 @@ bool smf_nmbsmf_handle_mbs_session_release(
         return false;
     }
 
+    /* The MB-UPFs that the MBS service area of an Update needs are being asked to take the session: the release waits for their answers, which
+     * the consumer asks again for (as for the PCF). TS 29.500 V19.7.1 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error": "The
+     * request is rejected due to generic error condition in the NF." (no clause names a cause for this case) */
+    if (mbs_sess->add_pending) {
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, message,
+                "Internal Server Error", "Requested MBS Session Release failed, the MB-UPFs of the new MBS service area "
+                "of an Update are being set up", NMBSMF_MBSSESSION_SYSTEM_FAILURE);
+        return false;
+    }
+
     smf_nmbsmf_mbs_session_release_start(mbs_sess, stream);
 
     return true;
@@ -1951,6 +1961,7 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
     smf_mbs_ctx_qos_snapshot_t qos_before;
     smf_mbs_update_result_e update_result = SMF_MBS_UPDATE_OK;
     const char *update_detail = NULL;
+    bool legs_changed = false;
 
     memset(&sendmsg, 0, sizeof(sendmsg));
 
@@ -1963,8 +1974,19 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
     smf_mbs_ctx_qos_snapshot(mbs_sess, &qos_before);
     if (has_modifications)
         update_result = smf_mbs_sess_update(mbs_sess, patch_items, &update, &update_detail);
-    if (patch_update_refused(stream, message, update_result, update_detail))
+    if (patch_update_refused(stream, message, update_result, update_detail)) {
+        /* the MB-UPFs that the Update asked for its MBS service area are not needed */
+        if (mbs_sess->legs_added)
+            smf_mbs_sess_legs_reselect(mbs_sess);
         return false;
+    }
+
+    /* The MB-UPFs follow the MBS service area: each keeps the tracking areas that the selection gives it, and one that serves none is released.
+     * Basis: TS 23.247 V19.3.0 clause 7.1.3: "The selection and reselection of the MB-UPF are performed by the MB-SMF by considering MB-UPF
+     * deployment. For the local Broadcast/Multicast MBS session and location dependent MBS session, the service area is taken into
+     * consideration for MB-UPF selection." */
+    if (update.area_changed || mbs_sess->legs_added)
+        legs_changed = smf_mbs_sess_legs_reselect(mbs_sess);
 
     /* TS 29.532 V19.3.0 cl. 5.3.2.3.1 step 2b: the "200 OK" response carries "the representation of the updated
      * MBS session including the reduced MBS service area in the redMbsServArea attribute", step 2a, otherwise, "204
@@ -2013,8 +2035,9 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
      * ContextUpdate Request (TMGI, N2 SM information (...), [updated MBS service area]) to the AMFs." The updated
      * area is sent when the area changed; the N2 information says whether it changed. */
     if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0 &&
-            (update.area_changed || update.n2_info_changed))
-        smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, update.area_changed, update.n2_info_changed);
+            (update.area_changed || update.n2_info_changed || legs_changed))
+        /* the AMFs of an MB-UPF that changed are given the transfer of the MB-UPF of their tracking area */
+        smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, update.area_changed, update.n2_info_changed || legs_changed);
 
     /* TS 23.247 V19.3.0 clause 7.2.6: "For QoS updates steps 3 to 7 are performed." and "For MBS Service Area update
      * steps 3 to 7 may be performed to allow NG-RAN to terminate data transmission in the area which is no longer in the
@@ -2051,6 +2074,9 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
         smf_mbs_ctx_report_event(mbs_sess, OpenAPI_context_status_event_type_QOS_INFO, &qos_before);
     if (update.area_changed)
         smf_mbs_ctx_report_event(mbs_sess, OpenAPI_context_status_event_type_SERVICE_AREA_INFO, NULL);
+    /* the MB-UPFs of the session are other ones: its subscribers are given the new list of ingress tunnel addresses */
+    if (legs_changed)
+        smf_mbs_sess_report_ingress_tunnel_change(mbs_sess);
 
     /* The subscribers are given the security context an Update changed, and the UEs that joined the session are given the keys
      * again when an MSK changed (one that only changed an MTK leaves them as they are).
@@ -2078,6 +2104,110 @@ static bool path_is_fixed(const char *path)
         "/anyUeInd", "/associatedSessionId", "/areaSessionPolicyId" };
 
     return smf_mbs_path_is_in(path, attributes, OGS_ARRAY_SIZE(attributes));
+}
+
+/* An Update whose items are accepted goes on: the PCF is asked when they need its policy (TS 23.247 V19.3.0 clause 7.1.1.7 step 8, with PCC: the
+ * MB-SMF sends an Npcf_MBSPolicyControl_Update Request "(MBS Policy Association ID, [MBS Service Information])" towards the PCF, before the user
+ * plane and the AMFs are told (steps 11-16, "Same as steps 5-10 in Figure 7.1.1.6-1")), otherwise it is applied. */
+static bool patch_go_on(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, OpenAPI_list_t *patch_items,
+        bool has_modifications)
+{
+    if (has_modifications && smf_mbs_pcf_update_wanted(mbs_sess, patch_items)) {
+        smf_mbs_update_t check;
+        smf_mbs_update_result_e check_result;
+        const char *check_detail = NULL;
+        bool sent;
+
+        memset(&check, 0, sizeof(check));
+        check_result = smf_mbs_sess_update_check(mbs_sess, patch_items, &check, &check_detail, true);
+        if (check.area)
+            ogs_mbs_service_area_free(check.area);
+        if (patch_update_refused(stream, message, check_result, check_detail)) {
+            if (mbs_sess->legs_added)
+                smf_mbs_sess_legs_reselect(mbs_sess);
+            return false;
+        }
+        sent = smf_mbs_pcf_update_send(mbs_sess, stream, patch_items, check.serv_info_json);
+        if (check.serv_info_json)
+            ogs_free(check.serv_info_json);
+        if (!sent && mbs_sess->legs_added)
+            smf_mbs_sess_legs_reselect(mbs_sess);
+        return sent;
+    }
+
+    return smf_nmbsmf_mbs_session_patch_apply(mbs_sess, stream, message, patch_items, has_modifications);
+}
+
+/* The MB-UPFs that the MBS service area of the Update needs besides those of the session are asked first: with the answer of the last one the
+ * Update goes on (smf_nmbsmf_mbs_session_patch_resume()), and nothing of it is applied before. The Update is kept as its patch items in JSON
+ * (mbs_sess->add_patch_json) with the stream of its consumer.
+ * Basis: TS 23.247 V19.3.0 clause 7.1.3: "The selection and reselection of the MB-UPF are performed by the MB-SMF by considering MB-UPF
+ * deployment. For the local Broadcast/Multicast MBS session and location dependent MBS session, the service area is taken into consideration
+ * for MB-UPF selection." */
+static smf_mbs_update_result_e patch_add_legs(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, OpenAPI_list_t *patch_items,
+        const char **detail)
+{
+    smf_mbs_update_t check;
+    smf_mbs_update_result_e result;
+    int asked;
+
+    memset(&check, 0, sizeof(check));
+    result = smf_mbs_sess_update_check(mbs_sess, patch_items, &check, detail, true);
+    if (check.serv_info_json)
+        ogs_free(check.serv_info_json);
+    if (result != SMF_MBS_UPDATE_OK || !check.area) {
+        if (check.area)
+            ogs_mbs_service_area_free(check.area);
+        return result;
+    }
+
+    asked = smf_mbs_sess_legs_add_for_area(mbs_sess, check.area);
+    ogs_mbs_service_area_free(check.area);
+    if (asked < 0) {
+        *detail = "An MB-UPF that the new MBS service area needs could not be asked to take the MBS session";
+        return SMF_MBS_UPDATE_INSUFFICIENT_RESOURCES;
+    }
+    if (asked) {
+        mbs_sess->add_patch_json = smf_mbs_patch_items_to_json(patch_items);
+        mbs_sess->add_patch_stream_id = ogs_sbi_id_from_stream(stream);
+    }
+    return SMF_MBS_UPDATE_OK;
+}
+
+void smf_nmbsmf_mbs_session_patch_resume(smf_mbs_sess_t *mbs_sess, bool served)
+{
+    ogs_sbi_stream_t *stream = NULL;
+    OpenAPI_list_t *patch_items = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (!mbs_sess->add_patch_json)
+        return;
+    patch_items = smf_mbs_patch_items_from_json(mbs_sess->add_patch_json);
+    ogs_free(mbs_sess->add_patch_json);
+    mbs_sess->add_patch_json = NULL;
+    if (mbs_sess->add_patch_stream_id >= OGS_MIN_POOL_ID && mbs_sess->add_patch_stream_id <= OGS_MAX_POOL_ID)
+        stream = ogs_sbi_stream_find_by_id(mbs_sess->add_patch_stream_id);
+    mbs_sess->add_patch_stream_id = OGS_INVALID_POOL_ID;
+
+    if (!stream) {
+        ogs_error("MBS session mbsSessionRef[%s]: the MBS Session Update request is no longer there", mbs_sess->mbs_session_ref);
+        if (mbs_sess->legs_added)
+            smf_mbs_sess_legs_reselect(mbs_sess);
+    } else if (!served) {
+        /* TS 29.500 V19.7.1 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error": "The request is rejected due to generic error
+         * condition in the NF." (no clause names a cause for this case) */
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL, "Internal Server Error",
+                "Requested MBS Session Update failed, an MB-UPF of the new MBS service area does not take the MBS session",
+                NMBSMF_MBSSESSION_SYSTEM_FAILURE);
+    } else if (mbs_sess->release_triggered) {
+        /* TS 29.532 V19.3.0 table 6.2.3.3.3.1-3, 404: "UNKNOWN_MBS_SESSION, if the indicated MBS session is not found in the MB-SMF." */
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, NULL, "Not Found",
+                "Requested MBS Session Update failed, the MBS session is being released", NMBSMF_MBSESSION_UNKNOWN_MBS_SESSION);
+    } else {
+        patch_go_on(mbs_sess, stream, NULL, patch_items, true);
+    }
+    smf_mbs_patch_items_free(patch_items);
 }
 
 /*
@@ -2113,6 +2243,16 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, message,
                 "Internal Server Error", "Requested MBS Session Update failed, the MBS policy of the MBS session is "
                 "being negotiated with the PCF", NMBSMF_MBSSESSION_SYSTEM_FAILURE);
+        return false;
+    }
+
+    /* The MB-UPFs that the MBS service area of an earlier Update needs are being asked to take the session: that Update is waited for before
+     * another change is taken in. TS 29.500 V19.7.1 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error": "The request is
+     * rejected due to generic error condition in the NF." (no clause names a cause for this case) */
+    if (mbs_sess->add_pending) {
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, message,
+                "Internal Server Error", "Requested MBS Session Update failed, the MB-UPFs of the new MBS service area "
+                "of an earlier update are being set up", NMBSMF_MBSSESSION_SYSTEM_FAILURE);
         return false;
     }
 
@@ -2203,26 +2343,19 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
             }
         END
     }
-    /* TS 23.247 V19.3.0 clause 7.1.1.7 step 8 (MBS Session Update with PCC): the MB-SMF sends an
-     * Npcf_MBSPolicyControl_Update Request "(MBS Policy Association ID, [MBS Service Information])" towards the PCF, before
-     * the user plane and the AMFs are told (steps 11-16, "Same as steps 5-10 in Figure 7.1.1.6-1"). */
-    if (has_modifications && smf_mbs_pcf_update_wanted(mbs_sess, message->PatchItemList)) {
-        smf_mbs_update_t check;
-        smf_mbs_update_result_e check_result;
-        const char *check_detail = NULL;
-        bool sent;
+    /* The MBS service area of the Update may be one that the MB-UPFs of the session do not serve: the MB-UPFs that serve the rest of it are asked to
+     * take the session first, and the Update waits for their answers. */
+    if (has_modifications) {
+        const char *add_detail = NULL;
+        smf_mbs_update_result_e add_result = patch_add_legs(mbs_sess, stream, message->PatchItemList, &add_detail);
 
-        memset(&check, 0, sizeof(check));
-        check_result = smf_mbs_sess_update_check(mbs_sess, message->PatchItemList, &check, &check_detail, true);
-        if (patch_update_refused(stream, message, check_result, check_detail))
+        if (patch_update_refused(stream, message, add_result, add_detail))
             return false;
-        sent = smf_mbs_pcf_update_send(mbs_sess, stream, message->PatchItemList, check.serv_info_json);
-        if (check.serv_info_json)
-            ogs_free(check.serv_info_json);
-        return sent;
+        if (mbs_sess->add_patch_json)
+            return true;
     }
 
-    return smf_nmbsmf_mbs_session_patch_apply(mbs_sess, stream, message, message->PatchItemList, has_modifications);
+    return patch_go_on(mbs_sess, stream, message, message->PatchItemList, has_modifications);
 }
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai)

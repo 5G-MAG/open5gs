@@ -1519,6 +1519,12 @@ static void mbs_sess_5gc_timeout_in_scope(ogs_pfcp_xact_t *xact, void *data)
 
         ogs_free(strerror);
 
+        /* the MB-UPF served nothing of the MBS service area any more: its leg goes, the session goes on */
+        if (smf_mbs_sess_leg_is_releasing(mbs_sess)) {
+            smf_mbs_sess_leg_released(mbs_sess);
+            break;
+        }
+
         /* the sessions at the other MB-UPFs of the session are to be deleted too */
         if (!smf_mbs_sess_del_answered(mbs_sess))
             break;
@@ -1762,6 +1768,22 @@ int smf_5gc_pfcp_n4mb_send_session_establishment_request(
     return OGS_OK;
 }
 
+int smf_5gc_pfcp_n4mb_send_leg_establishment_request(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg)
+{
+    int rv;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(leg);
+    ogs_assert(!mbs_sess->leg);
+
+    /* as the Create asks them: the ingress tunnel address that the session was given, if it asked for one */
+    leg->ingress_tun_addr_req = mbs_sess->ingress_tun_addr_req;
+    smf_mbs_sess_leg_enter(mbs_sess, leg);
+    rv = n4mb_send_session_establishment_request(mbs_sess, 0, NULL);
+    smf_mbs_sess_leg_leave(mbs_sess);
+    return rv;
+}
+
 typedef struct n4mb_fan_s {
     const smf_n4mb_modification_t *mod;
     int rv;
@@ -1814,6 +1836,24 @@ static void n4mb_deletion_fn(smf_mbs_sess_t *mbs_sess, void *data)
         fan->sent++;
     else
         fan->rv = OGS_ERROR;
+}
+
+int smf_5gc_pfcp_n4mb_send_leg_deletion_request(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg)
+{
+    int rv;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(leg);
+    ogs_assert(!mbs_sess->leg);
+
+    /* the session of an MB-UPF that has not answered its establishment has no UP F-SEID: nothing to delete there
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.6. */
+    if (!leg->upf_n4mb_seid)
+        return OGS_ERROR;
+    smf_mbs_sess_leg_enter(mbs_sess, leg);
+    rv = n4mb_send_session_deletion_request(mbs_sess);
+    smf_mbs_sess_leg_leave(mbs_sess);
+    return rv;
 }
 
 int smf_5gc_pfcp_n4mb_send_session_deletion_request(smf_mbs_sess_t *mbs_sess)

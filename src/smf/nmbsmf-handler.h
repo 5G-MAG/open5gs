@@ -153,6 +153,10 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
 bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *message, OpenAPI_list_t *patch_items, bool has_modifications);
 
+/* The Update that waited for the MB-UPFs that its MBS service area needs (mbs_sess->add_patch_json) goes on, or with \p served false ends: one of
+ * them did not take the MBS session */
+void smf_nmbsmf_mbs_session_patch_resume(smf_mbs_sess_t *mbs_sess, bool served);
+
 /* Nmbsmf_MBSSession Service - MBS Session Update/Patch service operation */
 bool smf_nmbsmf_handle_mbs_session_patch(
     smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);

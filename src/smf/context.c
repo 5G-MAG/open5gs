@@ -6235,6 +6235,8 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
 
     /* the MB-UPFs of the session besides its own, and the SEIDs of their N4mb sessions */
     smf_mbs_sess_legs_final(smf_mbs_sess);
+    if (smf_mbs_sess->add_patch_json)
+        ogs_free(smf_mbs_sess->add_patch_json);
 
     /* The subscriptions of the session end with it; the subscribers to its multicast context are told once, with the
      * last part, if no release did.
@@ -7112,7 +7114,14 @@ static bool node_serves_unit(const ogs_pfcp_node_t *node, const cover_unit_t *un
 
 int smf_mbs_sess_select_upf_cover(const smf_mbs_sess_t *mbs_sess, smf_mbs_upf_part_t *parts, int max, int *uncovered)
 {
-    const ogs_mbs_service_area_t *area = NULL;
+    ogs_assert(mbs_sess);
+
+    return smf_mbs_sess_select_upf_cover_of_area(mbs_sess, mbs_sess->mbs_service_area, parts, max, uncovered);
+}
+
+int smf_mbs_sess_select_upf_cover_of_area(const smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area,
+        smf_mbs_upf_part_t *parts, int max, int *uncovered)
+{
     cover_unit_t *units = NULL;
     ogs_tai_t *tai = NULL;
     ogs_ncgi_tai_t *ncgi_tai = NULL;
@@ -7125,7 +7134,6 @@ int smf_mbs_sess_select_upf_cover(const smf_mbs_sess_t *mbs_sess, smf_mbs_upf_pa
     ogs_assert(uncovered);
 
     *uncovered = 0;
-    area = mbs_sess->mbs_service_area;
     if (!area || max < 1)
         return 0;
     if (area->tai_list)

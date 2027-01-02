@@ -20,7 +20,9 @@
 #include "mbs-legs.h"
 #include "pfcp-path.h"
 #include "mbs-chf.h"
+#include "mbs-charging.h"
 #include "mbs-restore.h"
+#include "nmbsmf-handler.h"
 
 /* The N4mb state of the session and of a leg: the fields that the leg has of the session's own */
 #define LEG_SWAP(a, b, field) do { __typeof__((a)->field) t_ = (a)->field; (a)->field = (b)->field; (b)->field = t_; } while (0)
@@ -88,10 +90,49 @@ static void tai_from_sbi(ogs_5gs_tai_t *tai, const ogs_tai_t *sbi_tai)
         tai->tac = ogs_uint24_from_string_hexadecimal(sbi_tai->tac);
 }
 
+/* The tracking areas of the part \p part are those of the leg */
+static void leg_set_tai(smf_mbs_leg_t *leg, const smf_mbs_upf_part_t *part)
+{
+    int j;
+
+    if (leg->tai)
+        ogs_free(leg->tai);
+    leg->tai = ogs_calloc(part->num_unit ? part->num_unit : 1, sizeof(*leg->tai));
+    ogs_assert(leg->tai);
+    for (j = 0; j < part->num_unit; j++)
+        tai_from_sbi(&leg->tai[j], part->tai[j]);
+    leg->num_tai = part->num_unit;
+}
+
+/* A leg for the MB-UPF of \p part, the last of the session's: the numbers of the others stay as they are */
+static smf_mbs_leg_t *leg_make(smf_mbs_sess_t *mbs_sess, const smf_mbs_upf_part_t *part)
+{
+    smf_mbs_leg_t *leg = ogs_calloc(1, sizeof(*leg));
+    ogs_sockaddr_t node_addr;
+
+    ogs_assert(leg);
+    leg->pfcp_node = part->node;
+    leg_set_tai(leg, part);
+    /* the FARs are in the state the Create FAR has them in, at every MB-UPF */
+    leg->apply_action = ogs_list_first(&mbs_sess->pfcp.far_list) ?
+            ((ogs_pfcp_far_t *)ogs_list_first(&mbs_sess->pfcp.far_list))->apply_action : OGS_PFCP_APPLY_ACTION_FSSM;
+    leg->smf_n4mb_seid = smf_mbs_sess_seid_new(mbs_sess, &leg->smf_n4mb_seid_node, &leg->seid_key);
+
+    /* the N3mb address of the MB-UPF until the answer to the establishment gives it, as for the session's own */
+    node_addr = smf_pfcp_node_addr(leg->pfcp_node);
+    if (node_addr.ogs_sa_family == AF_INET)
+        ogs_assert(OGS_OK == ogs_copyaddrinfo(&leg->upf_n3mb_addr, &node_addr));
+    else if (node_addr.ogs_sa_family == AF_INET6)
+        ogs_assert(OGS_OK == ogs_copyaddrinfo(&leg->upf_n3mb_addr6, &node_addr));
+
+    ogs_list_add(&mbs_sess->leg_list, leg);
+    return leg;
+}
+
 int smf_mbs_sess_legs_setup(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_upf_part_t parts[SMF_MBS_MAX_UPF_PARTS];
-    int num, uncovered = 0, i, j, made = 0;
+    int num, uncovered = 0, i, made = 0;
 
     ogs_assert(mbs_sess);
 
@@ -105,33 +146,10 @@ int smf_mbs_sess_legs_setup(smf_mbs_sess_t *mbs_sess)
      */
     num = smf_mbs_sess_select_upf_cover(mbs_sess, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
     for (i = 0; i < num; i++) {
-        smf_mbs_leg_t *leg = NULL;
-        ogs_sockaddr_t node_addr;
-
         if (parts[i].node == mbs_sess->pfcp_node)
             continue;
 
-        leg = ogs_calloc(1, sizeof(*leg));
-        ogs_assert(leg);
-        leg->pfcp_node = parts[i].node;
-        leg->tai = ogs_calloc(parts[i].num_unit, sizeof(*leg->tai));
-        ogs_assert(leg->tai);
-        for (j = 0; j < parts[i].num_unit; j++)
-            tai_from_sbi(&leg->tai[j], parts[i].tai[j]);
-        leg->num_tai = parts[i].num_unit;
-        /* the FARs are in the state the Create FAR has them in, at every MB-UPF */
-        leg->apply_action = ogs_list_first(&mbs_sess->pfcp.far_list) ?
-                ((ogs_pfcp_far_t *)ogs_list_first(&mbs_sess->pfcp.far_list))->apply_action : OGS_PFCP_APPLY_ACTION_FSSM;
-        leg->smf_n4mb_seid = smf_mbs_sess_seid_new(mbs_sess, &leg->smf_n4mb_seid_node, &leg->seid_key);
-
-        /* the N3mb address of the MB-UPF until the answer to the establishment gives it, as for the session's own */
-        node_addr = smf_pfcp_node_addr(leg->pfcp_node);
-        if (node_addr.ogs_sa_family == AF_INET)
-            ogs_assert(OGS_OK == ogs_copyaddrinfo(&leg->upf_n3mb_addr, &node_addr));
-        else if (node_addr.ogs_sa_family == AF_INET6)
-            ogs_assert(OGS_OK == ogs_copyaddrinfo(&leg->upf_n3mb_addr6, &node_addr));
-
-        ogs_list_add(&mbs_sess->leg_list, leg);
+        leg_make(mbs_sess, &parts[i]);
         made++;
     }
     smf_mbs_upf_parts_free(parts, num);
@@ -170,6 +188,254 @@ void smf_mbs_sess_legs_final(smf_mbs_sess_t *mbs_sess)
         ogs_list_remove(&mbs_sess->leg_list, leg);
         leg_free(leg);
     }
+}
+
+/* The leg of the MB-UPF \p node, NULL for none */
+static smf_mbs_leg_t *leg_of_node(const smf_mbs_sess_t *mbs_sess, const ogs_pfcp_node_t *node)
+{
+    smf_mbs_leg_t *leg = NULL;
+
+    ogs_list_for_each(&mbs_sess->leg_list, leg)
+        if (leg->pfcp_node == node)
+            return leg;
+    return NULL;
+}
+
+/* Whether the tracking areas of the leg are not those of the part */
+static bool leg_tai_differ(const smf_mbs_leg_t *leg, const smf_mbs_upf_part_t *part)
+{
+    int i, j;
+
+    if (leg->num_tai != part->num_unit)
+        return true;
+    for (i = 0; i < part->num_unit; i++) {
+        ogs_5gs_tai_t tai;
+        bool found = false;
+
+        tai_from_sbi(&tai, part->tai[i]);
+        for (j = 0; j < leg->num_tai && !found; j++)
+            found = memcmp(&leg->tai[j].plmn_id, &tai.plmn_id, OGS_PLMN_ID_LEN) == 0 && leg->tai[j].tac.v == tai.tac.v;
+        if (!found)
+            return true;
+    }
+    return false;
+}
+
+/* The N3mb DL tunnels that the MB-UPF number \p mb_upf sends to are forgotten: its N4mb session goes, and the NG-RAN nodes give their tunnel
+ * again to the MB-UPF of their AMF (mbs-n3mb.c) */
+static void leg_forget_tunnels(smf_mbs_sess_t *mbs_sess, int mb_upf)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&mbs_sess->dl_tunnel_list, next, tunnel) {
+        if (tunnel->mb_upf != mb_upf)
+            continue;
+        /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Connection released with NG-RAN" */
+        smf_mbs_chf_connection_event(mbs_sess, false, tunnel->ran_id, smf_mbs_sess_has_charging_urr(mbs_sess));
+        smf_mbs_sess_dl_tunnel_remove(mbs_sess, tunnel);
+    }
+}
+
+/* The leg goes from the session; the MB-UPFs after it are numbered one less, and so are the tunnels they send to */
+static void leg_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+    int n;
+
+    ogs_assert(!mbs_sess->leg);
+
+    n = smf_mbs_sess_mb_upf_of_leg(mbs_sess, leg);
+    ogs_assert(n > 0);
+    leg_forget_tunnels(mbs_sess, n);
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel)
+        if (tunnel->mb_upf > n)
+            tunnel->mb_upf--;
+    ogs_list_remove(&mbs_sess->leg_list, leg);
+    leg_free(leg);
+}
+
+/* The MB-UPF of the leg serves nothing of the MBS service area: its tunnels are forgotten, its N4mb session is deleted (the leg goes with the
+ * answer), or the leg goes at once when the MB-UPF holds no session of it */
+static void leg_release(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg)
+{
+    leg_forget_tunnels(mbs_sess, smf_mbs_sess_mb_upf_of_leg(mbs_sess, leg));
+    if (leg->tai)
+        ogs_free(leg->tai);
+    leg->tai = NULL;
+    leg->num_tai = 0;
+    leg->added = false;
+
+    if (leg->upf_n4mb_seid && !mbs_sess->release_triggered) {
+        leg->releasing = true;
+        if (smf_5gc_pfcp_n4mb_send_leg_deletion_request(mbs_sess, leg) == OGS_OK)
+            return;
+        ogs_error("MBS session mbsSessionRef[%s]: the N4mb Session Deletion Request to an MB-UPF that serves nothing of its MBS service "
+                "area could not be sent", mbs_sess->mbs_session_ref ? mbs_sess->mbs_session_ref : "");
+    }
+    leg_remove(mbs_sess, leg);
+}
+
+int smf_mbs_sess_legs_add_for_area(smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area)
+{
+    smf_mbs_upf_part_t parts[SMF_MBS_MAX_UPF_PARTS];
+    int num, uncovered = 0, i, asked = 0;
+    bool failed = false;
+
+    ogs_assert(mbs_sess);
+
+    if (mbs_sess->leg || !mbs_sess->pfcp_node || !area || mbs_sess->add_pending)
+        return 0;
+
+    /*
+     * Why: the MBS service area that an Update gives the session may be one that its MB-UPFs do not serve; the MB-SMF then takes the MB-UPFs
+     * that serve the new area, with the same selection as the Create.
+     * Basis: TS 23.247 V19.3.0 clause 7.1.3: "The selection and reselection of the MB-UPF are performed by the MB-SMF by considering MB-UPF
+     * deployment. For the local Broadcast/Multicast MBS session and location dependent MBS session, the service area is taken into
+     * consideration for MB-UPF selection."
+     */
+    num = smf_mbs_sess_select_upf_cover_of_area(mbs_sess, area, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    if (uncovered)
+        ogs_warn("MBS Session[%d]: %d tracking area(s) of the new MBS service area are served by no MB-UPF", mbs_sess->index, uncovered);
+
+    mbs_sess->add_failed = false;
+    for (i = 0; i < num; i++) {
+        smf_mbs_leg_t *leg = NULL;
+
+        /* the MB-UPF of the session, and those that it has, serve their part already */
+        if (parts[i].node == mbs_sess->pfcp_node || leg_of_node(mbs_sess, parts[i].node))
+            continue;
+
+        leg = leg_make(mbs_sess, &parts[i]);
+        leg->added = true;
+        if (smf_5gc_pfcp_n4mb_send_leg_establishment_request(mbs_sess, leg) == OGS_OK) {
+            asked++;
+            continue;
+        }
+        ogs_error("MBS session mbsSessionRef[%s]: the N4mb Session Establishment Request to an MB-UPF of the new MBS service area could not "
+                "be sent", mbs_sess->mbs_session_ref ? mbs_sess->mbs_session_ref : "");
+        failed = true;
+        ogs_list_remove(&mbs_sess->leg_list, leg);
+        leg_free(leg);
+    }
+    smf_mbs_upf_parts_free(parts, num);
+
+    mbs_sess->add_pending = asked;
+    mbs_sess->add_failed = failed;
+    if (asked)
+        mbs_sess->legs_added = true;
+    if (failed && !asked)
+        return -1;
+    return asked;
+}
+
+/* Every MB-UPF that the Update asked has answered: the MB-UPFs go on with the Update when all took the session, and are dropped when one did not */
+static void add_finish(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_leg_t *leg = NULL, *next = NULL;
+    bool failed = mbs_sess->add_failed;
+
+    mbs_sess->add_failed = false;
+    ogs_list_for_each_safe(&mbs_sess->leg_list, next, leg) {
+        if (!leg->added)
+            continue;
+        leg->added = false;
+        /* the Update is refused, and the sessions that the MB-UPFs took are deleted again */
+        if (failed)
+            leg_release(mbs_sess, leg);
+    }
+    if (failed)
+        mbs_sess->legs_added = false;
+    smf_nmbsmf_mbs_session_patch_resume(mbs_sess, !failed);
+}
+
+bool smf_mbs_sess_leg_is_added(const smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    return mbs_sess->leg && mbs_sess->leg->added;
+}
+
+bool smf_mbs_sess_leg_is_releasing(const smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    return mbs_sess->leg && mbs_sess->leg->releasing;
+}
+
+void smf_mbs_sess_add_answered(smf_mbs_sess_t *mbs_sess, bool accepted)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(smf_mbs_sess_leg_is_added(mbs_sess));
+
+    if (!accepted)
+        mbs_sess->add_failed = true;
+    if (mbs_sess->add_pending > 0)
+        mbs_sess->add_pending--;
+    if (mbs_sess->add_pending > 0)
+        return;
+
+    /* the Update goes on with the session as it is: the leg of the answer is out of hand */
+    smf_mbs_sess_leg_leave(mbs_sess);
+    add_finish(mbs_sess);
+}
+
+bool smf_mbs_sess_legs_reselect(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_upf_part_t parts[SMF_MBS_MAX_UPF_PARTS];
+    smf_mbs_leg_t *leg = NULL, *next = NULL;
+    int num, uncovered = 0, i;
+    /* the MB-UPFs that the Update added are new ones of the session */
+    bool changed = mbs_sess->legs_added;
+
+    ogs_assert(mbs_sess);
+
+    mbs_sess->legs_added = false;
+    if (mbs_sess->leg || ogs_list_empty(&mbs_sess->leg_list) || !mbs_sess->pfcp_node || !mbs_sess->mbs_service_area)
+        return changed;
+
+    /*
+     * Why: the MB-UPFs of the session follow its MBS service area: each keeps the tracking areas of the new area that the selection gives it,
+     * and one that serves none of them is released. With no MB-UPF associated (nothing to select from) the legs stay as they are.
+     * Basis: TS 23.247 V19.3.0 clause 7.1.3: "The selection and reselection of the MB-UPF are performed by the MB-SMF by considering MB-UPF
+     * deployment. For the local Broadcast/Multicast MBS session and location dependent MBS session, the service area is taken into
+     * consideration for MB-UPF selection."
+     */
+    num = smf_mbs_sess_select_upf_cover(mbs_sess, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    if (num == 0)
+        return changed;
+
+    ogs_list_for_each_safe(&mbs_sess->leg_list, next, leg) {
+        const smf_mbs_upf_part_t *part = NULL;
+
+        if (leg->releasing)
+            continue;
+        for (i = 0; i < num && !part; i++)
+            if (parts[i].node == leg->pfcp_node)
+                part = &parts[i];
+        if (!part) {
+            ogs_info("MBS Session[%d]: an MB-UPF serves nothing of the new MBS service area; releasing its N4mb session", mbs_sess->index);
+            leg_release(mbs_sess, leg);
+            changed = true;
+        } else if (leg_tai_differ(leg, part)) {
+            leg_set_tai(leg, part);
+            changed = true;
+        }
+    }
+    smf_mbs_upf_parts_free(parts, num);
+
+    return changed;
+}
+
+void smf_mbs_sess_leg_released(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_leg_t *leg = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(smf_mbs_sess_leg_is_releasing(mbs_sess));
+
+    leg = mbs_sess->leg;
+    smf_mbs_sess_leg_leave(mbs_sess);
+    leg_remove(mbs_sess, leg);
 }
 
 int smf_mbs_sess_num_n4mb(const smf_mbs_sess_t *mbs_sess)
@@ -283,7 +549,10 @@ int smf_mbs_sess_mb_upfs_on_node(const smf_mbs_sess_t *mbs_sess, const ogs_pfcp_
 
     num = smf_mbs_sess_num_n4mb(mbs_sess);
     for (n = 0; n < num; n++) {
-        if (smf_mbs_sess_mb_upf_pfcp_node(mbs_sess, n) != node)
+        smf_mbs_leg_t *leg = smf_mbs_sess_leg_of_mb_upf(mbs_sess, n);
+
+        /* the session of an MB-UPF that serves nothing of the area is being deleted, and is not restored */
+        if (smf_mbs_sess_mb_upf_pfcp_node(mbs_sess, n) != node || (leg && leg->releasing))
             continue;
         if (found < max)
             mb_upfs[found] = n;
@@ -412,7 +681,7 @@ void smf_mbs_sess_n4mb_foreach(smf_mbs_sess_t *mbs_sess, bool established_only, 
     fn(mbs_sess, data);
 
     ogs_list_for_each_safe(&mbs_sess->leg_list, next, leg) {
-        if (established_only && !leg->upf_n4mb_seid)
+        if (established_only && (!leg->upf_n4mb_seid || leg->releasing))
             continue;
         smf_mbs_sess_leg_enter(mbs_sess, leg);
         fn(mbs_sess, data);
@@ -474,7 +743,8 @@ int smf_mbs_sess_ingress_tun_addrs(const smf_mbs_sess_t *mbs_sess, ogs_sockaddr_
     }
     ogs_list_for_each(&mbs_sess->leg_list, leg) {
         addr = leg == mbs_sess->leg ? mbs_sess->ingress_tun_addr : leg->ingress_tun_addr;
-        if (!addr)
+        /* an MB-UPF whose session is being deleted has no ingress tunnel address to give */
+        if (!addr || leg->releasing)
             continue;
         if (num < max)
             addrs[num] = addr;

@@ -495,6 +495,8 @@ smf_mbs_legs_unit_exe = executable('smf-mbs-legs',
                  '-Wl,--wrap=ogs_sbi_stream_find_by_id',
                  '-Wl,--wrap=ogs_sbi_id_from_stream',
                  '-Wl,--wrap=smf_mbs_nrf_session_created',
+                 '-Wl,--wrap=smf_sbi_send_mbs_broadcast_context_update_all',
+                 '-Wl,--wrap=smf_mbs_sess_report_ingress_tunnel_change',
                  '-Wl,--wrap=ogs_asn_ip_to_BIT_STRING'],
     dependencies : libsmf_dep)
 

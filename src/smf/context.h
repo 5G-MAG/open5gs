@@ -1270,6 +1270,11 @@ typedef struct smf_mbs_leg_s {
     bool relocating;
     smf_mbs_tunnel_changes_t deferred_tunnel_changes;
 
+    /* not swapped: the MB-UPF was taken for the MBS service area of an Update that waits for its answer to the establishment (added), or
+     * serves nothing of the area any more and its N4mb session is being deleted (releasing) */
+    bool added;
+    bool releasing;
+
     /* not swapped: the SEID of the leg, in the memory the SEID table reads it from */
     uint64_t seid_key;
 } smf_mbs_leg_t;
@@ -1372,6 +1377,15 @@ typedef struct smf_mbs_sess_s {
     bool est_failed;
     ogs_pool_id_t est_stream_id;
     int del_pending;
+
+    /* An Update whose MBS service area needs MB-UPFs that the session has not (smf_mbs_sess_legs_add_for_area()) waits for the answers of
+     * their N4mb Session Establishments: how many are due, whether one was refused, and the Update as its patch items in JSON and the
+     * stream of the consumer */
+    int add_pending;
+    bool add_failed;
+    bool legs_added;        /* MB-UPFs were taken for an Update that has not been applied: the MB-UPFs are reselected when it is or is not */
+    char *add_patch_json;
+    ogs_pool_id_t add_patch_stream_id;
 
     char *dnn;
 
@@ -1879,6 +1893,10 @@ bool smf_mbs_node_serves_5gs_tai(const ogs_pfcp_node_t *node, const ogs_5gs_tai_
  * again (among those that serve the DNN of the session, when some do); so 1 when a single MB-UPF serves the whole area, 0 when the
  * session has no service area or no node serves any of it. Free the parts with smf_mbs_upf_parts_free(). */
 int smf_mbs_sess_select_upf_cover(const smf_mbs_sess_t *mbs_sess, smf_mbs_upf_part_t *parts, int max, int *uncovered);
+/* The same for the MBS service area \p area, which is not the one of the session yet: the one that an Update gives it. The MB-UPF that the
+ * session has (the one in the fields of the session, no leg in hand) is the first part when it serves any of the area. */
+int smf_mbs_sess_select_upf_cover_of_area(const smf_mbs_sess_t *mbs_sess, const ogs_mbs_service_area_t *area,
+        smf_mbs_upf_part_t *parts, int max, int *uncovered);
 void smf_mbs_upf_parts_free(smf_mbs_upf_part_t *parts, int num);
 
 smf_mbs_subsc_t *smf_mbs_subsc_add(smf_mbs_sess_t *mbs_sess, uint32_t events, const char *notify_uri,

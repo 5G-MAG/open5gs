@@ -168,8 +168,31 @@ ogs_sbi_server_t *__wrap_ogs_sbi_server_from_stream(ogs_sbi_stream_t *stream);
 ogs_sbi_stream_t *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
 ogs_pool_id_t __wrap_ogs_sbi_id_from_stream(ogs_sbi_stream_t *stream);
 void __wrap_smf_mbs_nrf_session_created(smf_mbs_sess_t *mbs_sess);
+int __real_smf_sbi_send_mbs_broadcast_context_update_all(smf_mbs_sess_t *mbs_sess, bool service_area, bool n2_info_changed);
+int __wrap_smf_sbi_send_mbs_broadcast_context_update_all(smf_mbs_sess_t *mbs_sess, bool service_area, bool n2_info_changed);
+void __real_smf_mbs_sess_report_ingress_tunnel_change(smf_mbs_sess_t *mbs_sess);
+void __wrap_smf_mbs_sess_report_ingress_tunnel_change(smf_mbs_sess_t *mbs_sess);
 int __real_ogs_asn_ip_to_BIT_STRING(ogs_ip_t *ip, BIT_STRING_t *bit_string);
 int __wrap_ogs_asn_ip_to_BIT_STRING(ogs_ip_t *ip, BIT_STRING_t *bit_string);
+
+/* What an Update tells the AMFs of a broadcast session (the ContextUpdate to each of them) and the subscribers of the session */
+static int context_updates;
+static bool context_update_area, context_update_n2;
+static int ingress_reports;
+
+int __wrap_smf_sbi_send_mbs_broadcast_context_update_all(smf_mbs_sess_t *mbs_sess, bool service_area, bool n2_info_changed)
+{
+    context_updates++;
+    context_update_area = service_area;
+    context_update_n2 = n2_info_changed;
+    return __real_smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, service_area, n2_info_changed);
+}
+
+void __wrap_smf_mbs_sess_report_ingress_tunnel_change(smf_mbs_sess_t *mbs_sess)
+{
+    ingress_reports++;
+    __real_smf_mbs_sess_report_ingress_tunnel_change(mbs_sess);
+}
 
 /* the IP addresses that the N2 containers are built with, in order */
 #define MAX_IPS 8
@@ -364,7 +387,7 @@ static const char *area_1_2_3 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mn
     "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"},{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"3\"}]}";
 
 /* A multicast MBS session with the service area TAC 1, 2 and 3, set up as the Create does it (the MB-UPF selected, the rules made) */
-static smf_mbs_sess_t *new_session_of_type(const char *type)
+static smf_mbs_sess_t *new_session_in(const char *type, const char *area_text)
 {
     char *expiration = smf_tmgi_gen_expiration_time(60);
     ogs_tmgi_t *tmgi = smf_tmgi_allocate(expiration);
@@ -379,8 +402,10 @@ static smf_mbs_sess_t *new_session_of_type(const char *type)
     ogs_list_init(&s->mbs_qos_flow_list);
     ogs_list_init(&s->mbs_fsa_id_list);
 
-    json = cJSON_Parse(area_1_2_3);
+    json = cJSON_Parse(area_text);
     api_area = OpenAPI_mbs_service_area_parseFromJSON(json);
+    /* the representation the consumer holds, which an Update patches */
+    s->mbs_service_area_json = cJSON_PrintUnformatted(json);
     cJSON_Delete(json);
     CHECK(api_area != NULL && smf_mbs_service_area_from_openapi(api_area, &s->mbs_service_area));
     OpenAPI_mbs_service_area_free(api_area);
@@ -388,6 +413,11 @@ static smf_mbs_sess_t *new_session_of_type(const char *type)
     ogs_pfcp_self()->pfcp_node = NULL;
     smf_mbs_sess_create_mbs_data_forwarding(s);
     return s;
+}
+
+static smf_mbs_sess_t *new_session_of_type(const char *type)
+{
+    return new_session_in(type, area_1_2_3);
 }
 
 static smf_mbs_sess_t *new_session(void)
@@ -1762,6 +1792,444 @@ static void test_7ba40fb27217_a_context_subscriber_has_the_transport_of_the_mb_u
     nodes_remove();
 }
 
+
+/*
+ * Case F08, the MB-UPFs follow the MBS service area of an Update. The MB-UPF that serves TAC 1 and 2 (node 0), the one that serves TAC 3
+ * (node 1) and the one that serves TAC 9 (node 2) are the ones of these tests.
+ *
+ * TS 23.247 V19.3.0 clause 7.1.3: “The selection and reselection of the MB-UPF are performed by the MB-SMF by considering MB-UPF deployment. For the local Broadcast/Multicast MBS session and location dependent MBS session, the service area is taken into consideration for MB-UPF selection.”
+ */
+static const char *area_1_2 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"},"
+    "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]}";
+static const char *area_1_2_9 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"},"
+    "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"},{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"9\"}]}";
+
+/* The Update that replaces the MBS service area, handled as the consumer's request: returns what the handler returns; the answer is in \p answer */
+static bool patch_area_to(smf_mbs_sess_t *s, const char *area_text)
+{
+    OpenAPI_list_t *items = OpenAPI_list_create();
+    cJSON *value = cJSON_Parse(area_text);
+    OpenAPI_any_type_t *any = OpenAPI_any_type_create(value);
+    OpenAPI_lnode_t *node;
+    ogs_sbi_message_t message;
+    bool rv;
+
+    cJSON_Delete(value);
+    OpenAPI_list_add(items, OpenAPI_patch_item_create(OpenAPI_patch_operation_replace, ogs_strdup("/mbsServiceArea"), NULL, false, any));
+    memset(&message, 0, sizeof(message));
+    message.PatchItemList = items;
+    answer_clear();
+    context_updates = ingress_reports = 0;
+    rv = smf_nmbsmf_handle_mbs_session_patch(s, (ogs_sbi_stream_t *)&fake_stream, &message);
+    OpenAPI_list_for_each(items, node)
+        OpenAPI_patch_item_free(node->data);
+    OpenAPI_list_free(items);
+    return rv;
+}
+
+/* The Update of \p area_text together with the MBS service information of \p comps media components, more than the QERs of a PFCP session
+ * have: the Update is accepted by the check and refused when it is applied */
+static bool patch_area_and_too_many_flows(smf_mbs_sess_t *s, const char *area_text, int comps)
+{
+    OpenAPI_list_t *items = OpenAPI_list_create();
+    cJSON *value = cJSON_Parse(area_text), *info = cJSON_CreateObject(), *map = cJSON_CreateObject();
+    OpenAPI_any_type_t *any_area = OpenAPI_any_type_create(value), *any_info = NULL;
+    OpenAPI_lnode_t *node;
+    ogs_sbi_message_t message;
+    bool rv;
+    int i;
+
+    cJSON_Delete(value);
+    for (i = 1; i <= comps; i++) {
+        char key[16];
+        cJSON *comp = cJSON_CreateObject(), *qos = cJSON_CreateObject();
+
+        snprintf(key, sizeof(key), "%d", i);
+        cJSON_AddNumberToObject(comp, "mbsMedCompNum", i);
+        cJSON_AddNumberToObject(qos, "5qi", 9);
+        cJSON_AddItemToObject(comp, "mbsQoSReq", qos);
+        cJSON_AddItemToObject(map, key, comp);
+    }
+    cJSON_AddItemToObject(info, "mbsMediaComps", map);
+    any_info = OpenAPI_any_type_create(info);
+    cJSON_Delete(info);
+    OpenAPI_list_add(items, OpenAPI_patch_item_create(OpenAPI_patch_operation_replace, ogs_strdup("/mbsServiceArea"), NULL, false, any_area));
+    OpenAPI_list_add(items, OpenAPI_patch_item_create(OpenAPI_patch_operation_add, ogs_strdup("/mbsServInfo"), NULL, false, any_info));
+    memset(&message, 0, sizeof(message));
+    message.PatchItemList = items;
+    answer_clear();
+    rv = smf_nmbsmf_handle_mbs_session_patch(s, (ogs_sbi_stream_t *)&fake_stream, &message);
+    OpenAPI_list_for_each(items, node)
+        OpenAPI_patch_item_free(node->data);
+    OpenAPI_list_free(items);
+    return rv;
+}
+
+static ogs_5gs_tai_t tai_of_tac(const char *tac)
+{
+    ogs_5gs_tai_t tai;
+
+    memset(&tai, 0, sizeof(tai));
+    ogs_plmn_id_build(&tai.plmn_id, 1, 1, 2);
+    tai.tac = ogs_uint24_from_string_hexadecimal((char *)tac);
+    return tai;
+}
+
+/* The session of the area \p area_text, whose MB-UPFs hold a session of it (their UP F-SEIDs are given): the own is 0x111, the legs' 0x222, 0x333 */
+static smf_mbs_sess_t *established_session(const char *area_text)
+{
+    smf_mbs_sess_t *s = new_session_in("BROADCAST", area_text);
+    smf_mbs_leg_t *leg = NULL;
+    uint64_t seid = 0x222;
+
+    if (!s)
+        return NULL;
+    s->upf_n4mb_seid = 0x111;
+    ogs_list_for_each(&s->leg_list, leg) {
+        leg->upf_n4mb_seid = seid;
+        seid += 0x111;
+    }
+    return s;
+}
+
+static int requests_of_type(uint8_t type, const ogs_pfcp_node_t *node)
+{
+    int i, n = 0;
+
+    for (i = 0; i < num_sent && i < MAX_SENT; i++)
+        if (sent[i].type == type && (!node || sent[i].node == node))
+            n++;
+    return n;
+}
+
+/* Releases a session of the tests: no MB-UPF holds a session of it, so nothing is deleted */
+static void session_drop(smf_mbs_sess_t *s)
+{
+    smf_mbs_leg_t *leg = NULL;
+
+    s->upf_n4mb_seid = 0;
+    ogs_list_for_each(&s->leg_list, leg)
+        leg->upf_n4mb_seid = 0;
+    smf_mbs_sess_release(s);
+}
+
+/*
+ * An Update whose MBS service area grows beyond the MB-UPFs of the session asks the MB-UPF that serves the new part to take the session, and
+ * waits: nothing of the Update is applied before the answer, another Update or a release is refused meanwhile, and with the answer the Update
+ * is applied and the MB-UPF is the session's leg for the tracking area.
+ */
+static void test_f08_an_area_that_grows_has_the_mb_upf_of_its_new_part_establish_first(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    ogs_5gs_tai_t tai;
+    ogs_sbi_message_t message;
+    uint64_t leg_seid;
+
+    nodes_add();
+    s = established_session(area_1_2);
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    CHECK(s->pfcp_node == &nodes[0] && smf_mbs_sess_num_n4mb(s) == 1);
+
+    num_sent = 0;
+    CHECK(patch_area_to(s, area_1_2_3));
+    /* the MB-UPF of TAC 3 is asked to establish the N4mb session, the consumer is not answered, and the area is still the old one */
+    CHECK(num_sent == 1 && sent[0].type == OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE && sent[0].node == &nodes[1] && sent[0].seid == 0);
+    CHECK(answer.count == 0 && s->add_pending == 1 && s->add_patch_json != NULL);
+    CHECK(strstr(s->mbs_service_area_json, "\"tac\":\"3\"") == NULL);
+    leg = first_leg(s);
+    CHECK(leg != NULL && leg->added && leg->pfcp_node == &nodes[1] && leg->upf_n4mb_seid == 0);
+    if (!leg) { session_drop(s); nodes_remove(); return; }
+    leg_seid = leg->smf_n4mb_seid;
+    CHECK(sent[0].local_seid == leg_seid && sent[0].cp_f_seid == leg_seid);
+
+    /* another Update and a release are refused while the MB-UPF has not answered */
+    CHECK(!patch_area_to(s, area_1_2_9));
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(s->add_pending == 1 && smf_mbs_sess_num_n4mb(s) == 2);
+    memset(&message, 0, sizeof(message));
+    answer_clear();
+    CHECK(!smf_nmbsmf_handle_mbs_session_release(s, (ogs_sbi_stream_t *)&fake_stream, &message));
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR && !s->release_triggered);
+
+    /* the MB-UPF accepts: the Update is applied (204), the area is the new one, and the leg serves TAC 3 */
+    answer_clear();
+    establishment_answer(s, leg_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x222, "10.20.30.2");
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(s->add_pending == 0 && s->add_patch_json == NULL && s->leg == NULL && !s->legs_added);
+    CHECK(strstr(s->mbs_service_area_json, "\"tac\":\"3\"") != NULL);
+    CHECK(leg->upf_n4mb_seid == 0x222 && !leg->added && !leg->releasing && leg->num_tai == 1);
+    tai = tai_of_tac("3");
+    CHECK(smf_mbs_sess_leg_of_tai(s, &tai) == leg);
+    tai = tai_of_tac("1");
+    CHECK(smf_mbs_sess_leg_of_tai(s, &tai) == NULL);
+    CHECK(requests_of_type(OGS_PFCP_SESSION_DELETION_REQUEST_TYPE, NULL) == 0);
+    /* the AMFs are given the N2 information of the MB-UPF of their area with the new area, and the subscribers the new ingress tunnel addresses */
+    CHECK(context_updates == 1 && context_update_area && context_update_n2 && ingress_reports == 1);
+
+    session_drop(s);
+    nodes_remove();
+}
+
+/* An MB-UPF that the new area needs and that refuses, or does not answer, fails the Update: nothing of it is applied, and the session is as it was */
+static void test_f08_an_mb_upf_that_refuses_fails_the_update(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    smf_mbs_leg_scope_t scope;
+    char *area_before;
+    int round;
+
+    for (round = 0; round < 2; round++) {
+        nodes_add();
+        s = established_session(area_1_2);
+        CHECK(s != NULL);
+        if (!s) { nodes_remove(); return; }
+        area_before = ogs_strdup(s->mbs_service_area_json);
+
+        num_sent = 0;
+        CHECK(patch_area_to(s, area_1_2_3));
+        leg = first_leg(s);
+        CHECK(leg != NULL && s->add_pending == 1);
+        if (!leg) { ogs_free(area_before); session_drop(s); nodes_remove(); return; }
+
+        answer_clear();
+        if (round == 0) {
+            establishment_answer(s, leg->smf_n4mb_seid, OGS_PFCP_CAUSE_REQUEST_REJECTED, 0, "10.20.30.2");
+        } else {
+            /* no answer: the request times out */
+            smf_mbs_leg_scope_begin(&scope, s, leg->smf_n4mb_seid);
+            CHECK(smf_n4mb_handle_session_establishment_failure(s, NULL));
+            smf_mbs_leg_scope_end(&scope);
+        }
+        CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+        CHECK(strcmp(s->mbs_service_area_json, area_before) == 0);
+        CHECK(s->add_pending == 0 && s->add_patch_json == NULL && s->leg == NULL && !s->legs_added);
+        CHECK(smf_mbs_sess_num_n4mb(s) == 1 && first_leg(s) == NULL);
+        CHECK(requests_of_type(OGS_PFCP_SESSION_DELETION_REQUEST_TYPE, NULL) == 0);
+        /* nothing of the Update is applied, so nobody is told of it */
+        CHECK(context_updates == 0 && ingress_reports == 0);
+
+        ogs_free(area_before);
+        session_drop(s);
+        nodes_remove();
+    }
+}
+
+/*
+ * An Update whose area no longer needs an MB-UPF of the session releases it: the Update is applied at once, the N4mb session of the MB-UPF is
+ * deleted, the NG-RAN nodes it sent to are forgotten, its ingress tunnel address is no longer given to the consumer, and the leg goes with the
+ * answer of the MB-UPF.
+ */
+static void test_f08_an_mb_upf_that_serves_nothing_of_the_new_area_is_released(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    smf_mbs_dl_tunnel_t *kept, *gone;
+    ogs_sockaddr_t *addrs[SMF_MBS_MAX_UPF_PARTS];
+    ogs_ip_t ip;
+    bool changed = false;
+    uint64_t leg_seid;
+
+    nodes_add();
+    s = established_session(area_1_2_3);
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    leg = first_leg(s);
+    CHECK(leg != NULL && s->pfcp_node == &nodes[0] && leg->pfcp_node == &nodes[1]);
+    if (!leg) { session_drop(s); nodes_remove(); return; }
+    leg_seid = leg->smf_n4mb_seid;
+    ogs_assert(OGS_OK == ogs_addaddrinfo(&s->ingress_tun_addr, AF_INET, "10.20.30.1", 5000, 0));
+    ogs_assert(OGS_OK == ogs_addaddrinfo(&leg->ingress_tun_addr, AF_INET, "10.20.30.2", 5000, 0));
+    CHECK(smf_mbs_sess_ingress_tun_addrs(s, addrs, SMF_MBS_MAX_UPF_PARTS) == 2);
+
+    /* two NG-RAN nodes: one of the session's own MB-UPF, one of the leg */
+    memset(&ip, 0, sizeof(ip));
+    ip.ipv4 = 1; ip.len = 4; ip.addr = inet_addr("192.168.1.1");
+    kept = smf_mbs_sess_dl_tunnel_set(s, ran_text_a, &ip, 0x10, &changed);
+    kept->mb_upf = 0;
+    ip.addr = inet_addr("192.168.1.2");
+    gone = smf_mbs_sess_dl_tunnel_set(s, ran_text_b, &ip, 0x20, &changed);
+    gone->mb_upf = 1;
+
+    num_sent = 0;
+    CHECK(patch_area_to(s, area_1_2));
+    /* applied at once: 204, and no request to establish anything */
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT && s->add_pending == 0);
+    CHECK(requests_of_type(OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE, NULL) == 0);
+    /* the N4mb session of the MB-UPF is deleted: one request, to that MB-UPF, with its SEID */
+    CHECK(requests_of_type(OGS_PFCP_SESSION_DELETION_REQUEST_TYPE, &nodes[1]) == 1);
+    CHECK(requests_of_type(OGS_PFCP_SESSION_DELETION_REQUEST_TYPE, &nodes[0]) == 0);
+    {
+        int i;
+
+        for (i = 0; i < num_sent && i < MAX_SENT; i++)
+            if (sent[i].type == OGS_PFCP_SESSION_DELETION_REQUEST_TYPE)
+                CHECK(sent[i].seid == 0x222 && sent[i].local_seid == leg_seid);
+    }
+    CHECK(leg->releasing && leg->num_tai == 0);
+    /* nothing but the MB-UPFs changed the N2 information, and the AMFs are told of it with the area */
+    CHECK(context_updates == 1 && context_update_area && context_update_n2 && ingress_reports == 1);
+    /* its NG-RAN node is forgotten, the other stays; its ingress tunnel address is not given any more */
+    CHECK(smf_mbs_sess_dl_tunnel_find(s, ran_text_b) == NULL && smf_mbs_sess_dl_tunnel_find(s, ran_text_a) == kept);
+    CHECK(smf_mbs_sess_ingress_tun_addrs(s, addrs, SMF_MBS_MAX_UPF_PARTS) == 1);
+    /* a restart of that MB-UPF does not restore what is being deleted */
+    {
+        int mb_upfs[4];
+
+        CHECK(smf_mbs_sess_mb_upfs_on_node(s, &nodes[1], mb_upfs, 4) == 0);
+    }
+
+    /* the answer to the deletion: the leg goes, and the session is still there with its own MB-UPF */
+    deletion_answer(s, leg_seid);
+    CHECK(smf_mbs_sess_find_by_seid(s->smf_n4mb_seid) == s && smf_mbs_sess_num_n4mb(s) == 1 && first_leg(s) == NULL);
+    CHECK(smf_mbs_sess_find_by_seid(leg_seid) == NULL && !s->release_triggered && s->del_pending == 0);
+
+    session_drop(s);
+    nodes_remove();
+}
+
+/*
+ * An area that moves has the MB-UPF of its new part establish first, and the one that serves nothing of it any more is released after the
+ * Update is applied; the AMF of a tracking area of the new part is given to the new MB-UPF, and the tunnel of an NG-RAN node that the new
+ * MB-UPF sends to has the number of that MB-UPF in the session again (the legs after the one released are numbered one less).
+ */
+static void test_f08_an_area_that_moves_changes_the_mb_upfs(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *old_leg, *new_leg;
+    smf_mbs_dl_tunnel_t *tunnel;
+    smf_mbs_amf_t amf;
+    ogs_ip_t ip;
+    bool changed = false;
+    uint64_t old_seid, new_seid;
+
+    nodes_add();
+    s = established_session(area_1_2_3);
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    old_leg = first_leg(s);
+    CHECK(old_leg != NULL && old_leg->pfcp_node == &nodes[1]);
+    if (!old_leg) { session_drop(s); nodes_remove(); return; }
+    old_seid = old_leg->smf_n4mb_seid;
+
+    num_sent = 0;
+    CHECK(patch_area_to(s, area_1_2_9));
+    /* the MB-UPF of TAC 9 is asked first; nothing is released before the Update is applied */
+    CHECK(num_sent == 1 && sent[0].type == OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE && sent[0].node == &nodes[2]);
+    CHECK(smf_mbs_sess_num_n4mb(s) == 3 && answer.count == 0 && !old_leg->releasing);
+    new_leg = ogs_list_next(old_leg);
+    CHECK(new_leg != NULL && new_leg->pfcp_node == &nodes[2] && new_leg->added);
+    if (!new_leg) { session_drop(s); nodes_remove(); return; }
+    new_seid = new_leg->smf_n4mb_seid;
+
+    establishment_answer(s, new_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x333, "10.20.30.3");
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(old_leg->releasing && !new_leg->releasing && new_leg->num_tai == 1);
+    CHECK(requests_of_type(OGS_PFCP_SESSION_DELETION_REQUEST_TYPE, &nodes[1]) == 1);
+
+    /* an AMF discovered for TAC 9 is the new MB-UPF's (its number is 2 while the old leg is there), one for TAC 3 is nobody's leg */
+    memset(&amf, 0, sizeof(amf));
+    amf.has_tai = true;
+    amf.tai = tai_of_tac("9");
+    CHECK(smf_mbs_sess_mb_upf_of_amf(s, &amf) == 2);
+    amf.tai = tai_of_tac("3");
+    CHECK(smf_mbs_sess_mb_upf_of_amf(s, &amf) == 0);
+
+    /* the NG-RAN node of that AMF gives its tunnel: it is the new MB-UPF's */
+    memset(&ip, 0, sizeof(ip));
+    ip.ipv4 = 1; ip.len = 4; ip.addr = inet_addr("192.168.1.3");
+    tunnel = smf_mbs_sess_dl_tunnel_set(s, ran_text_c, &ip, 0x30, &changed);
+    tunnel->mb_upf = 2;
+
+    deletion_answer(s, old_seid);
+    /* the old leg is gone, the new one is the first: its number and its tunnels' are 1 */
+    CHECK(smf_mbs_sess_num_n4mb(s) == 2 && first_leg(s) == new_leg && smf_mbs_sess_find_by_seid(old_seid) == NULL);
+    CHECK(smf_mbs_sess_mb_upf_of_leg(s, new_leg) == 1 && tunnel->mb_upf == 1);
+    amf.tai = tai_of_tac("9");
+    CHECK(smf_mbs_sess_mb_upf_of_amf(s, &amf) == 1);
+
+    session_drop(s);
+    nodes_remove();
+}
+
+/* An Update that is refused when it is applied (more QoS flows than a PFCP session holds), after the MB-UPF of its new area took the session:
+ * the area stays, and the MB-UPF that only the new area needed is released */
+static void test_f08_an_update_that_is_refused_after_its_mb_upfs_took_the_session_releases_them(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    char *area_before;
+
+    nodes_add();
+    s = established_session(area_1_2);
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    area_before = ogs_strdup(s->mbs_service_area_json);
+
+    num_sent = 0;
+    CHECK(patch_area_and_too_many_flows(s, area_1_2_3, OGS_MAX_NUM_OF_QER + 1));
+    leg = first_leg(s);
+    CHECK(leg != NULL && s->add_pending == 1 && answer.count == 0);
+    if (!leg) { ogs_free(area_before); session_drop(s); nodes_remove(); return; }
+    establishment_answer(s, leg->smf_n4mb_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x222, "10.20.30.2");
+
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(strcmp(s->mbs_service_area_json, area_before) == 0 && !s->legs_added);
+    CHECK(leg->releasing && requests_of_type(OGS_PFCP_SESSION_DELETION_REQUEST_TYPE, &nodes[1]) == 1);
+    deletion_answer(s, leg->smf_n4mb_seid);
+    CHECK(smf_mbs_sess_num_n4mb(s) == 1 && first_leg(s) == NULL);
+
+    ogs_free(area_before);
+    session_drop(s);
+    nodes_remove();
+}
+
+/*
+ * MB-UPFs that an Update asked for and that it did not need in the end (the Update is refused after them) are released with the reselection of
+ * the session as it is: the Update has not changed its area, so the MB-UPF of the new part serves nothing of it.
+ */
+static void test_f08_mb_upfs_of_an_update_that_is_refused_are_released(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    ogs_mbs_service_area_t *area = NULL;
+    cJSON *json;
+    OpenAPI_mbs_service_area_t *api_area;
+
+    nodes_add();
+    s = established_session(area_1_2);
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+
+    json = cJSON_Parse(area_1_2_3);
+    api_area = OpenAPI_mbs_service_area_parseFromJSON(json);
+    cJSON_Delete(json);
+    CHECK(api_area != NULL && smf_mbs_service_area_from_openapi(api_area, &area));
+    OpenAPI_mbs_service_area_free(api_area);
+
+    num_sent = 0;
+    CHECK(smf_mbs_sess_legs_add_for_area(s, area) == 1 && s->legs_added);
+    ogs_mbs_service_area_free(area);
+    leg = first_leg(s);
+    CHECK(leg != NULL && s->add_pending == 1);
+    if (!leg) { session_drop(s); nodes_remove(); return; }
+    establishment_answer(s, leg->smf_n4mb_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x222, "10.20.30.2");
+    CHECK(s->add_pending == 0 && leg->upf_n4mb_seid == 0x222 && smf_mbs_sess_num_n4mb(s) == 2);
+
+    /* the Update is refused: the session keeps its area, and the MB-UPF that the new one needed is released */
+    num_sent = 0;
+    CHECK(smf_mbs_sess_legs_reselect(s));
+    CHECK(!s->legs_added && leg->releasing);
+    CHECK(requests_of_type(OGS_PFCP_SESSION_DELETION_REQUEST_TYPE, &nodes[1]) == 1);
+    deletion_answer(s, leg->smf_n4mb_seid);
+    CHECK(smf_mbs_sess_num_n4mb(s) == 1 && first_leg(s) == NULL);
+
+    session_drop(s);
+    nodes_remove();
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -1784,6 +2252,12 @@ int main(void)
     test_7ba40fb27217_a_context_update_has_the_transfer_of_the_mb_upf_of_the_amf();
     test_7ba40fb27217_a_multicast_context_update_has_the_transport_of_the_mb_upf_of_the_consumer();
     test_7ba40fb27217_a_context_subscriber_has_the_transport_of_the_mb_upf_of_its_tracking_areas();
+    test_f08_an_area_that_grows_has_the_mb_upf_of_its_new_part_establish_first();
+    test_f08_an_mb_upf_that_refuses_fails_the_update();
+    test_f08_an_mb_upf_that_serves_nothing_of_the_new_area_is_released();
+    test_f08_an_area_that_moves_changes_the_mb_upfs();
+    test_f08_an_update_that_is_refused_after_its_mb_upfs_took_the_session_releases_them();
+    test_f08_mb_upfs_of_an_update_that_is_refused_are_released();
 
     answer_clear();
     printf("smf-mbs-legs: %d checks, %d failed\n", checks, failures);
