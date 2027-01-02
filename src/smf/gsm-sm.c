@@ -1663,12 +1663,7 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
             /* The answer of the PCF to the report of the resource allocation outcome (TS 29.512 V19.7.0 clause 4.2.4.14) */
             SWITCH(sbi_message->h.resource.component[2])
             CASE(OGS_SBI_RESOURCE_NAME_UPDATE)
-                if (sbi_message->res_status !=
-                        OGS_SBI_HTTP_STATUS_NO_CONTENT &&
-                    sbi_message->res_status != OGS_SBI_HTTP_STATUS_OK)
-                    ogs_error("[%s:%d] HTTP response error [%d] to the "
-                            "SM policy update", smf_ue->supi, sess->psi,
-                            sbi_message->res_status);
+                smf_npcf_smpolicycontrol_handle_update_response(sess, sbi_message);
                 break;
 
             DEFAULT

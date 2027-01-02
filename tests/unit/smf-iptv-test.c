@@ -17,6 +17,7 @@
 #include "metrics.h"
 #include "n4-build.h"
 #include "npcf-build.h"
+#include "npcf-handler.h"
 
 static int checks, failures;
 
@@ -911,6 +912,57 @@ static void test_groups(void)
     smf_ue_remove(smf_ue_find_by_id(sess->smf_ue_id));
 }
 
+/* The answer of the PCF to a report of the SMF: status \p status with the decision \p decision (NULL: none) */
+static void answer_report(smf_sess_t *sess, int status, const char *decision)
+{
+    ogs_sbi_message_t message;
+    cJSON *json = decision ? cJSON_Parse(decision) : NULL;
+
+    memset(&message, 0, sizeof(message));
+    message.res_status = status;
+    if (json) {
+        message.SmPolicyDecision = OpenAPI_sm_policy_decision_parseFromJSON(json);
+        CHECK(message.SmPolicyDecision != NULL);
+    }
+    smf_npcf_smpolicycontrol_handle_update_response(sess, &message);
+    if (message.SmPolicyDecision)
+        OpenAPI_sm_policy_decision_free(message.SmPolicyDecision);
+    if (json)
+        cJSON_Delete(json);
+}
+
+/* The PCF gives its policies with the answer to a report too: the SMF applies the decision of a 200 as that of a notification, and an
+ * empty one (or no answer with a decision) changes nothing.
+ * TS 29.512 V19.8.0 clause 4.2.4.2: “The PCF shall include in the "200 OK" response the representation of the updated policies within the SmPolicyDecision data structure.” */
+static void test_decision_in_the_answer_to_a_report(void)
+{
+    static const char *const decision =
+        "{\"pccRules\":{\"mc1\":{\"pccRuleId\":\"mc1\",\"flowInfos\":[{\"flowDescription\":\"permit out ip from any to 232.9.0.0/16\"}],"
+        "\"refTcData\":[\"tc-allow\"],\"precedence\":10}},"
+        "\"traffContDecs\":{\"tc-allow\":{\"tcId\":\"tc-allow\",\"mulAccCtrl\":\"ALLOWED\"}}}";
+    smf_sess_t *sess = make_session("iptv", true, true);
+
+    CHECK(sess->iptv.num_of_rule == 0);
+    answer_report(sess, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL);
+    answer_report(sess, OGS_SBI_HTTP_STATUS_OK, NULL);
+    answer_report(sess, OGS_SBI_HTTP_STATUS_BAD_REQUEST, decision);
+    CHECK(sess->iptv.num_of_rule == 0);
+
+    answer_report(sess, OGS_SBI_HTTP_STATUS_OK, decision);
+    CHECK(sess->iptv.num_of_rule == 1);
+    CHECK(sess->iptv.rule[0].allowed && sess->iptv.rule[0].num_of_flow == 1);
+
+    /* no change: the rule stays */
+    answer_report(sess, OGS_SBI_HTTP_STATUS_OK, "{}");
+    CHECK(sess->iptv.num_of_rule == 1);
+    CHECK(sess->iptv.rule[0].allowed);
+
+    /* a rule with a null value is a rule that is removed */
+    answer_report(sess, OGS_SBI_HTTP_STATUS_OK, "{\"pccRules\":{\"mc1\":null}}");
+    CHECK(sess->iptv.num_of_rule == 0);
+    smf_ue_remove(smf_ue_find_by_id(sess->smf_ue_id));
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -928,6 +980,7 @@ int main(void)
     test_join_and_leave_reports_to_the_pcf();
     test_wwc_is_offered_for_iptv_sessions();
     test_groups();
+    test_decision_in_the_answer_to_a_report();
 
     printf("smf-iptv: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

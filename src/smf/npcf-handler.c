@@ -1149,6 +1149,46 @@ cleanup:
     return false;
 }
 
+void smf_npcf_smpolicycontrol_handle_update_response(
+        smf_sess_t *sess, ogs_sbi_message_t *recvmsg)
+{
+    OpenAPI_sm_policy_decision_t *SmPolicyDecision = NULL;
+    smf_ue_t *smf_ue = NULL;
+    int i;
+
+    ogs_assert(sess);
+    ogs_assert(recvmsg);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_assert(smf_ue);
+
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK) {
+        if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
+            ogs_error("[%s:%d] HTTP response error [%d] to the SM policy update",
+                    smf_ue->supi, sess->psi, recvmsg->res_status);
+        return;
+    }
+
+    /* TS 29.512 V19.8.0 clause 4.2.4.2: “The PCF shall include in the "200 OK" response the representation of the updated policies within the SmPolicyDecision data structure.” */
+    SmPolicyDecision = recvmsg->SmPolicyDecision;
+    if (!SmPolicyDecision) {
+        ogs_error("[%s:%d] No SmPolicyDecision in the answer to the SM policy update", smf_ue->supi, sess->psi);
+        return;
+    }
+
+    /* Update authorized PCC rule & QoS, as for a notification */
+    update_authorized_pcc_rule_and_qos(sess, SmPolicyDecision);
+    iptv_apply_access_rules(sess);
+
+    if (!SmPolicyDecision->pcc_rules && !sess->binding_install_deferred) {
+        /* those of the last decision are bound already: an empty decision, which is what the PCF answers when it does not change the
+         * policies, does not bind them again */
+        for (i = 0; i < sess->policy.num_of_pcc_rule; i++)
+            OGS_PCC_RULE_FREE(&sess->policy.pcc_rule[i]);
+        sess->policy.num_of_pcc_rule = 0;
+    }
+    smf_qos_flow_binding(sess);
+}
+
 bool smf_npcf_smpolicycontrol_handle_terminate_notify(
         smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
